@@ -2745,6 +2745,29 @@ void render_thread() {
         Prediction applied{};
         // FrameWarp's own warp engine when chosen, or when Latewarp is not available.
         const bool own_engine = settings.warp_engine == 1 || !latewarp.ready();
+        // Overscan (Settings::overscan_pct): the game renders a wider view than is shown - m% of the shown width more on each
+        // side, set by the player through the game's FOV - and the warp shows its centre, scaled up to the screen, so a turn
+        // uncovers pixels the game rendered in the margin. The HUD stays where the game drew it (Renderer::set_overscan). Only
+        // the own engine's continuous warp can; anything else shows the whole frame, as without it.
+        const double overscan_pct = std::clamp(double(settings.overscan_pct), 0.0, 25.0);
+        const float overscan_shown = float(1.0 / (1.0 + 2.0 * overscan_pct / 100.0));  // shown share of the frame, both axes
+        renderer.set_overscan(overscan_shown, overscan_shown);
+        renderer.set_warp_splat(settings.warp_splat != 0);  // (before overscan_usable, which depends on it)
+        const bool overscan_on = own_engine && renderer.overscan_usable();
+        {
+            const std::uint32_t state = !renderer.overscan_wanted() ? 0u : overscan_on ? 1u : 2u;
+            const char* note = state != 2 ? ""
+                : !own_engine ? "needs XPAR's own warp engine"
+                : !renderer.tether() ? "needs the continuous warp"
+                : "not with the forward splat or the low-resolution path";
+            if (state != sh.presenter.overscan_state) {
+                if (state == 1) logf("overscan: %.1f%% of the shown width per side - %.1f%% of the frame shown", overscan_pct, overscan_shown * 100.0);
+                else if (state == 2) logf("overscan: asked for (%.1f%%) but not in use: %s", overscan_pct, note);
+                else logf("overscan: off");
+            }
+            std::snprintf(sh.presenter.overscan_note, sizeof(sh.presenter.overscan_note), "%s", note);
+            sh.presenter.overscan_state = state;
+        }
         if (source.valid && settings.enabled && !settings.show_original && (!sh.overlay_open || g_always_warp) && source.has_depth) {
             // (paced: the camera as of the planned wake-up, a fixed time before the refresh it is meant for - not
             // the moment the loop got there, which varies by a fraction of a millisecond and would jitter the motion)
@@ -2890,7 +2913,6 @@ void render_thread() {
                 unmoved = !settings.show_mask && generated < 0;
                 for (int i = 0; i < 16 && unmoved; ++i) unmoved = std::fabs(m.data()[i] - (i % 5 == 0 ? 1.0f : 0.0f)) < 2e-6f;
                 if (g_always_warp) unmoved = false;  // (development, AlwaysWarp: warped even so - a misfiring "nothing moved" would show)
-                renderer.set_warp_splat(settings.warp_splat != 0);
                 // (two shares, Settings::share_from_input: the input's part of the predicted turn on its own - the frame's
                 // camera turned by it - for the warp to move each spot by its share of each part; not around an orbit)
                 Mat4 m_input{};
@@ -2959,6 +2981,8 @@ void render_thread() {
                 // (...only where there is anything to draw them from - the game's motion vectors this frame, Renderer::objects_ready: on
                 // by default, a game without them drew every refresh of a still camera for nothing)
                 if (objects_between && generated < 0 && held_back > 0 && renderer.objects_ready()) unmoved = false;
+                // (overscan: the frame as it is is not the picture - only the warp crops it - so a still camera is warped too)
+                if (overscan_on) unmoved = false;
                 renderer.set_edge_dither(settings.edge_fill == 2);
                 renderer.set_whole_pixels(settings.whole_pixels != 0);
                 // (the no-stretch test's fill 7 - dev/PLAN_fill_visibility.md part 5: the shown frame's clip -> the camera of the last

@@ -69,6 +69,7 @@ Defaults come from `default_settings` in [producer.cpp](../src/addon/producer.cp
 | Background memory | On, at 1/4 of the picture's width and height. |
 | Uncovered screen edges | Dithered. |
 | Camera latency | Balanced mode (clean edges) (`auto_prediction = 6`). |
+| Overscan | Off (`overscan_pct = 0`). When set, the continuous warp's output pixel is mapped into the frame's centre crop (`ow_out_uv`, carried in the warp's `mv_size` as float bits); the HUD stays at the output pixel; a still camera is warped too. |
 | Present lead | Automatic; 6 ms is the manual setting's initial value. |
 | Detailed diagnostics | Off unless enabled or forced by a developer override. |
 

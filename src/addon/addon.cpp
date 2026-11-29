@@ -359,6 +359,7 @@ constexpr Persisted kPersisted[] = {
     {"WholePixels", &fw::Settings::whole_pixels, nullptr},
     {"EdgeLimit", nullptr, &fw::Settings::edge_limit_pct},
     {"EdgeUnlimited", &fw::Settings::edge_unlimited, nullptr},
+    {"Overscan", nullptr, &fw::Settings::overscan_pct, true},  // (kept: it goes with the game's own field of view, set to match)
     {"WarpEngine", &fw::Settings::warp_engine, nullptr},
     {"KeepHudStill", &fw::Settings::use_ui_tags, nullptr},
     {"KeepStillHud", &fw::Settings::no_warp_mask, nullptr},
@@ -1640,6 +1641,22 @@ void draw_overlay(effect_runtime*) {
                  "game's frame on every refresh. Off: blended (bilinear) - fine detail softens by how far between pixels the "
                  "warp lands, so a turn can go sharp and soft with its speed. On, things sit up to half a pixel from their exact "
                  "place. Remembered per game.", why_engine);
+        }
+        {
+            ImGui::BeginDisabled(why_engine != nullptr);
+            ImGui::SliderFloat("Overscan (% of width per side, XPAR engine)", &s.overscan_pct, 0.0f, 25.0f, "%.1f");
+            ImGui::EndDisabled();
+            // (the game's field of view to set for it: its tangent widened by the crop - k = 1 + 2 m / 100)
+            const double k = 1.0 + 2.0 * std::max(0.0, double(s.overscan_pct)) / 100.0;
+            const double at75 = 2.0 * std::atan(std::tan(75.0 * 3.14159265358979 / 360.0) * k) * 360.0 / 3.14159265358979;
+            char text[420];
+            std::snprintf(text, sizeof(text),
+                          "Zooms in on a game set to render a wider view than the screen shows: XPAR shows the centre, scaled up to "
+                          "the screen, so a turn shows pixels the game rendered in the margin instead of filling the edge. Raise the "
+                          "game's field of view to match: its tangent times %.3f (a vertical 75 deg becomes %.1f). The HUD stays as the "
+                          "game lays it out. 0: off.", k, at75);
+            hint(text, why_engine);
+            if (p.overscan_state == 2) ImGui::TextDisabled("(overscan not in use: %s)", p.overscan_note);
         }
         if (!latewarp && shown_in_ui(kHiddenFromUi.warp_engine))
             ImGui::TextDisabled("NVIDIA Latewarp is not installed (optional: nvngx_latewarp.dll, NVIDIA GPUs only)");
