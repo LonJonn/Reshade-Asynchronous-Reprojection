@@ -684,7 +684,52 @@ static void fit_unsmoothed_camera(int input_case = 0, bool spread = true) {
     }
 }
 
+// Movement interpolation limit (PoseSettings::movement_refreshes): walking at 60 fps, shown at 120 Hz. With 0 the position
+// shown is the newest frame's at every refresh; with 1 (half the frame interval) it has glided there by the half and no
+// farther behind than without a limit before it; with a limit above the interval, the same as without. The turn the input
+// gives is the same throughout.
+static void movement_limit_windows() {
+    const double fps = 60.0, speed = 120.0, latency = 0.030, refresh = 1.0 / 120.0;
+    auto camera_then = [&](double t) { CameraBasis c = camera_at(0.3 * t, 0.0); c.pos = c.fwd * (-speed * t); return c; };
+    const int limits[4] = {-1, 0, 1, 8};
+    PoseModel models[4];
+    for (int i = 0; i < 4; ++i) { PoseSettings ps; ps.movement_refreshes = limits[i]; models[i].configure(ps); models[i].set_refresh_interval(refresh); }
+    std::uint64_t frame = 0;
+    double next_frame_t = 0, newest_t = 0;
+    double worst_zero = 0, worst_one_late = 0, worst_one_vs_free = 0, worst_big = 0, free_late = 0, held_zero = 0, held_one_late = 0;
+    for (int r = 0; r < 600; ++r) {
+        const double now = r / 120.0;
+        while (next_frame_t + latency <= now) {
+            ++frame;
+            for (auto& m : models) m.add_source(frame, next_frame_t, next_frame_t + latency, camera_then(next_frame_t), false, next_frame_t + latency);
+            newest_t = next_frame_t;
+            next_frame_t += 1.0 / fps;
+        }
+        if (now < 1.0) continue;
+        double behind[4];
+        for (int i = 0; i < 4; ++i) {
+            models[i].set_position_clock(now);
+            behind[i] = length(models[i].predict(now).camera.pos - camera_then(newest_t).pos);
+        }
+        const double since = now - (newest_t + latency);  // (the newest frame has been shown this long)
+        worst_zero = std::max(worst_zero, behind[1]);
+        held_zero = std::max(held_zero, models[1].position_frames_back());  // (the held weapon and moving objects, shown at the same moment)
+        worst_one_vs_free = std::max(worst_one_vs_free, behind[2] - behind[0]);
+        worst_big = std::max(worst_big, std::fabs(behind[3] - behind[0]));
+        if (since >= 0.5 / fps) {
+            worst_one_late = std::max(worst_one_late, behind[2]); free_late = std::max(free_late, behind[0]);
+            held_one_late = std::max(held_one_late, models[2].position_frames_back());
+        }
+    }
+    EXPECT(worst_zero < 1e-3, "no interpolation: the position shown is the newest frame's (off by %.4f)", worst_zero);
+    EXPECT(worst_one_vs_free < 1e-3, "one refresh: never farther behind the newest frame than without a limit (%.4f)", worst_one_vs_free);
+    EXPECT(free_late > 0.1 && worst_one_late < 0.5 * free_late, "one refresh: the glide has ended by half the interval (%.3f against %.3f)", worst_one_late, free_late);
+    EXPECT(held_zero < 1e-9 && held_one_late < 0.05, "the held weapon's moment follows the limit (%.3f with none, %.3f late with one refresh)", held_zero, held_one_late);
+    EXPECT(worst_big < 1e-3, "a limit past the frame interval is no limit (%.4f)", worst_big);
+}
+
 int main() {
+    movement_limit_windows();
     position_across_skipped_frames();
     frame_clock_tests();
     input_paced_tests();

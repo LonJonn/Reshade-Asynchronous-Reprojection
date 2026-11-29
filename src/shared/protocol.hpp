@@ -10,7 +10,8 @@ namespace fw {
 inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); return v.QuadPart; }
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
-constexpr std::uint32_t kVersion = 96;  // (96: Settings::overscan_pct, PresenterStatus::overscan_*; 95: Shared::handoff, the intake in the game; 94: Settings::dev_features_off; 93: Settings::whole_pixels; 92: Settings::even_pacing; 90: a test build installed 2026-11-12, never committed)
+constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
+constexpr std::uint32_t kVersion = 97;  // (97: Settings::movement_frames; 96: Settings::overscan_pct, PresenterStatus::overscan_*; 95: Shared::handoff, the intake in the game; 94: Settings::dev_features_off; 93: Settings::whole_pixels; 92: Settings::even_pacing; 90: a test build installed 2026-11-12, never committed)
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -175,6 +176,9 @@ struct Settings {
                                        // height). The presenter shows the centre, scaled up to the screen, and a turn uncovers the margin
                                        // instead of the frame's edge; the HUD stays as the game lays it out (Renderer::set_overscan; XPAR
                                        // engine, continuous warp; saved per game)
+    std::uint32_t movement_frames;     // default kMovementNoLimit: the most refreshes after a game frame over which walking and strafing are
+                                       // interpolated; the camera's turns always are. 0: none - movement steps at the game's frame rate
+                                       // (PoseSettings::movement_refreshes; saved per game)
 };
 // (Settings::dev_features_off: each bit one category, by what it does in the final picture)
 enum DevFeature : std::uint32_t {

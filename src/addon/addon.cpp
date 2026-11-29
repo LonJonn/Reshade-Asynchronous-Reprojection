@@ -359,6 +359,7 @@ constexpr Persisted kPersisted[] = {
     {"WholePixels", &fw::Settings::whole_pixels, nullptr},
     {"EdgeLimit", nullptr, &fw::Settings::edge_limit_pct},
     {"EdgeUnlimited", &fw::Settings::edge_unlimited, nullptr},
+    {"MovementFrames", &fw::Settings::movement_frames, nullptr},
     {"Overscan", nullptr, &fw::Settings::overscan_pct, true},  // (kept: it goes with the game's own field of view, set to match)
     {"WarpEngine", &fw::Settings::warp_engine, nullptr},
     {"KeepHudStill", &fw::Settings::use_ui_tags, nullptr},
@@ -1657,6 +1658,16 @@ void draw_overlay(effect_runtime*) {
                           "game lays it out. 0: off.", k, at75);
             hint(text, why_engine);
             if (p.overscan_state == 2) ImGui::TextDisabled("(overscan not in use: %s)", p.overscan_note);
+        }
+        {
+            int movement = static_cast<int>(std::min<std::uint32_t>(s.movement_frames, fw::kMovementNoLimit));
+            if (ImGui::SliderInt("Max interpolated frames for movement", &movement, 0, static_cast<int>(fw::kMovementNoLimit),
+                                 movement >= static_cast<int>(fw::kMovementNoLimit) ? "no limit" : "%d"))
+                s.movement_frames = static_cast<std::uint32_t>(movement);
+            hint("The camera's turns (mouse, stick) are always reprojected between the game's frames. This limits walking and strafing: "
+                 "the most refreshes after each game frame over which the position glides to that frame's. Past them the position stays "
+                 "the game frame's, so less is warped by movement (less shimmer on foliage) but the movement steps. 0: movement at the "
+                 "game's own frame rate. No limit: it glides over the whole game frame. Remembered per game.");
         }
         if (!latewarp && shown_in_ui(kHiddenFromUi.warp_engine))
             ImGui::TextDisabled("NVIDIA Latewarp is not installed (optional: nvngx_latewarp.dll, NVIDIA GPUs only)");

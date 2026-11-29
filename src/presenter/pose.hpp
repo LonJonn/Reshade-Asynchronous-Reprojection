@@ -432,6 +432,9 @@ struct PoseSettings {
     double orbit_distance = 0.0;          // > 0: manual orbit pivot distance; 0: the measured one when use_measured_orbit, else none
     bool use_measured_orbit = false;      // turn around the measured pivot (orbit_fit_; games whose camera XPAR estimates)
     double translation_extrapolation = 1.0;
+    // The most refreshes after a game frame over which the position (walking, strafing) glides to that frame's from the frame
+    // before; the input's turn is not limited. 0: none, movement steps at the game's frame rate; < 0: no limit (the whole interval).
+    int movement_refreshes = -1;
     bool blend_positions = false;
     double blend_tau = 0.05;              // seconds over which a new frame's correction of the prediction fades in
     double latency_percentile = 0.9;      // of recent frame delays (0.5 = median); p90 halves how often a late frame forces extrapolation
@@ -500,6 +503,35 @@ public:
     // clock alone (a game frame and the game's latency behind it - see predict), not the time asked for the turn, which the
     // edge limit and Auto latency move about.
     void set_position_clock(double now) { position_clock_ = now; }
+    // The display's refresh interval (s), for PoseSettings::movement_refreshes.
+    void set_refresh_interval(double seconds) { refresh_interval_ = seconds; }
+    // The share (0..1) of the game frame interval over which the position glides to the newest frame's: the limit's refreshes of
+    // it. Past it the position stays the newest frame's until the next comes - less time warped by up to a frame's movement, the
+    // most the warp is asked for, right after a frame comes.
+    double movement_window() const {
+        if (settings_.movement_refreshes < 0) return 1.0;
+        if (settings_.movement_refreshes == 0) return 0.0;
+        if (frame_interval_ <= 0 || refresh_interval_ <= 0) return 1.0;
+        return std::clamp(settings_.movement_refreshes * refresh_interval_ / frame_interval_, 0.0, 1.0);
+    }
+    // `back`, how far behind the newest frame the position is (game frames: 1 right after the frame came, 0 once the glide has
+    // ended), squeezed into the movement window: the glide takes the window's share of the interval and holds after it.
+    double windowed_back(double back) const {
+        const double w = movement_window();
+        if (w >= 1.0) return back;
+        if (w <= 0.0) return 0.0;
+        return std::clamp((back - (1.0 - w)) / w, 0.0, 1.0);
+    }
+    // The game time the position is shown for with no limit: a game frame and the game's latency behind the wall clock.
+    double position_tau_free() const { return position_clock_ - latency_ - frame_interval_; }
+    // The game time the position is shown for - and the turn with it, where the camera's own turn is shown and not the input's
+    // (the sway of walking is a turn and a move that cancel on the screen: they stay at one moment).
+    double position_tau() const {
+        const double tau = position_tau_free();
+        if (movement_window() >= 1.0 || frame_interval_ <= 0 || frames_.empty()) return tau;
+        const double newest = frames_.back().t;
+        return newest - windowed_back((newest - tau) / frame_interval_) * frame_interval_;
+    }
     // How far behind the newest game frame the position is shown, in game frames (0..1) - for the held weapon, shown at the
     // same moment (Renderer::set_held_between).
     // (shown: the frame on the screen. With split queues the model has the next frame a moment before it is shown - up to a
@@ -512,7 +544,7 @@ public:
         if (shown)
             for (std::size_t i = frames_.size(); i-- > 0 && frames_.size() - i <= 4;)
                 if (frames_[i].id == shown) { t = frames_[i].t; break; }
-        return std::clamp((t - (position_clock_ - latency_ - frame_interval_)) / frame_interval_, 0.0, 1.0);
+        return windowed_back(std::clamp((t - position_tau_free()) / frame_interval_, 0.0, 1.0));
     }
     // ...and how it was turned then (unwrapped yaw, pitch - as Frame::theta), the same way.
     void theta_at(double t, double out[2]) const {
@@ -763,7 +795,7 @@ public:
     // delta: the turn shown, from the newest frame. What to add to the camera turned by it.
     Vec3 shown_movement(const double delta[2]) const {
         const Vec3 world_up = up_.get();
-        const double tau = position_clock_ - latency_ - frame_interval_;
+        const double tau = position_tau();
         Vec3 moved = position_at(tau) - src_.basis.pos;
         const double r = orbit() > 0 ? orbit() : orbit_used_;  // (the agreed pivot, gliding in and out as it comes and goes)
         if (r > 0) {
@@ -840,7 +872,7 @@ public:
         // no longer did: RE2's scenery wobbled while walking, the mouse untouched - 0.05-0.2 degrees a frame, 2026-10-30)
         double going_on[2] = {0, 0}, blended[2] = {0, 0}, turned_then[2] = {0, 0};
         const bool own_ahead = position_clock_ <= 0 || input_active(src_.t - kInputLately, now);
-        if (!own_ahead) theta_at(position_clock_ - latency_ - frame_interval_, turned_then);
+        if (!own_ahead) theta_at(position_tau(), turned_then);
         for (int k = 0; k < 2; ++k) {
             const AxisParams& p = params_[k];
             const double tau = p.tau;
@@ -1395,6 +1427,7 @@ private:
     double blend_[2] = {0, 0}, blend_t_ = 0;
     double display_ahead_ = 0;  // set_display_ahead
     double position_clock_ = 0;  // set_position_clock
+    double refresh_interval_ = 0;  // set_refresh_interval
     Vec3 blend_pos_{}, velocity_{};
     double orbit_num_ = 0, orbit_den_ = 0, orbit_fit_ = 0;
     std::deque<double> orbit_samples_;            // per-frame pivot distances of clear turns the pivot explains

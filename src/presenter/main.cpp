@@ -2601,6 +2601,7 @@ void render_thread() {
         ps.input_paced = settings.even_pacing != 0;  // (Even pacing: the stick's turn shown evenly - PoseModel::input_paced_theta)
         ps.async_fit = true;  // (the fit runs on its own thread: tens of ms with a controller)
         ps.rotation_extrapolation = settings.rotation_extrapolation;
+        ps.movement_refreshes = settings.movement_frames >= fw::kMovementNoLimit ? -1 : int(settings.movement_frames);
         ps.prediction = settings.auto_prediction == 7 ? 0.0 : settings.prediction_ms / 1000.0;  // (7: none - see predict_camera_time)
         // Auto: half a game frame, or a quarter when the game sends no HUD layers - the HUD/weapon mask
         // misses some pixels (semi-transparent HUD), and a shorter warp moves them less. A whole game frame
@@ -2775,6 +2776,7 @@ void render_thread() {
             planned_camera_t = t_camera;
             if (settings.auto_prediction != 7) zero_offset_set = false;
             g_app.model.set_position_clock(t_camera);
+            g_app.model.set_refresh_interval(vblank.period > 0 ? vblank.period / double(g_qpc_frequency) : 0.0);
             Prediction p = g_app.model.predict(t_camera);
             // Camera as of now (Auto latency 5): Auto's camera moved forward to this moment, the mouse up to now
             // through the learned model - as far as the uncovered edge allows: no more of the screen than
@@ -2945,7 +2947,8 @@ void render_thread() {
                 // weapon snapped at every game frame, Cyberpunk without DLSS strafing, 2026-10-31. There, how long the frame has been shown: from
                 // a whole game frame back to none as the next one is due)
                 const double interval = g_app.model.frame_interval();
-                const double held_back = !source_has_sim && interval > 0 ? std::clamp(1.0 - (now_seconds() - shown_since) / interval, 0.0, 1.0) : g_app.model.position_frames_back(shown_frame);
+                // (either way squeezed into the movement limit's window, as the position is - PoseModel::windowed_back)
+                const double held_back = !source_has_sim && interval > 0 ? g_app.model.windowed_back(std::clamp(1.0 - (now_seconds() - shown_since) / interval, 0.0, 1.0)) : g_app.model.position_frames_back(shown_frame);
                 // (MotionReference: whatever moves with the screen, a third-person character too - see Renderer::set_motion_reference)
                 static const bool motion_ref_between = GetEnvironmentVariableW(L"FW_MOTION_REF", nullptr, 0) != 0;
                 const bool held_between = generated < 0 && !dev_off(settings, kDevCarried | kDevBetween) &&  // (the feature test: either category off)
