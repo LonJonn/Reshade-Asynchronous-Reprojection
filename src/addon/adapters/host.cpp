@@ -1,4 +1,5 @@
 #include "addon/adapters/host.hpp"
+#include "addon/adapters/xray.hpp"
 #include "addon/diag.hpp"
 #include "addon/streamline_hooks.hpp"
 #include <reshade.hpp>
@@ -16,6 +17,7 @@ using namespace reshade::api;
 // The adapters there are. An entry: {id, name, matches, create}.
 const std::vector<AdapterDescriptor>& table() {
     static const std::vector<AdapterDescriptor> adapters = {
+        {"xray", "X-Ray (S.T.A.L.K.E.R. Anomaly)", xray_matches, xray_create},
     };
     return adapters;
 }
@@ -297,6 +299,12 @@ void shutdown() {
 bool gives(Capability cap) {
     std::lock_guard lock(g_mutex);
     return g_core.gives(cap);
+}
+
+bool claims_back_buffer_hud(std::uint64_t resource) {
+    if (!g_registered) return false;  // (no adapter: no lock taken)
+    std::lock_guard lock(g_mutex);
+    return g_core.gives(kCapHud) && g_back_buffers.count(resource) != 0;
 }
 
 Status status() {

@@ -329,7 +329,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> d11_depth_r32_;
     bool d11_depth_to_r32(ID3D11DeviceContext* context, ID3D11Resource* source, DXGI_FORMAT view_format, std::uint32_t width, std::uint32_t height);
     bool d11_before_taken_ = false, d11_cs_failed_ = false, d11_none_ = false, d11_confirmed_ = false;
-    void d3d11_cover(ID3D11DeviceContext* context, int slot);
+    bool d11_bb_ = false, d11_none_bb_ = false;  // (a game adapter's: the copy is of a back buffer; no HUD on one this frame)
+    void d3d11_cover(ID3D11DeviceContext* context, int slot, ID3D11Resource* backbuffer);
     void d3d11_layer(ID3D11DeviceContext* context, int slot);
     bool ensure_d11_cover_cs(ID3D11Device* device);
     // HUD learning: the copy at the candidate point (Direct3D 12 / 11), its candidate, presents since; the comparison.

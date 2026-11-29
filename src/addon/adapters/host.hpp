@@ -15,6 +15,9 @@ void init(HudSink hud_sink);
 void shutdown();
 // A capability to be used now (offered, switched on, the adapter trusted).
 bool gives(Capability cap);
+// The adapter gives the HUD (kCapHud, trusted) and `resource` is one of the swap chain's back buffers: what it says about
+// that back buffer's HUD comes before ui_layer's own fourth pattern there (addon.cpp).
+bool claims_back_buffer_hud(std::uint64_t resource);
 
 struct Status {
     const char* name = nullptr;  // nullptr: no adapter for this game

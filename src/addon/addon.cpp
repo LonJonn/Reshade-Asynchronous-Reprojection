@@ -2079,6 +2079,8 @@ void register_callbacks() {
                                        reinterpret_cast<void*>(cb));
         },
         [](std::uint64_t picture, std::uint32_t kind, std::uint64_t context) {
+            // (a back buffer whose HUD a trusted game adapter gives: its word there, not the fourth pattern's - see below)
+            if (fw::adapters::host::claims_back_buffer_hud(picture)) return;
             if (g_producer && g_producer->shared() && fw::hud_layers_on(g_producer->shared()->settings))
                 g_producer->on_hud_before_d3d11(reinterpret_cast<ID3D11Resource*>(picture), kind, reinterpret_cast<ID3D11DeviceContext*>(context));
         },
@@ -2099,8 +2101,11 @@ void register_callbacks() {
     reshade::register_event<reshade::addon_event::set_fullscreen_state>(on_set_fullscreen_state);
     reshade::register_overlay("XPAR", draw_overlay);
     // (last: registers nothing unless the game has an adapter - adapters/host.cpp; its present event then runs after the
-    // add-on's own)
-    fw::adapters::host::init(nullptr);
+    // add-on's own. What it says about the HUD goes where ui_layer's Direct3D 11 copies go, under the same setting)
+    fw::adapters::host::init([](std::uint64_t picture, std::uint32_t kind, std::uint64_t context) {
+        if (g_producer && g_producer->shared() && fw::hud_layers_on(g_producer->shared()->settings))
+            g_producer->on_hud_before_d3d11(reinterpret_cast<ID3D11Resource*>(picture), kind, reinterpret_cast<ID3D11DeviceContext*>(context));
+    });
 }
 void unregister_callbacks() {
     fw::adapters::host::shutdown();
