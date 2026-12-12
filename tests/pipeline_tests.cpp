@@ -1746,6 +1746,234 @@ int main(int argc, char** argv) {
         }
     }
 
+    // The viewmodel mask (Settings::viewmodel_mask): a frame with a "gun" (green, near: depth 0.5 in the frame's first-person
+    // range [0.4, 0.6]) in the lower right, its coverage handed over as the add-on does (Tex kViewmodel, R8, a = 1 inside, 0.5 on
+    // the column just left of it, whose colour is half gun, half background), and a blue bar of scenery beside it. Each check
+    // with the search and with the forward splat (its claims place each pixel by the same cut field - see cs_warp_claim).
+    if (renderer.tether()) {
+        ComPtr<ID3D12Fence> gf; game->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gf));
+        const UINT gx0 = W * 3 / 5, gx1 = W * 4 / 5, gy0 = H * 3 / 5, ex = gx0 - 1, ymid = (gy0 + H) / 2;
+        const double turn = 5.0 * 3.14159265 / 180.0, s = std::tan(turn) * (H / 2.0);  // (the turn's shift, px)
+        const LONG bx = LONG(double(ex) - s);  // (the blue bar: what the turn left brings onto the edge column)
+        ComPtr<ID3D12Resource> vbb, vdepth, cover;
+        game->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &cd, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(&vbb));
+        game->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &dd, D3D12_RESOURCE_STATE_DEPTH_WRITE, &clear, IID_PPV_ARGS(&vdepth));
+        D3D12_RESOURCE_DESC ccd = cd; ccd.Format = DXGI_FORMAT_R8_UNORM;
+        game->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &ccd, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(&cover));
+        ComPtr<ID3D12DescriptorHeap> vrtv, vdsv;
+        D3D12_DESCRIPTOR_HEAP_DESC vh{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 2, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+        game->CreateDescriptorHeap(&vh, IID_PPV_ARGS(&vrtv));
+        vh.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV; vh.NumDescriptors = 1; game->CreateDescriptorHeap(&vh, IID_PPV_ARGS(&vdsv));
+        const UINT rtv_step = game->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        D3D12_CPU_DESCRIPTOR_HANDLE c_rtv = vrtv->GetCPUDescriptorHandleForHeapStart(), k_rtv = c_rtv; k_rtv.ptr += rtv_step;
+        game->CreateRenderTargetView(vbb.Get(), nullptr, c_rtv);
+        game->CreateRenderTargetView(cover.Get(), nullptr, k_rtv);
+        game->CreateDepthStencilView(vdepth.Get(), &dsv, vdsv->GetCPUDescriptorHandleForHeapStart());
+        queue->Signal(gf.Get(), 1);
+        while (gf->GetCompletedValue() < 1) Sleep(1);
+        alloc->Reset();
+        list->Reset(alloc.Get(), nullptr);
+        const float green[4] = {0, 1, 0, 1}, edge_c[4] = {0.05f, 0.55f, 0.05f, 1}, blue[4] = {0, 0, 1, 1}, one[4] = {1, 0, 0, 0}, half[4] = {0.5f, 0, 0, 0},
+                    zero[4] = {};
+        const D3D12_RECT gun{LONG(gx0), LONG(gy0), LONG(gx1), LONG(H)}, edge{LONG(ex), LONG(gy0), LONG(gx0), LONG(H)}, bar{bx - 6, 0, bx + 6, LONG(H)};
+        list->ClearRenderTargetView(c_rtv, dark, 0, nullptr);
+        list->ClearRenderTargetView(c_rtv, blue, 1, &bar);
+        list->ClearRenderTargetView(c_rtv, green, 1, &gun);
+        list->ClearRenderTargetView(c_rtv, edge_c, 1, &edge);
+        list->ClearRenderTargetView(k_rtv, zero, 0, nullptr);
+        list->ClearRenderTargetView(k_rtv, one, 1, &gun);
+        list->ClearRenderTargetView(k_rtv, half, 1, &edge);
+        // (the gun in the depth: from the first depth texel at or right of its edge - the edge column's own texel is scenery)
+        const D3D12_RECT dgun{LONG((std::uint64_t(gx0) * DW + W - 1) / W), LONG((std::uint64_t(gy0) * DH + H - 1) / H), LONG(DW), LONG(DH)};
+        list->ClearDepthStencilView(vdsv->GetCPUDescriptorHandleForHeapStart(), D3D12_CLEAR_FLAG_DEPTH, 0.01f, 0, 0, nullptr);
+        list->ClearDepthStencilView(vdsv->GetCPUDescriptorHandleForHeapStart(), D3D12_CLEAR_FLAG_DEPTH, 0.5f, 0, 1, &dgun);
+        D3D12_RESOURCE_BARRIER vb{}; vb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        vb.Transition = {vbb.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT};
+        list->ResourceBarrier(1, &vb);
+        const std::uint64_t fid = 3000;
+        producer.on_constants(fid, cam);
+        producer.on_tag(fid, kDepth, vdepth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, 0, 0, DW, DH, list.Get());
+        producer.on_tag(fid, kViewmodel, cover.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, 0, 0, W, H, list.Get());
+        const auto vt = producer.begin_present(vbb.Get(), list.Get());
+        list->Close();
+        queue->ExecuteCommandLists(1, lists);
+        producer.finish_present(queue.Get(), vt);
+        queue->Signal(gf.Get(), 2);
+        while (gf->GetCompletedValue() < 2) Sleep(1);
+        int vs = -1;
+        for (int i = 0; i < kSlots; ++i) if (sh.slots[i].state == kReady && sh.slots[i].frame_id == fid) vs = i;
+        EXPECT(vs >= 0 && sh.slots[vs].tex[kViewmodel].valid, "a frame with the viewmodel's coverage published");
+        if (vs >= 0) {
+            // (the range as the add-on sets it from the adapter, written straight into the published slot)
+            SlotMeta& vm = const_cast<SlotMeta&>(sh.slots[vs]);
+            auto vm_run = [&](bool on, double yaw_, std::vector<std::uint16_t>& out) {
+                renderer.set_viewmodel(on, 0);
+                for (int k = 0; k < 2; ++k) {  // (twice: the second with the same history as the run it is compared with)
+                    renderer.begin_frame();
+                    const IngestedSource src = renderer.ingest(sh, vs);
+                    const CameraBasis target = apply_rotation(source, {0, 0, 1}, yaw_, 0, source.pos);
+                    const Mat4 m = clip_source_to_target(projection, view_matrix(source, {}), view_matrix(target, {}));
+                    const bool ok = renderer.own_warp(src, true, false, m.data(), true);
+                    EXPECT(ok, "own warp ran (viewmodel mask %s)", on ? "on" : "off");
+                    renderer.finish_frame(ok, 0);
+                    renderer.read_back(true, out, w, h);
+                }
+            };
+            auto at = [&](const std::vector<std::uint16_t>& p, UINT x, UINT y, int ch) { return half_to_float(p[(std::size_t(y) * w + x) * 4 + ch]); };
+            auto max_diff = [&](const std::vector<std::uint16_t>& a, const std::vector<std::uint16_t>& b, UINT x0, UINT y0, UINT x1, UINT y1) {
+                float d = 0;
+                for (UINT y = y0; y < y1; ++y)
+                    for (UINT x = x0; x < x1; ++x)
+                        for (int ch = 0; ch < 3; ++ch) d = std::max(d, std::fabs(at(a, x, y, ch) - at(b, x, y, ch)));
+                return d;
+            };
+            auto blue_peak = [&](const std::vector<std::uint16_t>& p, UINT y0, UINT y1) {  // (the column where blue stands out most)
+                double best = -1e9; UINT pos = 0;
+                for (UINT x = 0; x < w; ++x) {
+                    double sum = 0;
+                    for (UINT y = y0; y < y1; y += 2) sum += at(p, x, y, 2) - at(p, x, y, 1);
+                    if (sum > best) { best = sum; pos = x; }
+                }
+                return double(pos);
+            };
+            for (const bool splat : {false, true}) {
+            renderer.set_warp_splat(splat);
+            std::printf("viewmodel mask, %s:\n", splat ? "forward splat" : "search");
+            const float lo = 0.4f, hi = 0.6f;
+            std::vector<std::uint16_t> off_r, nor_r, nocov_r, on_r, on_l, on_0, off_0;
+            vm.fp_depth[0] = lo; vm.fp_depth[1] = hi;
+            vm_run(false, turn, off_r);
+            // 1. Turned on with nothing to use (no depth range; no coverage): what it gives with it off, to the bit.
+            vm.fp_depth[0] = vm.fp_depth[1] = 0;
+            vm_run(true, turn, nor_r);
+            vm.fp_depth[0] = lo; vm.fp_depth[1] = hi;
+            vm.tex[kViewmodel].valid = 0;
+            vm_run(true, turn, nocov_r);
+            vm.tex[kViewmodel].valid = 1;
+            EXPECT(nor_r == off_r, "viewmodel mask without a depth range: the same picture as without it, to the bit");
+            EXPECT(nocov_r == off_r, "viewmodel mask without a coverage: the same picture as without it, to the bit");
+            const std::uint32_t warps0 = renderer.viewmodel_warps();
+            vm_run(true, 0, on_0);
+            vm_run(false, 0, off_0);
+            vm_run(true, turn, on_r);
+            vm_run(true, -turn, on_l);
+            EXPECT(renderer.viewmodel_warps() > warps0, "the warp drew with the viewmodel mask");
+            // 2. The gun (a = 1) stays where the frame has it: unchanged by the turn; without the mask it moved with the scenery.
+            const float held = max_diff(on_r, on_0, gx0 + 3, gy0 + 3, gx1 - 3, H - 3);
+            std::printf("viewmodel mask, turn +5 deg: gun's pixels off the unturned picture by %.4f; at its right edge (x %u) green %.2f with it, %.2f without\n",
+                        held, gx1 - 10, at(on_r, gx1 - 10, ymid, 1), at(off_r, gx1 - 10, ymid, 1));
+            EXPECT(held < 1.0f / 255.0f, "viewmodel mask: the gun's pixels are held where the frame has them (%.4f)", held);
+            EXPECT(at(on_r, gx1 - 10, ymid, 1) > 0.95f && at(off_r, gx1 - 10, ymid, 1) < 0.5f, "viewmodel mask: without it the gun moves with the turn");
+            // 3. Far from the gun (the upper part of the picture) a = 0: as without the mask.
+            const float away = max_diff(on_r, off_r, 0, 0, w, gy0 - 40);
+            std::printf("viewmodel mask: away from the gun off the picture without it by %.4f\n", away);
+            EXPECT(away < 1.0f / 255.0f, "viewmodel mask: the scenery away from the gun as without it (%.4f)", away);
+            // 4. The edge column (a = 0.5): unturned, the frame's own colour f; turned left, the scenery coming in behind it shows
+            // through its half: f + 0.5 (W - B), W the blue bar now there, B the background the frame had behind it.
+            float fe[3], bg[3], wn[3], err0 = 0, errl = 0;
+            for (int ch = 0; ch < 3; ++ch) {
+                fe[ch] = at(on_0, ex, ymid, ch); bg[ch] = at(off_0, ex - 40, ymid, ch); wn[ch] = at(off_0, UINT(bx), ymid, ch);
+                err0 = std::max(err0, std::fabs(fe[ch] - edge_c[ch]));
+                errl = std::max(errl, std::fabs(at(on_l, ex, ymid, ch) - (fe[ch] + 0.5f * (wn[ch] - bg[ch]))));
+            }
+            std::printf("viewmodel mask, the half-covered edge: unturned (%.3f, %.3f, %.3f), %.4f off f; turned left (%.3f, %.3f, %.3f), %.4f off f + 0.5 (W - B)\n",
+                        fe[0], fe[1], fe[2], err0, at(on_l, ex, ymid, 0), at(on_l, ex, ymid, 1), at(on_l, ex, ymid, 2), errl);
+            EXPECT(err0 < 1.5f / 255.0f, "viewmodel mask: the unturned edge pixel is the frame's own (%.4f)", err0);
+            EXPECT(errl < 2.0f / 255.0f, "viewmodel mask: the edge pixel is f + 0.5 (W - B) (%.4f)", errl);
+            // 5. The scenery beside the gun is not dragged along with it: the blue bar, beside the gun's rows, moves with the turn.
+            const double b_on = blue_peak(on_r, gy0, H), b_off = blue_peak(off_r, gy0, H), b_up = blue_peak(on_r, 0, gy0 - 40);
+            std::printf("viewmodel mask, turn +5 deg: blue bar beside the gun at x %.0f (without the mask %.0f; above the gun %.0f; unturned %ld)\n", b_on, b_off,
+                        b_up, bx);
+            EXPECT(std::fabs(b_on - b_off) <= 1.0 && std::fabs(b_on - b_up) <= 1.0, "viewmodel mask: the scenery beside the gun moves with the turn");
+            // 6. Overscan (set_overscan, 80% of the frame shown), unturned, the mask on and off: each output pixel the frame's
+            // through the crop - the centre scaled up - away from the colours' edges (bilinear there). The gun with the mask on is
+            // the frame's own pixel through the crop too (ow_world_px).
+            {
+                const float k = 0.8f;
+                renderer.set_overscan(k, k);
+                EXPECT(renderer.overscan_usable(), "overscan in use (%s)", splat ? "forward splat" : "search");
+                std::vector<std::uint16_t> os_off, os_on;
+                vm_run(false, 0, os_off);
+                vm_run(true, 0, os_on);
+                renderer.set_overscan(1.0f, 1.0f);
+                float err_off = 0, err_on = 0;
+                int checked = 0;
+                for (UINT y = 8; y + 8 < h; y += 5)
+                    for (UINT x = 8; x + 8 < w; x += 5) {
+                        const UINT sx = UINT((((x + 0.5f) / w) - 0.5f) * k * w + 0.5f * w), sy = UINT((((y + 0.5f) / h) - 0.5f) * k * h + 0.5f * h);
+                        bool flat = true;  // (the frame alike in the 5x5 around: no colour edge to blur)
+                        for (int dy = -2; dy <= 2 && flat; ++dy)
+                            for (int dx = -2; dx <= 2 && flat; ++dx)
+                                for (int ch = 0; ch < 3; ++ch)
+                                    if (std::fabs(at(off_0, sx + dx, sy + dy, ch) - at(off_0, sx, sy, ch)) > 1e-3f) flat = false;
+                        if (!flat) continue;
+                        ++checked;
+                        for (int ch = 0; ch < 3; ++ch) {
+                            err_off = std::max(err_off, std::fabs(at(os_off, x, y, ch) - at(off_0, sx, sy, ch)));
+                            err_on = std::max(err_on, std::fabs(at(os_on, x, y, ch) - at(off_0, sx, sy, ch)));
+                        }
+                    }
+                std::printf("overscan 80%%, unturned: %d pixels checked, off the frame through the crop by %.4f (mask off), %.4f (mask on)\n",
+                            checked, err_off, err_on);
+                EXPECT(checked > 1000 && err_off < 2.0f / 255.0f && err_on < 2.0f / 255.0f,
+                       "overscan: the output is the frame's centre scaled up (%.4f, %.4f)", err_off, err_on);
+            }
+            renderer.set_viewmodel(false, 0);
+            }
+            renderer.set_warp_splat(std::getenv("FW_WARP_SPLAT") != nullptr);
+            // 7. The character source (Renderer::viewmodel_character): the same frame again with motion vectors (none - a still
+            // camera), analysed. With the mask on the analysis takes the first-person depth slice (character_source 2); off, the
+            // motion's estimate (0).
+            {
+                D3D12_RESOURCE_DESC md = cd; md.Width = DW; md.Height = DH; md.Format = DXGI_FORMAT_R16G16_FLOAT;
+                ComPtr<ID3D12Resource> vmotion;
+                game->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &md, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(&vmotion));
+                ComPtr<ID3D12DescriptorHeap> mrtv;
+                D3D12_DESCRIPTOR_HEAP_DESC mh{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+                game->CreateDescriptorHeap(&mh, IID_PPV_ARGS(&mrtv));
+                game->CreateRenderTargetView(vmotion.Get(), nullptr, mrtv->GetCPUDescriptorHandleForHeapStart());
+                alloc->Reset();
+                list->Reset(alloc.Get(), nullptr);
+                list->ClearRenderTargetView(mrtv->GetCPUDescriptorHandleForHeapStart(), zero, 0, nullptr);
+                const std::uint64_t fid2 = 3001;
+                producer.on_constants(fid2, cam);
+                producer.on_tag(fid2, kDepth, vdepth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, 0, 0, DW, DH, list.Get());
+                producer.on_tag(fid2, kMotion, vmotion.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, 0, 0, DW, DH, list.Get());
+                producer.on_tag(fid2, kViewmodel, cover.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, 0, 0, W, H, list.Get());
+                const auto vt2 = producer.begin_present(vbb.Get(), list.Get());
+                list->Close();
+                queue->ExecuteCommandLists(1, lists);
+                producer.finish_present(queue.Get(), vt2);
+                queue->Signal(gf.Get(), 3);
+                while (gf->GetCompletedValue() < 3) Sleep(1);
+                int vs2 = -1;
+                for (int i = 0; i < kSlots; ++i) if (sh.slots[i].state == kReady && sh.slots[i].frame_id == fid2) vs2 = i;
+                EXPECT(vs2 >= 0, "the frame with motion vectors and the viewmodel's coverage published");
+                if (vs2 >= 0) {
+                    SlotMeta& vm2 = const_cast<SlotMeta&>(sh.slots[vs2]);
+                    vm2.fp_depth[0] = 0.4f; vm2.fp_depth[1] = 0.6f;
+                    float still[16] = {};
+                    for (int i = 0; i < 16; i += 5) still[i] = 1.0f;
+                    for (const bool on : {false, true}) {
+                        renderer.set_viewmodel(on, 0);
+                        renderer.begin_frame();
+                        const IngestedSource src = renderer.ingest(sh, vs2);
+                        EXPECT(src.has_motion && src.has_viewmodel == on, "frame taken in with motion, the viewmodel's coverage %s", on ? "in" : "not asked for");
+                        renderer.analyze_motion(src, still, 1.0f, 1.0f, true, true, true, false, fid2);
+                        std::printf("viewmodel mask %s: character source %u\n", on ? "on" : "off", renderer.character_source());
+                        EXPECT(renderer.character_source() == (on ? 2u : 0u), "viewmodel mask %s: the character source %u", on ? "on" : "off",
+                               renderer.character_source());
+                        renderer.finish_frame(false, 0);
+                        renderer.wait_idle();
+                    }
+                    renderer.set_viewmodel(false, 0);
+                }
+            }
+        }
+    } else {
+        std::printf("viewmodel mask: not tested (needs the continuous warp)\n");
+    }
+
     // Timing: GPU time of a whole presenter frame (Latewarp + blit), steady state.
     // Every 4th frame takes in a new game frame (ingest + rendered-frame Latewarp), like 30 fps -> 120 Hz.
     double total = 0; int samples = 0;

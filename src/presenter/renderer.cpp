@@ -1731,6 +1731,46 @@ int gun_vector_false(uint2 id, float2 v, float n) {
     if (length(float2(i2) + 0.5 + gun_px(int2(rect.xy) + i2) - p) > 2.0 || length(float2(i2) - p0) <= 4.0) return 0;
     return best > abs(there - log2(max(o2.z, 1e-9))) + 0.07 ? 1 : 0;
 }
+// The viewmodel mask (Renderer::take_viewmodel, at intake): at each output pixel the first-person models' coverage (t0, the add-on's
+// kViewmodel as taken in) and whether the depth at its rendered pixel (t1, the valid region rect) lies in their depth range,
+// alpha .. threshold (SlotMeta::fp_depth) - r the coverage, g the first-person side (see ow_vm).
+Texture2D<float> vm_cover_t : register(t0);
+Texture2D<float> vm_depth_t : register(t1);
+RWTexture2D<unorm float2> vm_side_u : register(u0);
+[numthreads(8, 8, 1)] void cs_vm_side(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= out_size)) return;
+    const float2 s = (float2(id.xy) + 0.5) / float2(out_size);
+    const float d = vm_depth_t.Load(int3(int2(rect.xy) + int2(min(uint2(s * float2(rect.zw)), rect.zw - 1)), 0));
+    vm_side_u[id.xy] = float2(vm_cover_t.Load(int3(id.xy, 0)), d >= alpha && d <= threshold ? 1.0 : 0.0);
+}
+// The viewmodel mask as the character source (Renderer::viewmodel_character, after cs_analyze - before anything reads the
+// analysis): each rendered pixel whose depth lies in the first-person depth range, alpha .. threshold (SlotMeta::fp_depth), is
+// attached (w 2) - the weapon and hands by their exact depth slice, not as the motion makes them out; one the analysis found
+// attached near the camera (closer than 64x the near plane - its rule for a first-person weapon) outside the range is not: the
+// scenery beside the gun (moving, w 1, if its own motion is past the analysis' limit; else 0). Further out - a third-person
+// character, the turn's orbit centre - the analysis stands. vc_depth_t: the depth; vc_object_u: kPObject (see cs_analyze).
+Texture2D<float> vc_depth_t : register(t0);
+RWTexture2D<float4> vc_object_u : register(u0);
+[numthreads(8, 8, 1)] void cs_vm_character(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= rect.zw)) return;
+    const int2 p = int2(rect.xy) + int2(id.xy);
+    const float d = vc_depth_t.Load(int3(p, 0));
+    const float n = (flags & 16) ? d : 1.0 - d;
+    float4 o = vc_object_u[p];
+    if (d >= alpha && d <= threshold) {
+        if (o.w > 1.5) return;  // (attached already: 2, or 2.25 - see cs_analyze's flag 4096)
+        o = float4(o.xy, n, 2);
+    } else {
+        if (o.w < 1.5 || n <= 1.0 / 64.0) return;
+        // (cs_analyze's limit: the camera's motion here, its error growing with its speed)
+        const float2 uv = (float2(id.xy) + 0.5) / float2(rect.zw);
+        const float4 prev = mul(float4(uv.x * 2 - 1, 1 - uv.y * 2, d, 1), clip_to_prev);
+        const float2 cam_px = prev.w > 0 ? (float2(prev.x / prev.w * 0.5 + 0.5, 0.5 - prev.y / prev.w * 0.5) - uv) * float2(rect.zw) : float2(0, 0);
+        const float limit = max(1.0, 0.15 * length(cam_px));
+        o.w = (flags & 1) && dot(o.xy, o.xy) > limit * limit ? 1 : 0;
+    }
+    vc_object_u[p] = o;
+}
 [numthreads(8, 8, 1)] void cs_gun_check(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= grid)) return;
     const float4 o = gs_object_t.Load(int3(id.xy, 0));
@@ -3818,6 +3858,92 @@ bool ow_held(int3 p) {
     if (uint(threshold + 0.5) & 65536u) return ow_mask_t.Load(p).x > 0.97;
     return ow_mask_t.Load(p).x > 0.885;
 }
+// Overscan (Renderer::set_overscan - mv_size, unused by the warp otherwise: the share of the frame's width and height shown,
+// centred, as float bits; 0: off). The game renders a wider view than the screen shows; the output is the frame's centre,
+// scaled up. Everything of the world - the warp's search, the frame's own pixel where the warp shows it as it is, a sight's
+// layer - is looked up where the output pixel lies in the frame's own, uncropped picture (ow_out_uv, ow_world_px); the HUD -
+// the UI layer, what is held as HUD - stays at the output pixel, where the game laid it out for the screen. Only with the
+// continuous warp (own_warp sets it only then: no low-resolution refreshes). With the forward splat too: the claims are made
+// in the frame's own picture (cs_warp_claim), and looked up there through the crop (ow_lean, ow_find from ow_out_uv)
+bool ow_overscan() { return mv_size.x != 0u; }
+// The frame's uv the world at output pixel p is seen at - the warp's starting point (overscan: through the crop).
+float2 ow_out_uv(uint2 p) {
+    const float2 uv = (float2(p) + 0.5) / float2(out_size);
+    return ow_overscan() ? (uv - 0.5) * asfloat(mv_size) + 0.5 : uv;
+}
+// ...and the frame's own pixel there: what the warp shows where it shows the frame as it is.
+int2 ow_world_px(uint2 p) {
+    if (!ow_overscan()) return int2(p);
+    return clamp(int2(floor(ow_out_uv(p) * float2(out_size))), int2(0, 0), int2(out_size) - 1);
+}
+// Held at output pixel p - with overscan and a UI layer laid over (flag 1, not the scenery taken out of the frame - flag
+// 1073741824 - whose held pixels are the frame itself, HUD and all): nothing; the HUD is the layer alone there, laid over the
+// warped world, so nothing of the uncropped frame shows under it
+bool ow_out_held(int3 p) { return (flags & 2) && !(ow_overscan() && (flags & 1) && !(flags & 1073741824)) && ow_held(p); }
+// The viewmodel mask (flag 512 - Renderer::set_viewmodel; our features, testing). t6, kPViewmodel at the frame's own size: r how much
+// of each pixel the first-person models cover (1/8 steps), g 1 where its rendered pixel's depth lies in their depth range - their
+// side of the cut. The continuous warp's field is cut at their edge (cs_tether_init, _step, _fine, tether_field_with: no pull
+// across, each pixel from its own side's blocks) and their side asks for no motion - camera-locked, still with the frame. The
+// search that does not settle in the strip uncovered beside them ends on their side, which is then filled as held pixels are
+// (ow_search, ow_seek_search, ow_find, ow_scene_from); the world is never taken from them or their soft rim - within 2 px of the
+// coverage, where their blur and the upscaler's soft edge mix them in - but estimated behind it (ow_vm_bg). Output pixels: wholly
+// covered - the frame's own (through the overscan crop); partly - taken apart, f + (1 - a)(warped world - B). wh2.x: the debug view
+// (1 the coverage, 2 B; own_warp reuses no claims with the mask - only without the continuous warp). With the forward splat the
+// claims place each rendered pixel by the same cut field (cs_warp_claim, tether_field_at), so the models claim their own spots.
+Texture2D<float2> ow_vm_t : register(t6);
+bool ow_vm() { return (flags & 512u) != 0; }
+float2 ow_vm_at(int2 q) { return ow_vm_t.Load(int3(clamp(q, int2(0, 0), int2(out_size) - 1), 0)); }
+float ow_vm_a(int2 q) { return ow_vm_at(q).x; }
+int2 ow_vm_px(float2 s) { return int2(min(uint2(saturate(s) * float2(out_size)), out_size - 1)); }
+// (a frame pixel the world is not taken from: the models, or their side of the cut)
+bool ow_vm_block(int2 q) {
+    if (!ow_vm()) return false;
+    const float2 v = ow_vm_at(q);
+    return v.x >= 1.0 || v.y > 0.5;
+}
+// (...or within 2 px of their coverage)
+bool ow_vm_near(int2 q) {
+    if (!ow_vm()) return false;
+    const float m = max(max(ow_vm_a(q), max(ow_vm_a(q + int2(2, 0)), ow_vm_a(q - int2(2, 0)))), max(ow_vm_a(q + int2(0, 2)), ow_vm_a(q - int2(0, 2))));
+    return m > 0.0 || ow_vm_at(q).y > 0.5;
+}
+bool ow_vm_side_at(float2 s) { return ow_vm() && ow_vm_at(ow_vm_px(s)).y > 0.5; }
+float ow_vm_view() { return ow_vm() ? wh2.x : 0.0; }
+// The scenery behind the models' edge at frame pixel q, from the same frame: outward along the coverage's gradient (Sobel; 2 px wide
+// where it is flat) to the first pixel it does not cover, within 4 px, then 1-2 px past it; the average of up to 4 samples there
+// (on the line, and a px to each side), leaving out what is theirs (covered, or their side). false: none found.
+bool ow_vm_bg(int2 q, out float3 b) {
+    b = 0;
+    float2 g = 0;
+    [unroll] for (int r = 1; r <= 2; ++r) {
+        if (dot(g, g) <= 1e-6) {
+            const float tl = ow_vm_a(q + int2(-r, -r)), tc = ow_vm_a(q + int2(0, -r)), tr = ow_vm_a(q + int2(r, -r));
+            const float ml = ow_vm_a(q + int2(-r, 0)), mr = ow_vm_a(q + int2(r, 0));
+            const float bl = ow_vm_a(q + int2(-r, r)), bc = ow_vm_a(q + int2(0, r)), br = ow_vm_a(q + int2(r, r));
+            g = float2(tr + 2.0 * mr + br - tl - 2.0 * ml - bl, bl + 2.0 * bc + br - tl - 2.0 * tc - tr);
+        }
+    }
+    if (dot(g, g) <= 1e-6) return false;
+    const float2 dir = -normalize(g);  // (outward: where the coverage falls)
+    int k0 = -1;
+    [loop] for (int k = 0; k <= 4 && k0 < 0; ++k)
+        if (ow_vm_a(q + int2(round(dir * float(k)))) <= 0.0) k0 = k;
+    if (k0 < 0) return false;
+    const float2 across = float2(-dir.y, dir.x);
+    float n = 0;
+    [unroll] for (int i = 0; i < 4; ++i) {
+        const float2 o = dir * float(k0 + (i == 0 ? 1 : 2)) + (i == 2 ? across : i == 3 ? -across : float2(0, 0));
+        const int2 c = q + int2(round(o));
+        if (any(c < 0) || any(c >= int2(out_size))) continue;
+        const float2 v = ow_vm_at(c);
+        if (v.x > 0.0 || v.y > 0.5) continue;
+        b += ow_color_t.Load(int3(c, 0)).rgb;
+        n += 1.0;
+    }
+    if (n == 0) return false;
+    b /= n;
+    return true;
+}
 // The share of the warp's motion applied at this spot (the stretch).
 float ow_follow(float2 uv) { return saturate(1.0 - ow_mask_at(uv).x / 0.9); }
 float ow_depth(float2 uv) {
@@ -4124,13 +4250,20 @@ bool ow_search(float2 uv, out float2 src) {
     src = uv;
     if ((flags & 65536) && wproj.w < 0) src -= ow_between_guess(uv);
     const int steps = (flags & 128) ? 12 : 6;
+    // (the viewmodel mask - see ow_vm: in the strip uncovered beside the models the steps go back and forth between the scenery,
+    // landing past their edge, and their side, staying where it is - no spot lands there. Not settled, the first spot on their side
+    // stepped onto is the answer: where the scenery shown at uv now was in the frame, behind them - filled as held pixels are)
+    bool met = false, settled = false;
+    float2 on_side = uv;
     [loop] for (int it = 0; it < steps; ++it) {
         const float3 f = ow_forward(src);
         if (f.z <= 1e-6) return false;
         const float2 miss = uv - ow_lands(src, f);
+        if (ow_vm() && !met && ow_vm_block(ow_vm_px(src))) { met = true; on_side = src; }
         src += miss;
-        if (all(abs(miss * float2(out_size)) < 0.25)) break;
+        if (all(abs(miss * float2(out_size)) < 0.25)) { settled = true; break; }
     }
+    if (met && !settled) src = on_side;
     return true;
 }
 // Forward splat (flag 4096): see ow_near.
@@ -4359,6 +4492,7 @@ float2 tether_target(uint2 p, out bool held) {
         const float mo = ow_mask_t.Load(int3(min(uint2(s * float2(out_size)), out_size - 1), 0)).x;
         if (mo > 0.955 && mo < 0.97) l = s;
         if (held) l = s;  // (a generated image's weapon: see tether_gen_held)
+        if (ow_vm_side_at(s)) l = s;  // (the viewmodel mask: their side is camera-locked - see ow_vm)
     }
     return (l - s) * float2(rect.zw);
 }
@@ -4517,11 +4651,15 @@ uint2 tether_reach_set(uint2 r, int k, uint v) {
         }
         det = hi - lo;
     }
-    tt_half_u[id.xy] = float4(d, bn, det);
+    // (w also carries the side of the viewmodel mask's cut its pick is on: + 2 - see tether_side; no pass changes it)
+    tt_half_u[id.xy] = float4(d, bn, det + (ow_vm_side_at((float2(bp) + 0.5) / float2(rect.zw)) ? 2.0 : 0.0));
     tt_tb_u[id.xy] = d;
 }
 // One pair of blocks, dp and its neighbour dq in direction k, step blocks apart (ap, aq: their displacements as asked for): the
 // pull on dp if they part by more than the limit, added to corr (true then)
+// (a block's w: its detail, 0..1 - see tether_limit_at - plus 2 on the viewmodel mask's side of its cut - see ow_vm)
+float tether_side(float w) { return step(1.5, w); }
+float tether_detail(float w) { return w - 2.0 * tether_side(w); }
 // (the stretch limit, rendered px a px, of the block being solved - set by its pass before its pairs, see tether_limit_at)
 static float tp_lim = kTetherL;
 bool tether_pull(float3 dp, float3 dq, float2 ap, float2 aq, bool same, int k, int step, inout float2 corr) {
@@ -4570,6 +4708,7 @@ groupshared float tn_max[64];
             if (any(q < 0) || any(q >= hs)) continue;
             const float len = length(float2(kRetDirs[k]));
             if (abs(tt_half_t.Load(int3(q, 0)).z - z) <= 6.0 * len) continue;  // (one surface: nothing torn at the start)
+            if (tether_side(tt_half_t.Load(int3(q, 0)).w) != tether_side(tt_half_t.Load(int3(p, 0)).w)) continue;  // (across the viewmodel mask's cut: never pulled)
             const float2 n = float2(kRetDirs[k]) / len, t = float2(-n.y, n.x);
             const float2 dd = tt_tb_t.Load(int3(q, 0)) - ap;
             e = max(e, max(dot(dd, n), abs(dot(dd, t))) - kTetherL * float(tether_b()) * len);
@@ -4650,12 +4789,13 @@ float tether_limit_at(int2 p, bool have_span, float detail) {
     // overshot and the band came out streaked)
     float2 corr = 0;
     float count = 0;
-    tp_lim = tether_limit_at(p, skip_quiet, dp.w);
+    tp_lim = tether_limit_at(p, skip_quiet, tether_detail(dp.w));
     const uint2 reach = tt_reach_t.Load(int3(p, 0));
     [unroll] for (int k = 0; k < 8; ++k) {
         const int2 q = p + kRetDirs[k] * step;
         if (any(q < 0) || any(q >= int2(hs))) continue;
         const float4 dq = tt_half_t.Load(int3(q, 0));
+        if (tether_side(dq.w) != tether_side(dp.w)) continue;  // (across the viewmodel mask's cut: no pull - see ow_vm)
         // (one surface - see tether_pull: steps 1 and 2 through the block between, as cs_tether_fine; further, the run)
         const float lim_z = 6.0 * length(float2(kRetDirs[k]));
         const float zm = tt_half_t.Load(int3(p + kRetDirs[k] * (step >> 1), 0)).z;
@@ -4675,6 +4815,7 @@ groupshared float2 tf_a[kTfSide * kTfSide];
 groupshared float2 tf_b[kTfSide * kTfSide];
 groupshared float tf_z[kTfSide * kTfSide];  // (the nearness: no pass changes it)
 groupshared float2 tf_t[kTfSide * kTfSide];  // (the displacement asked for - see tether_pull)
+groupshared float tf_w[kTfSide * kTfSide];   // (the block's w: detail and the viewmodel mask's side - see tether_side)
 [numthreads(16, 16, 1)] void cs_tether_fine(uint3 gid : SV_GroupID, uint3 gt : SV_GroupThreadID, uint gi : SV_GroupIndex) {
     const int2 hs = int2(tether_blocks());
     const int2 o = int2(gid.xy) * kTfOut - kTfHalo;
@@ -4694,6 +4835,7 @@ groupshared float2 tf_t[kTfSide * kTfSide];  // (the displacement asked for - se
         const float4 d = all(q >= 0) && all(q < hs) ? tt_half_t.Load(int3(q, 0)) : float4(0, 0, 0, 0);
         tf_a[i] = d.xy;
         tf_z[i] = d.z;
+        tf_w[i] = d.w;
         tf_t[i] = all(q >= 0) && all(q < hs) ? tt_tb_t.Load(int3(q, 0)) : float2(0, 0);
     }
     GroupMemoryBarrierWithGroupSync();
@@ -4712,13 +4854,14 @@ groupshared float2 tf_t[kTfSide * kTfSide];  // (the displacement asked for - se
             float2 corr = 0;
             float count = 0;
             float det = 0;
-            [branch] if (((uint(floor((wh2.y + 0.5) / 8.0)) >> 8) & 15u) != 0) det = tt_half_t.Load(int3(clamp(p, int2(0, 0), hs - 1), 0)).w;
+            [branch] if (((uint(floor((wh2.y + 0.5) / 8.0)) >> 8) & 15u) != 0) det = tether_detail(tt_half_t.Load(int3(clamp(p, int2(0, 0), hs - 1), 0)).w);
             tp_lim = tether_limit_at(p, (int(abs(alpha) + 0.5) & 16384) != 0, det);
             [unroll] for (int k = 0; k < 8; ++k) {
                 const int2 q = p + kRetDirs[k] * step;
                 if (any(q < 0) || any(q >= hs)) continue;
                 const int2 lq = l + kRetDirs[k] * step;
                 const uint j = uint(lq.x + lq.y * kTfSide);
+                if (tether_side(tf_w[j]) != tether_side(tf_w[c])) continue;  // (across the viewmodel mask's cut: no pull)
                 // (one surface - see tether_pull: through the block between at step 2; at step 1 that is the block itself)
                 const int2 lm = l + kRetDirs[k] * (step >> 1);
                 const float zm = tf_z[uint(lm.x + lm.y * kTfSide)], lim_z = 6.0 * length(float2(kRetDirs[k]));
@@ -4735,10 +4878,10 @@ groupshared float2 tf_t[kTfSide * kTfSide];  // (the displacement asked for - se
     const uint c = uint(int(gt.x) + kTfHalo + (int(gt.y) + kTfHalo) * kTfSide);  // (five passes: a > b > a > b > a > b)
     if (quiet) {
         const float4 d = tt_half_t.Load(int3(p, 0));
-        tt_half_u[p] = float4(d.xy - tt_tb_t.Load(int3(p, 0)), d.z, 0);
+        tt_half_u[p] = float4(d.xy - tt_tb_t.Load(int3(p, 0)), d.z, d.w);
         return;
     }
-    tt_half_u[p] = float4(tf_b[c] - tt_tb_t.Load(int3(p, 0)), tf_z[c], 0);  // (the last pass's correction - see cs_tether_step)
+    tt_half_u[p] = float4(tf_b[c] - tt_tb_t.Load(int3(p, 0)), tf_z[c], tf_w[c]);  // (the last pass's correction - see cs_tether_step)
 }
 // Each rendered pixel: its own displacement plus the correction of the four blocks around it, bilinear, each weighted by how
 // close its nearness is to the pixel's (halved every 2 steps, ~4%): a gun's edge pixel takes the gun's blocks' correction -
@@ -4765,14 +4908,26 @@ float2 tether_field_with(uint2 id, float2 target, bool held) {
     float4 h[4];
     int2 bb[4];
     float dmin = 1e9;
+    // (the viewmodel mask's cut - see ow_vm: only the blocks on the pixel's own side; none - a sliver of one side among the other's
+    // blocks - its own displacement as asked, as nothing pulls it)
+    const float side = ow_vm_side_at((float2(id) + 0.5) / float2(rect.zw)) ? 1.0 : 0.0;
+    bool mine[4];
+    bool any_mine = false;
     [unroll] for (int k = 0; k < 4; ++k) {
         bb[k] = clamp(b0 + int2(k & 1, k >> 1), int2(0, 0), hs - 1);
         h[k] = tt_half_t.Load(int3(bb[k], 0));
-        dmin = min(dmin, abs(h[k].z - np));
+        mine[k] = tether_side(h[k].w) == side;
+        if (mine[k]) { dmin = min(dmin, abs(h[k].z - np)); any_mine = true; }
+    }
+    if (!any_mine) {
+        float2 d0 = target;
+        if ((flags & 65536) && wproj.w < 0) d0 += ow_between_px(int2(id));
+        return held ? float2(0, 0) : d0;
     }
     float2 c = 0, solved = 0;
     float wsum = 0;
     [unroll] for (int k = 0; k < 4; ++k) {
+        if (!mine[k]) continue;
         const int2 o = int2(k & 1, k >> 1);
         const float wb = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y);
         const float w = max(wb, 1e-4) * exp2(-(abs(h[k].z - np) - dmin) / 2.0);
@@ -5238,7 +5393,7 @@ bool ow_find(float2 uv, out float2 src) {
     // decides whether claims are looked up, nothing else)
     if (!ow_search(uv, src)) return false;
     const bool in_frame = all(src >= 0) && all(src <= 1);
-    const bool on_held = (flags & 2) && ow_held(int3(min(uint2(src * float2(out_size)), out_size - 1), 0));
+    const bool on_held = ((flags & 2) && ow_held(int3(min(uint2(src * float2(out_size)), out_size - 1), 0))) || (in_frame && ow_vm_block(ow_vm_px(src)));
     if (in_frame && !on_held) return true;
     if (ow_mem_fill(uv, ow_near(ow_depth(src))) && in_frame) ow_path = 4;
     return true;
@@ -5302,7 +5457,8 @@ bool ow_steady(float2 src, float2 uv, out float4 c) {
     const float4 a = mul(p, clip_to_prev);
     const float4 b = mul(p, float4x4(ow_fill_mat_t[0], ow_fill_mat_t[1], ow_fill_mat_t[2], ow_fill_mat_t[3]));
     if (a.w <= 1e-6 || b.w <= 1e-6) return false;
-    const float2 up = uv + (float2(b.x / b.w, -b.y / b.w) - float2(a.x / a.w, -a.y / a.w)) * 0.5;
+    float2 up = uv + (float2(b.x / b.w, -b.y / b.w) - float2(a.x / a.w, -a.y / a.w)) * 0.5;
+    if (ow_overscan()) up = (up - 0.5) / asfloat(mv_size) + 0.5;  // (that output's own pixel: back through the crop, see ow_out_uv)
     if (any(up < 0) || any(up >= 1)) return false;
     const float4 v = ow_fill_prev_t.Load(int3(min(uint2(up * float2(out_size)), out_size - 1), 0));
     uint age;
@@ -5361,12 +5517,20 @@ bool ow_dither_warped(uint2 id, float2 uv, float2 src) {
 }
 float4 ow_scene_from(uint2 id, float2 uv, float2 src, bool valid) {
     ow_gapmark = false;
+    // (the viewmodel mask - see ow_vm: landed on the models' soft rim, partly covered or just outside - the scenery estimated behind
+    // it, so their colour mixed into those pixels is not carried off with the world)
+    if (valid && ow_vm() && all(src >= 0) && all(src <= 1)) {
+        const int2 q = ow_vm_px(src);
+        float3 b;
+        if (!ow_vm_block(q) && ow_vm_near(q) && ow_vm_bg(q, b)) { ow_path = 14; return float4(b, 1); }
+    }
     if (valid && ow_hidden) return ow_hidden_c;  // (uncovered, the memory has what is behind)
+    const int3 frame_px = int3(ow_world_px(id), 0);  // (the frame as it is here - overscan: through the crop)
     // (ow_dev 8192 - set_dither_holes, development, the user's test of 2026-10-30: what no frame has - uncovered, the memory has nothing,
     // the ring's stretch - every other pixel of a Bayer pattern the frame as it is at that pixel, as the screen's edges; not
     // where that is something held: a copy of it)
     if ((ow_dev() & 8192u) && valid && (ow_path == 3 || ow_path == 7 || ow_path == 8 || ow_path == 9) &&
-        kOwBayer[(id.y & 3) * 4 + (id.x & 3)] < 8.0 && !((flags & 2) && ow_held(int3(id.xy, 0)))) return ow_color_t.Load(int3(id.xy, 0));
+        kOwBayer[(id.y & 3) * 4 + (id.x & 3)] < 8.0 && !ow_out_held(int3(id.xy, 0))) return ow_color_t.Load(frame_px);
     // (development, Feature test "Continuous warp: no stretch, gaps dithered" - code bit 12 of wh2.y / 8, see tether_limit_at and
     // Renderer::set_tether_dither, 2026-11-28: the field still decides what holds, but nothing is shown stretched or pulled. A
     // source the field dragged - its displacement more than a rendered px off its own, ow_lands_raw - gives way to the scenery
@@ -5381,7 +5545,7 @@ float4 ow_scene_from(uint2 id, float2 uv, float2 src, bool valid) {
     // the game frame, so the dots go with the scenery instead of crawling over it)
     [branch] if (valid && ow_tether() && ((uint(floor((wh2.y + 0.5) / 8.0)) >> 12) & 1u) && all(src >= 0) && all(src <= 1) && !ow_tether_quiet(src)) {
         const float mk = ow_mask_t.Load(int3(min(uint2(src * float2(out_size)), out_size - 1), 0)).x;
-        if (!(mk >= 0.65 && mk < 0.9) && !((flags & 2) && ow_held(int3(min(uint2(src * float2(out_size)), out_size - 1), 0)))) {
+        if (!(mk >= 0.65 && mk < 0.9) && !((flags & 2) && ow_held(int3(min(uint2(src * float2(out_size)), out_size - 1), 0))) && !ow_vm_block(ow_vm_px(src))) {
             const float2 rpx = float2(rect.zw);
             float2 s = src, raw0 = 0;
             bool dragged = false, landed = false;
@@ -5401,8 +5565,8 @@ float4 ow_scene_from(uint2 id, float2 uv, float2 src, bool valid) {
                 s += uv - lk;
                 if (any(s < 0) || any(s > 1)) break;
             }
-            if (landed && !((flags & 2) && ow_held(int3(min(uint2(s * float2(out_size)), out_size - 1), 0)))) src = s;
-            else if (dragged && !((flags & 2) && ow_held(int3(id.xy, 0)))) {
+            if (landed && !((flags & 2) && ow_held(int3(min(uint2(s * float2(out_size)), out_size - 1), 0))) && !ow_vm_block(ow_vm_px(s))) src = s;
+            else if (dragged && !ow_out_held(int3(id.xy, 0))) {
                 // (4 the steady fill - the refresh before's fill of the same far spot, else as 3; 5 push-pull from behind; 6 the steady
                 // fill, else push-pull - after the memory, as 1-3. dev/PLAN_fill_visibility.md parts 3 and 4)
                 const uint fill = ow_fill_mode();
@@ -5422,11 +5586,11 @@ float4 ow_scene_from(uint2 id, float2 uv, float2 src, bool valid) {
                     float2 q = src;
                     [loop] for (int j = 0; j < n; ++j) {
                         q += toward;
-                        if (any(q < 0) || any(q > 1)) break;
+                        if (any(q < 0) || any(q > 1) || ow_vm_block(ow_vm_px(q))) break;
                         if (ow_near(ow_depth(q)) > far_n + 6.0) { src = q; break; }
                     }
                 } else if (fill == 0) {
-                    if (half) return ow_color_t.Load(int3(id.xy, 0));
+                    if (half) return ow_color_t.Load(frame_px);
                 } else {
                     const float far_n = ow_near(ow_depth(src));
                     if (ow_mem_fill(uv, far_n + 12.0, false, -1e9, 1e9, far_n)) { ow_path = 4; return ow_hidden_c; }  // (only within 6 steps of far_n)
@@ -5444,7 +5608,7 @@ float4 ow_scene_from(uint2 id, float2 uv, float2 src, bool valid) {
                         [loop] for (int j = 0; j < n; ++j) {
                             q += away;
                             if (any(q < 0) || any(q > 1)) break;
-                            if (abs(ow_near(ow_depth(q)) - far_n) > 6.0) continue;  // (not the far surface)
+                            if (abs(ow_near(ow_depth(q)) - far_n) > 6.0 || ow_vm_near(ow_vm_px(q))) continue;  // (not the far surface, or the models' rim)
                             const float3 fq = ow_forward(q);
                             if (fq.z <= 1e-6) break;
                             if (all(abs(ow_tether_t.SampleLevel(ow_linear, q, 0) - (ow_lands_raw(q, fq) - q) * rpx) <= 1.0)) { src = q; break; }
@@ -5456,23 +5620,24 @@ float4 ow_scene_from(uint2 id, float2 uv, float2 src, bool valid) {
     }
     float4 c;
     if (!valid) {
-        c = ow_color_t.Load(int3(id.xy, 0));  // nothing sensible to show (e.g. more than 90 degrees away)
+        c = ow_color_t.Load(frame_px);  // nothing sensible to show (e.g. more than 90 degrees away)
     } else {
         const float2 half_px = 0.5 / float2(out_size);
         const float2 inside = clamp(src, half_px, 1.0 - half_px);
         if (all(inside == src)) {
             c = ow_pick(src);
             c = ow_two_frames(c, uv, src);
-            if ((flags & 16777216) && !ow_dither_warped(id, uv, src)) return ow_color_t.Load(int3(id.xy, 0));
+            if ((flags & 16777216) && !ow_dither_warped(id, uv, src)) return ow_color_t.Load(frame_px);
             // Held (masked) pixels are no scene: a warped pixel landing on them would copy the HUD or the
             // weapon to a second, moving place. Step past them along the warp to the nearest scene pixel.
-            if (flags & 2) {
+            if ((flags & 2) || ow_vm()) {
                 const int2 last = int2(out_size) - 1;
                 const int3 si = int3(clamp(int2(src * float2(out_size)), int2(0, 0), last), 0);
                 const float4 filled = (flags & 4) ? ow_fill_t.Load(si) : float4(0, 0, 0, 0);
-                if (filled.a > 0.5 && ow_held(si)) {
+                const bool held_si = (flags & 2) && ow_held(si);
+                if (filled.a > 0.5 && held_si) {
                     c = float4(filled.rgb, 1);
-                } else if (ow_held(si)) {
+                } else if (held_si || ow_vm_block(si.xy)) {
                     ow_path = 10;
                     const float2 away = normalize((src - uv) * float2(out_size) + float2(1e-3, 0));
                     // (HLSL evaluates both sides of &&: an explicit branch, so nothing is read without the memory)
@@ -5494,7 +5659,7 @@ float4 ow_scene_from(uint2 id, float2 uv, float2 src, bool valid) {
                             // (with faint panels seen through - flag 8388608 - nothing the HUD layer covers either: held is only
                             // what it covers by half, and the nearest pixel past it was a glyph's or a frame's soft edge - a copy
                             // of it beside the HUD, synthetic estimated motion: behind false edges +8..+13% without this)
-                            if (!found && !ow_held(int3(qi, 0)) && !((flags & 8388608) && ow_ui_t.Load(int3(qi, 0)).a > 0.02)) {
+                            if (!found && !((flags & 2) && ow_held(int3(qi, 0))) && !((flags & 8388608) && ow_ui_t.Load(int3(qi, 0)).a > 0.02) && !ow_vm_near(qi)) {
                                 c = ow_color_t.Load(int3(qi, 0));
                                 found = true;
                             }
@@ -5507,7 +5672,7 @@ float4 ow_scene_from(uint2 id, float2 uv, float2 src, bool valid) {
             // direction, so the band reads as a soft continuation rather than streaks - or dithered: the frame as it is
             // here (flag 16777216, see ow_dither_warped).
             if (flags & 16777216) {
-                c = ow_color_t.Load(int3(id.xy, 0));
+                c = ow_color_t.Load(frame_px);
             } else if (flags & 1024) {
                 c = ow_soft_edge(src, inside);
             } else {
@@ -5535,6 +5700,27 @@ float4 ow_scene_from(uint2 id, float2 uv, float2 src, bool valid) {
 // (flag 1073741824: the scenery taken out of the frame - cs_layer_unblend - is t0: a held pixel is the frame itself (t5),
 // with its HUD, the layer not laid over it again. Flag 536870912: the layer laid over in linear light - see cs_layer_unblend)
 float4 ow_held_colour(int3 p) { return (flags & 1073741824) ? ow_fill_t.Load(p) : ow_color_t.Load(p); }
+// The viewmodel mask at output pixel p (see ow_vm), c the warped world there: true if the models decide its colour - wholly covered,
+// the frame's own pixel (through the overscan crop, as held); partly, the edge pixel taken apart; or the debug view. held: the first.
+bool ow_vm_colour(uint2 p, inout float4 c, out bool held) {
+    held = false;
+    if (!ow_vm()) return false;
+    const int2 fp = ow_world_px(p);
+    const float2 v = ow_vm_at(fp);
+    const float a = v.x, view = ow_vm_view();
+    if (view > 0.5) {
+        float3 b;
+        if (view < 1.5) c.rgb = a >= 1.0 ? float3(1, 1, 1) : a > 0.0 ? float3(1, 0.3 + 0.7 * a, 0) : v.y > 0.5 ? float3(0, 0.4, 1) : c.rgb * 0.3;
+        else c.rgb = a <= 0.0 || a >= 1.0 ? c.rgb * 0.3 : ow_vm_bg(fp, b) ? b : float3(1, 0, 1);
+        return true;
+    }
+    if (a <= 0.0) return false;
+    if (a >= 1.0) { c = ow_held_colour(int3(fp, 0)); held = true; return true; }
+    const float3 f = ow_color_t.Load(int3(fp, 0)).rgb;
+    float3 b;
+    c.rgb = ow_vm_bg(fp, b) ? max(f + (1.0 - a) * (c.rgb - b), 0.0) : f;  // (nothing found behind it: the frame as it is)
+    return true;
+}
 bool ow_weapon_held(int3 p) { return (flags & 2) && ow_held(p) && ow_mask_t.Load(p).x <= 0.97; }
 // (the frame's pixel whose held weapon shows at output pixel p: there it moved by its own shift - a few steps; moved: any)
 int3 ow_gun_from(uint2 p, out bool moved) {
@@ -5592,7 +5778,7 @@ Texture2D<float4> pp_src_t : register(t24);
     const int3 op = int3(min(uint2(uv * float2(out_size)), out_size - 1), 0);
     const float mk = ow_mask_t.Load(op).x;
     float wt = 1.0;
-    if ((mk >= 0.65 && mk < 0.9) || ((flags & 2) && ow_held(op))) wt = 0.0;
+    if ((mk >= 0.65 && mk < 0.9) || ((flags & 2) && ow_held(op)) || ow_vm_near(op.xy)) wt = 0.0;
     else {
         const float n = ow_near(ow_depth(uv));
         const float2 rp = 1.0 / float2(rect.zw);
@@ -5626,8 +5812,9 @@ Texture2D<float4> pp_src_t : register(t24);
 // sight-reticle layer, the UI layer.
 void ow_finish(uint2 pid, float2 uv, float2 src, bool valid) {
     const uint3 id = uint3(pid, 0);
+    const int3 frame_px = int3(ow_world_px(pid), 0);  // (the frame as it is here - overscan: through the crop)
     float4 c = ow_scene_from(id.xy, uv, src, valid);
-    bool held_here = (flags & 2) && ow_held(int3(id.xy, 0));
+    bool held_here = ow_out_held(int3(id.xy, 0));
     // (the weapon between game frames: here the frame's weapon pixel it came from, or - where it has moved off - the scenery)
     const bool hud_here = held_here && ow_mask_t.Load(int3(id.xy, 0)).x > 0.97;
     bool gun_moved = false;
@@ -5641,7 +5828,7 @@ void ow_finish(uint2 pid, float2 uv, float2 src, bool valid) {
         c = ow_held_colour(int3(id.xy, 0));
     }
     else if ((flags & 2048) && valid) {
-        const float4 here = ow_layer_t.Load(int3(id.xy, 0)), there = ow_layer_t.SampleLevel(ow_linear, src, 0);
+        const float4 here = ow_layer_t.Load(frame_px), there = ow_layer_t.SampleLevel(ow_linear, src, 0);
         float3 scene = c.rgb - there.rgb;
         const float under = ow_cover(there);
         if (under > 0) {
@@ -5663,18 +5850,23 @@ void ow_finish(uint2 pid, float2 uv, float2 src, bool valid) {
                 }
             scene = lerp(scene, past, under);
         }
-        c.rgb = lerp(scene + here.rgb, ow_color_t.Load(int3(id.xy, 0)).rgb, ow_cover(here));
+        c.rgb = lerp(scene + here.rgb, ow_color_t.Load(frame_px).rgb, ow_cover(here));
     }
+    bool vm_held = false;
+    // (the viewmodel mask - see ow_vm. Where the models decide the colour it is no gap's fill: unmarked, so that the next refresh's
+    // steady fill does not carry them into a gap)
+    if (!hud_here && ow_vm_colour(id.xy, c, vm_held)) ow_gapmark = false;
+    held_here = held_here || vm_held;
     if ((flags & 1) && !ow_low() && !((flags & 1073741824) && held_here)) c.rgb = ow_over(c.rgb, ow_ui_at(int3(id.xy, 0)));
-    if ((flags & 8388608) && valid && !((flags & 2) && ow_held(int3(id.xy, 0)))) c.rgb = ow_faint(c.rgb, int2(id.xy), src);
+    if ((flags & 8388608) && valid && !ow_out_held(int3(id.xy, 0)) && !vm_held) c.rgb = ow_faint(c.rgb, int2(id.xy), src);
     // (the path / 16: the presenter's output is 8 or 10 bits per channel - whole numbers clamped to 1 there)
-    if (flags & 32768) c = float4(float((flags & 2) && ow_held(int3(id.xy, 0)) ? 14 : ow_path) / 16.0, float(ow_why) / 16.0, 0, 1);
+    if (flags & 32768) c = float4(float(ow_out_held(int3(id.xy, 0)) ? 14 : ow_path) / 16.0, float(ow_why) / 16.0, 0, 1);
     ow_store(id.xy, c.rgb);
 }
 // One thread per output pixel (search warp, a pure turn).
 [numthreads(8, 8, 1)] void cs_own_warp(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= out_size)) return;
-    const float2 uv = (float2(id.xy) + 0.5) / float2(out_size);
+    const float2 uv = ow_out_uv(id.xy);
     float2 src;
     ow_hidden = false;
     ow_path = 0;
@@ -5729,7 +5921,11 @@ bool ow_lean(uint2 p) {
     // not looked for. ow_finish still looks - there whether it moved decides more)
     bool gun_moved = false;
     const int3 gun_from = ow_tether() ? pi : ow_gun_from(p, gun_moved);
-    bool held_here = (flags & 2) && ow_held(pi);
+    bool held_here = ow_out_held(pi);
+    // (the viewmodel mask - see ow_vm and ow_seek: wholly covered, the frame's own pixel through the overscan crop; an edge pixel,
+    // or the debug view, the full path's)
+    const float vm_a = ow_vm() && !held_here ? ow_vm_a(ow_world_px(p)) : 0.0;
+    if (vm_a > 0.0 && (vm_a < 1.0 || ow_vm_view() > 0.5)) return false;
     bool gun_here = false;
     if (gun_moved && !(held_here && ow_mask_t.Load(pi).x > 0.97)) {
         gun_here = ow_weapon_held(gun_from);
@@ -5740,10 +5936,14 @@ bool ow_lean(uint2 p) {
         held_here = true;
     } else if (held_here) {
         c = ow_held_colour(pi);
+    } else if (vm_a >= 1.0) {
+        c = ow_held_colour(int3(ow_world_px(p), 0));
+        held_here = true;
     } else {
-        const float2 uv = (float2(p) + 0.5) / float2(out_size);
+        const float2 uv = ow_out_uv(p);
         float2 src;
         if (!ow_lean_claim(uv, src)) return false;
+        if (ow_vm() && ow_vm_near(ow_vm_px(src))) return false;  // (landed by the models: the full path - see ow_scene_from)
         const float2 half_px = 0.5 / float2(out_size);
         if (any(src < half_px) || any(src > 1.0 - half_px)) return false;
         if ((flags & 2) && ow_held(int3(clamp(int2(src * float2(out_size)), int2(0, 0), int2(out_size) - 1), 0))) return false;
@@ -5752,9 +5952,10 @@ bool ow_lean(uint2 p) {
         c = ow_pick(src);
         c = ow_two_frames(c, uv, src);
         if (flags & 2048) {
-            const float4 here = ow_layer_t.Load(pi), there = ow_layer_t.SampleLevel(ow_linear, src, 0);
+            const int3 wpi = int3(ow_world_px(p), 0);
+            const float4 here = ow_layer_t.Load(wpi), there = ow_layer_t.SampleLevel(ow_linear, src, 0);
             if (ow_cover(there) > 0) return false;
-            c.rgb = lerp(c.rgb - there.rgb + here.rgb, ow_color_t.Load(pi).rgb, ow_cover(here));
+            c.rgb = lerp(c.rgb - there.rgb + here.rgb, ow_color_t.Load(wpi).rgb, ow_cover(here));
         }
         if (flags & 8388608) c.rgb = ow_faint(c.rgb, pi.xy, src);
     }
@@ -5789,12 +5990,16 @@ bool ow_seek_search(float2 uv, out float2 src) {
     // (mv_scale - unused by the warp otherwise: x the miss it stops at, output px - 0: 0.25; y at most so many steps - 0: all)
     const int steps = min((flags & 128) ? 12 : 6, mv_scale.y > 0.5 ? int(mv_scale.y + 0.5) : 99);
     const float tol = mv_scale.x > 0.0 ? mv_scale.x : 0.25;
+    bool met = false, settled = false;  // (the viewmodel mask - see ow_search)
+    float2 on_side = uv;
     [loop] for (int it = 0; it < steps; ++it) {
         if (!(safe && all(src >= -1.0) && all(src <= 2.0))) { const float3 f = ow_forward(src); if (f.z <= 1e-6) return false; }
         const float2 miss = uv - (src + ow_tether_t.SampleLevel(ow_linear, src, 0) / float2(rect.zw));
+        if (ow_vm() && !met && ow_vm_block(ow_vm_px(src))) { met = true; on_side = src; }
         src += miss;
-        if (all(abs(miss * float2(out_size)) < tol)) break;
+        if (all(abs(miss * float2(out_size)) < tol)) { settled = true; break; }
     }
+    if (met && !settled) src = on_side;
     return true;
 }
 // (flag 256 - set_seek_rim, the "Progressive work" box: the continuous warp's rim rule - see ow_rim for the claims. Landed between
@@ -5851,12 +6056,17 @@ bool ow_seek(uint2 p) {
     const int3 pi = int3(p, 0);
     float4 c;
     float2 src = 0;
-    const bool held_here = (flags & 2) && ow_held(pi);
+    const bool hud_held = ow_out_held(pi);
+    // (the viewmodel mask - see ow_vm: wholly covered, held here; an edge pixel, or the debug view, the full path's)
+    const float vm_a = ow_vm() && !hud_held ? ow_vm_a(ow_world_px(p)) : 0.0;
+    if (vm_a > 0.0 && (vm_a < 1.0 || ow_vm_view() > 0.5)) return false;
+    const bool held_here = hud_held || vm_a >= 1.0;
     if (held_here) {
-        c = ow_held_colour(pi);
+        c = ow_held_colour(hud_held ? pi : int3(ow_world_px(p), 0));
     } else {
-        const float2 uv = (float2(p) + 0.5) / float2(out_size);
+        const float2 uv = ow_out_uv(p);
         if (!ow_seek_search(uv, src)) return false;
+        if (ow_vm() && ow_vm_near(ow_vm_px(src))) return false;  // (landed by the models: the full path - see ow_scene_from)
         if (!(all(src >= 0) && all(src <= 1))) return false;  // (ow_find's test: outside, the memory's way)
         const float2 half_px = 0.5 / float2(out_size);
         if (!all(clamp(src, half_px, 1.0 - half_px) == src)) return false;  // (ow_scene_from's: the frame's edge)
@@ -5876,14 +6086,15 @@ bool ow_seek(uint2 p) {
         if (ow_tether_dragged(src)) return false;
         c = ow_pick(src);
         c = ow_two_frames(c, uv, src);
-        if ((flags & 16777216) && !ow_dither_warped(p, uv, src)) c = ow_color_t.Load(pi);  // (dithered edges: see ow_scene_from)
+        if ((flags & 16777216) && !ow_dither_warped(p, uv, src)) c = ow_color_t.Load(int3(ow_world_px(p), 0));  // (dithered edges: see ow_scene_from)
         // (a sight-reticle layer, flag 2048: laid as ow_finish lays it where the search did not land under the reticle - the
         // same arithmetic, as cs_own_warp_lean does; under it, the full warp's look past the reticle - the rest pass. With the
         // layer the whole picture went to the full warp, ~3x this pass: 179 of 235 refreshes of the synthetic aim scene)
         if (flags & 2048) {
-            const float4 here = ow_layer_t.Load(pi), there = ow_layer_t.SampleLevel(ow_linear, src, 0);
+            const int3 wpi = int3(ow_world_px(p), 0);
+            const float4 here = ow_layer_t.Load(wpi), there = ow_layer_t.SampleLevel(ow_linear, src, 0);
             if (ow_cover(there) > 0) return false;
-            c.rgb = lerp(c.rgb - there.rgb + here.rgb, ow_color_t.Load(pi).rgb, ow_cover(here));
+            c.rgb = lerp(c.rgb - there.rgb + here.rgb, ow_color_t.Load(wpi).rgb, ow_cover(here));
         }
     }
     if ((flags & 1) && !ow_low() && !((flags & 1073741824) && held_here)) c.rgb = ow_over(c.rgb, ow_ui_at(pi));
@@ -5919,7 +6130,7 @@ groupshared uint os_rest[8 * 8];
     const uint e = ow_list_u.Load(16 + 4 * (t / per)), k = t % per;
     if (!((e >> (24 + k)) & 1u)) return;
     const uint2 p = uint2(e & 4095u, (e >> 12) & 4095u) * 2 + uint2(k & 1, k >> 1);
-    const float2 uv = (float2(p) + 0.5) / float2(out_size);
+    const float2 uv = ow_out_uv(p);
     float2 src;
     ow_hidden = false;
     const bool valid = ow_find(uv, src);
@@ -7067,7 +7278,7 @@ constexpr std::uint32_t kNoMotion = 0xFFFFu;  // (motion_channels_: no motion th
 // Descriptor layout in the shader-visible heap.
 constexpr UINT kSrcSrv = 0;         // + slot * kTexCount + kind: shared textures
 constexpr UINT kPrivMax = 144;      // private textures at most
-constexpr UINT kPrivUav = 48;       // + private id
+constexpr UINT kPrivUav = 64;       // + private id (kSlots x kTexCount shared textures before it)
 constexpr UINT kPrivSrv = kPrivUav + kPrivMax;  // + private id
 // Compute pass tables (6 SRVs t0-t5, 2 UAVs u0-u1 each).
 constexpr UINT kXSrvCount = 6;
@@ -7129,7 +7340,11 @@ constexpr UINT kXShareSm = kXMemMaskUav + 2;
 constexpr UINT kXHudApplySrv = kXShareSm + 6 * 8, kXHudApplyUav = kXHudApplySrv + 6, kXHudGateUav = kXHudApplyUav + 2;
 // The gun's vectors checked against the frame before (cs_gun_check; 6 + 2).
 constexpr UINT kXGunCheckSrv = kXHudGateUav + 2, kXGunCheckUav = kXGunCheckSrv + 6;
-constexpr UINT kW = kXGunCheckUav + 2;
+// The viewmodel mask's coverage and side (cs_vm_side; 6 + 2).
+constexpr UINT kXVmSrv = kXGunCheckUav + 2, kXVmUav = kXVmSrv + 6;
+// The viewmodel mask as the character source (cs_vm_character; 6 + 2).
+constexpr UINT kXVmCharSrv = kXVmUav + 2, kXVmCharUav = kXVmCharSrv + 6;
+constexpr UINT kW = kXVmCharUav + 2;
 enum WTable : UINT { kWWarp, kWShown, kWJoinInit, kWJoinAB, kWJoinBA, kWJoinFinal,
                      kWGenDepth0, kWGenDepth1, kWGenDepth2, kWGenUi0, kWGenUi1, kWGenUi2, kWClaim,
                      kWStill, kWHoldInit, kWHoldAB, kWHoldBA, kWHoldFinal, kWHoldFill, kWHoldFillFinal, kWGrowInit, kWGrowAB, kWGrowBA,
@@ -7784,7 +7999,7 @@ bool Renderer::create_pipelines(std::string& error) {
         {"cs_scene_clear", &cs_scene_clear_}, {"cs_scene_accum", &cs_scene_accum_}, {"cs_scene_finish", &cs_scene_finish_},
         {"cs_scene_tiles", &cs_scene_tiles_}, {"cs_scene_hud", &cs_scene_hud_}, {"cs_scene_fill", &cs_scene_fill_}, {"cs_scene_grey", &cs_scene_grey_},
         {"cs_scene_grey_finish", &cs_scene_grey_finish_}, {"cs_scene_wash", &cs_scene_wash_}, {"cs_scene_wash_finish", &cs_scene_wash_finish_},
-        {"cs_attached", &cs_attached_}, {"cs_probe_tiles", &cs_probe_tiles_}, {"cs_probe_clear", &cs_probe_clear_}, {"cs_probe_score", &cs_probe_score_}, {"cs_memory", &cs_memory_}, {"cs_mem_ratio", &cs_mem_ratio_}, {"cs_mem_relight", &cs_mem_relight_}, {"cs_gun_motion", &cs_gun_motion_}, {"cs_gun_check", &cs_gun_check_}, {"cs_ref_pick", &cs_ref_pick_}, {"cs_ref_frac", &cs_ref_frac_}, {"cs_depth_vec", &cs_depth_vec_}, {"cs_mem_mask", &cs_mem_mask_}, {"cs_share_weights", &cs_share_weights_}, {"cs_ref_raw", &cs_ref_raw_}, {"cs_share_rows", &cs_share_rows_}, {"cs_share_cols", &cs_share_cols_}, {"cs_hudless_ui", &cs_hudless_ui_}, {"cs_hudless_keep", &cs_hudless_keep_}, {"cs_ui_tiles", &cs_ui_tiles_}, {"cs_layer_unblend", &cs_layer_unblend_}, {"cs_layer_seam_clear", &cs_layer_seam_clear_}, {"cs_mem_vis", &cs_mem_vis_}, {"cs_ramp_rows", &cs_ramp_rows_}, {"cs_ramp", &cs_ramp_},
+        {"cs_attached", &cs_attached_}, {"cs_probe_tiles", &cs_probe_tiles_}, {"cs_probe_clear", &cs_probe_clear_}, {"cs_probe_score", &cs_probe_score_}, {"cs_memory", &cs_memory_}, {"cs_mem_ratio", &cs_mem_ratio_}, {"cs_mem_relight", &cs_mem_relight_}, {"cs_gun_motion", &cs_gun_motion_}, {"cs_gun_check", &cs_gun_check_}, {"cs_vm_side", &cs_vm_side_}, {"cs_vm_character", &cs_vm_character_},{"cs_ref_pick", &cs_ref_pick_}, {"cs_ref_frac", &cs_ref_frac_}, {"cs_depth_vec", &cs_depth_vec_}, {"cs_mem_mask", &cs_mem_mask_}, {"cs_share_weights", &cs_share_weights_}, {"cs_ref_raw", &cs_ref_raw_}, {"cs_share_rows", &cs_share_rows_}, {"cs_share_cols", &cs_share_cols_}, {"cs_hudless_ui", &cs_hudless_ui_}, {"cs_hudless_keep", &cs_hudless_keep_}, {"cs_ui_tiles", &cs_ui_tiles_}, {"cs_layer_unblend", &cs_layer_unblend_}, {"cs_layer_seam_clear", &cs_layer_seam_clear_}, {"cs_mem_vis", &cs_mem_vis_}, {"cs_ramp_rows", &cs_ramp_rows_}, {"cs_ramp", &cs_ramp_},
         {"cs_flow_luma", &cs_flow_luma_}, {"cs_flow_feat", &cs_flow_feat_}, {"cs_flow_search", &cs_flow_search_}, {"cs_flow_search_par", &cs_flow_search_par_},{"cs_flow_lk", &cs_flow_lk_},
         {"cs_flow_median", &cs_flow_median_}, {"cs_flow_motion", &cs_flow_motion_}, {"cs_flow_fill", &cs_flow_fill_},
         {"cs_ret_cells", &cs_ret_cells_}, {"cs_ret_cells_flat", &cs_ret_cells_flat_}, {"cs_ret_enclose", &cs_ret_enclose_}, {"cs_ret_layer", &cs_ret_layer_},
@@ -8152,6 +8367,9 @@ void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_pre
     list_->CopyBufferRegion(fit_readback_.Get(), UINT64(frame_index_) * 32, sums_.Get(), 0, 32);
     std::swap(to_copy.Transition.StateBefore, to_copy.Transition.StateAfter);
     list_->ResourceBarrier(1, &to_copy);
+    // (the viewmodel mask as the character source - before anything reads the analysis: see viewmodel_character)
+    vm_character_ = false;
+    if (viewmodel_ && src.has_viewmodel) viewmodel_character(c);
     transition(private_[kPObject], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     // (set_held_between: the attached pixels' mean motion - see cs_gun_sum)
     gun_built_ = false;
@@ -9815,6 +10033,16 @@ bool Renderer::own_warp(const IngestedSource& src, bool use_ui_tags, bool use_ma
             c.threshold = float(static_cast<std::uint32_t>(c.threshold + 0.5f) | 16u);
         }
     }
+    // The viewmodel mask (set_viewmodel - see ow_vm): t6 and flag 512 - before the field's tables copy the warp's (the forward
+    // splat's claims bind it themselves) - and wh2.x its debug view (claims are reused only without the continuous warp, which the
+    // mask needs: wh2.x is free). Only for a frame that has it, at the output's size.
+    if (viewmodel_usable() && src.has_viewmodel && !no_depth && !gen && shown(kPViewmodel).texture && shown(kPViewmodel).width == ow &&
+        shown(kPViewmodel).height == oh) {
+        set_x_srv(t + 6, kPViewmodel, true);
+        c.flags |= 512u;
+        wc[28] = float(viewmodel_view_);
+        if (!in_paths_) ++viewmodel_warps_;
+    }
     // (set_claims_beside_held, development: beside a held character or weapon its neighbours claim as any - only the HUD
     // keeps them from it, see ow_beside_held)
     if (claims_beside_held_) c.threshold = float(static_cast<std::uint32_t>(c.threshold + 0.5f) | 128u);
@@ -10147,6 +10375,8 @@ bool Renderer::own_warp(const IngestedSource& src, bool use_ui_tags, bool use_ma
             set_x_srv(table + 15, own_motion ? kPOwnMove : kPDepth, true);
             set_x_srv(table + 3, gen ? static_cast<PrivateId>(kPGenZ0 + generated) : kPDepth, true);
             if (c.threshold >= 0 && (static_cast<std::uint32_t>(c.threshold + 0.5f) & 256u)) set_x_srv(table + 18, kPGunMove, true);
+            // (the viewmodel mask - flag 512, see ow_vm: the claim places each rendered pixel by the field, cut at their outline)
+            if (c.flags & 512u) set_x_srv(table + 6, kPViewmodel, true);
         }
         if (tether_solved != kPCount) { set_x_srv(ct + 19, tether_solved); set_x_srv(ct + 20, kPTetherT); }
         // The claim rules of the shown frame's rendered pixels (cs_warp_beside): from the same textures, once per shown frame
@@ -10207,6 +10437,9 @@ bool Renderer::own_warp(const IngestedSource& src, bool use_ui_tags, bool use_ma
     static const float seek_tol = std::getenv("FW_SEEK_TOL") ? float(std::atof(std::getenv("FW_SEEK_TOL"))) : 0.0f;
     static const float seek_steps = std::getenv("FW_SEEK_STEPS") ? float(std::atoi(std::getenv("FW_SEEK_STEPS"))) : 0.0f;
     c.mv_scale[0] = seek_tol; c.mv_scale[1] = seek_steps;
+    // (overscan - set_overscan: the share of the frame shown, centred, as float bits in mv_size - the warp's passes have no use
+    // for the motion vectors' size; 0: off. Set here, after the field solve's constants were copied from c. See ow_out_uv)
+    if (overscan_usable()) { std::memcpy(&c.mv_size[0], &overscan_[0], 4); std::memcpy(&c.mv_size[1], &overscan_[1], 4); }
     const bool seek = !(c.flags & 4096) && tether_field != kPCount && !warp_paths_ && !(layer && (seek_layer_off || !seek_layer_));
     if (seek && seek_rim_) c.flags |= 256u;  // (set_seek_rim - see ow_seek_rim)
     // (the search's steps without the depth - see ow_seek_search: w = x m3 + y m7 + d m11 + m15 is linear, so over the box the
@@ -10946,7 +11179,7 @@ bool Renderer::ensure_private(PrivateId id, std::uint32_t w, std::uint32_t h, DX
     return true;
 }
 
-static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "ObjKindA", "ObjKindB", "Gen0", "Gen1", "Gen2", "GenZ0", "GenZ1", "GenZ2", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "Fill", "Mem0", "Mem1", "MemZ0", "MemZ1", "RampRows", "Ramp", "WarpMask", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "RetA", "RetB", "RetLayer", "HudLearned", "HudTiles", "WarpClaims", "Still", "GrowA", "GrowB", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "RetDirtyA", "RetDirtyB", "ShareT2", "ShareHalf", "RecColour", "RecUi", "ShareResid", "OwnMove", "Paths", "ShareSeam", "AttHist", "MemVis", "UiTiles", "WarpBeside", "WarpHeld", "LowScene", "MaskRaw", "MemF0", "MemF1", "MemFZ0", "MemFZ1", "GunMove", "MemRatio", "MotionProbe", "MotionGame", "Stencil", "StenCellsA", "StenCellsB", "StenMask", "StenGrowA", "StenGrowB", "StenAge", "StenLumaA", "StenLumaB", "StenElig", "StenFringeA", "StenFringeB", "DepthVA", "DepthVB", "MemMask", "ShareSm", "ShareSmA", "RecOut", "TetherA", "TetherB", "TetherT", "TetherF", "TetherP", "GunFlag", "OwnT", "ToPrev", "PrevCol", "PrevTo", "FitPart", "Fit", "TetherRA", "TetherRB", "OwnTiles", "TetherN", "TetherS", "ProbeFoot", "LayerPrev", "FillPrev", "Push0", "Push1", "Push2", "Push3", "Push4", "Push5"};
+static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "ObjKindA", "ObjKindB", "Gen0", "Gen1", "Gen2", "GenZ0", "GenZ1", "GenZ2", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "Fill", "Mem0", "Mem1", "MemZ0", "MemZ1", "RampRows", "Ramp", "WarpMask", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "RetA", "RetB", "RetLayer", "HudLearned", "HudTiles", "WarpClaims", "Still", "GrowA", "GrowB", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "RetDirtyA", "RetDirtyB", "ShareT2", "ShareHalf", "RecColour", "RecUi", "ShareResid", "OwnMove", "Paths", "ShareSeam", "AttHist", "MemVis", "UiTiles", "WarpBeside", "WarpHeld", "LowScene", "MaskRaw", "MemF0", "MemF1", "MemFZ0", "MemFZ1", "GunMove", "MemRatio", "MotionProbe", "MotionGame", "Stencil", "StenCellsA", "StenCellsB", "StenMask", "StenGrowA", "StenGrowB", "StenAge", "StenLumaA", "StenLumaB", "StenElig", "StenFringeA", "StenFringeB", "DepthVA", "DepthVB", "MemMask", "ShareSm", "ShareSmA", "RecOut", "TetherA", "TetherB", "TetherT", "TetherF", "TetherP", "GunFlag", "OwnT", "ToPrev", "PrevCol", "PrevTo", "FitPart", "Fit", "TetherRA", "TetherRB", "OwnTiles", "TetherN", "TetherS", "ProbeFoot", "LayerPrev", "FillPrev", "Push0", "Push1", "Push2", "Push3", "Push4", "Push5", "VmCover", "Viewmodel"};
 
 UINT Renderer::note_desc(UINT index, ID3D12Resource* r) {
     if (seam_audit_) desc_res_[index] = r;
@@ -11512,6 +11745,49 @@ ID3D12GraphicsCommandList* Renderer::begin(int context) {
     return list_.Get();
 }
 
+// The viewmodel mask (set_viewmodel): the add-on's coverage of the first-person models (kViewmodel, R8 at the picture's size) and the
+// frame's first-person depth range (SlotMeta::fp_depth) into kPViewmodel - r the coverage, g the first-person side - for the warp
+// (ow_vm). Only while asked for, with both, at the picture's size; false otherwise: the frame warps as without it.
+bool Renderer::take_viewmodel(const SlotMeta& m, ID3D12Resource* source, int slot, const Rect2& depth_rect, std::uint32_t w, std::uint32_t h) {
+    const auto& t = m.tex[kViewmodel];
+    // (the depth range from shared memory: a real one within [0, 1] - else, with the whole picture on their side, nothing would warp)
+    if (!viewmodel_ || !source || t.width != w || t.height != h || !(m.fp_depth[1] > m.fp_depth[0]) || !(m.fp_depth[0] >= 0.0f) ||
+        !(m.fp_depth[1] <= 1.0f) || !depth_rect.w || !depth_rect.h) return false;
+    if (!ensure_private(kPVmCover, w, h, DXGI_FORMAT_R8_UNORM) || !ensure_private(kPViewmodel, w, h, DXGI_FORMAT_R8G8_UNORM)) return false;
+    convert(source, static_cast<DXGI_FORMAT>(t.format), slot, kViewmodel, kPVmCover, w, h);
+    XConstants c{};
+    c.out_size[0] = w; c.out_size[1] = h;
+    c.rect[0] = depth_rect.x; c.rect[1] = depth_rect.y; c.rect[2] = depth_rect.w; c.rect[3] = depth_rect.h;
+    c.alpha = m.fp_depth[0];
+    c.threshold = m.fp_depth[1];
+    vm_range_[0] = m.fp_depth[0]; vm_range_[1] = m.fp_depth[1];  // (for this frame's analysis - viewmodel_character)
+    set_x_srv(kXVmSrv + 0, kPVmCover);
+    for (UINT i = 1; i < kXSrvCount; ++i) set_x_srv(kXVmSrv + i, kPDepth);
+    set_x_uav(kXVmUav + 0, kPViewmodel);
+    set_x_uav(kXVmUav + 1, kPViewmodel);
+    seam_write(kPViewmodel);
+    transition(private_[kPViewmodel], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    x_dispatch(cs_vm_side_.Get(), &c, kXVmSrv, kXVmUav, (w + 7) / 8, (h + 7) / 8);
+    transition(private_[kPViewmodel], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    return true;
+}
+
+// The viewmodel mask as the character source (cs_vm_character): the motion analysis' first-person weapon and hands replaced by the
+// frame's first-person depth slice (take_viewmodel's range), in kPObject, in place - with the analysis' own constants (its rect, its
+// camera, its flags), right after cs_analyze, kPObject still writable. character_source() then says 2 (the panel says it).
+void Renderer::viewmodel_character(const XConstants& analysis) {
+    if (!(vm_range_[1] > vm_range_[0])) return;
+    XConstants c = analysis;
+    c.alpha = vm_range_[0];
+    c.threshold = vm_range_[1];
+    for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXVmCharSrv + i, kPDepth);
+    set_x_uav(kXVmCharUav + 0, kPObject); set_x_uav(kXVmCharUav + 1, kPObject);
+    D3D12_RESOURCE_BARRIER b{}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; b.UAV.pResource = private_[kPObject].texture.Get();
+    list_->ResourceBarrier(1, &b);  // (cs_analyze's writes done)
+    x_dispatch(cs_vm_character_.Get(), &c, kXVmCharSrv, kXVmCharUav, (c.rect[2] + 7) / 8, (c.rect[3] + 7) / 8);
+    vm_character_ = true;
+}
+
 void Renderer::convert(ID3D12Resource* source, DXGI_FORMAT source_format, int slot, int kind, PrivateId target,
                        std::uint32_t w, std::uint32_t h, std::uint32_t source_w, std::uint32_t source_h) {
     D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
@@ -12074,6 +12350,7 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
         }
         out.depth_rect = {dp.ext_x, dp.ext_y, dp.ext_w, dp.ext_h};
         out.has_depth = true;
+        out.has_viewmodel = take_viewmodel(m, sources[kViewmodel], slot, out.depth_rect, bb.width, bb.height);
         // (the motion search's candidate, over the depth's grid as the motion: every channel kept - see cs_sample)
         const auto& mp = m.tex[kMotionProbe];
         if (sources[kMotionProbe] && m.motion_candidate && ensure_private(kPMotionProbe, dp.width, dp.height, DXGI_FORMAT_R16G16B16A16_FLOAT)) {

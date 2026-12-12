@@ -176,6 +176,10 @@ public:
     // one is handed over), 3 the copy given up; 4 (first pattern on Direct3D 11) the game's own HUD layer, read by the final
     // draw - copied, and handed over at the present as a Direct3D 12 layer is (RGBA, its colour and coverage).
     void on_hud_before_d3d11(ID3D11Resource* picture, std::uint32_t kind, ID3D11DeviceContext* context);
+    // Direct3D 11, the viewmodel mask (viewmodel_cover.hpp, at the game's present before begin_present_d3d11): the first-person
+    // models' coverage (R8, the back buffer's size) and the depth range they are drawn into - copied into the presented frame's
+    // Tex kViewmodel and SlotMeta::fp_depth at the present.
+    void on_viewmodel_d3d11(ID3D11Texture2D* cover, float lo, float hi);
     // HUD learning (hud_learn.hpp): a copy of the picture at a candidate point (the game's list / immediate context);
     // at the present compared with the final picture, into the frame's probe slot (kHudProbe) with the candidate.
     // end: the final picture as the back buffer's draw reads it - compared with instead of the back buffer.
@@ -315,6 +319,9 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> d11_before_, d11_cover_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> d11_layer_;  // (first pattern on Direct3D 11: the game's HUD layer, copied at the final draw)
     bool d11_layer_taken_ = false;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> d11_vm_;  // (on_viewmodel_d3d11: this frame's coverage and depth range)
+    float d11_vm_depth_[2] = {};
+    void d3d11_viewmodel(ID3D11DeviceContext* context, int slot);
     Microsoft::WRL::ComPtr<ID3D11Resource> d11_picture_;
     Microsoft::WRL::ComPtr<ID3D11ComputeShader> d11_cover_cs_;
     Microsoft::WRL::ComPtr<ID3D11ComputeShader> d11_motion_cs_;  // (on_motion_d3d11)
@@ -329,7 +336,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> d11_depth_r32_;
     bool d11_depth_to_r32(ID3D11DeviceContext* context, ID3D11Resource* source, DXGI_FORMAT view_format, std::uint32_t width, std::uint32_t height);
     bool d11_before_taken_ = false, d11_cs_failed_ = false, d11_none_ = false, d11_confirmed_ = false;
-    void d3d11_cover(ID3D11DeviceContext* context, int slot);
+    bool d11_bb_ = false, d11_none_bb_ = false;  // (a game adapter's: the copy is of a back buffer; no HUD on one this frame)
+    void d3d11_cover(ID3D11DeviceContext* context, int slot, ID3D11Resource* backbuffer);
     void d3d11_layer(ID3D11DeviceContext* context, int slot);
     bool ensure_d11_cover_cs(ID3D11Device* device);
     // HUD learning: the copy at the candidate point (Direct3D 12 / 11), its candidate, presents since; the comparison.

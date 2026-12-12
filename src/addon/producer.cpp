@@ -52,6 +52,7 @@ void default_settings(Settings& s) {
     s.share_from_input = 1;  // ...of the turn the input explains
     s.edge_unlimited = 1;  // Auto latency 5 ("Newest camera input possible"): always the input up to now, no edge limit (user 2026-11-27)
     s.edge_limit_pct = 0.0f;  // camera as of now: no more of the edge uncovered than Auto's
+    s.overscan_pct = 0.0f;  // off: the game's frame shown whole
     s.edge_fill = 2;  // dithered (the frame as it is past the edge, a dithered band inside it - user, 2026-10-21); soft and extended edge pixels are the options
     s.no_warp_mask = 1;   // HUD detection in games without HUD layers
     s.keep_attached = 1;  // character / first-person weapon detection, every game
@@ -75,6 +76,8 @@ void default_settings(Settings& s) {
     s.use_controller = 1;  // the right stick drives rotation too
     s.even_pacing = 1;     // the stick's turn shown evenly (PoseSettings::input_paced)
     s.whole_pixels = 1;    // the warp's picture from whole game pixels (Renderer::set_whole_pixels)
+    s.movement_frames = fw::kMovementNoLimit;  // walking and strafing glide over the whole game frame
+    s.predict_strength = 1.0f;  // (the predicted camera, when on: the whole prediction, auto horizon)
 }
 
 Producer::Producer() {
@@ -174,6 +177,7 @@ int Producer::slot_for_frame(std::uint64_t frame, bool create) {
         for (auto& t : m.tex) t.valid = 0;
         m.generated = m.per_frame = m.gen_last = 0;
         m.hud_candidate = 0; m.hud_learned = 0;
+        m.fp_depth[0] = m.fp_depth[1] = 0;
         return true;
     };
     for (int i = 0; i < kSlots; ++i) if (shared_->slots[i].state == kFree && claim(i, kFree)) return i;
@@ -359,8 +363,9 @@ void Producer::release_textures() {
     hudless_vk_fresh_ = false;
     d11_before_.Reset(); d11_cover_.Reset(); d11_picture_.Reset(); d11_cover_cs_.Reset(); d11_readable_.Reset(); d11_layer_.Reset();
     d11_layer_taken_ = false;
+    d11_vm_.Reset();
     d11_depth_cs_.Reset(); d11_depth_r32_.Reset();
-    d11_before_taken_ = d11_cs_failed_ = d11_none_ = d11_confirmed_ = false;
+    d11_before_taken_ = d11_cs_failed_ = d11_none_ = d11_confirmed_ = d11_bb_ = d11_none_bb_ = false;
     for (auto& r : retired_) {
         if (vk_) vk_->destroy(r.vk);
         if (r.handle) CloseHandle(r.handle);
@@ -1189,8 +1194,10 @@ RWTexture2D<unorm float> cover : register(u0);
 void Producer::on_hud_before_d3d11(ID3D11Resource* picture, std::uint32_t kind, ID3D11DeviceContext* context) {
     std::lock_guard lock(mutex_);
     if (!ready() || !d11_ || !context) return;
-    if (kind == 1) {  // (no HUD this frame; a copy taken this frame comes first)
-        if (!d11_before_taken_) d11_none_ = true;
+    // (kinds 0-4 come from ui_layer; 3, 5 and 6 from a game adapter that knows its game draws the HUD straight onto the back
+    // buffer - adapters/adapter.hpp HudBefore, e.g. adapters/xray.cpp)
+    if (kind == 1 || kind == 6) {  // (no HUD this frame; a copy taken this frame comes first. 6: on a back buffer)
+        if (!d11_before_taken_) { d11_none_ = true; d11_none_bb_ = kind == 6; }
         return;
     }
     if (kind == 2) {
@@ -1198,10 +1205,12 @@ void Producer::on_hud_before_d3d11(ID3D11Resource* picture, std::uint32_t kind, 
         return;
     }
     if (kind == 3) {
-        d11_before_taken_ = d11_confirmed_ = false;
+        if (picture && d11_picture_ && picture != d11_picture_.Get()) return;  // (another copy's)
+        d11_before_taken_ = d11_confirmed_ = d11_bb_ = false;
         d11_picture_.Reset();
         return;
     }
+    if (kind == 5 && d11_before_taken_ && !d11_bb_) return;  // (the third pattern's copy this frame comes first)
     if (!picture) return;
     if (kind == 4) {  // (the game's own HUD layer, at the final draw that reads it: copied as it is - see d3d11_layer)
         ComPtr<ID3D11Texture2D> layer;
@@ -1245,7 +1254,14 @@ void Producer::on_hud_before_d3d11(ID3D11Resource* picture, std::uint32_t kind, 
     else context->CopySubresourceRegion(d11_before_.Get(), 0, 0, 0, 0, picture, 0, nullptr);
     d11_picture_ = picture;
     d11_before_taken_ = true;
-    d11_none_ = d11_confirmed_ = false;
+    // (0: the third pattern's copy, compared at the present with the picture then - its coverage handed over. 5: a copy of a
+    // back buffer before the HUD - handed over at the present as the frame's HUD-less picture, see d3d11_cover)
+    d11_none_ = d11_none_bb_ = false;
+    d11_bb_ = d11_confirmed_ = kind == 5;
+    if (kind == 5) {
+        ++shared_->hooks.hudless_copies;
+        return;
+    }
     shared_->hooks.ui_layer_w = pd.Width; shared_->hooks.ui_layer_h = pd.Height; shared_->hooks.ui_layer_format = pd.Format;
     ++shared_->hooks.ui_layer_taken;
 }
@@ -1466,11 +1482,59 @@ void Producer::d3d11_layer(ID3D11DeviceContext* context, int slot) {
     ++shared_->hooks.ui_layer_handed;
 }
 
-void Producer::d3d11_cover(ID3D11DeviceContext* context, int slot) {
+void Producer::on_viewmodel_d3d11(ID3D11Texture2D* cover, float lo, float hi) {
+    std::lock_guard lock(mutex_);
+    if (!ready() || !d11_ || !cover || !(hi > lo)) return;
+    d11_vm_ = cover;
+    d11_vm_depth_[0] = lo; d11_vm_depth_[1] = hi;
+}
+
+// The viewmodel mask's coverage into the presented frame (only at the back buffer's size), with the depth range.
+void Producer::d3d11_viewmodel(ID3D11DeviceContext* context, int slot) {
+    const Microsoft::WRL::ComPtr<ID3D11Texture2D> cover = std::move(d11_vm_);
+    if (!cover) return;
+    auto& m = shared_->slots[slot];
+    D3D11_TEXTURE2D_DESC cd{};
+    cover->GetDesc(&cd);
+    if (!m.tex[kBackbuffer].valid || cd.Width != m.tex[kBackbuffer].width || cd.Height != m.tex[kBackbuffer].height) return;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = cd.Width; desc.Height = cd.Height; desc.Format = cd.Format;
+    if (!ensure_texture(slot, kViewmodel, desc)) return;
+    auto& t = textures_[slot][kViewmodel];
+    context->CopyResource(t.d11.Get(), cover.Get());
+    auto& info = m.tex[kViewmodel];
+    info.width = cd.Width; info.height = cd.Height; info.format = t.desc.Format;
+    info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = cd.Width; info.ext_h = cd.Height;
+    info.valid = 1;
+    m.fp_depth[0] = d11_vm_depth_[0]; m.fp_depth[1] = d11_vm_depth_[1];
+}
+
+void Producer::d3d11_cover(ID3D11DeviceContext* context, int slot, ID3D11Resource* backbuffer) {
     // (under the lock; the game's compute stage is restored after)
     const bool none = d11_none_ && !d11_before_taken_;
     const bool confirmed = d11_confirmed_;
-    d11_none_ = d11_confirmed_ = false;
+    const bool none_bb = none && d11_none_bb_, of_bb = d11_bb_;
+    d11_none_ = d11_confirmed_ = d11_none_bb_ = d11_bb_ = false;
+    // A back buffer (a game adapter's kinds 5/6): the copy before the HUD - or the back buffer itself, no HUD this frame - is
+    // the frame's HUD-less picture, at the back buffer's size and format (see adapters/xray.cpp).
+    if (none_bb || (of_bb && d11_before_taken_ && confirmed && d11_picture_ && d11_before_)) {
+        ID3D11Resource* hudless = none_bb ? backbuffer : d11_before_.Get();
+        d11_before_taken_ = false;
+        d11_picture_.Reset();
+        auto& m = shared_->slots[slot];
+        if (!hudless || m.tex[kUi].valid || m.tex[kHudless].valid || !m.tex[kBackbuffer].valid) return;  // (the game's own first)
+        if (!ensure_texture(slot, kHudless, textures_[slot][kBackbuffer].desc)) return;
+        auto& t = textures_[slot][kHudless];
+        copy_d3d11(context, hudless, t.d11.Get());
+        const auto& b = m.tex[kBackbuffer];
+        auto& info = m.tex[kHudless];
+        info.width = b.width; info.height = b.height; info.format = t.desc.Format;
+        info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = b.width; info.ext_h = b.height;
+        info.valid = 1;
+        ++shared_->hooks.hudless_handed;
+        return;
+    }
     if (!none && (!d11_before_taken_ || !confirmed || !d11_picture_ || !d11_before_)) {  // (unconfirmed: not handed over)
         d11_before_taken_ = false;
         d11_picture_.Reset();
@@ -2420,9 +2484,9 @@ void Producer::on_tag_d3d11(std::uint64_t frame, Tex kind, ID3D11Resource* sourc
 
 std::uint64_t Producer::begin_present_d3d11(ID3D11Resource* backbuffer, ID3D11DeviceContext* context) {
     std::lock_guard lock(mutex_);
-    if (!ready() || !d11_ || !backbuffer || !context) return 0;
+    if (!ready() || !d11_ || !backbuffer || !context) { d11_vm_.Reset(); return 0; }
     const int slot = present_slot();
-    if (slot < 0) return 0;
+    if (slot < 0) { d11_vm_.Reset(); return 0; }  // (the viewmodel coverage is this present's: never carried to the next)
     auto& m = shared_->slots[slot];
     ComPtr<ID3D11Texture2D> texture;
     D3D11_TEXTURE2D_DESC sd{};
@@ -2447,7 +2511,8 @@ std::uint64_t Producer::begin_present_d3d11(ID3D11Resource* backbuffer, ID3D11De
         info.valid = 1;
     }
     d3d11_layer(context, slot);  // (first pattern: the game's own HUD layer, if the final draw read one this frame)
-    d3d11_cover(context, slot);  // (third pattern: the HUD, if a copy before it was taken this frame)
+    d3d11_cover(context, slot, backbuffer);  // (third pattern, or a game adapter's back-buffer copy: the HUD, if a copy before it was taken this frame)
+    d3d11_viewmodel(context, slot);  // (the viewmodel mask's coverage, if the replay made one this frame)
     // (HUD learning paused while the game gives its HUD, as begin_present: after 60 frames with it, until 600 without)
     if (m.tex[kUi].valid || m.tex[kHudless].valid) { game_hud_frames_ = std::min(game_hud_frames_ + 1, 60u); game_hud_missing_ = 0; }
     else if (++game_hud_missing_ >= 600) game_hud_frames_ = 0;

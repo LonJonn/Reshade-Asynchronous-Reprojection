@@ -10,7 +10,8 @@ namespace fw {
 inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); return v.QuadPart; }
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
-constexpr std::uint32_t kVersion = 95;  // (95: Shared::handoff, the intake in the game; 94: Settings::dev_features_off; 93: Settings::whole_pixels; 92: Settings::even_pacing; 90: a test build installed 2026-11-12, never committed)
+constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
+constexpr std::uint32_t kVersion = 105;  // (105: FeedReason without kFeedNoFreshFrame; 104: Settings::predict_smooth_ms, predict_cap_deg and PredictFeed::lead_cap gone; 103: Settings::predict_cap_deg, PredictFeed::lead_cap; 102: Settings::predict_smooth_ms for predict_window_ms and predict_accel; 101: Settings::predict_window_ms, predict_accel; 100: PredictFeed::kRing 1024; 99: Settings::predict_*, Shared::feed (the predicted camera); 98: Tex kViewmodel, SlotMeta::fp_depth, Settings::viewmodel_*, PresenterStatus::viewmodel_*; 97: Settings::movement_frames; 96: Settings::overscan_pct, PresenterStatus::overscan_*; 95: Shared::handoff, the intake in the game; 94: Settings::dev_features_off; 93: Settings::whole_pixels; 92: Settings::even_pacing; 90: a test build installed 2026-11-12, never committed)
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -26,10 +27,12 @@ constexpr int kSlots = 4;
 // kMotionProbe: the motion search (motion_search.hpp) - one of the game's render targets, tried as its motion vectors.
 // kStencil: the stencil of the game's depth-stencil (R8, StencilMask=1, development - see Producer::stencil_stage): where the game marks its
 // characters, for the character mask (Renderer::stencil_character).
-enum Tex : int { kBackbuffer = 0, kHudless, kUi, kDepth, kMotion, kScene, kGen0, kGen1, kGen2, kHudProbe, kMotionProbe, kStencil, kTexCount };
+// kViewmodel: the first-person models' exact coverage at the picture's size (R8, in 1/8 steps: how much of each pixel they cover),
+// from a game adapter's first-person draws drawn again (viewmodel_cover.hpp); with SlotMeta::fp_depth, for the viewmodel mask.
+enum Tex : int { kBackbuffer = 0, kHudless, kUi, kDepth, kMotion, kScene, kGen0, kGen1, kGen2, kHudProbe, kMotionProbe, kStencil, kViewmodel, kTexCount };
 constexpr int kMaxGenerated = 3;
 inline const char* tex_name(int t) {
-    static const char* n[] = {"backbuffer", "hudless", "ui", "depth", "motion", "scene", "gen0", "gen1", "gen2", "hudprobe", "motionprobe", "stencil"};
+    static const char* n[] = {"backbuffer", "hudless", "ui", "depth", "motion", "scene", "gen0", "gen1", "gen2", "hudprobe", "motionprobe", "stencil", "viewmodel"};
     return t >= 0 && t < kTexCount ? n[t] : "?";
 }
 
@@ -85,6 +88,9 @@ struct SlotMeta {
     std::uint32_t matrices;          // the camera search: this frame's candidates
     MatrixCandidate matrix[kMatrixCandidates];
     std::uint32_t motion_channels;   // ...kMotion's channels for x and y, each + 1 (x, y << 8; 0: as they are)
+    // The viewmodel mask (with kViewmodel): the depth range, as the depth buffer stores it, the first-person models are drawn in
+    // (a game adapter's - X-Ray squashes them into 0 .. 0.02). hi <= lo: none.
+    float fp_depth[2];
 };
 
 // Settings are written by the add-on UI and read by the presenter.
@@ -170,6 +176,23 @@ struct Settings {
     std::uint32_t dev_features_off;    // development (the panel's "Feature test", shown with ShowAllSettings=1; never saved, 0 each launch):
                                        // categories of work switched off by what they do in the picture - DevFeature bits, applied over the
                                        // settings above by the presenter (main.cpp, apply_feature_test) and the add-on's HUD capture
+    float overscan_pct;                // default 0 (off): the game renders a wider view than is shown - its field of view raised by the
+                                       // user so that this much of the shown width lies beyond each side (percent; the same share of the
+                                       // height). The presenter shows the centre, scaled up to the screen, and a turn uncovers the margin
+                                       // instead of the frame's edge; the HUD stays as the game lays it out (Renderer::set_overscan; XPAR
+                                       // engine, continuous warp; saved per game)
+    std::uint32_t movement_frames;     // default kMovementNoLimit: the most refreshes after a game frame over which walking and strafing are
+                                       // interpolated; the camera's turns always are. 0: none - movement steps at the game's frame rate
+                                       // (PoseSettings::movement_refreshes; saved per game)
+    std::uint32_t viewmodel_mask;      // default off (our features, testing): the first-person models kept still by their exact outline
+                                       // (Tex kViewmodel + SlotMeta::fp_depth): the warp's field cut at their edge, wholly covered pixels
+                                       // held, edge pixels taken apart against the scenery behind them (Renderer::set_viewmodel; saved)
+    std::uint32_t viewmodel_view;      // (debug, not saved) 0 off, 1 the coverage, 2 the scenery estimated behind the edge pixels
+    std::uint32_t predict_camera;      // default off (our features, testing): the game fed the mouse movement predicted for when its frame
+                                       // is shown (a game adapter's kCapInputFeed; Shared::feed, input_feed.hpp); the presenter takes what
+                                       // was fed out of the camera it shows (saved)
+    float predict_strength;            // 0..1.5, default 1: the share of the prediction fed (saved)
+    float predict_horizon_ms;          // the horizon fed, ms; 0: auto, the presenter's (PredictFeed::horizon_ms) (saved)
 };
 // (Settings::dev_features_off: each bit one category, by what it does in the final picture)
 enum DevFeature : std::uint32_t {
@@ -268,7 +291,8 @@ struct PresenterStatus {
     // behaving like a HUD (0: none) - the add-on learns again.
     std::uint32_t hud_learn_pick, hud_learn_fail;
     // Where the character mask comes from (the panel says it): 0 estimated from the motion, 1 the game's depth-stencil marks the character
-    // (StencilMask=1, development - Renderer::stencil_character)
+    // (StencilMask=1, development - Renderer::stencil_character), 2 the viewmodel mask's first-person depth slice (Settings::viewmodel_mask,
+    // with a game adapter's coverage - Renderer::viewmodel_character)
     std::uint32_t character_source;
     // The game's ReShade effects on the presenter's picture (Settings::reshade_on_output, output_effects.hpp): 0 off (the setting off when
     // the presenter started), 1 not available (reshade_note says why), 2 ready - not drawing (no effects on in the game, its ReShade menu
@@ -281,6 +305,14 @@ struct PresenterStatus {
     // (development, TestBench: the XPAR test game asks HUD learning to start again - its HUD cycle switches how the HUD is drawn;
     // added to the panel's Relearn counter by the add-on)
     std::uint32_t bench_relearn;
+    // Overscan (Settings::overscan_pct): 0 off, 1 in use, 2 asked for but not possible (overscan_note says why)
+    std::uint32_t overscan_state;
+    char overscan_note[96];
+    // The viewmodel mask (Settings::viewmodel_mask): 0 off, 1 in use, 2 asked for but not in use (viewmodel_note says why); the
+    // refreshes of the last 10 s that used it, and the warp's
+    std::uint32_t viewmodel_state;
+    std::uint32_t viewmodel_refreshes, viewmodel_warped;
+    char viewmodel_note[96];
 };
 
 struct HookStats {
@@ -413,6 +445,40 @@ struct Handoff {
     volatile LONG64 game_beat_qpc;    // the game side's last pass (QPC): older than half a second, the exe takes frames in again
 };
 
+// The predicted camera (Settings::predict_camera; shared/input_feed.hpp). One record of each side:
+// - the presenter's: each raw mouse event as it takes it (raw ring), how far ahead to feed (horizon_ms, from its pacing), and
+//   whether to (ok, with reason when not; pitch_ok) - published every refresh (published_qpc);
+// - the add-on's: each change it placed in the game's mouse data at a read (fed ring: the read's qpc and counts) and their
+//   running total (fed_x, fed_y), the counts the game's camera is ahead of the player's; and its counters.
+struct MouseEvent { std::int64_t qpc; std::int32_t dx, dy; };
+enum FeedReason : LONG {
+    kFeedOn = 0, kFeedOff, kFeedNoPresenter, kFeedNotFollowing, kFeedMenu, kFeedNothing, kFeedNotTrusted,
+};
+inline const char* feed_reason_text(LONG r) {
+    switch (r) {
+        case kFeedOn: return "feeding";
+        case kFeedOff: return "off";
+        case kFeedNoPresenter: return "the presenter is not publishing (not running, or reprojection off)";
+        case kFeedNotFollowing: return "the camera does not follow the mouse (a menu, or the mouse model still learning)";
+        case kFeedMenu: return "ReShade menu open";
+        case kFeedNothing: return "nothing to feed (a latency mode that shows a camera between past frames)";
+        case kFeedNotTrusted: return "the game adapter is still being checked, or cannot feed this game";
+        default: return "?";
+    }
+}
+struct PredictFeed {
+    static constexpr int kRing = 1024;  // (an 8 kHz mouse: 128 ms - the feed reads back 16 ms)
+    volatile LONG64 raw_count;
+    MouseEvent raw[kRing];
+    float horizon_ms;
+    volatile LONG ok, pitch_ok, reason;
+    volatile LONG64 published_qpc;
+    volatile LONG64 fed_count;
+    MouseEvent fed[kRing];
+    volatile LONG fed_x, fed_y;
+    volatile LONG reads, fed_reads, missed;
+};
+
 struct Shared {
     std::uint32_t magic, version;
     std::uint32_t producer_pid, pad0;
@@ -463,6 +529,7 @@ struct Shared {
     volatile LONG reshade_fx_active;
     volatile LONG reshade_preset_serial;
     Handoff handoff;  // (the intake in the game - see Handoff)
+    PredictFeed feed;  // (the predicted camera - see PredictFeed)
     volatile LONG64 timeline_count;
     TimelineEvent timeline[kTimeline];
 };

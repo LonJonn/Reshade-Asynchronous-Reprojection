@@ -69,6 +69,8 @@ Defaults come from `default_settings` in [producer.cpp](../src/addon/producer.cp
 | Background memory | On, at 1/4 of the picture's width and height. |
 | Uncovered screen edges | Dithered. |
 | Camera latency | Balanced mode (clean edges) (`auto_prediction = 6`). |
+| Movement interpolation | No limit (`movement_frames = kMovementNoLimit`). Turns are always reprojected; the limit is the most refreshes after a game frame over which the shown position glides to that frame's (`PoseModel::movement_window`), 0 being movement at the game's frame rate. |
+| Overscan | Off (`overscan_pct = 0`). When set, the continuous warp's output pixel is mapped into the frame's centre crop (`ow_out_uv`, carried in the warp's `mv_size` as float bits); the HUD stays at the output pixel; a still camera is warped too. |
 | Present lead | Automatic; 6 ms is the manual setting's initial value. |
 | Detailed diagnostics | Off unless enabled or forced by a developer override. |
 
@@ -91,3 +93,7 @@ NVIDIA Latewarp remains an optional engine requiring its DLL and suitable hardwa
 [pose.hpp](../src/presenter/pose.hpp) learns the camera response to mouse/controller input and predicts the display camera. [camera_motion.hpp](../src/shared/camera_motion.hpp) handles matrix-derived motion, and [frame_clock.hpp](../src/presenter/frame_clock.hpp) regularizes frame timing when simulation timestamps are unavailable. Use the model tests and recordings to validate changes; E33's early gain, delay and orbit measurements are not universal constants. The current presenter disables the measured-orbit warp rather than exposing the old manual orbit controls as an active default.
 
 Routine diagnostics and log-only measurements are opt-in. Log rotation occurs when diagnostics first open in a run; crash and add-on initialization-failure reports are exceptions. See [testing and diagnostics](../dev/docs/testing-and-diagnostics.md) for tests, recording controls and verification limits.
+
+## Game adapters and the features that need them
+
+What cannot be found generically in one engine comes from a [game adapter](game-adapters.md). Two optional features rely on one: the [viewmodel mask and the predicted camera](viewmodel-mask-and-predicted-camera.md).

@@ -1,5 +1,10 @@
 #include "presenter/pose.hpp"
 #include "presenter/frame_clock.hpp"
+#include "shared/input_feed.hpp"
+#include <deque>
+#include <memory>
+#include <random>
+#include <tuple>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -108,11 +113,14 @@ struct Game {
     PoseModel* model = nullptr;
     bool feed_model = true;
     bool menu = false;  // the mouse moves a cursor the game draws itself: the camera stays put
+    bool stall = false;  // no frames rendered (a hitch, a load): the mouse still taken
     // Advances 1 ms: mouse event, camera integration, maybe a rendered frame.
-    void step(long dx, long dy) {
+    // fdx, fdy: counts fed to the game at this read (the predicted camera) - the game takes them as mouse, the model is told apart.
+    void step(long dx, long dy, long fdx = 0, long fdy = 0) {
         t += 0.001;
         mouse_out(dx, dy);
-        if (!menu) { target[0] += gain_x * dx; target[1] += gain_y * dy; }
+        if (fdx || fdy) model->add_fed(t, fdx, fdy);
+        if (!menu) { target[0] += gain_x * (dx + fdx); target[1] += gain_y * (dy + fdy); }
         target[0] += stick_gain_x * StickHistory::curve(sx, stick_power) * 0.001;
         target[0] += self_turn * 0.001;
         target[1] += stick_gain_y * StickHistory::curve(sy, stick_power) * 0.001;
@@ -127,7 +135,7 @@ struct Game {
         if (t >= next_frame) {
             next_frame += 1.0 / fps;
             // Rendered now, reaches the presenter `latency` later (like the real pipeline).
-            in_flight.push_back({t, cam[0], cam[1]});
+            if (!stall) in_flight.push_back({t, cam[0], cam[1]});
         }
         while (!in_flight.empty() && t >= in_flight.front().t + latency) {
             const auto f = in_flight.front();
@@ -638,7 +646,9 @@ static void position_across_skipped_frames() {
 
 // A camera with no smoothing and no delay (the XPAR test game): fitted as one (kNoSmoothing). Without that entry the grid's
 // tau 0 is the previous turn carried on with the mouse on top, and this fitted 30 ms of smoothing and 30 ms of delay, gain
-// 3-9% high (to-consolidate #13, dev/PLAN_camera_fit.md).
+// 3-9% high (to-consolidate #13, dev/PLAN_camera_fit.md). With the glide (PoseModel::glide) a short
+// smoothing with the delay as much later is the same camera - the input it has not shown yet glides in - and the gain comes out
+// right: taken too (Anomaly is learned as 5 ms of smoothing and 10 ms of delay).
 // case: 0 every ms (in front), 1 merged into ~8 ms batches (Windows, a listener not in front - XPAR's), 2 an 8 kHz mouse
 // in front, 3 an 8 kHz mouse merged, 4 every ms with the game reading its input 20 ms before it stamps the frame (DOOM
 // Eternal: fits a -20 ms delay); spread false: every event counted at its stamp (before the spread - printed, not checked)
@@ -677,14 +687,336 @@ static void fit_unsmoothed_camera(int input_case = 0, bool spread = true) {
         }
         const double gain_margin = input_case == 0 || input_case == 2 ? 0.01 : 0.02;
         const double want_delay = input_case == 4 ? -0.02 : 0.0;
-        EXPECT(x.fitted && x.tau == kNoSmoothing && std::fabs(x.delay - want_delay) < 1e-9, "%s, path %d: no smoothing, the delay fitted (tau %.0f ms, delay %.0f ms)", kCase[input_case], path, x.tau * 1000, x.delay * 1000);
+        const bool same = x.tau == kNoSmoothing ? std::fabs(x.delay - want_delay) < 1e-9
+                                                : x.tau <= 0.03 + 1e-9 && std::fabs(x.delay - want_delay - x.tau) < 1e-9;
+        EXPECT(x.fitted && same, "%s, path %d: no smoothing (or as much smoothing as delay), the delay fitted (tau %.0f ms, delay %.0f ms)",
+               kCase[input_case], path, x.tau * 1000, x.delay * 1000);
         EXPECT(std::fabs(x.gain / g.gain_x - 1.0) < gain_margin, "%s, path %d: yaw gain %g (true %g)", kCase[input_case], path, x.gain, g.gain_x);
         // (batched: the moves inside each batch are spread evenly, not where they were - the rest of the error)
         EXPECT(x.quality > (gain_margin > 0.01 ? 0.97 : 0.98), "%s, path %d: yaw quality %.3f", kCase[input_case], path, x.quality);
     }
 }
 
+// Movement interpolation limit (PoseSettings::movement_refreshes): walking at 60 fps, shown at 120 Hz. With 0 the position
+// shown is the newest frame's at every refresh; with 1 (half the frame interval) it has glided there by the half and no
+// farther behind than without a limit before it; with a limit above the interval, the same as without. The turn the input
+// gives is the same throughout.
+static void movement_limit_windows() {
+    const double fps = 60.0, speed = 120.0, latency = 0.030, refresh = 1.0 / 120.0;
+    auto camera_then = [&](double t) { CameraBasis c = camera_at(0.3 * t, 0.0); c.pos = c.fwd * (-speed * t); return c; };
+    const int limits[4] = {-1, 0, 1, 8};
+    PoseModel models[4];
+    for (int i = 0; i < 4; ++i) { PoseSettings ps; ps.movement_refreshes = limits[i]; models[i].configure(ps); models[i].set_refresh_interval(refresh); }
+    std::uint64_t frame = 0;
+    double next_frame_t = 0, newest_t = 0;
+    double worst_zero = 0, worst_one_late = 0, worst_one_vs_free = 0, worst_big = 0, free_late = 0, held_zero = 0, held_one_late = 0;
+    for (int r = 0; r < 600; ++r) {
+        const double now = r / 120.0;
+        while (next_frame_t + latency <= now) {
+            ++frame;
+            for (auto& m : models) m.add_source(frame, next_frame_t, next_frame_t + latency, camera_then(next_frame_t), false, next_frame_t + latency);
+            newest_t = next_frame_t;
+            next_frame_t += 1.0 / fps;
+        }
+        if (now < 1.0) continue;
+        double behind[4];
+        for (int i = 0; i < 4; ++i) {
+            models[i].set_position_clock(now);
+            behind[i] = length(models[i].predict(now).camera.pos - camera_then(newest_t).pos);
+        }
+        const double since = now - (newest_t + latency);  // (the newest frame has been shown this long)
+        worst_zero = std::max(worst_zero, behind[1]);
+        held_zero = std::max(held_zero, models[1].position_frames_back());  // (the held weapon and moving objects, shown at the same moment)
+        worst_one_vs_free = std::max(worst_one_vs_free, behind[2] - behind[0]);
+        worst_big = std::max(worst_big, std::fabs(behind[3] - behind[0]));
+        if (since >= 0.5 / fps) {
+            worst_one_late = std::max(worst_one_late, behind[2]); free_late = std::max(free_late, behind[0]);
+            held_one_late = std::max(held_one_late, models[2].position_frames_back());
+        }
+    }
+    EXPECT(worst_zero < 1e-3, "no interpolation: the position shown is the newest frame's (off by %.4f)", worst_zero);
+    EXPECT(worst_one_vs_free < 1e-3, "one refresh: never farther behind the newest frame than without a limit (%.4f)", worst_one_vs_free);
+    EXPECT(free_late > 0.1 && worst_one_late < 0.5 * free_late, "one refresh: the glide has ended by half the interval (%.3f against %.3f)", worst_one_late, free_late);
+    EXPECT(held_zero < 1e-9 && held_one_late < 0.05, "the held weapon's moment follows the limit (%.3f with none, %.3f late with one refresh)", held_zero, held_one_late);
+    EXPECT(worst_big < 1e-3, "a limit past the frame interval is no limit (%.4f)", worst_big);
+}
+
+
+// The predicted camera (input_feed.hpp) as the add-on feeds it: at each of the game's reads, feed_target on the raw mouse (its
+// speed over the last 16 ms x the horizon), less what is fed already.
+struct Feeder {
+    static constexpr std::int64_t kFreq = 10000000;
+    double h = 0.032;
+    bool on = false;
+    bool axis_on[2] = {true, true};  // (per axis: pitch_ok)
+    std::unique_ptr<PredictFeed> f = std::make_unique<PredictFeed>();
+    long total[2] = {0, 0};
+    static std::int64_t q(double t) { return std::llround(t * double(kFreq)) + 100 * kFreq; }
+    void mouse(double t, long dx, long dy) {
+        if (!dx && !dy) return;
+        const LONG64 n = f->raw_count;
+        f->raw[n % PredictFeed::kRing] = {q(t), std::int32_t(dx), std::int32_t(dy)};
+        f->raw_count = n + 1;
+    }
+    void at_read(double t, long out[2]) {
+        double target[2] = {0, 0};
+        if (on) {
+            f->ok = 1; f->pitch_ok = 1; f->reason = kFeedOn; f->published_qpc = q(t);
+            Settings s{};
+            s.enabled = 1; s.predict_camera = 1; s.predict_strength = 1.0f; s.predict_horizon_ms = float(h * 1000.0);
+            LONG reason;
+            feed_target(*f, s, false, true, q(t), kFreq, target, reason);
+        }
+        for (int k = 0; k < 2; ++k) {
+            out[k] = std::lround(axis_on[k] ? target[k] : 0.0) - total[k];
+            total[k] += out[k];
+        }
+    }
+};
+
+// Two games with the same mouse, one of them fed ahead: the camera shown must be the same (the fed part taken out once), the
+// fit must learn the same gain from what the game received, the warp must drop on a steady pan, and the stop (the fed counts
+// given back) must not jump. On the way: the feed switched off mid-turn and back on (all given back at one read), and a 250 ms
+// stall (no frames, no reads). jitter: each frame's read 0-4 ms before it, at random, not 1 ms.
+static void predicted_camera(bool jitter) {
+    std::printf("  predicted camera%s:\n", jitter ? ", the read 0-4 ms before its frame" : "");
+    std::mt19937 rng(11);
+    std::uniform_int_distribution<int> early(0, 4);
+    int read_early = 1;
+    double read_for = -1.0;  // (the frame the last read was for: its time)
+    const double kPi = 3.14159265358979;
+    auto sn = [&](double t, double period) { return std::sin(2 * kPi * t / period); };
+    PoseSettings ps;
+    ps.auto_fraction = 0.0;  // (the camera as of now: shown past the newest frame - what the feed is for)
+    PoseModel plain, fed;
+    plain.configure(ps); fed.configure(ps);
+    Game a, b;
+    a.model = &plain; b.model = &fed;
+    for (Game* g : {&a, &b}) { g->tau = 1e-6; g->delay = 0.0; g->fps = 41.1; g->latency = 0.02; g->gain_x = 0.0005; g->gain_y = 0.0005; }
+    Feeder feeder;
+    double sent[2] = {0, 0};
+    double diff2 = 0, fed2 = 0, warp_plain = 0, warp_fed = 0, worst_plain = 0, worst_fed = 0, prev[2] = {0, 0};
+    double pan_plain = 0, pan_fed = 0, horizon = 0, past2 = 0, near2 = 0, worst_toggle = 0, worst_other = 0;
+    int n = 0, nw = 0, pans = 0, steps = 0, pasts = 0, nears = 0;
+    bool have_prev = false;
+    for (int i = 0; i < 30000; ++i) {
+        const double t = a.t + 0.001;
+        // 0..10 s learning (no feed), then the feed on; 26..28 s a steady pan, then a stop. 23.5..23.8 s the feed off mid-turn;
+        // 24.5..24.75 s the game stalled.
+        const bool pan = i >= 26000 && i < 28000, stop = i >= 28000;
+        if (i == 23500 || i == 23800) feeder.on = i == 23800;
+        a.stall = b.stall = i >= 24500 && i < 24750;
+        long dx, dy;
+        if (pan) { dx = 4; dy = 1; }
+        else if (stop) { dx = dy = 0; }
+        else {
+            const double yaw = 0.9 * sn(t, 2.0) + 0.21 * sn(t, 0.9), pitch = 0.05 * sn(t, 1.3);
+            dx = std::lround((yaw - sent[0]) / a.gain_x); dy = std::lround((pitch - sent[1]) / a.gain_y);
+            sent[0] += dx * a.gain_x; sent[1] += dy * a.gain_y;
+        }
+        feeder.mouse(t, dx, dy);
+        long f[2] = {0, 0};
+        // (the read for a frame comes before it: the test game's camera takes the input of the step before - 1 ms, or 0-4 ms jittered.
+        // None while stalled: the game reads its mouse once a frame)
+        if (!b.stall && read_for != b.next_frame && t + 0.001 * read_early >= b.next_frame - 1e-9) {
+            feeder.at_read(t, f);
+            read_for = b.next_frame;
+            read_early = jitter ? 1 + early(rng) : 1;
+        }
+        a.step(dx, dy);
+        b.step(dx, dy, f[0], f[1]);
+        // (the horizon: how far past its frame's time the camera shown is - what FeedHorizon measures in the presenter)
+        if (i > 5000 && i < 10000 && i % 4 == 0) { horizon += plain.predict(a.t).horizon; ++n; }
+        if (i == 10000) { plain.fit(); fed.fit(); feeder.on = true; feeder.h = horizon / n; horizon = 0; n = 0; }
+        if (i == 22000) {
+            plain.fit(); fed.fit();
+            const double gp = plain.params(0).gain, gf = fed.params(0).gain;
+            std::printf("  predicted camera: yaw gain learned %g fed, %g not fed (true %g)\n", gf, gp, b.gain_x);
+            EXPECT(std::fabs(gf / b.gain_x - 1.0) < 0.05, "the fit learns the gain with the feed on: %g (true %g)", gf, b.gain_x);
+            // (the delay less the smoothing: a short smoothing with as much more delay is the same camera - fit_unsmoothed_camera)
+            auto lag = [](const AxisParams& p) { return p.delay - std::max(p.tau, 0.0); };
+            EXPECT(std::fabs(lag(fed.params(0)) - lag(plain.params(0))) < 0.002, "...and the same delay less smoothing (%.4f, %.4f)",
+                   lag(fed.params(0)), lag(plain.params(0)));
+        }
+        if (i <= 22000 || i % 4) continue;  // (a 250 Hz display)
+        const Prediction pa = plain.predict(a.t), pb = fed.predict(b.t);
+        const double shown_a = plain.source_theta(0) + pa.yaw, shown_b = fed.source_theta(0) + pb.yaw;
+        if (!pan && !stop) {
+            // (and earlier cameras: between the past frames, and about the newest frame's time - predict's other branches)
+            for (int o = 0; o < 2; ++o) {
+                const double back = o ? 0.045 : 0.012;  // (12 ms: the horizon either side of 0)
+                const Prediction qa = plain.predict(a.t - back), qb = fed.predict(b.t - back);
+                const double e = (fed.source_theta(0) + qb.yaw) - (plain.source_theta(0) + qa.yaw);
+                (qa.horizon < 0 ? past2 : near2) += e * e;
+                ++(qa.horizon < 0 ? pasts : nears);
+            }
+            diff2 += (shown_b - shown_a) * (shown_b - shown_a);
+            const bool toggled = (i >= 23500 && i < 24000) || (i >= 24500 && i < 25000);  // (the feed off and on; the stall)
+            (toggled ? worst_toggle : worst_other) = std::max(toggled ? worst_toggle : worst_other, std::fabs(shown_b - shown_a));
+            fed2 += fed.source_fed_angle(0) * fed.source_fed_angle(0);
+            if (!toggled) { warp_plain += std::fabs(pa.yaw); warp_fed += std::fabs(pb.yaw); ++nw; }  // (the warp with the feed on)
+            horizon += pa.horizon;
+            ++n;
+        }
+        if (pan && i >= 26500) { pan_plain += pa.yaw; pan_fed += pb.yaw; ++pans; }  // (signed: the warp's sawtooth over each frame stays)
+        if ((pan || stop) && have_prev) {
+            worst_plain = std::max(worst_plain, std::fabs(shown_a - prev[0]));
+            worst_fed = std::max(worst_fed, std::fabs(shown_b - prev[1]));
+            ++steps;
+        }
+        prev[0] = shown_a; prev[1] = shown_b; have_prev = pan || stop;
+    }
+    const double diff = std::sqrt(diff2 / n), fed_rms = std::sqrt(fed2 / n);
+    std::printf("  predicted camera: shown camera fed vs not %.3f mrad rms (the fed angle %.3f mrad rms); warp %.3f vs %.3f mrad mean "
+                "(horizon %.1f ms)\n", diff * 1000, fed_rms * 1000, warp_fed / nw * 1000, warp_plain / nw * 1000, horizon / n * 1000);
+    std::printf("  predicted camera: steady pan, mean warp %.3f vs %.3f mrad; pan and stop worst 4 ms step %.3f vs %.3f mrad\n",
+                pan_fed / pans * 1000, pan_plain / pans * 1000, worst_fed * 1000, worst_plain * 1000);
+    const double past = std::sqrt(past2 / std::max(pasts, 1)), near_ = std::sqrt(near2 / std::max(nears, 1));
+    std::printf("  predicted camera: earlier cameras fed vs not - between past frames %.3f mrad rms (%d), past the newest %.3f (%d)\n",
+                past * 1000, pasts, near_ * 1000, nears);
+    EXPECT(pasts > 100 && past < 0.2 * fed_rms, "between past frames: the same camera, fed or not (%.3f mrad)", past * 1000);
+    EXPECT(nears > 100 && near_ < 0.2 * fed_rms, "about the newest frame's time: the same camera (%.3f mrad)", near_ * 1000);
+    std::printf("  predicted camera: shown camera fed vs not, worst %.3f mrad with the feed off/on and the stall, %.3f elsewhere\n",
+                worst_toggle * 1000, worst_other * 1000);
+    EXPECT(fed_rms > 1e-3 && diff < 0.2 * fed_rms, "the same camera shown, fed or not (%.3f mrad apart, %.3f fed)", diff * 1000, fed_rms * 1000);
+    EXPECT(worst_toggle < 1.5 * worst_other + 1e-4, "the feed off mid-turn and on again, and a stall: the same camera shown (worst %.3f vs %.3f mrad)",
+           worst_toggle * 1000, worst_other * 1000);
+    EXPECT(warp_fed < 0.7 * warp_plain, "the warp drops with the feed (%.3f vs %.3f mrad)", warp_fed / nw * 1000, warp_plain / nw * 1000);
+    // (what is left on a pan is the warp's sawtooth over each game frame - from nothing to a frame's turn - not an offset)
+    EXPECT(std::fabs(pan_fed) < 0.15 * std::fabs(pan_plain), "a steady pan: the frame rendered where it is shown, on average (%.3f vs %.3f mrad)",
+           pan_fed / pans * 1000, pan_plain / pans * 1000);
+    EXPECT(steps > 100 && worst_fed < worst_plain * 1.25 + 1e-4, "the stop gives the feed back without a jump (%.3f vs %.3f mrad)",
+           worst_fed * 1000, worst_plain * 1000);
+    EXPECT(feeder.total[0] == 0 && feeder.total[1] == 0, "all of it given back at the stop (%ld, %ld)", feeder.total[0], feeder.total[1]);
+}
+
+// A model that starts wrong (a profile like Anomaly's pitch on 2026-12-01: smoothing 30 ms, delay -50 ms on the grid's edge, a gain
+// 8x too small) with a history fed all along must learn the camera again - the fed counts are in the mouse history the fit reads,
+// at their reads (PoseModel::add_fed).
+static void predicted_camera_relearns() {
+    const double kPi = 3.14159265358979;
+    PoseSettings ps;
+    ps.auto_fraction = 0.0;
+    PoseModel m;
+    m.configure(ps);
+    Game g;
+    g.model = &m;
+    g.tau = 1e-6; g.delay = 0.0; g.fps = 41.1; g.latency = 0.02; g.gain_x = 0.0005; g.gain_y = -0.0004;
+    AxisParams bad;
+    bad.gain = 0.0003; bad.tau = 0.03; bad.delay = -0.05; bad.quality = 0.29; bad.fitted = true;
+    m.seed(bad, bad);
+    Feeder feeder;
+    feeder.on = true; feeder.h = 0.033;
+    double sent[2] = {0, 0};
+    for (int i = 0; i < 30000; ++i) {
+        const double t = g.t + 0.001;
+        const double yaw = 0.9 * std::sin(2 * kPi * t / 2.0) + 0.21 * std::sin(2 * kPi * t / 0.9);
+        const double pitch = 0.3 * std::sin(2 * kPi * t / 1.3) + 0.08 * std::sin(2 * kPi * t / 0.7);
+        const long dx = std::lround((yaw - sent[0]) / g.gain_x), dy = std::lround((pitch - sent[1]) / g.gain_y);
+        sent[0] += dx * g.gain_x; sent[1] += dy * g.gain_y;
+        feeder.mouse(t, dx, dy);
+        long f[2] = {0, 0};
+        if (t + 0.001 >= g.next_frame) feeder.at_read(t, f);
+        g.step(dx, dy, f[0], f[1]);
+        if (i % 10000 == 9999) m.fit();
+    }
+    const AxisParams &y = m.params(0), &p = m.params(1);
+    std::printf("  predicted camera, relearned while fed: yaw %g (true %g) delay %.0f ms q %.2f, pitch %g (true %g) delay %.0f ms q %.2f\n",
+                y.gain, g.gain_x, y.delay * 1000, y.quality, p.gain, g.gain_y, p.delay * 1000, p.quality);
+    EXPECT(std::fabs(y.gain / g.gain_x - 1) < 0.05 && std::fabs(p.gain / g.gain_y - 1) < 0.05, "the gains learned again while fed");
+    EXPECT(std::fabs(y.delay - std::max(y.tau, 0.0)) <= 0.0101 && std::fabs(p.delay - std::max(p.tau, 0.0)) <= 0.0101,
+           "...and the delays less the smoothing (%.0f - %.0f, %.0f - %.0f ms)", y.delay * 1000, y.tau * 1000, p.delay * 1000, p.tau * 1000);
+}
+
+// feed_target: the reasons, the pitch limit, the horizon's cap, the menu.
+static void feed_target_rules() {
+    static PredictFeed f{};
+    const std::int64_t freq = 10000000, now = 50 * freq;
+    for (int i = 0; i < 200; ++i) f.raw[i] = {now - (199 - i) * (freq / 1000), 10, 5};  // (oldest first; 10, 5 counts every ms: 10000, 5000 counts/s)
+    f.raw_count = 200;
+    f.ok = 1; f.pitch_ok = 1; f.reason = kFeedOn; f.horizon_ms = 20.0f; f.published_qpc = now - freq / 1000;
+    Settings s{};
+    s.enabled = 1; s.predict_camera = 1; s.predict_strength = 1.0f;
+    double t[2];
+    LONG reason;
+    EXPECT(feed_target(f, s, false, true, now, freq, t, reason) && reason == kFeedOn, "feeding (reason %ld)", long(reason));
+    EXPECT(std::fabs(t[0] - 200.0) < 15.0 && std::fabs(t[1] - 100.0) < 8.0, "speed x horizon: %.1f, %.1f (200, 100)", t[0], t[1]);
+    f.pitch_ok = 0;
+    feed_target(f, s, false, true, now, freq, t, reason);
+    EXPECT(t[0] > 0 && t[1] == 0.0, "past the pitch limit: yaw only (%.1f, %.1f)", t[0], t[1]);
+    f.pitch_ok = 1;
+    s.predict_horizon_ms = 500.0f;
+    feed_target(f, s, false, true, now, freq, t, reason);
+    EXPECT(std::fabs(t[0] - 1000.0) < 30.0, "the horizon capped at 100 ms (%.1f)", t[0]);
+    s.predict_horizon_ms = 0.0f;
+    EXPECT(!feed_target(f, s, true, true, now, freq, t, reason) && reason == kFeedMenu, "the menu open: nothing changed");
+    feed_target(f, s, false, false, now, freq, t, reason);
+    EXPECT(reason == kFeedNotTrusted && t[0] == 0.0, "the adapter not trusted: give back");
+    feed_target(f, s, false, true, now + freq, freq, t, reason);
+    EXPECT(reason == kFeedNoPresenter && t[0] == 0.0, "the presenter silent: give back");
+    f.ok = 0; f.reason = kFeedNotFollowing;
+    feed_target(f, s, false, true, now, freq, t, reason);
+    EXPECT(reason == kFeedNotFollowing && t[0] == 0.0, "the presenter's reason passed on");
+    f.ok = 1; f.reason = kFeedOn;
+    s.predict_camera = 0;
+    feed_target(f, s, false, true, now, freq, t, reason);
+    EXPECT(reason == kFeedOff && t[0] == 0.0, "off: give back");
+    s.predict_camera = 1;
+    // The speed: the counts over the last 16 ms alone - a speed that doubled 10 ms ago counts at its share of the window; the
+    // strength scales it.
+    {
+        static PredictFeed u{};
+        u = f;
+        for (int i = 0; i < 100; ++i) u.raw[i] = {now - (99 - i) * (freq / 1000), i >= 90 ? 20 : 10, 0};
+        u.raw_count = 100;
+        Settings a = s;
+        a.predict_horizon_ms = 20.0f;
+        feed_target(u, a, false, true, now, freq, t, reason);
+        const double expect = (10 * 20 + 6 * 10) / 0.016 * 0.02;  // (10 events of 20 and 6 of 10 in the 16 ms)
+        EXPECT(std::fabs(t[0] - expect) < 1.0, "the speed over the last 16 ms x the horizon: %.1f (%.1f)", t[0], expect);
+        const double whole = t[0];
+        a.predict_strength = 0.5f;
+        feed_target(u, a, false, true, now, freq, t, reason);
+        EXPECT(std::fabs(t[0] - 0.5 * whole) < 1.0, "strength 0.5: half (%.1f of %.1f)", t[0], whole);
+        a.predict_strength = 0.0f;
+        feed_target(u, a, false, true, now, freq, t, reason);
+        EXPECT(t[0] == 0.0, "strength 0: nothing (%.1f)", t[0]);
+    }
+    // Events after the read are not counted (the ring written on while the add-on reads).
+    {
+        static PredictFeed g{};
+        g = f;
+        g.raw[g.raw_count % PredictFeed::kRing] = {now + freq / 1000, 1000, 0};
+        ++g.raw_count;
+        feed_target(g, s, false, true, now, freq, t, reason);
+        EXPECT(std::fabs(t[0] - 200.0) < 15.0, "an event after the read: not counted (%.1f)", t[0]);
+    }
+}
+
+// FeedHorizon: the median of the last 480 refreshes' shown time past the frame's cutoff, taken every 60; capped at 100 ms; none
+// below 0.
+static void feed_horizon_rules() {
+    FeedHorizon h;
+    EXPECT(!h.known() && h.horizon() == 0.0, "nothing known: no horizon");
+    for (int i = 0; i < 59; ++i) h.add(0.03);
+    EXPECT(!h.known(), "not before 60 refreshes");
+    h.add(0.03);
+    EXPECT(h.known() && std::fabs(h.horizon() - 0.03) < 1e-9, "the median: %.4f", h.horizon());
+    for (int i = 0; i < 120; ++i) h.add(i % 10 == 0 ? 0.5 : 0.02);
+    EXPECT(std::fabs(h.horizon() - 0.02) < 1e-9, "a spike now and then leaves it (%.4f)", h.horizon());
+    for (int i = 0; i < 480; ++i) h.add(0.2);
+    EXPECT(std::fabs(h.horizon() - kFeedMaxHorizon) < 1e-9, "capped at 100 ms (%.4f)", h.horizon());
+    for (int i = 0; i < 480; ++i) h.add(-0.01);
+    EXPECT(h.horizon() == 0.0, "a camera between past frames: nothing (%.4f)", h.horizon());
+}
+
 int main() {
+    predicted_camera(false);
+    predicted_camera(true);
+    predicted_camera_relearns();
+    feed_target_rules();
+    feed_horizon_rules();
+    movement_limit_windows();
     position_across_skipped_frames();
     frame_clock_tests();
     input_paced_tests();
