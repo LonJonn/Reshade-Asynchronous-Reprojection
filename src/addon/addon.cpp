@@ -1412,6 +1412,8 @@ void draw_overlay(effect_runtime*) {
     if (ImGui::Button("Reset all settings to defaults")) reset_all_settings(s);
     hint("Every XPAR setting back to its default, for this game too (remembered). Enable reprojection and the learned "
          "camera model stay (Reset camera model is below).");
+    // (what this game's adapter can tell: the predicted camera and the exact weapon outline need it)
+    const auto adapter = fw::adapters::host::status();
     if (ImGui::CollapsingHeader("Camera motion", ImGuiTreeNodeFlags_DefaultOpen)) {
         bool mouse = s.use_mouse != 0;
         if (ImGui::Checkbox("Raw mouse drives rotation", &mouse)) s.use_mouse = mouse;
@@ -1478,6 +1480,33 @@ void draw_overlay(effect_runtime*) {
                  "acting, while turns are predicted around a measured orbit pivot; near the pivot's distance. Remembered per game.");
         }
         if (shown_in_ui(kHiddenFromUi.max_extrapolation)) ImGui::SliderFloat("Max extrapolation (ms)", &s.max_horizon_ms, 0.0f, 200.0f, "%.0f");
+        {
+            // (the predicted camera - input_feed.hpp. Here, after Auto latency: its auto horizon is what that mode shows)
+            const char* const why = !(adapter.offered & fw::adapters::kCapInputFeed)
+                                        ? "no game adapter here reaches the game's mouse reads" : nullptr;
+            bool predict = s.predict_camera != 0;
+            ImGui::BeginDisabled(why != nullptr);
+            if (ImGui::Checkbox("Predicted camera (game adapter)", &predict)) s.predict_camera = predict;
+            ImGui::EndDisabled();
+            hint("The game is fed the mouse movement predicted for when its frame will be shown - the mouse's speed over the last "
+                 "16 ms times the horizon - and given it back at its next mouse read; the warp takes it out of the camera shown. So "
+                 "the game renders near the camera it is shown with, and the warp covers only the prediction's error (less "
+                 "uncovered edge, less of the weapon's rim). Needs the camera following the mouse. Remembered per game.", why);
+            if (s.predict_camera && !why) {
+                const auto f = fw::input_feed::stats();
+                if (f.install_error) ImGui::TextDisabled("  Not feeding: %s", f.install_error);
+                else if (f.reason == fw::kFeedOn) ImGui::TextDisabled("  Feeding %.1f ms ahead", f.horizon_ms);
+                else if (f.reason == fw::kFeedMenu) ImGui::TextDisabled("  %.1f ms ahead - paused while this menu is open", f.horizon_ms);
+                else ImGui::TextDisabled("  Not feeding: %s", fw::feed_reason_text(f.reason));
+            }
+            ImGui::BeginDisabled(why != nullptr || !s.predict_camera);
+            ImGui::SliderFloat("Prediction strength", &s.predict_strength, 0.0f, 1.5f, "%.2f");
+            hint("The share of the prediction fed: 1 the whole of it, 0 none. Remembered per game.", why);
+            ImGui::SliderFloat("Prediction horizon (ms, 0 = auto)", &s.predict_horizon_ms, 0.0f, 80.0f, "%.1f");
+            hint("How far ahead to feed, from the game's mouse read to the camera shown. Auto: how far past its frame's input cutoff "
+                 "the camera shown is (the median of the last ~2 s) - what the latency mode in use really shows. Remembered per game.", why);
+            ImGui::EndDisabled();
+        }
         ImGui::Separator();
         ImGui::Text("Camera model  yaw: %s gain %.3g mrad/count, smoothing %.0f ms, quality %.2f",
                     p.calibrated_x ? "fitted" : "learning", p.gain_x * 1000.0f, p.tau_x_ms, p.fit_quality_x);
@@ -1692,10 +1721,29 @@ void draw_overlay(effect_runtime*) {
             hint("What moves with the camera (third-person character, first-person weapon) is not warped and moves at the game's "
                  "frame rate; the HUD is detected in games without HUD layers.");
         }
+        {
+            // (the viewmodel mask - here with "Keep still", which it serves; not greyed by it: it holds the weapon whatever is chosen)
+            const char* const why = first({why_engine, !(adapter.offered & fw::adapters::kCapFirstPerson)
+                                                           ? "no game adapter here tells the first-person draws" : nullptr});
+            bool vm = s.viewmodel_mask != 0;
+            ImGui::BeginDisabled(why != nullptr);
+            if (ImGui::Checkbox("Exact weapon/hands outline (game adapter, XPAR engine)", &vm)) s.viewmodel_mask = vm;
+            ImGui::EndDisabled();
+            hint("The first-person hands and weapon, as a game adapter tells their draws, drawn once more into an exact coverage at "
+                 "the screen's size: wholly covered pixels are kept as the game's frame has them, the edge pixels taken apart against "
+                 "the scenery behind them, and the warp cut at their outline - no rim of old background round the gun on a quick pan. "
+                 "\"Keep still\"'s character/weapon mask takes their exact outline too, in place of the motion's estimate. Needs the "
+                 "continuous warp (with or without the forward splat). Remembered per game.", why);
+            if (s.viewmodel_mask && !why) {
+                const auto c = fw::viewmodel_cover::stats();
+                if (!c.in_use) ImGui::TextDisabled("  Not in use: %s", c.reason);
+                else if (p.viewmodel_state == 2) ImGui::TextDisabled("  Not in use: %s", p.viewmodel_note);
+            }
+        }
         // (the character/weapon's settings stay listed when it is left out - greyed, as every setting the path does not read)
         if (attached) {
             if (p.mv_scale_x == 0.0f) ImGui::TextDisabled("Character/weapon: starts after a few seconds of turning the camera");
-            else if (alive) ImGui::TextDisabled(p.character_source == 2   ? "Weapon/hands: exact outline (viewmodel mask)"
+            else if (alive) ImGui::TextDisabled(p.character_source == 2   ? "Weapon/hands: exact outline"
                                                 : p.character_source == 1 ? "Character: found through the game's depth buffer"
                                                                           : "Character: estimated from the motion");
         }
@@ -1895,62 +1943,6 @@ void draw_overlay(effect_runtime*) {
         }
     }
 
-    // Our features (testing): every setting of the features being tried on this fork, always shown - the menu is tidied when they
-    // are final.
-    if (ImGui::CollapsingHeader("Our features (testing)", ImGuiTreeNodeFlags_DefaultOpen)) {
-        bool vm = s.viewmodel_mask != 0;
-        if (ImGui::Checkbox("Keep the viewmodel still by its exact outline", &vm)) s.viewmodel_mask = vm;
-        hint("The first-person hands and weapon, as a game adapter tells their draws, drawn once more into an exact coverage at "
-             "the screen's size: wholly covered pixels are kept as the game's frame has them, the edge pixels taken apart against "
-             "the scenery behind them, and the warp cut at their outline - no rim of old background round the gun on a quick pan. "
-             "\"Keep still\"'s character/weapon mask takes their exact outline too, in place of the motion's estimate. "
-             "Needs XPAR's own engine, the continuous warp (with or without the forward splat) and a game adapter that knows the "
-             "first-person draws (X-Ray). "
-             "Remembered per game.");
-        if (vm) {
-            const auto c = fw::viewmodel_cover::stats();
-            if (c.in_use)
-                ImGui::TextDisabled("(game: %u draw%s again at %ux%u, %ux samples, GPU %.3f ms, p95 %.3f)", c.draws, c.draws == 1 ? "" : "s",
-                                    c.width, c.height, c.samples, c.gpu_ms_med, c.gpu_ms_p95);
-            else
-                ImGui::TextDisabled("(game: no coverage - %s)", c.reason);
-            if (p.viewmodel_state == 1)
-                ImGui::TextDisabled("(presenter: in use - the last 10 s, %u warps of %u refreshes)", p.viewmodel_warped, p.viewmodel_refreshes);
-            else if (p.viewmodel_state == 2)
-                ImGui::TextDisabled("(presenter: not in use - %s)", p.viewmodel_note);
-        }
-        static const char* const kViews[] = {"Off", "Coverage (white: covered, orange: edge, blue: by depth only)", "Scenery behind the edge (magenta: none found)"};
-        int view = static_cast<int>(std::min(s.viewmodel_view, 2u));
-        if (ImGui::Combo("Viewmodel view (debug)", &view, kViews, 3)) s.viewmodel_view = static_cast<std::uint32_t>(view);
-
-        ImGui::Spacing();
-        bool predict = s.predict_camera != 0;
-        if (ImGui::Checkbox("Predicted camera (the game fed the mouse ahead)", &predict)) s.predict_camera = predict;
-        hint("At each of its mouse reads the game is fed the mouse movement predicted for when that frame is shown - the mouse's "
-             "speed over the last 16 ms times the horizon - and given it back at its next read; the warp takes it out of the camera "
-             "shown. So the game renders near the camera it is shown with, and the warp covers only the prediction's error (less "
-             "uncovered edge, less of the weapon's rim). Needs a game adapter that reaches the game's mouse (X-Ray) and the camera "
-             "following the mouse. Remembered per game.");
-        ImGui::SliderFloat("Prediction strength", &s.predict_strength, 0.0f, 1.5f, "%.2f");
-        hint("The share of the prediction fed: 1 the whole of it, 0 none. Remembered per game.");
-        ImGui::SliderFloat("Prediction horizon (ms, 0 = auto)", &s.predict_horizon_ms, 0.0f, 80.0f, "%.1f");
-        hint("How far ahead to feed, from the game's mouse read to the camera shown. Auto: how far past its frame's input cutoff the "
-             "camera shown is (the median of the last ~2 s) - what the latency mode in use really shows. Remembered per game.");
-        {
-            const auto f = fw::input_feed::stats();
-            if (!s.predict_camera) {
-                if (f.fed_x || f.fed_y) ImGui::TextDisabled("(off - %ld, %ld counts still to give back at the next read)", f.fed_x, f.fed_y);
-            } else if (f.install_error) {
-                ImGui::TextDisabled("(not feeding - %s)", f.install_error);
-            } else if (f.reason == fw::kFeedOn) {
-                ImGui::TextDisabled("(feeding: horizon %.1f ms; %ld reads, %ld fed, %ld missed; ahead now %ld, %ld counts)", f.horizon_ms, f.reads,
-                                    f.fed_reads, f.missed, f.fed_x, f.fed_y);
-            } else {
-                ImGui::TextDisabled("(not feeding - %s; %ld reads)", fw::feed_reason_text(f.reason), f.reads);
-            }
-        }
-    }
-
     if (ImGui::CollapsingHeader("Debug")) {
         bool strip = s.overlay_debug != 0;
         if (ImGui::Checkbox("Debug strip (top-left, shows every presented frame)", &strip)) s.overlay_debug = strip;
@@ -1966,7 +1958,6 @@ void draw_overlay(effect_runtime*) {
             reshade::set_config_value(nullptr, "FrameWarp", "RecordDiagnostics", record ? "1" : "0");
         }
         hint("Frame-by-frame recordings in the FrameWarp\\logs folder; remembered for this game.");
-        const auto adapter = fw::adapters::host::status();
         if (!adapter.name) ImGui::TextDisabled("Game adapter: none for this game");
         else {
             std::string caps;
@@ -1976,6 +1967,26 @@ void draw_overlay(effect_runtime*) {
             ImGui::Text("Game adapter: %s - %s (%s)", adapter.name, fw::adapters::health_name(adapter.health), caps.c_str());
         }
         hint("What FrameWarp is told about this game's engine, checked before it is used ([FrameWarp] Adapter=off turns it off).");
+        // (our two features' counters and the viewmodel debug view; their switches are under Camera motion and Warp)
+        if (s.viewmodel_mask) {
+            static const char* const kViews[] = {"Off", "Coverage (white: covered, orange: edge, blue: by depth only)", "Scenery behind the edge (magenta: none found)"};
+            int view = static_cast<int>(std::min(s.viewmodel_view, 2u));
+            if (ImGui::Combo("Weapon outline view (debug)", &view, kViews, 3)) s.viewmodel_view = static_cast<std::uint32_t>(view);
+            const auto c = fw::viewmodel_cover::stats();
+            if (c.in_use)
+                ImGui::TextDisabled("Weapon outline, game: %u draw%s again at %ux%u, %ux samples, GPU %.3f ms, p95 %.3f", c.draws,
+                                    c.draws == 1 ? "" : "s", c.width, c.height, c.samples, c.gpu_ms_med, c.gpu_ms_p95);
+            if (p.viewmodel_state == 1)
+                ImGui::TextDisabled("Weapon outline, presenter: the last 10 s, %u warps of %u refreshes", p.viewmodel_warped, p.viewmodel_refreshes);
+        }
+        {
+            const auto f = fw::input_feed::stats();
+            if (s.predict_camera)
+                ImGui::TextDisabled("Predicted camera: %ld reads, %ld fed, %ld missed; ahead now %ld, %ld counts", f.reads, f.fed_reads,
+                                    f.missed, f.fed_x, f.fed_y);
+            else if (f.fed_x || f.fed_y)
+                ImGui::TextDisabled("Predicted camera off: %ld, %ld counts still to give back at the next read", f.fed_x, f.fed_y);
+        }
     }
 
     // Feature test (development, ShowAllSettings=1 only - Settings::dev_features_off): each category of work switched off by what
