@@ -14,7 +14,7 @@ void XRayAdapter::on_event(const AdapterEvent& e, Output& out) {
     case EventKind::kDraw: drawn(e, out); break;
     case EventKind::kPresent: presented(out); break;
     case EventKind::kDestroyResource: steps_.erase(e.resource); break;
-    case EventKind::kViewport: break;
+    case EventKind::kViewport: near_[e.context] = e.max_depth <= kFirstPersonMaxDepth; break;
     }
 }
 
@@ -55,6 +55,12 @@ void XRayAdapter::presented(Output& out) {
     }
 }
 
+bool XRayAdapter::first_person_draw(const AdapterEvent& e) const {
+    if (e.kind != EventKind::kDraw || !e.writes_colour || took_) return false;  // (after the HUD copy: the HUD's)
+    const auto n = near_.find(e.context);
+    return n != near_.end() && n->second;
+}
+
 Verdict XRayAdapter::end_frame() {
     const Verdict v = gave_up_ ? Verdict::kContradicted : (took_ || none_) ? Verdict::kConfirmed : Verdict::kNotSeen;
     took_ = gave_up_ = none_ = false;
@@ -63,6 +69,7 @@ Verdict XRayAdapter::end_frame() {
 
 void XRayAdapter::reset() {
     bound_.clear();
+    near_.clear();
     steps_.clear();
     seen_ = false;
     hud_context_ = 0;

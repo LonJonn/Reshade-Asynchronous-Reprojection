@@ -20,6 +20,7 @@
 #include "addon/output_effects.hpp"
 #include "addon/frame_cap.hpp"
 #include "addon/adapters/host.hpp"
+#include "addon/viewmodel_cover.hpp"
 #include "shared/dev_keys.hpp"
 #include <d3d12.h>
 #include <d3dcompiler.h>
@@ -369,6 +370,7 @@ constexpr Persisted kPersisted[] = {
     {"ManualGainYaw", nullptr, &fw::Settings::manual_gain_x},
     {"ManualGainPitch", nullptr, &fw::Settings::manual_gain_y},
     {"ManualInputDelay", nullptr, &fw::Settings::manual_delay_ms},
+    {"ViewmodelMask", &fw::Settings::viewmodel_mask, nullptr},
 };
 constexpr std::size_t kPersistedCount = sizeof(kPersisted) / sizeof(kPersisted[0]);
 double g_persisted[kPersistedCount];  // the values as last written or read
@@ -1688,8 +1690,9 @@ void draw_overlay(effect_runtime*) {
         // (the character/weapon's settings stay listed when it is left out - greyed, as every setting the path does not read)
         if (attached) {
             if (p.mv_scale_x == 0.0f) ImGui::TextDisabled("Character/weapon: starts after a few seconds of turning the camera");
-            else if (alive) ImGui::TextDisabled(p.character_source == 1 ? "Character: found through the game's depth buffer"
-                                                                        : "Character: estimated from the motion");
+            else if (alive) ImGui::TextDisabled(p.character_source == 2   ? "Weapon/hands: exact outline (viewmodel mask)"
+                                                : p.character_source == 1 ? "Character: found through the game's depth buffer"
+                                                                          : "Character: estimated from the motion");
         }
         {
             // (both rules mark what the analysis finds attached to the camera - cs_analyze - which the share reads too: cs_share_up)
@@ -1885,6 +1888,35 @@ void draw_overlay(effect_runtime*) {
                 reshade::set_config_value(nullptr, "FrameWarp", "ForceBorderless", borderless ? "1" : "0");
             hint("XPAR can't show over exclusive fullscreen; applies when the game is restarted; remembered for this game.");
         }
+    }
+
+    // Our features (testing): every setting of the features being tried on this fork, always shown - the menu is tidied when they
+    // are final.
+    if (ImGui::CollapsingHeader("Our features (testing)", ImGuiTreeNodeFlags_DefaultOpen)) {
+        bool vm = s.viewmodel_mask != 0;
+        if (ImGui::Checkbox("Keep the viewmodel still by its exact outline", &vm)) s.viewmodel_mask = vm;
+        hint("The first-person hands and weapon, as a game adapter tells their draws, drawn once more into an exact coverage at "
+             "the screen's size: wholly covered pixels are kept as the game's frame has them, the edge pixels taken apart against "
+             "the scenery behind them, and the warp cut at their outline - no rim of old background round the gun on a quick pan. "
+             "\"Keep still\"'s character/weapon mask takes their exact outline too, in place of the motion's estimate. "
+             "Needs XPAR's own engine, the continuous warp (with or without the forward splat) and a game adapter that knows the "
+             "first-person draws (X-Ray). "
+             "Remembered per game.");
+        if (vm) {
+            const auto c = fw::viewmodel_cover::stats();
+            if (c.in_use)
+                ImGui::TextDisabled("(game: %u draw%s again at %ux%u, %ux samples, GPU %.3f ms, p95 %.3f)", c.draws, c.draws == 1 ? "" : "s",
+                                    c.width, c.height, c.samples, c.gpu_ms_med, c.gpu_ms_p95);
+            else
+                ImGui::TextDisabled("(game: no coverage - %s)", c.reason);
+            if (p.viewmodel_state == 1)
+                ImGui::TextDisabled("(presenter: in use - the last 10 s, %u warps of %u refreshes)", p.viewmodel_warped, p.viewmodel_refreshes);
+            else if (p.viewmodel_state == 2)
+                ImGui::TextDisabled("(presenter: not in use - %s)", p.viewmodel_note);
+        }
+        static const char* const kViews[] = {"Off", "Coverage (white: covered, orange: edge, blue: by depth only)", "Scenery behind the edge (magenta: none found)"};
+        int view = static_cast<int>(std::min(s.viewmodel_view, 2u));
+        if (ImGui::Combo("Viewmodel view (debug)", &view, kViews, 3)) s.viewmodel_view = static_cast<std::uint32_t>(view);
     }
 
     if (ImGui::CollapsingHeader("Debug")) {
@@ -2130,10 +2162,16 @@ void register_callbacks() {
     reshade::register_overlay("XPAR", draw_overlay);
     // (last: registers nothing unless the game has an adapter - adapters/host.cpp; its present event then runs after the
     // add-on's own. What it says about the HUD goes where ui_layer's Direct3D 11 copies go, under the same setting)
-    fw::adapters::host::init([](std::uint64_t picture, std::uint32_t kind, std::uint64_t context) {
-        if (g_producer && g_producer->shared() && fw::hud_layers_on(g_producer->shared()->settings))
-            g_producer->on_hud_before_d3d11(reinterpret_cast<ID3D11Resource*>(picture), kind, reinterpret_cast<ID3D11DeviceContext*>(context));
-    });
+    fw::adapters::host::init(
+        [](std::uint64_t picture, std::uint32_t kind, std::uint64_t context) {
+            if (g_producer && g_producer->shared() && fw::hud_layers_on(g_producer->shared()->settings))
+                g_producer->on_hud_before_d3d11(reinterpret_cast<ID3D11Resource*>(picture), kind, reinterpret_cast<ID3D11DeviceContext*>(context));
+        },
+        // (the viewmodel mask: the box, and its coverage with the frame)
+        []() { return g_producer && g_producer->shared() && g_producer->shared()->settings.enabled && g_producer->shared()->settings.viewmodel_mask; },
+        [](std::uint64_t texture, std::uint64_t, float lo, float hi) {
+            if (g_producer) g_producer->on_viewmodel_d3d11(reinterpret_cast<ID3D11Texture2D*>(texture), lo, hi);
+        });
 }
 void unregister_callbacks() {
     fw::adapters::host::shutdown();

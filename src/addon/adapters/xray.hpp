@@ -14,6 +14,10 @@
 // Draws writing no colour (X-Ray's occlusion queries draw onto the back buffer that way) are left out.
 // Verdict per frame: confirmed when the sequence held (a copy kept, or no HUD), contradicted when a copy had to be given
 // up, not seen otherwise (menus, loading screens).
+//
+// First person (kCapFirstPerson): X-Ray draws the hands and weapon squashed into the near end of the depth range (viewport 0's
+// MaxDepth 0.02, rmNear, plus rounding): a draw with such a viewport bound on its context, writing colour, before this frame's
+// HUD copy, is one of them; the depth they leave is in [0, kFirstPersonMaxDepth] (measured in Anomaly with SSS, R&D cecdf63).
 #include "addon/adapters/adapter.hpp"
 #include "addon/fourth_pattern.hpp"
 #include <unordered_map>
@@ -24,10 +28,14 @@ class XRayAdapter final : public GameAdapter {
 public:
     static constexpr std::uint32_t kMaxPictureVertices = 6;  // (a full-screen quad as two triangles, or fewer)
 
-    std::uint32_t capabilities() const override { return kCapHud; }
+    static constexpr float kFirstPersonMaxDepth = 0.0201f;
+
+    std::uint32_t capabilities() const override { return kCapHud | kCapFirstPerson; }
     void on_event(const AdapterEvent& event, Output& out) override;
     Verdict end_frame() override;
     void reset() override;
+    bool first_person_draw(const AdapterEvent& e) const override;
+    bool first_person_depth(float& lo, float& hi) const override { lo = 0.0f; hi = kFirstPersonMaxDepth; return true; }
 
 private:
     struct Bound {
@@ -38,6 +46,7 @@ private:
     void presented(Output& out);
 
     std::unordered_map<std::uint64_t, Bound> bound_;              // per context
+    std::unordered_map<std::uint64_t, bool> near_;                // per context: viewport 0 squashed into the near depth
     std::unordered_map<std::uint64_t, fw::fourth::State> steps_;  // per back buffer, this frame
     bool seen_ = false;               // the HUD has been seen drawn this way (before that, "no HUD" is never said)
     std::uint64_t hud_context_ = 0;   // the context the HUD was last drawn on

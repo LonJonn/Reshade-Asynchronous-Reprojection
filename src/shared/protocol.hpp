@@ -11,7 +11,7 @@ inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); re
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
 constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
-constexpr std::uint32_t kVersion = 97;  // (97: Settings::movement_frames; 96: Settings::overscan_pct, PresenterStatus::overscan_*; 95: Shared::handoff, the intake in the game; 94: Settings::dev_features_off; 93: Settings::whole_pixels; 92: Settings::even_pacing; 90: a test build installed 2026-11-12, never committed)
+constexpr std::uint32_t kVersion = 98;  // (98: Tex kViewmodel, SlotMeta::fp_depth, Settings::viewmodel_*, PresenterStatus::viewmodel_*; 97: Settings::movement_frames; 96: Settings::overscan_pct, PresenterStatus::overscan_*; 95: Shared::handoff, the intake in the game; 94: Settings::dev_features_off; 93: Settings::whole_pixels; 92: Settings::even_pacing; 90: a test build installed 2026-11-12, never committed)
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -27,10 +27,12 @@ constexpr int kSlots = 4;
 // kMotionProbe: the motion search (motion_search.hpp) - one of the game's render targets, tried as its motion vectors.
 // kStencil: the stencil of the game's depth-stencil (R8, StencilMask=1, development - see Producer::stencil_stage): where the game marks its
 // characters, for the character mask (Renderer::stencil_character).
-enum Tex : int { kBackbuffer = 0, kHudless, kUi, kDepth, kMotion, kScene, kGen0, kGen1, kGen2, kHudProbe, kMotionProbe, kStencil, kTexCount };
+// kViewmodel: the first-person models' exact coverage at the picture's size (R8, in 1/8 steps: how much of each pixel they cover),
+// from a game adapter's first-person draws drawn again (viewmodel_cover.hpp); with SlotMeta::fp_depth, for the viewmodel mask.
+enum Tex : int { kBackbuffer = 0, kHudless, kUi, kDepth, kMotion, kScene, kGen0, kGen1, kGen2, kHudProbe, kMotionProbe, kStencil, kViewmodel, kTexCount };
 constexpr int kMaxGenerated = 3;
 inline const char* tex_name(int t) {
-    static const char* n[] = {"backbuffer", "hudless", "ui", "depth", "motion", "scene", "gen0", "gen1", "gen2", "hudprobe", "motionprobe", "stencil"};
+    static const char* n[] = {"backbuffer", "hudless", "ui", "depth", "motion", "scene", "gen0", "gen1", "gen2", "hudprobe", "motionprobe", "stencil", "viewmodel"};
     return t >= 0 && t < kTexCount ? n[t] : "?";
 }
 
@@ -86,6 +88,9 @@ struct SlotMeta {
     std::uint32_t matrices;          // the camera search: this frame's candidates
     MatrixCandidate matrix[kMatrixCandidates];
     std::uint32_t motion_channels;   // ...kMotion's channels for x and y, each + 1 (x, y << 8; 0: as they are)
+    // The viewmodel mask (with kViewmodel): the depth range, as the depth buffer stores it, the first-person models are drawn in
+    // (a game adapter's - X-Ray squashes them into 0 .. 0.02). hi <= lo: none.
+    float fp_depth[2];
 };
 
 // Settings are written by the add-on UI and read by the presenter.
@@ -179,6 +184,10 @@ struct Settings {
     std::uint32_t movement_frames;     // default kMovementNoLimit: the most refreshes after a game frame over which walking and strafing are
                                        // interpolated; the camera's turns always are. 0: none - movement steps at the game's frame rate
                                        // (PoseSettings::movement_refreshes; saved per game)
+    std::uint32_t viewmodel_mask;      // default off (our features, testing): the first-person models kept still by their exact outline
+                                       // (Tex kViewmodel + SlotMeta::fp_depth): the warp's field cut at their edge, wholly covered pixels
+                                       // held, edge pixels taken apart against the scenery behind them (Renderer::set_viewmodel; saved)
+    std::uint32_t viewmodel_view;      // (debug, not saved) 0 off, 1 the coverage, 2 the scenery estimated behind the edge pixels
 };
 // (Settings::dev_features_off: each bit one category, by what it does in the final picture)
 enum DevFeature : std::uint32_t {
@@ -277,7 +286,8 @@ struct PresenterStatus {
     // behaving like a HUD (0: none) - the add-on learns again.
     std::uint32_t hud_learn_pick, hud_learn_fail;
     // Where the character mask comes from (the panel says it): 0 estimated from the motion, 1 the game's depth-stencil marks the character
-    // (StencilMask=1, development - Renderer::stencil_character)
+    // (StencilMask=1, development - Renderer::stencil_character), 2 the viewmodel mask's first-person depth slice (Settings::viewmodel_mask,
+    // with a game adapter's coverage - Renderer::viewmodel_character)
     std::uint32_t character_source;
     // The game's ReShade effects on the presenter's picture (Settings::reshade_on_output, output_effects.hpp): 0 off (the setting off when
     // the presenter started), 1 not available (reshade_note says why), 2 ready - not drawing (no effects on in the game, its ReShade menu
@@ -293,6 +303,11 @@ struct PresenterStatus {
     // Overscan (Settings::overscan_pct): 0 off, 1 in use, 2 asked for but not possible (overscan_note says why)
     std::uint32_t overscan_state;
     char overscan_note[96];
+    // The viewmodel mask (Settings::viewmodel_mask): 0 off, 1 in use, 2 asked for but not in use (viewmodel_note says why); the
+    // refreshes of the last 10 s that used it, and the warp's
+    std::uint32_t viewmodel_state;
+    std::uint32_t viewmodel_refreshes, viewmodel_warped;
+    char viewmodel_note[96];
 };
 
 struct HookStats {

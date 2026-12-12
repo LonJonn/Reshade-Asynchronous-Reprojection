@@ -49,6 +49,7 @@ struct IngestedSource {
     bool has_probe = false;
     std::uint32_t hud_candidate = 0;
     bool has_stencil = false;  // the game's stencil on the depth's grid, in kPStencil (StencilMask=1, development - see stencil_character)
+    bool has_viewmodel = false;  // the first-person models' coverage and side, in kPViewmodel (the viewmodel mask - see take_viewmodel)
     std::uint32_t hud_learned = 0;  // the UI coverage is the learned point's (1), or empty: it did not draw (2)
 };
 
@@ -311,7 +312,8 @@ public:
     // unmarked, are not. scale: the analysis' (raw -> uv). character_source(): 1 while the stencil gives the character (the panel says it).
     void stencil_character(const IngestedSource& src, const float view_to_clip[16], const float clip_to_prev[16], float scale_x, float scale_y,
                            bool scale_valid, bool depth_inverted = true);
-    std::uint32_t character_source() const { return sten_found_ ? 1u : 0u; }
+    // (2: the viewmodel mask's first-person depth slice - see viewmodel_character)
+    std::uint32_t character_source() const { return sten_found_ ? 1u : vm_character_ ? 2u : 0u; }
     std::string stencil_report() const {  // (development: the values taken, turning, found)
         std::string t = "values";
         for (int v = 0; v < 256; ++v) if ((sten_set_[v >> 5] >> (v & 31)) & 1u) t += " " + std::to_string(v);
@@ -465,11 +467,22 @@ public:
     void set_tether(bool on) { tether_ = on; }
     // Overscan (Settings::overscan_pct): the game's frame shows a wider view than the screen - the share of its width and height
     // shown (1: off). The warp then draws the centre, scaled up to the output, and turns into the margin; the HUD - the UI layer
-    // and what is held as HUD - stays where the game lays it out (see ow_out_uv). Only with the continuous warp's search (no
-    // forward splat, no low-resolution refreshes): overscan_usable() says whether a warp now draws with it.
+    // and what is held as HUD - stays where the game lays it out (see ow_out_uv). Only with the continuous warp, its search or the
+    // forward splat (no low-resolution refreshes): overscan_usable() says whether a warp now draws with it.
     void set_overscan(float shown_x, float shown_y) { overscan_[0] = shown_x; overscan_[1] = shown_y; }
     bool overscan_wanted() const { return overscan_[0] < 0.9999f || overscan_[1] < 0.9999f; }
-    bool overscan_usable() const { return overscan_wanted() && tether_ && !warp_splat_ && !lowres_between_; }
+    bool overscan_usable() const { return overscan_wanted() && tether_ && !lowres_between_; }
+    // The viewmodel mask (Settings::viewmodel_mask - our features, testing): the first-person models by their exact outline - the
+    // add-on's coverage (Tex kViewmodel) and their depth range (SlotMeta::fp_depth), taken in as kPViewmodel (take_viewmodel). The
+    // continuous warp's field cut at their edge, the wholly covered pixels held, the edge pixels taken apart against the scenery
+    // estimated behind them (see ow_vm). Only with the continuous warp (as overscan); view: 0 off, 1 the coverage, 2 that
+    // estimate (debug). viewmodel_usable(): a warp now can draw with it, given a frame that has it (IngestedSource::has_viewmodel).
+    // It is also the character source (viewmodel_character, character_source() 2): the motion analysis' attached pixels near the
+    // camera are the first-person depth slice, so everything reading the character mask - what is held, the follow share, the
+    // memory, the forward splat's rules - has their exact outline. With the forward splat its claims cut the field as well.
+    void set_viewmodel(bool on, int view) { viewmodel_ = on; viewmodel_view_ = view; }
+    bool viewmodel_usable() const { return viewmodel_ && tether_ && !lowres_between_; }
+    std::uint32_t viewmodel_warps() const { return viewmodel_warps_; }  // (warps drawn with it, counting up)
     // (each pass's work only where it can change its result - the halo of the blend's movers, the mask away from the HUD and the
     // carried: groups that provably write a constant write it and stop. The same output bit for bit; off for the A/B - the feature test)
     void set_pass_limits(bool on) { pass_limits_ = on; }
@@ -715,7 +728,7 @@ private:
         DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
         D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     };
-    enum PrivateId { kPBackbuffer, kPHudless, kPUi, kPDepth, kPMotion, kPZeroUi, kPOutput, kPObject, kPObjKindA, kPObjKindB, kPGen0, kPGen1, kPGen2, kPGenZ0, kPGenZ1, kPGenZ2, kPPrevious, kPHudScore, kPMask, kPScene, kPAttached, kPWorld, kPFill, kPMem0, kPMem1, kPMemZ0, kPMemZ1, kPRampRows, kPRamp, kPWarpMask, kPHudKind, kPStashColor, kPStashDepth, kPStashMotion, kPStashHudless, kPStash2Color, kPStash2Hudless, kPStash2Depth, kPStash2Motion, kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB, kPRetCells, kPRetEncl, kPRetA, kPRetB, kPRetLayer, kPHudLearned, kPHudTiles, kPWarpClaims, kPStill, kPGrowA, kPGrowB, kPProbe, kPProbeTilesA, kPProbeTilesB, kPShareA, kPShareB, kPShareT, kPShare, kPRetDirtyA, kPRetDirtyB, kPShareT2, kPShareHalf, kPRecColour, kPRecUi, kPShareResid, kPOwnMove, kPPaths, kPShareSeam, kPAttHist, kPMemVis, kPUiTiles, kPWarpBeside, kPWarpHeld, kPLowScene, kPMaskRaw, kPMemF0, kPMemF1, kPMemFZ0, kPMemFZ1, kPGunMove, kPMemRatio, kPMotionProbe, kPMotionGame, kPStencil, kPStenCellsA, kPStenCellsB, kPStenMask, kPStenGrowA, kPStenGrowB, kPStenAge, kPStenLumaA, kPStenLumaB, kPStenElig, kPStenFringeA, kPStenFringeB, kPDepthVA, kPDepthVB, kPMemMask, kPShareSm, kPShareSmA, kPRecOut, kPTetherA, kPTetherB, kPTetherT, kPTetherF, kPTetherP, kPGunFlag, kPOwnT, kPToPrev, kPPrevCol, kPPrevTo, kPFitPart, kPFit, kPTetherRA, kPTetherRB, kPOwnTiles, kPTetherN, kPTetherS, kPProbeFoot, kPLayerPrev, kPFillPrev, kPPush0, kPPush1, kPPush2, kPPush3, kPPush4, kPPush5, kPCount };
+    enum PrivateId { kPBackbuffer, kPHudless, kPUi, kPDepth, kPMotion, kPZeroUi, kPOutput, kPObject, kPObjKindA, kPObjKindB, kPGen0, kPGen1, kPGen2, kPGenZ0, kPGenZ1, kPGenZ2, kPPrevious, kPHudScore, kPMask, kPScene, kPAttached, kPWorld, kPFill, kPMem0, kPMem1, kPMemZ0, kPMemZ1, kPRampRows, kPRamp, kPWarpMask, kPHudKind, kPStashColor, kPStashDepth, kPStashMotion, kPStashHudless, kPStash2Color, kPStash2Hudless, kPStash2Depth, kPStash2Motion, kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB, kPRetCells, kPRetEncl, kPRetA, kPRetB, kPRetLayer, kPHudLearned, kPHudTiles, kPWarpClaims, kPStill, kPGrowA, kPGrowB, kPProbe, kPProbeTilesA, kPProbeTilesB, kPShareA, kPShareB, kPShareT, kPShare, kPRetDirtyA, kPRetDirtyB, kPShareT2, kPShareHalf, kPRecColour, kPRecUi, kPShareResid, kPOwnMove, kPPaths, kPShareSeam, kPAttHist, kPMemVis, kPUiTiles, kPWarpBeside, kPWarpHeld, kPLowScene, kPMaskRaw, kPMemF0, kPMemF1, kPMemFZ0, kPMemFZ1, kPGunMove, kPMemRatio, kPMotionProbe, kPMotionGame, kPStencil, kPStenCellsA, kPStenCellsB, kPStenMask, kPStenGrowA, kPStenGrowB, kPStenAge, kPStenLumaA, kPStenLumaB, kPStenElig, kPStenFringeA, kPStenFringeB, kPDepthVA, kPDepthVB, kPMemMask, kPShareSm, kPShareSmA, kPRecOut, kPTetherA, kPTetherB, kPTetherT, kPTetherF, kPTetherP, kPGunFlag, kPOwnT, kPToPrev, kPPrevCol, kPPrevTo, kPFitPart, kPFit, kPTetherRA, kPTetherRB, kPOwnTiles, kPTetherN, kPTetherS, kPProbeFoot, kPLayerPrev, kPFillPrev, kPPush0, kPPush1, kPPush2, kPPush3, kPPush4, kPPush5, kPVmCover, kPViewmodel, kPCount };
 
     // What the warp reads of a frame taken in besides its textures (the intake in the game, step 2a): with split queues
     // the shown frame's, made by the intake and handed over with the set (show_intake, set_split); the single queue reads
@@ -755,7 +768,7 @@ private:
     static bool shown_id(PrivateId id) {
         return id == kPBackbuffer || id == kPHudless || id == kPUi || id == kPDepth || id == kPMask || id == kPFill || id == kPWarpMask || id == kPShare || id == kPOwnMove || id == kPToPrev ||
                (id >= kPGen0 && id <= kPGenZ2) ||
-               id == kPRetLayer || id == kPUiTiles || id == kPGunMove;
+               id == kPRetLayer || id == kPUiTiles || id == kPGunMove || id == kPViewmodel;
     }
     const Private& shown(PrivateId id) const { return split_ && shown_id(id) ? front_[id] : private_[id]; }
     void swap_shown(bool rotate = false);  // exchanges the two sets (and the per-texture descriptors); rotate: the three (three_sets_)
@@ -802,6 +815,8 @@ private:
     void create_swapchain_views();
     // HUD in this frame from the upscaler's output (into the HUD score texture, 1 = HUD).
     bool detect_hud_from_scene(const struct XConstants& base, bool fill, PrivateId out = kPHudScore);
+    bool take_viewmodel(const SlotMeta& m, ID3D12Resource* source, int slot, const Rect2& depth_rect, std::uint32_t w, std::uint32_t h);
+    void viewmodel_character(const struct XConstants& analysis);
     void set_x_srv(UINT index, PrivateId id, bool from_shown = false);
     void set_x_srv_back(UINT index, PrivateId id);  // (the set shown before - three_sets_)
     void set_x_uav(UINT index, PrivateId id);
@@ -894,6 +909,11 @@ private:
     ComPtr<ID3D12PipelineState> cs_gen_depth_, cs_gen_unui_, cs_hudless_clear_, cs_hudless_count_, cs_hudless_score_, cs_hudless_fill_, cs_layer_hud_, cs_layer_check_clear_, cs_layer_check_, cs_layer_keep_, cs_obj_join_init_, cs_obj_join_, cs_obj_join_final_, cs_still_, cs_hold_fill_, cs_grow_init_, cs_grow_clear_, cs_grow_, cs_grow_final_, cs_copy4_;
     bool warp_splat_ = false;  // set_warp_splat
     float overscan_[2] = {1.0f, 1.0f};  // set_overscan: the share of the frame's width, height shown
+    bool viewmodel_ = false;  // set_viewmodel
+    int viewmodel_view_ = 0;
+    std::uint32_t viewmodel_warps_ = 0;
+    float vm_range_[2] = {0, 0};  // (the first-person depth range of the frame last taken in - take_viewmodel)
+    bool vm_character_ = false;   // (the last analysis took the viewmodel mask as the character - viewmodel_character)
     bool rig_check_ = false;   // set_rig_check
     bool still_reset_ = false; // hold_characters: the score starts over
     // hold_characters' growing along depth: the held area's size on the half grid (read back), its buffers
@@ -992,7 +1012,7 @@ private:
     bool learning_stalled_ = true;
     std::uint32_t detection_idle_ = 0;  // game frames since the HUD was last detected (build_no_warp_mask)
     std::uint32_t scene_idle_ = 0;      // game frames since the upscaler's output last came (ingest)
-    ComPtr<ID3D12PipelineState> cs_attached_, cs_ref_pick_, cs_ref_frac_, cs_depth_vec_, cs_mem_mask_, cs_share_weights_, cs_ref_raw_, cs_share_rows_, cs_share_cols_, cs_analyze_, cs_reduce_, cs_hud_, cs_hud_world_, cs_mask_, cs_clear_score_, cs_hud_count_, cs_clear_counts_, cs_hud_apply_, cs_hud_gate_, cs_sample_, cs_tint_, cs_hud_tiles_, cs_hud_spread_, cs_scene_clear_, cs_scene_accum_, cs_scene_finish_, cs_scene_tiles_, cs_scene_hud_, cs_scene_fill_, cs_scene_grey_, cs_scene_grey_finish_, cs_scene_wash_, cs_scene_wash_finish_, cs_own_warp_, cs_own_warp_reset_, cs_own_warp_lean_, cs_own_warp_seek_, cs_own_warp_args_, cs_own_warp_rest_, cs_warp_claims_clear_, cs_warp_claim_, cs_warp_beside_, cs_warp_held_, cs_own_warp_up_, cs_mask_smooth_, cs_memory_, cs_mem_ratio_, cs_mem_relight_, cs_gun_motion_, cs_gun_check_, cs_mem_vis_, cs_hudless_ui_, cs_hudless_keep_, cs_ui_tiles_, cs_layer_unblend_, cs_layer_seam_clear_, cs_ramp_rows_, cs_ramp_, cs_flow_luma_, cs_flow_feat_, cs_flow_search_, cs_flow_search_par_, cs_flow_lk_, cs_flow_median_, cs_flow_motion_, cs_flow_fill_, cs_camera_fill_, cs_probe_tiles_, cs_probe_clear_, cs_probe_score_, cs_share_measure_, cs_share_blur_, cs_share_bins_, cs_share_final_, cs_share_up_, cs_share_seam_, cs_att_hist_, cs_rec_down_, cs_share_resid_, cs_resid_blur_, cs_own_up_, cs_own_halo_h_, cs_own_halo_v_, cs_to_prev_, cs_fit_sums_, cs_fit_total_, cs_tether_init_, cs_tether_step_, cs_tether_fine_, cs_tether_final_, cs_tether_pick_, cs_tether_reach0_, cs_tether_reach_, cs_tether_need_, cs_tether_span_, cs_pp_init_, cs_pp_down_, cs_pp_up_;
+    ComPtr<ID3D12PipelineState> cs_attached_, cs_ref_pick_, cs_ref_frac_, cs_depth_vec_, cs_mem_mask_, cs_share_weights_, cs_ref_raw_, cs_share_rows_, cs_share_cols_, cs_analyze_, cs_reduce_, cs_hud_, cs_hud_world_, cs_mask_, cs_clear_score_, cs_hud_count_, cs_clear_counts_, cs_hud_apply_, cs_hud_gate_, cs_sample_, cs_tint_, cs_hud_tiles_, cs_hud_spread_, cs_scene_clear_, cs_scene_accum_, cs_scene_finish_, cs_scene_tiles_, cs_scene_hud_, cs_scene_fill_, cs_scene_grey_, cs_scene_grey_finish_, cs_scene_wash_, cs_scene_wash_finish_, cs_own_warp_, cs_own_warp_reset_, cs_own_warp_lean_, cs_own_warp_seek_, cs_own_warp_args_, cs_own_warp_rest_, cs_warp_claims_clear_, cs_warp_claim_, cs_warp_beside_, cs_warp_held_, cs_own_warp_up_, cs_mask_smooth_, cs_memory_, cs_mem_ratio_, cs_mem_relight_, cs_gun_motion_, cs_gun_check_, cs_mem_vis_, cs_hudless_ui_, cs_hudless_keep_, cs_ui_tiles_, cs_layer_unblend_, cs_layer_seam_clear_, cs_ramp_rows_, cs_ramp_, cs_flow_luma_, cs_flow_feat_, cs_flow_search_, cs_flow_search_par_, cs_flow_lk_, cs_flow_median_, cs_flow_motion_, cs_flow_fill_, cs_camera_fill_, cs_probe_tiles_, cs_probe_clear_, cs_probe_score_, cs_share_measure_, cs_share_blur_, cs_share_bins_, cs_share_final_, cs_share_up_, cs_share_seam_, cs_att_hist_, cs_rec_down_, cs_share_resid_, cs_resid_blur_, cs_own_up_, cs_own_halo_h_, cs_own_halo_v_, cs_to_prev_, cs_fit_sums_, cs_fit_total_, cs_tether_init_, cs_tether_step_, cs_tether_fine_, cs_tether_final_, cs_tether_pick_, cs_tether_reach0_, cs_tether_reach_, cs_tether_need_, cs_tether_span_, cs_pp_init_, cs_pp_down_, cs_pp_up_, cs_vm_side_, cs_vm_character_;
     ComPtr<ID3D12PipelineState> cs_sten_clear_, cs_sten_hist_, cs_sten_cells_, cs_sten_flood_, cs_sten_apply_, cs_sten_count_, cs_sten_grow_init_, cs_sten_grow_, cs_sten_age_, cs_sten_close_, cs_sten_comp_clear_, cs_sten_comp_count_, cs_sten_comp_max_, cs_sten_prune_, cs_sten_luma_, cs_sten_elig_, cs_sten_fringe_, cs_sten_fringe_apply_;
     // Sight reticles (option): the passes, which history texture holds the latest layer, and whether the layer was
     // built for the frame taken in last / the shown one (see cs_ret_layer).

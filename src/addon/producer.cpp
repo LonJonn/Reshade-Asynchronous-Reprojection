@@ -176,6 +176,7 @@ int Producer::slot_for_frame(std::uint64_t frame, bool create) {
         for (auto& t : m.tex) t.valid = 0;
         m.generated = m.per_frame = m.gen_last = 0;
         m.hud_candidate = 0; m.hud_learned = 0;
+        m.fp_depth[0] = m.fp_depth[1] = 0;
         return true;
     };
     for (int i = 0; i < kSlots; ++i) if (shared_->slots[i].state == kFree && claim(i, kFree)) return i;
@@ -361,6 +362,7 @@ void Producer::release_textures() {
     hudless_vk_fresh_ = false;
     d11_before_.Reset(); d11_cover_.Reset(); d11_picture_.Reset(); d11_cover_cs_.Reset(); d11_readable_.Reset(); d11_layer_.Reset();
     d11_layer_taken_ = false;
+    d11_vm_.Reset();
     d11_depth_cs_.Reset(); d11_depth_r32_.Reset();
     d11_before_taken_ = d11_cs_failed_ = d11_none_ = d11_confirmed_ = d11_bb_ = d11_none_bb_ = false;
     for (auto& r : retired_) {
@@ -1479,6 +1481,34 @@ void Producer::d3d11_layer(ID3D11DeviceContext* context, int slot) {
     ++shared_->hooks.ui_layer_handed;
 }
 
+void Producer::on_viewmodel_d3d11(ID3D11Texture2D* cover, float lo, float hi) {
+    std::lock_guard lock(mutex_);
+    if (!ready() || !d11_ || !cover || !(hi > lo)) return;
+    d11_vm_ = cover;
+    d11_vm_depth_[0] = lo; d11_vm_depth_[1] = hi;
+}
+
+// The viewmodel mask's coverage into the presented frame (only at the back buffer's size), with the depth range.
+void Producer::d3d11_viewmodel(ID3D11DeviceContext* context, int slot) {
+    const Microsoft::WRL::ComPtr<ID3D11Texture2D> cover = std::move(d11_vm_);
+    if (!cover) return;
+    auto& m = shared_->slots[slot];
+    D3D11_TEXTURE2D_DESC cd{};
+    cover->GetDesc(&cd);
+    if (!m.tex[kBackbuffer].valid || cd.Width != m.tex[kBackbuffer].width || cd.Height != m.tex[kBackbuffer].height) return;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = cd.Width; desc.Height = cd.Height; desc.Format = cd.Format;
+    if (!ensure_texture(slot, kViewmodel, desc)) return;
+    auto& t = textures_[slot][kViewmodel];
+    context->CopyResource(t.d11.Get(), cover.Get());
+    auto& info = m.tex[kViewmodel];
+    info.width = cd.Width; info.height = cd.Height; info.format = t.desc.Format;
+    info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = cd.Width; info.ext_h = cd.Height;
+    info.valid = 1;
+    m.fp_depth[0] = d11_vm_depth_[0]; m.fp_depth[1] = d11_vm_depth_[1];
+}
+
 void Producer::d3d11_cover(ID3D11DeviceContext* context, int slot, ID3D11Resource* backbuffer) {
     // (under the lock; the game's compute stage is restored after)
     const bool none = d11_none_ && !d11_before_taken_;
@@ -2453,9 +2483,9 @@ void Producer::on_tag_d3d11(std::uint64_t frame, Tex kind, ID3D11Resource* sourc
 
 std::uint64_t Producer::begin_present_d3d11(ID3D11Resource* backbuffer, ID3D11DeviceContext* context) {
     std::lock_guard lock(mutex_);
-    if (!ready() || !d11_ || !backbuffer || !context) return 0;
+    if (!ready() || !d11_ || !backbuffer || !context) { d11_vm_.Reset(); return 0; }
     const int slot = present_slot();
-    if (slot < 0) return 0;
+    if (slot < 0) { d11_vm_.Reset(); return 0; }  // (the viewmodel coverage is this present's: never carried to the next)
     auto& m = shared_->slots[slot];
     ComPtr<ID3D11Texture2D> texture;
     D3D11_TEXTURE2D_DESC sd{};
@@ -2481,6 +2511,7 @@ std::uint64_t Producer::begin_present_d3d11(ID3D11Resource* backbuffer, ID3D11De
     }
     d3d11_layer(context, slot);  // (first pattern: the game's own HUD layer, if the final draw read one this frame)
     d3d11_cover(context, slot, backbuffer);  // (third pattern, or a game adapter's back-buffer copy: the HUD, if a copy before it was taken this frame)
+    d3d11_viewmodel(context, slot);  // (the viewmodel mask's coverage, if the replay made one this frame)
     // (HUD learning paused while the game gives its HUD, as begin_present: after 60 frames with it, until 600 without)
     if (m.tex[kUi].valid || m.tex[kHudless].valid) { game_hud_frames_ = std::min(game_hud_frames_ + 1, 60u); game_hud_missing_ = 0; }
     else if (++game_hud_missing_ >= 600) game_hud_frames_ = 0;

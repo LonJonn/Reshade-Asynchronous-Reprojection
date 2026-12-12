@@ -11,7 +11,13 @@ namespace fw::adapters::host {
 // Called on the game's thread, outside the host's lock, only while the adapter is trusted and the capability on.
 using HudSink = std::function<void(std::uint64_t picture, std::uint32_t kind, std::uint64_t context)>;
 
-void init(HudSink hud_sink);
+// kCapFirstPerson (Direct3D 11): whether the viewmodel mask is wanted now (the panel's box), and where the frame's coverage goes
+// at its present - (texture: ID3D11Texture2D* R8, context: the immediate one, the first-person depth range) as
+// Producer::on_viewmodel_d3d11 takes them. The adapter's first-person draws are drawn again for it (viewmodel_cover.hpp).
+using ViewmodelWanted = std::function<bool()>;
+using ViewmodelSink = std::function<void(std::uint64_t texture, std::uint64_t context, float lo, float hi)>;
+
+void init(HudSink hud_sink, ViewmodelWanted viewmodel_wanted = nullptr, ViewmodelSink viewmodel_sink = nullptr);
 void shutdown();
 // A capability to be used now (offered, switched on, the adapter trusted).
 bool gives(Capability cap);

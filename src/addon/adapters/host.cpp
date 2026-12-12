@@ -2,6 +2,7 @@
 #include "addon/adapters/xray.hpp"
 #include "addon/diag.hpp"
 #include "addon/streamline_hooks.hpp"
+#include "addon/viewmodel_cover.hpp"
 #include <reshade.hpp>
 #include <atomic>
 #include <cstdio>
@@ -27,6 +28,8 @@ std::mutex g_mutex;  // (events come from the game's threads; only ever taken wh
 std::atomic<std::uint64_t> g_immediate{0};  // Direct3D 11: the immediate context's command list (from the present)
 bool g_registered = false;
 HudSink g_hud_sink;  // (the producer's entry point for kCapHud - addon.cpp)
+ViewmodelWanted g_vm_wanted;  // (kCapFirstPerson: the panel's box, and the producer's entry point - addon.cpp)
+ViewmodelSink g_vm_sink;
 Health::State g_logged_health = Health::kProbation;
 // The state the events are told with (under g_mutex): the swap chain's back buffers, each blend state's kind and whether it
 // writes colour, and per context the blend state and pixel shader bound.
@@ -51,8 +54,12 @@ std::string config(const std::string& key) {
 
 // An adapter's code runs under a structured exception guard: a fault inside one lets that adapter go for the run, the
 // game carries on (fault_log's handler still notes the first-chance fault). No C++ objects in here (C2712).
-struct Call { const AdapterEvent* event; };
-void call_core(void* arg) { g_core.on_event(*static_cast<Call*>(arg)->event); }
+struct Call { const AdapterEvent* event; bool first_person; };
+void call_core(void* arg) {
+    Call& c = *static_cast<Call*>(arg);
+    g_core.on_event(*c.event);
+    c.first_person = c.event->kind == EventKind::kDraw && g_core.first_person(*c.event);
+}
 bool guarded(void (*fn)(void*), void* arg) {
     __try {
         fn(arg);
@@ -75,12 +82,13 @@ void log_health() {
     diag_log(now == Health::kDetached ? reshade::log::level::warning : reshade::log::level::info, text);
 }
 
-void dispatch(const AdapterEvent& event) {
+// Returns whether the event was one of the adapter's first-person draws (kCapFirstPerson given).
+bool dispatch(const AdapterEvent& event) {
     std::vector<HostCore::HudOut> hud;
+    Call call{&event, false};
     {
         std::lock_guard lock(g_mutex);
-        if (!g_core.active() || g_core.health() == Health::kDetached) return;
-        Call call{&event};
+        if (!g_core.active() || g_core.health() == Health::kDetached) return false;
         if (!guarded(&call_core, &call)) {
             g_core.detach();
             char text[160];
@@ -95,6 +103,7 @@ void dispatch(const AdapterEvent& event) {
     // (outside the lock: the producer takes its own)
     if (g_hud_sink)
         for (const auto& h : hud) g_hud_sink(h.picture, static_cast<std::uint32_t>(h.kind), h.context);
+    return call.first_person;
 }
 
 AdapterEvent event_for(command_list* cmd, EventKind kind) {
@@ -180,9 +189,9 @@ void on_viewports(command_list* cmd, uint32_t first, uint32_t count, const viewp
     e.max_depth = viewports[0].max_depth;
     dispatch(e);
 }
-void draw_event(command_list* cmd, uint32_t vertices) {
+void draw_event(command_list* cmd, const viewmodel_cover::Draw& draw) {
     AdapterEvent e = event_for(cmd, EventKind::kDraw);
-    e.vertices = vertices;
+    e.vertices = draw.count;
     {
         std::lock_guard lock(g_mutex);
         const auto c = g_contexts.find(e.context);
@@ -192,15 +201,56 @@ void draw_event(command_list* cmd, uint32_t vertices) {
             e.pixel_shader = c->second.pixel_shader;
         }
     }
-    dispatch(e);
+    // (a first-person draw on the immediate context, the mask wanted: drawn again into the coverage first - on Direct3D 11 only,
+    // the only context kind the replay knows; the replay takes only those at the back buffer's size)
+    if (dispatch(e) && !e.deferred && cmd->get_device()->get_api() == device_api::d3d11 && g_vm_wanted && g_vm_wanted())
+        viewmodel_cover::before_draw(e.context, draw);
 }
-bool on_draw(command_list* cmd, uint32_t vertices, uint32_t, uint32_t, uint32_t) {
-    draw_event(cmd, vertices);
+bool on_draw(command_list* cmd, uint32_t vertices, uint32_t instances, uint32_t first_vertex, uint32_t first_instance) {
+    draw_event(cmd, {false, vertices, instances, first_vertex, first_instance, 0});
     return false;  // (never skips the game's draw)
 }
-bool on_draw_indexed(command_list* cmd, uint32_t indices, uint32_t, uint32_t, int32_t, uint32_t) {
-    draw_event(cmd, indices);
+bool on_draw_indexed(command_list* cmd, uint32_t indices, uint32_t instances, uint32_t first_index, int32_t vertex_offset, uint32_t first_instance) {
+    draw_event(cmd, {true, indices, instances, first_index, first_instance, vertex_offset});
     return false;
+}
+
+// The viewmodel mask at the game's present (Direct3D 11): the frame's coverage finished and handed on with the adapter's depth
+// range - or, not wanted, why not (the panel's status line).
+void viewmodel_present(command_queue* queue, swapchain* chain) {
+    if (!queue || queue->get_device()->get_api() != device_api::d3d11 || !chain) return;
+    command_list* immediate = queue->get_immediate_command_list();
+    if (!immediate) return;
+    const resource_desc bb = queue->get_device()->get_resource_desc(chain->get_current_back_buffer());
+    float lo = 0, hi = 0;
+    const char* why_not = nullptr;
+    {
+        std::lock_guard lock(g_mutex);
+        if (!g_vm_wanted || !g_vm_wanted()) why_not = "off";
+        else if (!(g_core.offered() & kCapFirstPerson)) why_not = "the game adapter does not tell first-person draws";
+        else if (!(g_core.enabled() & kCapFirstPerson)) why_not = "switched off ([FrameWarp] AdapterFirstPerson=0)";
+        else if (g_core.health() == Health::kDetached) why_not = "the game adapter was let go for this run";
+        else if (!g_core.first_person_depth(lo, hi)) why_not = "the game adapter is still being checked";
+    }
+    const std::uint64_t texture = viewmodel_cover::present(immediate->get_native(), bb.texture.width, bb.texture.height, why_not);
+    if (texture && g_vm_sink) g_vm_sink(texture, immediate->get_native(), lo, hi);
+    // (the log: when it starts or stops being handed over, and every 10 s while wanted - draws, size, GPU time)
+    static bool was_in_use = false;
+    static ULONGLONG logged_at = 0;
+    const ULONGLONG now = GetTickCount64();
+    const bool in_use = texture != 0;
+    if (in_use != was_in_use || (why_not == nullptr && now - logged_at >= 10000)) {
+        const viewmodel_cover::Stats st = viewmodel_cover::stats();
+        char text[300];
+        if (in_use)
+            std::snprintf(text, sizeof(text), "FrameWarp: viewmodel mask - coverage handed over: %u draw(s) again at %ux%u, %ux samples, GPU %.3f ms (p95 %.3f)",
+                          st.draws, st.width, st.height, st.samples, st.gpu_ms_med, st.gpu_ms_p95);
+        else
+            std::snprintf(text, sizeof(text), "FrameWarp: viewmodel mask - no coverage: %s (%u first-person draw(s) at another size)", st.reason, st.skipped);
+        diag_log(reshade::log::level::info, text);
+        was_in_use = in_use;
+        logged_at = now;
+    }
 }
 // (registered after the add-on's own present event, so it runs before the add-on's ReShade present: what the adapter
 // says at a present reaches the producer before it hands that frame over - Producer::begin_present_d3d11)
@@ -219,6 +269,7 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
     e.kind = EventKind::kPresent;
     e.streamline_frame = streamline_current_frame();
     dispatch(e);
+    viewmodel_present(queue, chain);
 }
 void on_destroy_resource(device*, resource res) {
     {
@@ -233,6 +284,7 @@ void on_destroy_resource(device*, resource res) {
 // A new swap chain or a resize (a resolution or upscaler change): what the adapter learned about the frame starts over.
 void on_init_swapchain(swapchain* chain, bool) {
     note_back_buffers(chain);
+    viewmodel_cover::reset();
     std::lock_guard lock(g_mutex);
     g_core.reset();
 }
@@ -271,11 +323,13 @@ ReShadeRegistrar g_registrar;
 
 }  // namespace
 
-void init(HudSink hud_sink) {
+void init(HudSink hud_sink, ViewmodelWanted viewmodel_wanted, ViewmodelSink viewmodel_sink) {
     wchar_t exe[MAX_PATH]{};
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     std::lock_guard lock(g_mutex);
     g_hud_sink = std::move(hud_sink);
+    g_vm_wanted = std::move(viewmodel_wanted);
+    g_vm_sink = std::move(viewmodel_sink);
     g_logged_health = Health::kProbation;
     g_core.init(table(), GameInfo{exe}, config, g_registrar);
     char text[200];
@@ -291,6 +345,9 @@ void shutdown() {
     std::lock_guard lock(g_mutex);
     g_core.shutdown();
     g_hud_sink = nullptr;
+    g_vm_wanted = nullptr;
+    g_vm_sink = nullptr;
+    viewmodel_cover::reset();
     g_back_buffers.clear();
     g_blend_states.clear();
     g_contexts.clear();

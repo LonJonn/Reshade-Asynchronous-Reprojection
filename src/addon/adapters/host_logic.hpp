@@ -143,6 +143,11 @@ public:
         if (adapter_) adapter_->reset();
         health_.reset();
     }
+    // kCapFirstPerson, given now: whether the draw just passed to on_event is first-person, and their depth range.
+    bool first_person(const AdapterEvent& e) const { return gives(kCapFirstPerson) && adapter_->first_person_draw(e); }
+    bool first_person_depth(float& lo, float& hi) const {
+        return gives(kCapFirstPerson) && adapter_->first_person_depth(lo, hi) && hi > lo;
+    }
     // The adapter failed (a fault inside it): let go for the run.
     void detach() { health_.detach(); }
 

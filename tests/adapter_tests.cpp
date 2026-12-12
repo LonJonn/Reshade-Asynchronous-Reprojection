@@ -24,6 +24,8 @@ struct FakeAdapter final : GameAdapter {
     }
     Verdict end_frame() override { return next; }
     void reset() override { ++resets; }
+    bool first_person_draw(const AdapterEvent& e) const override { return e.kind == EventKind::kDraw; }  // (every draw)
+    bool first_person_depth(float& lo, float& hi) const override { lo = 0.0f; hi = 0.02f; return true; }
 };
 
 bool matches_fake(const GameInfo& game) { return exe_name(game.exe_path) == L"fakegame.exe"; }
@@ -155,7 +157,10 @@ void test_output_gate() {
     draw.context = 7;
     host.on_event(draw);
     EXPECT(host.take_outputs().empty(), "nothing handed on while on probation");
+    float lo = 0, hi = 0;
+    EXPECT(!host.first_person(draw) && !host.first_person_depth(lo, hi), "no first-person draws while on probation");
     for (int i = 0; i < Health::kConfirmFrames; ++i) present(host, Verdict::kConfirmed);
+    EXPECT(host.first_person(draw) && host.first_person_depth(lo, hi) && hi == 0.02f, "first-person draws and their depth range once trusted");
     host.on_event(draw);
     const auto out = host.take_outputs();
     EXPECT(out.size() == 1 && out[0].context == 7 && out[0].picture == 0xBB && out[0].kind == HudBefore::kCopyNow,
@@ -169,6 +174,12 @@ void test_output_gate() {
     off.on_event(draw);
     EXPECT(off.take_outputs().empty(), "nothing handed on with the capability switched off");
     off.shutdown();
+
+    HostCore no_fp;
+    no_fp.init(kTable, GameInfo{L"FakeGame.exe"}, settings({{"AdapterFirstPerson", "0"}}), reg);
+    for (int i = 0; i < Health::kConfirmFrames; ++i) present(no_fp, Verdict::kConfirmed);
+    EXPECT(!no_fp.first_person(draw) && !no_fp.first_person_depth(lo, hi), "no first-person draws with the capability switched off");
+    no_fp.shutdown();
 }
 
 // The X-Ray adapter, fed a frame the way the host tells it (plain events).
@@ -197,6 +208,24 @@ void draw(XRayAdapter& a, Recorder& r, std::uint32_t vertices, Blend blend, std:
     e.pixel_shader = shader;
     e.writes_colour = writes_colour;
     a.on_event(e, r);
+}
+void viewport(XRayAdapter& a, Recorder& r, float max_depth, std::uint64_t context = kCtx) {
+    AdapterEvent e;
+    e.kind = EventKind::kViewport;
+    e.context = context;
+    e.max_depth = max_depth;
+    a.on_event(e, r);
+}
+// A draw as draw() makes it, and whether the adapter calls it first-person.
+bool fp_draw(XRayAdapter& a, Recorder& r, Blend blend = Blend::kNone, std::uint64_t context = kCtx, bool writes_colour = true) {
+    AdapterEvent e;
+    e.kind = EventKind::kDraw;
+    e.context = context;
+    e.vertices = 3000;
+    e.blend = blend;
+    e.writes_colour = writes_colour;
+    a.on_event(e, r);
+    return a.first_person_draw(e);
 }
 Verdict end(XRayAdapter& a, Recorder& r) {
     AdapterEvent e;
@@ -248,6 +277,30 @@ void test_xray() {
         draw(a, r, 400, Blend::kNone, 0x7);  // (more than a full-screen draw: not the picture)
         draw(a, r, 60, Blend::kAlpha, kHudShader);
         EXPECT(end(a, r) == Verdict::kNotSeen && r.said.empty(), "a frame without the pattern is not a verdict");
+    }
+    {  // first person: the draws with viewport 0 squashed into the near depth, before the HUD copy
+        XRayAdapter a;
+        Recorder r;
+        EXPECT((a.capabilities() & kCapFirstPerson) != 0, "X-Ray offers first-person draws");
+        float lo = 1, hi = 0;
+        EXPECT(a.first_person_depth(lo, hi) && lo == 0.0f && hi == XRayAdapter::kFirstPersonMaxDepth, "their depth range [0, 0.0201]");
+        bind(a, r, kSceneTarget, false);
+        viewport(a, r, 1.0f);
+        EXPECT(!fp_draw(a, r), "a draw with the full depth range: scenery");
+        viewport(a, r, 0.02f);
+        EXPECT(fp_draw(a, r), "a draw squashed into the near depth: first-person");
+        EXPECT(!fp_draw(a, r, Blend::kNone, kCtx, false), "...but not one writing no colour");
+        EXPECT(!fp_draw(a, r, Blend::kNone, 0x20), "another context (its own viewport, never squashed): not first-person");
+        viewport(a, r, 1.0f, 0x20);
+        viewport(a, r, 0.02f);
+        bind(a, r, kBackBuffer, true);
+        draw(a, r, 6, Blend::kNone, kPictureShader);
+        draw(a, r, 120, Blend::kAlpha, kHudShader);  // (the HUD copy)
+        EXPECT(!fp_draw(a, r, Blend::kAlpha), "after the frame's HUD copy: the HUD's, not first-person");
+        end(a, r);
+        EXPECT(fp_draw(a, r), "the next frame: first-person again");
+        a.reset();
+        EXPECT(!fp_draw(a, r), "reset: the viewport forgotten");
     }
     {  // before the HUD was ever seen drawn this way, a picture draw alone says nothing
         XRayAdapter a;

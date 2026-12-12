@@ -98,6 +98,10 @@ public:
     virtual Verdict end_frame() = 0;
     // The device, its swap chain or the game's resolution changed: forget what was learned about the frame's layout.
     virtual void reset() {}
+    // kCapFirstPerson: whether the draw just passed to on_event (a kDraw) is one of the first-person models' (hands, weapon)
+    // drawn before this frame's HUD; and the depth range, as the depth buffer holds it, they are drawn into (false: none known).
+    virtual bool first_person_draw(const AdapterEvent&) const { return false; }
+    virtual bool first_person_depth(float& lo, float& hi) const { (void)lo; (void)hi; return false; }
 };
 
 struct AdapterDescriptor {

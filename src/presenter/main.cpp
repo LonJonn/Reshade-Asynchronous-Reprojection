@@ -560,7 +560,7 @@ void open_recordings() {
         }
         g_app.csv_outputs = open_csv(L"outputs.csv",
             "qpc,source_frame,warped,yaw,pitch,horizon_ms,gpu_ms,mark,t_submit,t_gpu_start,t_gpu_end,last_present,present_count,present_refresh,"
-            "sync_refresh,sync_qpc,stats_hr,t_wake,cam_x,cam_y,cam_z,cam_fx,cam_fy,cam_fz,orbit_used,orbit_learned,orbit_consistent,orbit_side,orbit_lift");
+            "sync_refresh,sync_qpc,stats_hr,t_wake,cam_x,cam_y,cam_z,cam_fx,cam_fy,cam_fz,orbit_used,orbit_learned,orbit_consistent,orbit_side,orbit_lift,vm");
     }
     g_recording.store(true, std::memory_order_release);
 }
@@ -1962,7 +1962,15 @@ void render_thread() {
                 if (stencil_mask)
                     renderer.stencil_character(s, cam.view_to_clip, cam.clip_to_prev_clip, float(mv_scale.scale(0, s.depth_rect.w)), float(mv_scale.scale(1, s.depth_rect.h)),
                                                mv_scale.valid, cam.depth_inverted != 0);
-                sh.presenter.character_source = stencil_mask ? renderer.character_source() : 0u;
+                // (2: the viewmodel mask's first-person depth slice - Renderer::viewmodel_character, with the mask on and its coverage in)
+                sh.presenter.character_source = renderer.character_source();
+                {
+                    static std::uint32_t was = 0;
+                    if (sh.presenter.character_source != was)
+                        logf("character mask: %s", sh.presenter.character_source == 2 ? "the viewmodel mask's first-person depth slice"
+                                                   : sh.presenter.character_source == 1 ? "the game's depth-stencil" : "estimated from the motion");
+                    was = sh.presenter.character_source;
+                }
                 if (stencil_mask) {  // (development: how often the stencil came, and the character was found - and each switch, why)
                     static std::uint64_t last_frame = 0;
                     static int frames = 0, without = 0, found = 0, gaps = 0;
@@ -2760,7 +2768,7 @@ void render_thread() {
             const char* note = state != 2 ? ""
                 : !own_engine ? "needs XPAR's own warp engine"
                 : !renderer.tether() ? "needs the continuous warp"
-                : "not with the forward splat or the low-resolution path";
+                : "not with the low-resolution path";
             if (state != sh.presenter.overscan_state) {
                 if (state == 1) logf("overscan: %.1f%% of the shown width per side - %.1f%% of the frame shown", overscan_pct, overscan_shown * 100.0);
                 else if (state == 2) logf("overscan: asked for (%.1f%%) but not in use: %s", overscan_pct, note);
@@ -2768,6 +2776,43 @@ void render_thread() {
             }
             std::snprintf(sh.presenter.overscan_note, sizeof(sh.presenter.overscan_note), "%s", note);
             sh.presenter.overscan_state = state;
+        }
+        // The viewmodel mask (Settings::viewmodel_mask - our features, testing): the first-person models by their exact outline, from a
+        // game adapter's coverage and depth range (Renderer::set_viewmodel). Only the own engine's continuous warp can; otherwise, or
+        // for a frame without them, the warp as without it. The panel's line: the last 10 s.
+        renderer.set_viewmodel(own_engine && settings.viewmodel_mask != 0, int(std::min(settings.viewmodel_view, 2u)));
+        {
+            static std::uint32_t vm_refreshes = 0, vm_with = 0, vm_warps_at = 0;
+            static std::int64_t vm_window = 0;
+            const bool wanted = settings.viewmodel_mask != 0;
+            if (wanted && source.valid) {
+                ++vm_refreshes;
+                if (source.has_viewmodel) ++vm_with;
+            }
+            const char* note = !wanted ? ""
+                : !own_engine ? "needs XPAR's own warp engine"
+                : !renderer.tether() ? "needs the continuous warp"
+                : !renderer.viewmodel_usable() ? "not with the low-resolution path"
+                : !source.has_viewmodel ? "no coverage from the game this frame (adapter off or still checking, no weapon out, a menu)"
+                : "";
+            const std::uint32_t state = !wanted ? 0u : note[0] ? 2u : 1u;
+            if (state != sh.presenter.viewmodel_state) {
+                if (state == 1) logf("viewmodel mask: in use");
+                else if (state == 2) logf("viewmodel mask: asked for but not in use: %s", note);
+                else logf("viewmodel mask: off");
+            }
+            std::snprintf(sh.presenter.viewmodel_note, sizeof(sh.presenter.viewmodel_note), "%s", note);
+            sh.presenter.viewmodel_state = state;
+            const std::int64_t q = qpc_now();
+            if (q - vm_window >= 10 * g_qpc_frequency) {
+                const std::uint32_t warps = renderer.viewmodel_warps() - vm_warps_at;
+                if (wanted && vm_window) logf("viewmodel mask: last 10 s %u refreshes, %u with a coverage, %u warps drew with it", vm_refreshes, vm_with, warps);
+                sh.presenter.viewmodel_refreshes = vm_refreshes;
+                sh.presenter.viewmodel_warped = warps;
+                vm_refreshes = vm_with = 0;
+                vm_warps_at = renderer.viewmodel_warps();
+                vm_window = q;
+            }
         }
         if (source.valid && settings.enabled && !settings.show_original && (!sh.overlay_open || g_always_warp) && source.has_depth) {
             // (paced: the camera as of the planned wake-up, a fixed time before the refresh it is meant for - not
@@ -3252,12 +3297,16 @@ void render_thread() {
             // (the displayed camera too: position and forward, in the game's world; and the orbit pivot - the distance the turn
             // is predicted around, the one measured, the one the recent turns agree on - see PoseModel::orbit)
             const auto& dc = applied.camera;
-            wr(g_app.csv_outputs, "%lld,%llu,%d,%.6f,%.6f,%.4f,%.3f,%d,%lld,%lld,%lld,%u,%u,%u,%u,%lld,%ld,%lld,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
+            // (vm: this refresh's warp drew with the viewmodel mask)
+            static std::uint32_t vm_csv_at = 0;
+            const int vm = renderer.viewmodel_warps() != vm_csv_at ? 1 : 0;
+            vm_csv_at = renderer.viewmodel_warps();
+            wr(g_app.csv_outputs, "%lld,%llu,%d,%.6f,%.6f,%.4f,%.3f,%d,%lld,%lld,%lld,%u,%u,%u,%u,%lld,%ld,%lld,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.4f,%.4f,%.4f,%.4f,%.4f,%d\n",
                          qpc_now(), static_cast<unsigned long long>(source_frame), same_picture ? 2 : int(warped), applied.yaw, applied.pitch,
                          applied.horizon * 1000.0, renderer.last_gpu_ms(), mark, tm.submit, tm.gpu_start, tm.gpu_end, pstats.last_present_count,
                          pstats.present_count, pstats.present_refresh, pstats.sync_refresh, pstats.sync_qpc, static_cast<long>(pstats.hr), wake_qpc,
                          dc.pos.x, dc.pos.y, dc.pos.z, dc.fwd.x, dc.fwd.y, dc.fwd.z, g_app.model.orbit(), g_app.model.learned_orbit(),
-                         g_app.model.consistent_orbit(), g_app.model.orbit_side(), g_app.model.orbit_lift());
+                         g_app.model.consistent_orbit(), g_app.model.orbit_side(), g_app.model.orbit_lift(), vm);
         }
         record_timeline(sh, settings);
         renderer.set_log_stamps(diag());  // (timestamps read back for the log alone: none without diagnostics)
