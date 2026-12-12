@@ -21,6 +21,7 @@
 #include "addon/frame_cap.hpp"
 #include "addon/adapters/host.hpp"
 #include "addon/viewmodel_cover.hpp"
+#include "addon/input_feed.hpp"
 #include "shared/dev_keys.hpp"
 #include <d3d12.h>
 #include <d3dcompiler.h>
@@ -371,6 +372,9 @@ constexpr Persisted kPersisted[] = {
     {"ManualGainPitch", nullptr, &fw::Settings::manual_gain_y},
     {"ManualInputDelay", nullptr, &fw::Settings::manual_delay_ms},
     {"ViewmodelMask", &fw::Settings::viewmodel_mask, nullptr},
+    {"PredictCamera", &fw::Settings::predict_camera, nullptr},
+    {"PredictStrength", nullptr, &fw::Settings::predict_strength},
+    {"PredictHorizon", nullptr, &fw::Settings::predict_horizon_ms},
 };
 constexpr std::size_t kPersistedCount = sizeof(kPersisted) / sizeof(kPersisted[0]);
 double g_persisted[kPersistedCount];  // the values as last written or read
@@ -1027,6 +1031,7 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
         // (diagnostics: the draws of one game frame, on Ctrl+Shift+D - see ui_probe.hpp)
         command_list* immediate = queue && queue->get_device()->get_api() == device_api::d3d11 ? queue->get_immediate_command_list() : nullptr;
         fw::ui_probe::on_present(chain, g_producer->shared()->settings.record_diagnostics != 0, immediate ? immediate->get_native() : 0);
+        fw::input_feed::set_shared(g_producer->shared());  // (the predicted camera - input_feed.hpp)
         fw::g_diag = g_producer->shared()->settings.record_diagnostics != 0;  // (the add-on's log lines - see diag.hpp)
         fw::ui_layer::on_present(chain);
         {
@@ -1917,6 +1922,33 @@ void draw_overlay(effect_runtime*) {
         static const char* const kViews[] = {"Off", "Coverage (white: covered, orange: edge, blue: by depth only)", "Scenery behind the edge (magenta: none found)"};
         int view = static_cast<int>(std::min(s.viewmodel_view, 2u));
         if (ImGui::Combo("Viewmodel view (debug)", &view, kViews, 3)) s.viewmodel_view = static_cast<std::uint32_t>(view);
+
+        ImGui::Spacing();
+        bool predict = s.predict_camera != 0;
+        if (ImGui::Checkbox("Predicted camera (the game fed the mouse ahead)", &predict)) s.predict_camera = predict;
+        hint("At each of its mouse reads the game is fed the mouse movement predicted for when that frame is shown - the mouse's "
+             "speed over the last 16 ms times the horizon - and given it back at its next read; the warp takes it out of the camera "
+             "shown. So the game renders near the camera it is shown with, and the warp covers only the prediction's error (less "
+             "uncovered edge, less of the weapon's rim). Needs a game adapter that reaches the game's mouse (X-Ray) and the camera "
+             "following the mouse. Remembered per game.");
+        ImGui::SliderFloat("Prediction strength", &s.predict_strength, 0.0f, 1.5f, "%.2f");
+        hint("The share of the prediction fed: 1 the whole of it, 0 none. Remembered per game.");
+        ImGui::SliderFloat("Prediction horizon (ms, 0 = auto)", &s.predict_horizon_ms, 0.0f, 80.0f, "%.1f");
+        hint("How far ahead to feed, from the game's mouse read to the camera shown. Auto: how far past its frame's input cutoff the "
+             "camera shown is (the median of the last ~2 s) - what the latency mode in use really shows. Remembered per game.");
+        {
+            const auto f = fw::input_feed::stats();
+            if (!s.predict_camera) {
+                if (f.fed_x || f.fed_y) ImGui::TextDisabled("(off - %ld, %ld counts still to give back at the next read)", f.fed_x, f.fed_y);
+            } else if (f.install_error) {
+                ImGui::TextDisabled("(not feeding - %s)", f.install_error);
+            } else if (f.reason == fw::kFeedOn) {
+                ImGui::TextDisabled("(feeding: horizon %.1f ms; %ld reads, %ld fed, %ld missed; ahead now %ld, %ld counts)", f.horizon_ms, f.reads,
+                                    f.fed_reads, f.missed, f.fed_x, f.fed_y);
+            } else {
+                ImGui::TextDisabled("(not feeding - %s; %ld reads)", fw::feed_reason_text(f.reason), f.reads);
+            }
+        }
     }
 
     if (ImGui::CollapsingHeader("Debug")) {
@@ -2171,7 +2203,9 @@ void register_callbacks() {
         []() { return g_producer && g_producer->shared() && g_producer->shared()->settings.enabled && g_producer->shared()->settings.viewmodel_mask; },
         [](std::uint64_t texture, std::uint64_t, float lo, float hi) {
             if (g_producer) g_producer->on_viewmodel_d3d11(reinterpret_cast<ID3D11Texture2D*>(texture), lo, hi);
-        });
+        },
+        // (the predicted camera: the box - the adapter's hook on the game's mouse is installed the first time it is on)
+        []() { return g_producer && g_producer->shared() && g_producer->shared()->settings.enabled && g_producer->shared()->settings.predict_camera; });
 }
 void unregister_callbacks() {
     fw::adapters::host::shutdown();

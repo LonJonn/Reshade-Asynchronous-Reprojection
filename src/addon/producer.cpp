@@ -77,6 +77,7 @@ void default_settings(Settings& s) {
     s.even_pacing = 1;     // the stick's turn shown evenly (PoseSettings::input_paced)
     s.whole_pixels = 1;    // the warp's picture from whole game pixels (Renderer::set_whole_pixels)
     s.movement_frames = fw::kMovementNoLimit;  // walking and strafing glide over the whole game frame
+    s.predict_strength = 1.0f;  // (the predicted camera, when on: the whole prediction, auto horizon)
 }
 
 Producer::Producer() {

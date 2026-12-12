@@ -1,5 +1,7 @@
 #include "addon/adapters/host.hpp"
 #include "addon/adapters/xray.hpp"
+#include "addon/adapters/xray_input.hpp"
+#include "addon/input_feed.hpp"
 #include "addon/diag.hpp"
 #include "addon/streamline_hooks.hpp"
 #include "addon/viewmodel_cover.hpp"
@@ -18,7 +20,7 @@ using namespace reshade::api;
 // The adapters there are. An entry: {id, name, matches, create}.
 const std::vector<AdapterDescriptor>& table() {
     static const std::vector<AdapterDescriptor> adapters = {
-        {"xray", "X-Ray (S.T.A.L.K.E.R. Anomaly)", xray_matches, xray_create},
+        {"xray", "X-Ray (S.T.A.L.K.E.R. Anomaly)", xray_matches, xray_create, xray_input::install},
     };
     return adapters;
 }
@@ -30,6 +32,8 @@ bool g_registered = false;
 HudSink g_hud_sink;  // (the producer's entry point for kCapHud - addon.cpp)
 ViewmodelWanted g_vm_wanted;  // (kCapFirstPerson: the panel's box, and the producer's entry point - addon.cpp)
 ViewmodelSink g_vm_sink;
+FeedWanted g_feed_wanted;  // (kCapInputFeed: the panel's box - addon.cpp)
+bool g_feed_installed = false;  // (tried: the hook is installed once, the first time it is wanted)
 Health::State g_logged_health = Health::kProbation;
 // The state the events are told with (under g_mutex): the swap chain's back buffers, each blend state's kind and whether it
 // writes colour, and per context the blend state and pixel shader bound.
@@ -252,6 +256,29 @@ void viewmodel_present(command_queue* queue, swapchain* chain) {
         logged_at = now;
     }
 }
+// The predicted camera: the hook on the game's mouse reads installed the first time it is wanted (the capability offered and
+// switched on - not yet trusted: the hook only passes the reads on until it is), and whether to feed, each present.
+void feed_present() {
+    const char* (*install)() = nullptr;
+    bool given = false, offered = false;
+    {
+        std::lock_guard lock(g_mutex);
+        given = g_core.gives(kCapInputFeed);
+        offered = (g_core.enabled() & kCapInputFeed) && g_core.health() != Health::kDetached && g_core.descriptor() &&
+                  g_core.descriptor()->install_input_feed;
+        if (offered) install = g_core.descriptor()->install_input_feed;
+    }
+    input_feed::set_allowed(given);
+    if (g_feed_installed || !install || !g_feed_wanted || !g_feed_wanted()) return;
+    g_feed_installed = true;
+    const char* error = install();
+    input_feed::set_install_error(error);
+    char text[200];
+    std::snprintf(text, sizeof(text), "FrameWarp: predicted camera - the game's mouse reads %s%s", error ? "not hooked: " : "hooked",
+                  error ? error : "");
+    diag_log(error ? reshade::log::level::warning : reshade::log::level::info, text);
+}
+
 // (registered after the add-on's own present event, so it runs before the add-on's ReShade present: what the adapter
 // says at a present reaches the producer before it hands that frame over - Producer::begin_present_d3d11)
 void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*, uint32_t, const rect*) {
@@ -270,6 +297,7 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
     e.streamline_frame = streamline_current_frame();
     dispatch(e);
     viewmodel_present(queue, chain);
+    feed_present();
 }
 void on_destroy_resource(device*, resource res) {
     {
@@ -323,13 +351,14 @@ ReShadeRegistrar g_registrar;
 
 }  // namespace
 
-void init(HudSink hud_sink, ViewmodelWanted viewmodel_wanted, ViewmodelSink viewmodel_sink) {
+void init(HudSink hud_sink, ViewmodelWanted viewmodel_wanted, ViewmodelSink viewmodel_sink, FeedWanted feed_wanted) {
     wchar_t exe[MAX_PATH]{};
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     std::lock_guard lock(g_mutex);
     g_hud_sink = std::move(hud_sink);
     g_vm_wanted = std::move(viewmodel_wanted);
     g_vm_sink = std::move(viewmodel_sink);
+    g_feed_wanted = std::move(feed_wanted);
     g_logged_health = Health::kProbation;
     g_core.init(table(), GameInfo{exe}, config, g_registrar);
     char text[200];
@@ -347,6 +376,8 @@ void shutdown() {
     g_hud_sink = nullptr;
     g_vm_wanted = nullptr;
     g_vm_sink = nullptr;
+    g_feed_wanted = nullptr;
+    input_feed::set_allowed(false);  // (the hook, if installed, stays: it passes the reads on, and the total is given back)
     viewmodel_cover::reset();
     g_back_buffers.clear();
     g_blend_states.clear();

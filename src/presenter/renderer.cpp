@@ -8368,10 +8368,8 @@ void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_pre
     std::swap(to_copy.Transition.StateBefore, to_copy.Transition.StateAfter);
     list_->ResourceBarrier(1, &to_copy);
     // (the viewmodel mask as the character source - before anything reads the analysis: see viewmodel_character)
-    // (FW_VM_NO_CHARACTER, development: the motion's estimate as before, for the A/B)
-    static const bool vm_no_character = std::getenv("FW_VM_NO_CHARACTER") != nullptr;
     vm_character_ = false;
-    if (viewmodel_ && src.has_viewmodel && !vm_no_character) viewmodel_character(c);
+    if (viewmodel_ && src.has_viewmodel) viewmodel_character(c);
     transition(private_[kPObject], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     // (set_held_between: the attached pixels' mean motion - see cs_gun_sum)
     gun_built_ = false;

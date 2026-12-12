@@ -17,7 +17,11 @@ using HudSink = std::function<void(std::uint64_t picture, std::uint32_t kind, st
 using ViewmodelWanted = std::function<bool()>;
 using ViewmodelSink = std::function<void(std::uint64_t texture, std::uint64_t context, float lo, float hi)>;
 
-void init(HudSink hud_sink, ViewmodelWanted viewmodel_wanted = nullptr, ViewmodelSink viewmodel_sink = nullptr);
+// kCapInputFeed: whether the predicted camera is wanted now (the panel's box). The first time it is, the adapter's hook on the
+// game's mouse reads is installed; each present tells input_feed whether it may feed (the capability given).
+using FeedWanted = std::function<bool()>;
+
+void init(HudSink hud_sink, ViewmodelWanted viewmodel_wanted = nullptr, ViewmodelSink viewmodel_sink = nullptr, FeedWanted feed_wanted = nullptr);
 void shutdown();
 // A capability to be used now (offered, switched on, the adapter trusted).
 bool gives(Capability cap);

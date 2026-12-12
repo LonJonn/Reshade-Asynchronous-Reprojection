@@ -3,10 +3,12 @@
 //
 // Games smooth their camera (E33: first-order lag, tau ~150 ms), so the rendered camera is not a
 // direct function of mouse counts. Per axis (yaw, pitch) we model the game camera as
-//     theta(t) = theta_N + tau * w_N * (1 - exp(-h/tau)) + g * sum_i dc_i * (1 - exp(-(t - s_i)/tau))
-// where theta_N / w_N are the angle and angular velocity of the newest rendered frame, h = t - t_N,
-// dc_i are raw mouse counts arriving at s_i (shifted by the input delay d). tau, d are found by grid
-// search and g by least squares on the game's own frame history, continuously.
+//     theta(t) = theta_N + g * P_N * (1 - exp(-h/tau)) + g * sum_i dc_i * (1 - exp(-(t - s_i)/tau))
+// where theta_N is the angle of the newest rendered frame, h = t - t_N, dc_i are raw mouse counts arriving
+// at s_i after the frame's cutoff (shifted by the input delay d), and P_N = sum_j dc_j * exp(-(t_N - s_j)/tau)
+// over the counts before it: the input the smoothed camera has not shown yet, still gliding in (the stick
+// likewise). tau, d are found by grid search and g by least squares on the game's own frame history,
+// continuously. (P_N was tau * w_N / g, the newest frame's mean speed - see PoseModel::glide.)
 //
 // The output shows the camera at "now - latency" (latency = the game's measured sim-to-ingest time
 // minus an optional prediction), so each prediction spans about one game frame. When a new frame
@@ -184,8 +186,9 @@ public:
     void add(double t, long dx, long dy) {
         std::lock_guard lock(mutex_);
         double ts = t;
-        if (!samples_.empty() && t > samples_.back().t) {
-            const double gap = t - samples_.back().t;
+        // (the gap since the device's own previous event: not since an inserted one - see insert)
+        if (last_add_t_ > -1e299 && t > last_add_t_) {
+            const double gap = t - last_add_t_;
             if (gap < kMovingGap) {
                 gaps_[gap_n_ % kGaps] = gap;
                 ++gap_n_;
@@ -198,16 +201,34 @@ public:
                 ts = t - std::min(gap, kCapFactor * sorted[n / 2]);
             }
         }
-        samples_.push_back({ts, t, dx, dy});
-        while (samples_.size() > 2 && samples_.front().t < t - 60.0) samples_.pop_front();
+        last_add_t_ = std::max(last_add_t_, t);
+        if (!samples_.empty() && t < samples_.back().t) {  // (an inserted event is newer: placed by its time)
+            auto it = std::upper_bound(samples_.begin(), samples_.end(), t, [](double v, const Sample& s) { return v < s.t; });
+            samples_.insert(it, Sample{ts, t, dx, dy, false});
+        } else {
+            samples_.push_back({ts, t, dx, dy, false});
+        }
+        while (samples_.size() > 2 && samples_.front().t < samples_.back().t - 60.0) samples_.pop_front();
+    }
+    // An event out of order, at its own time and not spread (the predicted camera's counts fed to the game, known only when the
+    // presenter polls for them - PoseModel::add_fed): placed by its time; the device's gaps are not touched.
+    void insert(double t, long dx, long dy) {
+        std::lock_guard lock(mutex_);
+        auto it = std::upper_bound(samples_.begin(), samples_.end(), t, [](double v, const Sample& s) { return v < s.t; });
+        samples_.insert(it, Sample{t, t, dx, dy, true});
+        while (samples_.size() > 2 && samples_.front().t < samples_.back().t - 60.0) samples_.pop_front();
     }
     // The input over (t0, t1], each part weighted by 1 - exp(-(t_end - t)/tau) (tau <= 0: the plain sum).
     double filtered(int axis, double t0, double t1, double t_end, double tau) const {
         std::lock_guard lock(mutex_);
         auto it = std::upper_bound(samples_.begin(), samples_.end(), t0, [](double v, const Sample& s) { return v < s.t; });
         double total = 0;
-        for (; it != samples_.end() && it->ts <= t1; ++it)
+        // (by time. A device event's spread starts at the device's event before it, so past t1 they all are; an inserted one - not
+        // spread - may lie past t1 with a device event's spread after it still reaching back before t1: stepped over, not the end)
+        for (; it != samples_.end(); ++it) {
+            if (it->ts > t1) { if (!it->inserted) break; continue; }
             total += mouse_event_part(it->ts, it->t, axis ? double(it->dy) : double(it->dx), t0, t1, t_end, tau);
+        }
         return total;
     }
     double counts(int axis, double t0, double t1) const { return filtered(axis, t0, t1, t1, 0.0); }
@@ -215,31 +236,35 @@ public:
     bool moved(double t0, double t1) const {
         std::lock_guard lock(mutex_);
         auto it = std::upper_bound(samples_.begin(), samples_.end(), t0, [](double v, const Sample& s) { return v < s.t; });
-        for (; it != samples_.end() && it->ts <= t1; ++it)
+        for (; it != samples_.end(); ++it) {
+            if (it->ts > t1) { if (!it->inserted) break; continue; }
             if ((it->dx || it->dy) && (it->ts < t1 || it->t <= t1)) return true;
+        }
         return false;
     }
-    void reset() { std::lock_guard lock(mutex_); samples_.clear(); gap_n_ = 0; }
+    void reset() { std::lock_guard lock(mutex_); samples_.clear(); gap_n_ = 0; last_add_t_ = -1e300; }
     // (development: false counts every event at its stamp, as before the spread - replay.exe FW_NO_SPREAD=1, the pose tests)
     void set_spread(bool on) { std::lock_guard lock(mutex_); spread_ = on; }
     // The events after `from`, for the fit (which works on its own copy, without the lock): each one's spread start ts and
     // its own time t.
     void copy_since(double from, std::vector<double>& ts, std::vector<double>& t, std::vector<double>& dx,
-                    std::vector<double>& dy) const {
+                    std::vector<double>& dy, std::vector<char>* inserted = nullptr) const {
         std::lock_guard lock(mutex_);
         auto it = std::upper_bound(samples_.begin(), samples_.end(), from, [](double v, const Sample& s) { return v < s.t; });
         if (it != samples_.begin()) --it;  // (one before: the windows start after `from`)
         for (; it != samples_.end(); ++it) {
             ts.push_back(it->ts); t.push_back(it->t); dx.push_back(double(it->dx)); dy.push_back(double(it->dy));
+            if (inserted) inserted->push_back(it->inserted ? 1 : 0);
         }
     }
 
 private:
-    struct Sample { double ts, t; long dx, dy; };
+    struct Sample { double ts, t; long dx, dy; bool inserted; };  // (inserted: PoseModel::add_fed's, not the device's - see insert)
     mutable std::mutex mutex_;
     std::deque<Sample> samples_;
     double gaps_[kGaps]{};
     std::uint64_t gap_n_ = 0;
+    double last_add_t_ = -1e300;
     bool spread_ = true;
 };
 
@@ -829,6 +854,7 @@ public:
             double theta[2] = {src_.theta[0], src_.theta[1]};
             Vec3 pos = src_.basis.pos;
             double reached = src_.t;
+            double fed_a = src_.t, fed_b = src_.t, fed_w = 0;  // (the frames interpolated, for what they were fed: fed_angle)
             for (std::size_t i = frames_.size(); i-- > 1 && frames_.size() - i < 64;) {
                 const Frame& b = frames_[i];
                 const Frame& a = frames_[i - 1];
@@ -838,9 +864,15 @@ public:
                     for (int k = 0; k < 2; ++k) theta[k] = a.theta[k] + (b.theta[k] - a.theta[k]) * w;
                     pos = a.pos + (b.pos - a.pos) * w;
                     reached = target_t;
+                    fed_a = a.t; fed_b = b.t; fed_w = w;
                     break;
                 }
                 theta[0] = a.theta[0]; theta[1] = a.theta[1]; pos = a.pos; reached = a.t;
+                fed_a = fed_b = a.t; fed_w = 0;
+            }
+            for (int k = 0; k < 2; ++k) {
+                const double d = settings_.manual_gain ? settings_.manual_delay : params_[k].delay;
+                theta[k] -= fed_angle(k, fed_a + d) * (1.0 - fed_w) + fed_angle(k, fed_b + d) * fed_w;
             }
             // (even pacing: the turn the input gives, fitted to the game's camera over its last frames - see input_paced_theta)
             if (input_paced_now(now)) {
@@ -876,7 +908,7 @@ public:
         for (int k = 0; k < 2; ++k) {
             const AxisParams& p = params_[k];
             const double tau = p.tau;
-            going_on[k] = own_ahead ? velocity_term(tau, src_.w[k], h) * settings_.rotation_extrapolation : turned_then[k] - src_.theta[k];
+            going_on[k] = own_ahead ? glide(k, h) * settings_.rotation_extrapolation : turned_then[k] - src_.theta[k];
             delta[k] = going_on[k];
             const double g = gain(k);
             if (settings_.use_mouse && gate_ && follows_ && g != 0.0) {
@@ -884,6 +916,10 @@ public:
                 // Input after the source's cutoff up to the displayed camera time, smoothed like the game.
                 const double end = src_.t + h + d;
                 delta[k] += g * mouse.filtered(k, src_.t + d, std::min(now, end), end, tau);
+                delta[k] -= fed_angle(k, std::min(now, end));  // (the predicted camera: fed ahead of the mouse, not the player's turn)
+            } else {
+                const double d = settings_.manual_gain ? settings_.manual_delay : p.delay;
+                delta[k] -= fed_angle(k, src_.t + d);  // (the frame rendered ahead by what it was fed)
             }
             if (settings_.use_stick && gate_ && p.stick_gain != 0.0) {
                 // The stick up to the displayed camera time; beyond now it is taken as still held where it is.
@@ -951,6 +987,67 @@ public:
         if (settings_.manual_gain) return axis ? settings_.manual_gain_y : settings_.manual_gain_x;
         return params_[axis].gain;
     }
+    // The input given up to the newest frame's cutoff that the smoothed camera has not shown yet (radians, one axis; the
+    // model's own: sum of g * dc * exp(-(cutoff - s)/tau)), and whether an input model drives the axis at all - the same
+    // conditions predict applies the input under.
+    bool input_pending(int k, double& out) const {
+        const AxisParams& p = params_[k];
+        const double tau = p.tau;
+        const double settle = std::min(10.0 * tau, kPendingWindow);
+        out = 0;
+        bool model = false;
+        const double g = gain(k);
+        if (settings_.use_mouse && gate_ && follows_ && g != 0.0) {
+            model = true;
+            const double c = src_.t + (settings_.manual_gain ? settings_.manual_delay : p.delay);
+            if (tau > 0) out += g * (mouse.filtered(k, c - settle, c, c, 0.0) - mouse.filtered(k, c - settle, c, c, tau));
+        }
+        if (settings_.use_stick && gate_ && p.stick_gain != 0.0) {
+            model = true;
+            const double c = src_.t + p.delay;
+            if (tau > 0) out += p.stick_gain * (stick.filtered(k, c - settle, c, c, 0.0, p.stick_power) - stick.filtered(k, c - settle, c, c, tau, p.stick_power));
+        }
+        return model;
+    }
+    // The camera's own turn going on h seconds past the newest frame while there is input (predict's going_on). With an input
+    // model: the input already given that the smoothed camera has not shown yet, gliding in - exact under the model, and it
+    // ends when the input ends. The newest frame's mean speed carried on (what the model's tau * w stands for) overshot every
+    // quick pan that stopped: at the stop that speed was still the pan's, and Anomaly's camera (no smoothing to speak of) was
+    // shown degrees past the stop and pulled back each time (2026-11-21). Without an input model (none learned yet, a menu):
+    // the newest frame's turn carried on, as before.
+    double glide(int k, double h) const {
+        const double tau = params_[k].tau;
+        double pending = 0;
+        if (!input_pending(k, pending)) return velocity_term(tau, src_.w[k], h);
+        return tau > 0 ? pending * (1.0 - std::exp(-h / tau)) : 0.0;
+    }
+    static constexpr double kPendingWindow = 1.0;  // (input older than this counts as shown: e^-(1/0.3) = 4% at the largest tau)
+    // The predicted camera (Shared::feed, input_feed.hpp): counts fed to the game at its mouse read at t go into the mouse
+    // history - so the model sees what the game's camera turned by, its fit too - and their running total is the counts the
+    // game's camera is ahead of the mouse by: taken out wherever a game frame's camera is shown (predict, fed_angle).
+    void add_fed(double t, long dx, long dy) {
+        fed_events_.set_spread(false);
+        mouse.insert(t, dx, dy);
+        fed_events_.insert(t, dx, dy);
+        fed_[0] += double(dx); fed_[1] += double(dy);
+    }
+    double fed_total(int axis) const { return fed_[axis]; }
+    // The counts fed up to time t (the input's time, as the mouse history's): what a frame whose cutoff is t was rendered ahead by.
+    double fed_until(int axis, double t) const { return fed_[axis] - fed_events_.counts(axis, t, 1e300); }
+    // ...as the camera's angle: taken out wherever a game frame's camera is shown as the player's. 0 while the camera does not
+    // follow the mouse (the add-on gives it all back then).
+    double fed_angle(int axis, double t) const {
+        if (!follows_) return 0.0;
+        return gain(axis) * fed_until(axis, t);
+    }
+    // The newest frame: the counts it was fed by its cutoff, and as an angle (logs); its pitch as rendered.
+    double source_fed(int axis) const {
+        return fed_until(axis, src_.t + (settings_.manual_gain ? settings_.manual_delay : params_[axis].delay));
+    }
+    double source_fed_angle(int axis) const {
+        return fed_angle(axis, src_.t + (settings_.manual_gain ? settings_.manual_delay : params_[axis].delay));
+    }
+    double source_pitch() const { return src_.theta[1]; }
     // Input in [a, b] (any mouse movement, the stick past a small deflection) - the camera's turn there counts as the input's
     // (the follow share's two parts); kInputLately: how far back input still counts (a smoothed camera finishing its turn).
     static constexpr double kInputLately = 0.25;
@@ -1075,14 +1172,16 @@ private:
     struct FitJob {
         std::vector<FitFrame> frames;
         std::vector<double> mouse_ts, mouse_t, mouse_v[2], stick_t, stick_v[2];
+        std::vector<char> mouse_inserted;  // (MouseHistory::insert's events: the predicted camera's fed counts)
         AxisParams params[2];
         std::uint64_t generation = 0;
     };
     void snapshot(FitJob& job) const {
         job.frames.reserve(frames_.size());
         for (const Frame& f : frames_) job.frames.push_back({f.t, {f.theta[0], f.theta[1]}, f.gate, f.consecutive});
-        const double from = frames_.empty() ? 0.0 : frames_.front().t - 0.05;  // (the delay grid reaches 10 ms before)
-        mouse.copy_since(from, job.mouse_ts, job.mouse_t, job.mouse_v[0], job.mouse_v[1]);
+        // (the delay grid reaches 50 ms before; the glide looks back up to kPendingWindow before that)
+        const double from = frames_.empty() ? 0.0 : frames_.front().t - 0.05 - kPendingWindow;
+        mouse.copy_since(from, job.mouse_ts, job.mouse_t, job.mouse_v[0], job.mouse_v[1], &job.mouse_inserted);
         stick.copy_since(from, job.stick_t, job.stick_v[0], job.stick_v[1]);
         job.params[0] = params_[0]; job.params[1] = params_[1];
         job.generation = generation_;
@@ -1094,6 +1193,7 @@ private:
         const std::vector<double>& ts;
         const std::vector<double>& t;
         const std::vector<double>& v;
+        const std::vector<char>& inserted;
         std::size_t i = 0;
         double last_t0 = -1e300;
         // The input over (t0, t1], smoothed by tau as of t_end: MouseHistory::filtered.
@@ -1102,8 +1202,24 @@ private:
             last_t0 = t0;
             while (i < t.size() && t[i] <= t0) ++i;
             double total = 0;
-            for (std::size_t j = i; j < t.size() && ts[j] <= t1; ++j) total += mouse_event_part(ts[j], t[j], v[j], t0, t1, t_end, tau);
+            for (std::size_t j = i; j < t.size(); ++j) {
+                if (ts[j] > t1) { if (!inserted[j]) break; continue; }  // (as MouseHistory::filtered)
+                total += mouse_event_part(ts[j], t[j], v[j], t0, t1, t_end, tau);
+            }
             return total;
+        }
+        // The input up to c that a camera smoothed with tau has not shown at c (PoseModel::input_pending; a cursor of its own:
+        // its windows start before the frame's). Kept from the call before - decayed by e^-(dt/tau), the input since added: the
+        // weighting is exponential, so that is exact - instead of summed afresh over up to a second at every frame (with an 8 kHz
+        // mouse that made the fit 40x slower).
+        double p_at = -1e300, p_val = 0, p_tau = 0;
+        double pending(double at, double tau) {
+            if (tau <= 0) return 0.0;
+            const double window = std::min(10.0 * tau, kPendingWindow);
+            if (tau != p_tau || at < p_at || at - p_at > window) p_val = sum(at - window, at, at, 0.0) - sum(at - window, at, at, tau);
+            else p_val = p_val * std::exp(-(at - p_at) / tau) + sum(p_at, at, at, 0.0) - sum(p_at, at, at, tau);
+            p_at = at; p_tau = tau;
+            return p_val;
         }
     };
     struct StickCursor {
@@ -1124,6 +1240,15 @@ private:
             }
             return total + StickHistory::curved_segment(from, t1, value, t_end, tau);
         }
+        double p_at = -1e300, p_val = 0, p_tau = 0;  // (as MouseCursor::pending)
+        double pending(double at, double tau) {
+            if (tau <= 0) return 0.0;
+            const double window = std::min(10.0 * tau, kPendingWindow);
+            if (tau != p_tau || at < p_at || at - p_at > window) p_val = sum(at - window, at, at, 0.0) - sum(at - window, at, at, tau);
+            else p_val = p_val * std::exp(-(at - p_at) / tau) + sum(p_at, at, at, 0.0) - sum(p_at, at, at, tau);
+            p_at = at; p_tau = tau;
+            return p_val;
+        }
     };
 
     // The fit: tau and delay on a grid, the gains by least squares; with stick input in the history, the
@@ -1135,7 +1260,9 @@ public:
 private:
     static void fit_params(FitJob& job) {
         // (kNoSmoothing last: on a tie the earlier entries win, as before it was there)
-        static constexpr double kTaus[] = {0.0, 0.03, 0.05, 0.07, 0.09, 0.12, 0.15, 0.2, 0.3, kNoSmoothing};
+        // (5 to 20 ms: a camera that barely smooths - Anomaly - took 30 ms, then the smallest step, and with it a gain ~15%
+        // high. A tau above the camera's own makes the glide run on past a stop: replayed, Anomaly fits 5 ms best - no overshoot)
+        static constexpr double kTaus[] = {0.0, 0.005, 0.01, 0.02, 0.03, 0.05, 0.07, 0.09, 0.12, 0.15, 0.2, 0.3, kNoSmoothing};
         // (the delay counts from the frame's time stamp - the game's constants time, paced - not its present: a game that reads
         // the mouse before it stamps the frame fits a negative one. DOOM Eternal reads it ~20 ms before: with the grid's bottom
         // at -10 ms the fit took 30 ms of smoothing and twice the gain instead (2026-11-27, to-consolidate #13). Down to -100 ms
@@ -1151,7 +1278,7 @@ private:
         // (Nothing to judge with before a gain is learned.)
         const double g0 = job.params[0].fitted ? job.params[0].gain : 0.0, g1 = job.params[1].fitted ? job.params[1].gain : 0.0;
         if ((g0 != 0.0 || g1 != 0.0) && !frames.empty()) {
-            MouseCursor m0{job.mouse_ts, job.mouse_t, job.mouse_v[0]}, m1{job.mouse_ts, job.mouse_t, job.mouse_v[1]};
+            MouseCursor m0{job.mouse_ts, job.mouse_t, job.mouse_v[0], job.mouse_inserted}, m1{job.mouse_ts, job.mouse_t, job.mouse_v[1], job.mouse_inserted};
             std::size_t s = 0;
             while (s < frames.size()) {
                 std::size_t e = s;
@@ -1173,7 +1300,7 @@ private:
         // the most mouse movement), not the model's gain: a gain learned too small took every real turn for one of these and
         // could never grow again. (Four times, a quarter degree: stopgaps, as the rule above.)
         if (!frames.empty()) {
-            MouseCursor m0{job.mouse_ts, job.mouse_t, job.mouse_v[0]}, m1{job.mouse_ts, job.mouse_t, job.mouse_v[1]};
+            MouseCursor m0{job.mouse_ts, job.mouse_t, job.mouse_v[0], job.mouse_inserted}, m1{job.mouse_ts, job.mouse_t, job.mouse_v[1], job.mouse_inserted};
             struct Stretch { std::size_t s, e; double counts, turned; bool stick; };
             // (the right stick moved during the stretch or held from before it - the no-input rule's test: a turn the stick explains is
             // no camera of the game's own, and judged by the mouse alone every stick turn was one)
@@ -1266,8 +1393,8 @@ private:
                     for (int pi = 0; pi < 3; ++pi) {
                         const double power = kPowers[pi];
                         if (pi > 0 && !stick_used) break;  // (no stick input: the curve does not matter)
-                        MouseCursor mc{job.mouse_ts, job.mouse_t, job.mouse_v[k]};
-                        StickCursor sc{job.stick_t, curved[pi]};
+                        MouseCursor mc{job.mouse_ts, job.mouse_t, job.mouse_v[k], job.mouse_inserted}, mp{job.mouse_ts, job.mouse_t, job.mouse_v[k], job.mouse_inserted};
+                        StickCursor sc{job.stick_t, curved[pi]}, sp{job.stick_t, curved[pi]};
                         // (enough stick movement to trust a gain: judged on the deflection itself, the same for every curve. Through
                         // the curve tried, a stick held about half way - 0.5, squared 0.25 - fell under it for the squared and cubed
                         // curves only: they went without the stick, the straight one won by default and the gain came out at 40%)
@@ -1278,13 +1405,15 @@ private:
                         for (std::size_t i = 2; i < frames.size(); ++i) {
                             const FitFrame &a = frames[i - 2], &b = frames[i - 1], &c = frames[i];
                             if (!b.consecutive || !c.consecutive || !a.gate || !b.gate || !c.gate) continue;
+                            // The turn to the next frame: the new input, smoothed, and the glide of the input already given
+                            // (predict's glide - the model's own, not the last frame's mean speed carried on).
                             const double h = c.t - b.t;
-                            const double w = (b.theta[k] - a.theta[k]) / (b.t - a.t);
-                            const double y = c.theta[k] - b.theta[k] - velocity_term(tau, w, h);
-                            const double u = mc.sum(b.t + d, c.t + d, c.t + d, tau);
+                            const double glide = tau > 0 ? 1.0 - std::exp(-h / tau) : 0.0;
+                            const double y = c.theta[k] - b.theta[k];
+                            const double u = mc.sum(b.t + d, c.t + d, c.t + d, tau) + mp.pending(b.t + d, tau) * glide;
                             suy += u * y; suu += u * u; syy += y * y; excitation += std::fabs(u);
                             if (stick_used) {
-                                const double v = sc.sum(b.t + d, c.t + d, c.t + d, tau);
+                                const double v = sc.sum(b.t + d, c.t + d, c.t + d, tau) + sp.pending(b.t + d, tau) * glide;
                                 svy += v * y; svv += v * v; suv += u * v;
                                 stick_excitation += std::fabs(pi == 0 ? v : raw.sum(b.t + d, c.t + d, c.t + d, tau));
                             }
@@ -1418,6 +1547,8 @@ private:
     AxisParams params_[2];
     std::deque<Frame> frames_;
     Source src_;
+    double fed_[2] = {0, 0};  // the predicted camera: counts the game is fed ahead (add_fed)
+    MouseHistory fed_events_;  // ...each change, at its read (not spread: add_fed)
     bool have_source_ = false;
     bool gate_ = true;
     bool follows_ = true;  // the game's camera follows the mouse (update_follows)

@@ -156,6 +156,7 @@ public:
     // A capability to be used now: offered, switched on, and the adapter trusted.
     bool gives(Capability cap) const { return adapter_ && health_.state() == Health::kHealthy && (enabled_ & cap); }
     const char* name() const { return descriptor_ ? descriptor_->name : nullptr; }
+    const AdapterDescriptor* descriptor() const { return descriptor_; }
     std::uint32_t offered() const { return adapter_ ? adapter_->capabilities() : 0; }
     std::uint32_t enabled() const { return enabled_; }
     Health::State health() const { return health_.state(); }

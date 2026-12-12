@@ -17,7 +17,9 @@
 //
 // First person (kCapFirstPerson): X-Ray draws the hands and weapon squashed into the near end of the depth range (viewport 0's
 // MaxDepth 0.02, rmNear, plus rounding): a draw with such a viewport bound on its context, writing colour, before this frame's
-// HUD copy, is one of them; the depth they leave is in [0, kFirstPersonMaxDepth] (measured in Anomaly with SSS, R&D cecdf63).
+// HUD copy, is one of them; the depth they leave is in [0, kFirstPersonMaxDepth] (measured in Anomaly with SSS).
+//
+// Input feed (kCapInputFeed): X-Ray reads its mouse through DirectInput 8 - xray_input.hpp.
 #include "addon/adapters/adapter.hpp"
 #include "addon/fourth_pattern.hpp"
 #include <unordered_map>
@@ -30,7 +32,7 @@ public:
 
     static constexpr float kFirstPersonMaxDepth = 0.0201f;
 
-    std::uint32_t capabilities() const override { return kCapHud | kCapFirstPerson; }
+    std::uint32_t capabilities() const override { return kCapHud | kCapFirstPerson | kCapInputFeed; }
     void on_event(const AdapterEvent& event, Output& out) override;
     Verdict end_frame() override;
     void reset() override;

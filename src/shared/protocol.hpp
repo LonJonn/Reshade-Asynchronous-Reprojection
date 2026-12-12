@@ -11,7 +11,7 @@ inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); re
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
 constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
-constexpr std::uint32_t kVersion = 98;  // (98: Tex kViewmodel, SlotMeta::fp_depth, Settings::viewmodel_*, PresenterStatus::viewmodel_*; 97: Settings::movement_frames; 96: Settings::overscan_pct, PresenterStatus::overscan_*; 95: Shared::handoff, the intake in the game; 94: Settings::dev_features_off; 93: Settings::whole_pixels; 92: Settings::even_pacing; 90: a test build installed 2026-11-12, never committed)
+constexpr std::uint32_t kVersion = 105;  // (105: FeedReason without kFeedNoFreshFrame; 104: Settings::predict_smooth_ms, predict_cap_deg and PredictFeed::lead_cap gone; 103: Settings::predict_cap_deg, PredictFeed::lead_cap; 102: Settings::predict_smooth_ms for predict_window_ms and predict_accel; 101: Settings::predict_window_ms, predict_accel; 100: PredictFeed::kRing 1024; 99: Settings::predict_*, Shared::feed (the predicted camera); 98: Tex kViewmodel, SlotMeta::fp_depth, Settings::viewmodel_*, PresenterStatus::viewmodel_*; 97: Settings::movement_frames; 96: Settings::overscan_pct, PresenterStatus::overscan_*; 95: Shared::handoff, the intake in the game; 94: Settings::dev_features_off; 93: Settings::whole_pixels; 92: Settings::even_pacing; 90: a test build installed 2026-11-12, never committed)
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -188,6 +188,11 @@ struct Settings {
                                        // (Tex kViewmodel + SlotMeta::fp_depth): the warp's field cut at their edge, wholly covered pixels
                                        // held, edge pixels taken apart against the scenery behind them (Renderer::set_viewmodel; saved)
     std::uint32_t viewmodel_view;      // (debug, not saved) 0 off, 1 the coverage, 2 the scenery estimated behind the edge pixels
+    std::uint32_t predict_camera;      // default off (our features, testing): the game fed the mouse movement predicted for when its frame
+                                       // is shown (a game adapter's kCapInputFeed; Shared::feed, input_feed.hpp); the presenter takes what
+                                       // was fed out of the camera it shows (saved)
+    float predict_strength;            // 0..1.5, default 1: the share of the prediction fed (saved)
+    float predict_horizon_ms;          // the horizon fed, ms; 0: auto, the presenter's (PredictFeed::horizon_ms) (saved)
 };
 // (Settings::dev_features_off: each bit one category, by what it does in the final picture)
 enum DevFeature : std::uint32_t {
@@ -440,6 +445,40 @@ struct Handoff {
     volatile LONG64 game_beat_qpc;    // the game side's last pass (QPC): older than half a second, the exe takes frames in again
 };
 
+// The predicted camera (Settings::predict_camera; shared/input_feed.hpp). One record of each side:
+// - the presenter's: each raw mouse event as it takes it (raw ring), how far ahead to feed (horizon_ms, from its pacing), and
+//   whether to (ok, with reason when not; pitch_ok) - published every refresh (published_qpc);
+// - the add-on's: each change it placed in the game's mouse data at a read (fed ring: the read's qpc and counts) and their
+//   running total (fed_x, fed_y), the counts the game's camera is ahead of the player's; and its counters.
+struct MouseEvent { std::int64_t qpc; std::int32_t dx, dy; };
+enum FeedReason : LONG {
+    kFeedOn = 0, kFeedOff, kFeedNoPresenter, kFeedNotFollowing, kFeedMenu, kFeedNothing, kFeedNotTrusted,
+};
+inline const char* feed_reason_text(LONG r) {
+    switch (r) {
+        case kFeedOn: return "feeding";
+        case kFeedOff: return "off";
+        case kFeedNoPresenter: return "the presenter is not publishing (not running, or reprojection off)";
+        case kFeedNotFollowing: return "the camera does not follow the mouse (a menu, or the mouse model still learning)";
+        case kFeedMenu: return "ReShade menu open";
+        case kFeedNothing: return "nothing to feed (a latency mode that shows a camera between past frames)";
+        case kFeedNotTrusted: return "the game adapter is still being checked, or cannot feed this game";
+        default: return "?";
+    }
+}
+struct PredictFeed {
+    static constexpr int kRing = 1024;  // (an 8 kHz mouse: 128 ms - the feed reads back 16 ms)
+    volatile LONG64 raw_count;
+    MouseEvent raw[kRing];
+    float horizon_ms;
+    volatile LONG ok, pitch_ok, reason;
+    volatile LONG64 published_qpc;
+    volatile LONG64 fed_count;
+    MouseEvent fed[kRing];
+    volatile LONG fed_x, fed_y;
+    volatile LONG reads, fed_reads, missed;
+};
+
 struct Shared {
     std::uint32_t magic, version;
     std::uint32_t producer_pid, pad0;
@@ -490,6 +529,7 @@ struct Shared {
     volatile LONG reshade_fx_active;
     volatile LONG reshade_preset_serial;
     Handoff handoff;  // (the intake in the game - see Handoff)
+    PredictFeed feed;  // (the predicted camera - see PredictFeed)
     volatile LONG64 timeline_count;
     TimelineEvent timeline[kTimeline];
 };
