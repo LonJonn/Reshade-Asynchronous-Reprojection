@@ -93,3 +93,7 @@ NVIDIA Latewarp remains an optional engine requiring its DLL and suitable hardwa
 [pose.hpp](../src/presenter/pose.hpp) learns the camera response to mouse/controller input and predicts the display camera. [camera_motion.hpp](../src/shared/camera_motion.hpp) handles matrix-derived motion, and [frame_clock.hpp](../src/presenter/frame_clock.hpp) regularizes frame timing when simulation timestamps are unavailable. Use the model tests and recordings to validate changes; E33's early gain, delay and orbit measurements are not universal constants. The current presenter disables the measured-orbit warp rather than exposing the old manual orbit controls as an active default.
 
 Routine diagnostics and log-only measurements are opt-in. Log rotation occurs when diagnostics first open in a run; crash and add-on initialization-failure reports are exceptions. See [testing and diagnostics](../dev/docs/testing-and-diagnostics.md) for tests, recording controls and verification limits.
+
+## Game adapters and the features that need them
+
+What cannot be found generically in one engine comes from a [game adapter](game-adapters.md). Two optional features rely on one: the [viewmodel mask and the predicted camera](viewmodel-mask-and-predicted-camera.md).
