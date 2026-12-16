@@ -253,8 +253,14 @@ float4 main(uint id : SV_VertexID) : SV_Position { const float2 p = kPos[id]; re
         EXPECT(c == 0 && vc::stats().draws == 0 && std::strstr(vc::stats().reason, "stream output"),
                "viewmodel cover: a draw with stream output bound - not drawn again, nothing handed over (%u, %s)", vc::stats().draws, vc::stats().reason);
         bind_game(rtv.Get());
+        for (int i = 0; i < 256; ++i) vc::before_draw(native, {false, 9, 1, 0, 0, 0});
+        EXPECT(vc::present(native, W, H, nullptr) && vc::stats().timing_pairs == 257,
+               "all 256 draws and the resolve timed (%u pairs)", vc::stats().timing_pairs);
+        vc::before_draw(native, {false, 9, 1, 0, 0, 0});
+        EXPECT(!vc::present(native, W + 1, H, nullptr) && !vc::stats().timing_pairs, "discard stale size and timing on resize");
+        vc::present(native, W, H, nullptr);
         for (int i = 0; i < 257; ++i) vc::before_draw(native, {false, 9, 1, 0, 0, 0});
-        EXPECT(vc::present(native, W, H, nullptr) == 0 && vc::stats().draws == 256 && std::strstr(vc::stats().reason, "256"),
+        EXPECT(vc::present(native, W, H, nullptr) == 0 && vc::stats().draws == 256 && !vc::stats().timing_pairs && std::strstr(vc::stats().reason, "256"),
                "viewmodel cover: more than 256 first-person draws - not trusted for the frame (%u, %s)", vc::stats().draws, vc::stats().reason);
         vc::before_draw(native, {false, 9, 1, 0, 0, 0});
         EXPECT(vc::present(native, W, H, nullptr) != 0 && vc::stats().in_use, "viewmodel cover: the next plain frame handed over again");
