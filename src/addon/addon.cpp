@@ -372,9 +372,11 @@ constexpr Persisted kPersisted[] = {
     {"ManualGainPitch", nullptr, &fw::Settings::manual_gain_y},
     {"ManualInputDelay", nullptr, &fw::Settings::manual_delay_ms},
     {"ViewmodelMask", &fw::Settings::viewmodel_mask, nullptr},
-    {"PredictCamera", &fw::Settings::predict_camera, nullptr},
+    {"CameraUpdate", &fw::Settings::predict_camera, nullptr},
+    {"PredictUseMargin", &fw::Settings::predict_use_margin, nullptr},
     {"PredictStrength", nullptr, &fw::Settings::predict_strength},
     {"PredictHorizon", nullptr, &fw::Settings::predict_horizon_ms},
+    {"PredictReportTimes", &fw::Settings::predict_report_times, nullptr},
 };
 constexpr std::size_t kPersistedCount = sizeof(kPersisted) / sizeof(kPersisted[0]);
 double g_persisted[kPersistedCount];  // the values as last written or read
@@ -409,6 +411,7 @@ void load_persisted(fw::Settings& s, bool reset) {
         } else if (reset) {
             write_persisted(p, persisted_value(s, p));
         }
+        if (s.predict_camera > fw::kCameraLegacy) s.predict_camera = fw::kCameraOff;
         g_persisted[i] = persisted_value(s, p);
     }
 }
@@ -1484,27 +1487,47 @@ void draw_overlay(effect_runtime*) {
             // (the predicted camera - input_feed.hpp. Here, after Auto latency: its auto horizon is what that mode shows)
             const char* const why = !(adapter.offered & fw::adapters::kCapInputFeed)
                                         ? "no game adapter here reaches the game's mouse reads" : nullptr;
-            bool predict = s.predict_camera != 0;
+            int mode = int(s.predict_camera);
             ImGui::BeginDisabled(why != nullptr);
-            if (ImGui::Checkbox("Predicted camera (game adapter)", &predict)) s.predict_camera = predict;
+            if (ImGui::Combo("Camera update", &mode, "Off\0Late view\0Predictive view\0Legacy mouse input\0"))
+                s.predict_camera = std::uint32_t(mode);
             ImGui::EndDisabled();
-            hint("The game is fed the mouse movement predicted for when its frame will be shown - the mouse's speed over the last "
-                 "16 ms times the horizon - and given it back at its next mouse read; the warp takes it out of the camera shown. So "
-                 "the game renders near the camera it is shown with, and the warp covers only the prediction's error (less "
-                 "uncovered edge, less of the weapon's rim). Needs the camera following the mouse. Remembered per game.", why);
+            hint("Late view includes unread mouse movement. Predictive view also estimates the remaining movement. "
+                 "Both leave game input alone. Only legacy mouse input changes what the game reads.", why);
             if (s.predict_camera && !why) {
                 const auto f = fw::input_feed::stats();
-                if (f.install_error) ImGui::TextDisabled("  Not feeding: %s", f.install_error);
-                else if (f.reason == fw::kFeedOn) ImGui::TextDisabled("  Feeding %.1f ms ahead", f.horizon_ms);
-                else if (f.reason == fw::kFeedMenu) ImGui::TextDisabled("  %.1f ms ahead - paused while this menu is open", f.horizon_ms);
-                else ImGui::TextDisabled("  Not feeding: %s", fw::feed_reason_text(f.reason));
+                const bool view = fw::view_mode(s.predict_camera);
+                const char* error = f.install_error;
+                if (!error && view) error = adapter.view_error;
+                if (!error && view && f.view_status != fw::kFeedOn) error = fw::feed_reason_text(f.view_status);
+                if (error) {
+                    ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "  Camera update inactive - %s", error);
+                } else {
+                    if (view && f.selection == s.predict_camera) {
+                        if (f.late_frames || f.predicted_frames)
+                            ImGui::Text("  Frames updated since selection - late %u, predictive %u", f.late_frames, f.predicted_frames);
+                        else
+                            ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "  No view updates yet - close the menu and turn");
+                    }
+                    if (alive && p.update.requested == s.predict_camera)
+                        ImGui::TextDisabled("  Last image %s (%s)", fw::camera_mode_name(p.update.active), fw::feed_reason_text(p.update.reason));
+                }
             }
-            ImGui::BeginDisabled(why != nullptr || !s.predict_camera);
+            ImGui::BeginDisabled(why != nullptr || s.predict_camera < fw::kCameraPredict);
             ImGui::SliderFloat("Prediction strength", &s.predict_strength, 0.0f, 1.5f, "%.2f");
             hint("The share of the prediction fed: 1 the whole of it, 0 none. Remembered per game.", why);
             ImGui::SliderFloat("Prediction horizon (ms, 0 = auto)", &s.predict_horizon_ms, 0.0f, 80.0f, "%.1f");
             hint("How far ahead to feed, from the game's mouse read to the camera shown. Auto: how far past its frame's input cutoff "
                  "the camera shown is (the median of the last ~2 s) - what the latency mode in use really shows. Remembered per game.", why);
+            if (s.predict_camera == fw::kCameraPredict) {
+                bool margin = s.predict_use_margin != 0;
+                if (ImGui::Checkbox("Use overscan before predicting", &margin)) s.predict_use_margin = margin;
+                hint("Only forecast the movement beyond the extra field of view currently in use. Unread input stays in full.");
+            }
+            bool report_times = s.predict_report_times != 0;
+            if (ImGui::Checkbox("Mouse speed from report times", &report_times)) s.predict_report_times = report_times;
+            hint("How the mouse's speed is measured for the prediction. On: from the mouse reports' own times - steadier where "
+                 "Windows delivers them 8 ms apart. Off: the counts in the last 16 ms. Remembered per game.", why);
             ImGui::EndDisabled();
         }
         ImGui::Separator();
@@ -1964,7 +1987,8 @@ void draw_overlay(effect_runtime*) {
             for (int bit = 0; bit < fw::adapters::kCapabilityCount; ++bit)
                 if (adapter.offered & (1u << bit))
                     caps += std::string(caps.empty() ? "" : ", ") + fw::adapters::capability_name(bit) + ((adapter.enabled & (1u << bit)) ? "" : " (off)");
-            ImGui::Text("Game adapter: %s - %s (%s)", adapter.name, fw::adapters::health_name(adapter.health), caps.c_str());
+            ImGui::Text("Game adapter %s (HUD %s, first person %s) %s", adapter.name, fw::adapters::health_name(adapter.health),
+                        fw::adapters::health_name(adapter.first_health), caps.c_str());
         }
         hint("What FrameWarp is told about this game's engine, checked before it is used ([FrameWarp] Adapter=off turns it off).");
         // (our two features' counters and the viewmodel debug view; their switches are under Camera motion and Warp)
@@ -1981,11 +2005,9 @@ void draw_overlay(effect_runtime*) {
         }
         {
             const auto f = fw::input_feed::stats();
-            if (s.predict_camera)
-                ImGui::TextDisabled("Predicted camera: %ld reads, %ld fed, %ld missed; ahead now %ld, %ld counts", f.reads, f.fed_reads,
-                                    f.missed, f.fed_x, f.fed_y);
-            else if (f.fed_x || f.fed_y)
-                ImGui::TextDisabled("Predicted camera off: %ld, %ld counts still to give back at the next read", f.fed_x, f.fed_y);
+            if (s.predict_camera || f.fed_x || f.fed_y)
+                ImGui::TextDisabled("Mouse reads %ld, modified %ld, missed %ld, outstanding %ld / %ld. View %.3f / %.3f rad",
+                                    f.reads, f.fed_reads, f.missed, f.fed_x, f.fed_y, p.update.applied[0], p.update.applied[1]);
         }
     }
 

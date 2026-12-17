@@ -1,6 +1,7 @@
 // FrameWarpPresenter: presents the game's latest frame at display rate, reprojected with NVIDIA
 // Latewarp to the camera predicted from raw mouse input and the game's own camera history.
 #include "presenter/pose.hpp"
+#include "presenter/camera_update.hpp"
 #include "presenter/camera_estimator.hpp"
 #include "presenter/motion_search.hpp"
 #include "presenter/frame_clock.hpp"
@@ -551,7 +552,8 @@ void open_recordings() {
         g_app.csv_sources = open_csv(L"sources.csv",
             "frame,qpc_sim,qpc_constants,qpc_present,qpc_ingest,px,py,pz,fx,fy,fz,ux,uy,uz,rx,ry,rz,fov,aspect,reset,mouse_gate,has_depth,has_hudless,"
             "p00,p01,p02,p03,p10,p11,p12,p13,p20,p21,p22,p23,p30,p31,p32,p33,"
-            "c00,c01,c02,c03,c10,c11,c12,c13,c20,c21,c22,c23,c30,c31,c32,c33,fed_x,fed_y");
+            "c00,c01,c02,c03,c10,c11,c12,c13,c20,c21,c22,c23,c30,c31,c32,c33,fed_x,fed_y,"
+            "run_id,requested,active,reason,read_qpc,render_qpc,report_qpc,unread_x,unread_y,forecast_x,forecast_y,turn_yaw,turn_pitch,report_times,overscan_shown");
         {
             std::string header = "frame,mode,near_spots,measured,turn2,motion_dot_turn,w_turn2,w_motion_dot_turn,w_sum_x1000,share_sum_x250,"
                                  "motion_len_x10,turn_len_x10,info_sum,motion_over_2turn";
@@ -561,7 +563,7 @@ void open_recordings() {
         }
         g_app.csv_outputs = open_csv(L"outputs.csv",
             "qpc,source_frame,warped,yaw,pitch,horizon_ms,gpu_ms,mark,t_submit,t_gpu_start,t_gpu_end,last_present,present_count,present_refresh,"
-            "sync_refresh,sync_qpc,stats_hr,t_wake,cam_x,cam_y,cam_z,cam_fx,cam_fy,cam_fz,orbit_used,orbit_learned,orbit_consistent,orbit_side,orbit_lift,vm,fed_yaw,fed_pitch,pred_h");
+            "sync_refresh,sync_qpc,stats_hr,t_wake,cam_x,cam_y,cam_z,cam_fx,cam_fy,cam_fz,orbit_used,orbit_learned,orbit_consistent,orbit_side,orbit_lift,vm,fed_yaw,fed_pitch,pred_h,run_id,shown_frame,requested,active,reason,turn_yaw,turn_pitch,auto_mode,engine,overscan_on");
     }
     g_recording.store(true, std::memory_order_release);
 }
@@ -1229,9 +1231,11 @@ void render_thread() {
 
     struct Held { int slot; std::uint64_t release_value; };
     std::vector<Held> held;
-    IngestedSource source;
+    IngestedSource source{};
     Camera source_camera{};
     CameraBasis source_basis{};
+    CameraUpdate source_update{};
+    RenderHistory render_history;
     double source_time = 0;
     FrameClock frame_clock;
     std::uint64_t source_frame = 0;
@@ -1239,7 +1243,7 @@ void render_thread() {
     bool first_eval = false;
     // With split queues a frame taken in becomes the source the warp uses only once the GPU has finished
     // it (Renderer::show_intake): until then the warp keeps the previous one, textures and camera together.
-    struct Incoming { IngestedSource s; Camera cam{}; CameraBasis basis{}; bool masked = false; } incoming;
+    struct Incoming { IngestedSource s; Camera cam{}; CameraBasis basis{}; CameraUpdate update{}; bool masked = false; } incoming;
     std::uint32_t last_reset = sh.settings.reset_calibration;
     double stat_start = now_seconds(), last_profile_save = stat_start;
     std::uint32_t stat_frames = 0, stat_sources = 0;
@@ -1473,23 +1477,28 @@ void render_thread() {
             const double t = now_seconds();
             // (fed only while the camera shown follows the mouse: the model's gate open, the camera following, a gain fitted)
             LONG reason = kFeedOn;
-            if (!g_app.visible || !settings.enabled || settings.show_original || !g_app.has_frames) reason = kFeedNoPresenter;
+            if (!g_app.visible || !settings.enabled || settings.show_original || !g_app.has_frames || !source.has_depth) reason = kFeedNoPresenter;
             else if (!settings.use_mouse || !g_app.model.camera_follows_mouse() || !g_app.model.mouse_gate() ||
                      (g_app.model.gain(0) == 0.0 && g_app.model.gain(1) == 0.0)) reason = kFeedNotFollowing;
-            else if (!feed_horizon.known() || feed_horizon.horizon() <= 0.0) reason = kFeedNothing;
+            else if (settings.predict_camera == kCameraLegacy && !(settings.predict_horizon_ms > 0) &&
+                     (!feed_horizon.known() || feed_horizon.horizon() <= 0.0)) reason = kFeedNothing;
             fd.horizon_ms = float(feed_horizon.horizon() * 1000.0);
             InterlockedExchange(&fd.pitch_ok, std::fabs(g_app.model.source_pitch()) < kFeedPitchLimit ? 1 : 0);
             InterlockedExchange(&fd.reason, reason);
             InterlockedExchange(&fd.ok, reason == kFeedOn ? 1 : 0);
             InterlockedExchange64(&fd.published_qpc, qpc_now());
             if (settings.predict_camera) {
-                if (reason != feed_reason_was) logf("predicted camera: %s", feed_reason_text(reason));
+                if (reason != feed_reason_was) logf("camera input feed: %s", feed_status_text(reason));
                 if (t - feed_logged >= 5.0) {
-                    logf("predicted camera: horizon %.1f ms (auto; override %.1f), strength %.2f; add-on reads %ld, fed at %ld, "
+                    logf("camera input feed: horizon %.1f ms (auto; override %.1f), strength %.2f, speed from %s; add-on reads %ld, fed at %ld, "
                          "missed %ld; fed total %ld, %ld; %s",
                          feed_horizon.horizon() * 1000.0,
-                         double(settings.predict_horizon_ms), double(settings.predict_strength), long(fd.reads), long(fd.fed_reads),
-                         long(fd.missed), long(fd.fed_x), long(fd.fed_y), feed_reason_text(reason));
+                         double(settings.predict_horizon_ms), double(settings.predict_strength),
+                         settings.predict_report_times ? "report times" : "the last 16 ms", long(fd.reads), long(fd.fed_reads),
+                         long(fd.missed), long(fd.fed_x), long(fd.fed_y), feed_status_text(reason));
+                    if (shown_frame && source_update.requested == settings.predict_camera)
+                        logf("camera update: frame %llu requested %s, active %s (%s)", static_cast<unsigned long long>(shown_frame),
+                             camera_mode_name(source_update.requested), camera_mode_name(source_update.active), feed_reason_text(source_update.reason));
                     feed_logged = t;
                 }
                 feed_reason_was = reason;
@@ -1572,6 +1581,10 @@ void render_thread() {
         };
         auto commit_incoming = [&]() {
             source = incoming.s;
+            render_history.advance(source_basis, source_update, shown_frame, incoming.update, source_frame,
+                                   incoming.cam.reset || incoming.cam.position_epoch != source_camera.position_epoch);
+            source_update = incoming.update;
+            sh.presenter.update = source_update;
             source_camera = incoming.cam;
             source_basis = incoming.basis;
             source_masked = incoming.masked;
@@ -1932,6 +1945,7 @@ void render_thread() {
                 incoming.s = s;
                 incoming.cam = cam;
                 incoming.basis = to_basis(cam);
+                incoming.update = m.update;
                 // Frames that come without a simulation time and with an estimated camera (the ReShade path, its motion estimated or found;
                 // an upscaler's data alone): timed at the game's steady pace instead of when they were presented (see FrameClock).
                 const double presented = seconds(m.qpc_sim_start ? m.qpc_sim_start : m.qpc_constants);
@@ -1947,7 +1961,7 @@ void render_thread() {
                 camera_agrees_now = false;
                 if (!cam.estimated) sh.presenter.estimate_unreliable_pct = 0;
                 take_fed();
-                g_app.model.add_source(m.frame_id, source_time, seconds(qpc_now()), incoming.basis, cam.reset != 0, now_seconds(),
+                g_app.model.add_source(m.frame_id, source_time, seconds(qpc_now()), game_basis(incoming.basis, incoming.update), cam.reset != 0, now_seconds(),
                                        cam.position_epoch);
                 if (rec(g_app.csv_sources)) {
                     const auto& c = cam;
@@ -1960,7 +1974,11 @@ void render_thread() {
                     // Projection and the game's frame-to-frame reprojection (same line, appended).
                     for (float v : c.view_to_clip) wr(g_app.csv_sources, ",%.7g", v);
                     for (float v : c.clip_to_prev_clip) wr(g_app.csv_sources, ",%.7g", v);
-                    wr(g_app.csv_sources, ",%.0f,%.0f\n", g_app.model.source_fed(0), g_app.model.source_fed(1));
+                    const auto& u = incoming.update;
+                    wr(g_app.csv_sources, ",%.0f,%.0f,%llu,%s,%s,%ld,%lld,%lld,%lld,%.0f,%.0f,%.0f,%.0f,%.8f,%.8f,%u,%.6f\n",
+                       g_app.model.source_fed(0), g_app.model.source_fed(1), static_cast<unsigned long long>(sh.session),
+                       camera_mode_name(u.requested), camera_mode_name(u.active), u.reason, u.read_qpc, u.render_qpc, u.report_qpc,
+                       u.unread[0], u.unread[1], u.forecast[0], u.forecast[1], u.applied[0], u.applied[1], u.report_times, u.overscan_shown);
                 }
                 game_has_hud_layers = s.has_hudless && s.has_ui && settings.use_ui_tags;
                 // Two independent parts of the no-warp mask: the HUD (only games without HUD layers) and
@@ -2321,6 +2339,7 @@ void render_thread() {
                     static_assert(sizeof(IngestedSource) <= sizeof(HandoffSet::source), "the frame fits the handoff set");
                     std::memcpy(hs.source, &source, sizeof(IngestedSource));
                     hs.camera = source_camera;
+                    hs.update = source_update;
                     hs.frame_id = source_frame;
                     hs.serial = ++handed;
                     hs.source_time = source_time;
@@ -2576,6 +2595,10 @@ void render_thread() {
                     IngestedSource s{};
                     std::memcpy(&s, hs.source, sizeof(IngestedSource));
                     source = s;
+                    render_history.advance(source_basis, source_update, shown_frame, hs.update, hs.frame_id,
+                                           hs.camera.reset || hs.position_epoch != source_camera.position_epoch);
+                    source_update = hs.update;
+                    sh.presenter.update = source_update;
                     source_camera = hs.camera;
                     source_basis = to_basis(hs.camera);
                     source_masked = renderer.no_warp_mask() != nullptr;
@@ -2588,7 +2611,7 @@ void render_thread() {
                     handed_mv[0] = hs.mv_scale[0]; handed_mv[1] = hs.mv_scale[1];
                     g_app.model.set_camera_trusted((hs.flags & 2u) != 0);
                     take_fed();
-                    g_app.model.add_source(hs.frame_id, hs.source_time, seconds(hs.taken_qpc), source_basis, hs.camera.reset != 0, now_seconds(),
+                    g_app.model.add_source(hs.frame_id, hs.source_time, seconds(hs.taken_qpc), game_basis(source_basis, hs.update), hs.camera.reset != 0, now_seconds(),
                                            hs.position_epoch);
                     first_eval = true;
                     if (shown_frame != source_frame) shown_since = now_seconds();
@@ -2804,6 +2827,7 @@ void render_thread() {
         const bool overscan_on = own_engine && renderer.overscan_usable();
         {
             const std::uint32_t state = !renderer.overscan_wanted() ? 0u : overscan_on ? 1u : 2u;
+            sh.presenter.overscan_shown = overscan_on ? overscan_shown : 0;
             const char* note = state != 2 ? ""
                 : !own_engine ? "needs XPAR's own warp engine"
                 : !renderer.tether() ? "needs the continuous warp"
@@ -2861,7 +2885,12 @@ void render_thread() {
             if (settings.auto_prediction != 7) zero_offset_set = false;
             g_app.model.set_position_clock(t_camera);
             g_app.model.set_refresh_interval(vblank.period > 0 ? vblank.period / double(g_qpc_frequency) : 0.0);
-            Prediction p = g_app.model.predict(t_camera);
+            auto relative = [&](Prediction p) {
+                return view_mode(source_update.active) || (shown_frame != source_frame && view_mode(incoming.update.active))
+                    ? from_render(p, source_basis, g_app.model.world_up()) : p;
+            };
+            auto predict = [&](double t) { return relative(g_app.model.predict(t)); };
+            Prediction p = predict(t_camera);
             // Camera as of now (Auto latency 5): Auto's camera moved forward to this moment, the mouse up to now
             // through the learned model - as far as the uncovered edge allows: no more of the screen than
             // edge_limit_pct of its width beyond what Auto's own camera uncovers (bisection on the time; the
@@ -2881,16 +2910,16 @@ void render_thread() {
                 const double limit_x = edge_x(p) + extra, limit_y = edge_y(p) + extra;
                 auto within = [&](const Prediction& q) { return edge_x(q) <= limit_x && edge_y(q) <= limit_y; };
                 double allowed = ahead;
-                if (!settings.edge_unlimited && !within(g_app.model.predict(t_camera + ahead))) {
+                if (!settings.edge_unlimited && !within(predict(t_camera + ahead))) {
                     double lo = 0, hi = ahead;
                     for (int it = 0; it < 7; ++it) {
                         const double mid = 0.5 * (lo + hi);
-                        if (within(g_app.model.predict(t_camera + mid))) lo = mid; else hi = mid;
+                        if (within(predict(t_camera + mid))) lo = mid; else hi = mid;
                     }
                     allowed = lo;
                 }
                 now_ahead = std::clamp(now_ahead + std::clamp(allowed - now_ahead, -0.6e-3, 0.25e-3), 0.0, ahead);
-                if (now_ahead > 0) p = g_app.model.predict(t_camera + now_ahead);
+                if (now_ahead > 0) p = predict(t_camera + now_ahead);
             } else if (settings.auto_prediction == 6) {
                 // Lowest latency without edge fill: the latest camera time whose view stays between the game's last two
                 // frames' cameras (per axis) - everything the warp reveals then was rendered by one of them (the older
@@ -2899,7 +2928,9 @@ void render_thread() {
                 const double ahead = std::max(0.0, g_app.model.latency() - g_app.model.effective_prediction());
                 const double frame = g_app.model.frame_interval();
                 double previous[2] = {0, 0};
-                g_app.model.previous_source_delta(previous);
+                if (render_history.corrected || (shown_frame != source_frame && view_mode(incoming.update.active)))
+                    render_history.delta(source_basis, g_app.model.world_up(), previous);
+                else g_app.model.previous_source_delta(previous);
                 constexpr double kTolerance = 1e-3;  // radians (~0.06 degrees)
                 auto covered = [&](const Prediction& q) {
                     const double d[2] = {q.yaw, q.pitch};
@@ -2910,7 +2941,7 @@ void render_thread() {
                 // (predict(t) shows the camera as of t - ahead: the oldest allowed is one frame before the newest frame)
                 const double oldest = std::min(0.0, g_app.model.source_time() - (frame > 0 ? frame : 0.0) + ahead - t_camera);
                 double allowed = ahead;
-                const Prediction furthest = g_app.model.predict(t_camera + ahead);
+                const Prediction furthest = predict(t_camera + ahead);
                 // (forward only while the camera turns: standing still everything is covered, which says nothing - the time crept up to
                 // all of `ahead` in about a second, 0.25 ms a refresh, and the next turn started a whole game frame further on, with
                 // the room of none: a big smear across the screen every time, in every game, while a turn kept going never had it)
@@ -2920,7 +2951,7 @@ void render_thread() {
                     double lo = oldest, hi = ahead;
                     for (int it = 0; it < 8; ++it) {
                         const double mid = 0.5 * (lo + hi);
-                        if (covered(g_app.model.predict(t_camera + mid))) lo = mid; else hi = mid;
+                        if (covered(predict(t_camera + mid))) lo = mid; else hi = mid;
                     }
                     allowed = lo;
                 }
@@ -2938,7 +2969,7 @@ void render_thread() {
                     now_ahead = std::clamp(now_ahead + std::clamp(low - now_ahead, -0.1e-3, 0.1e-3), oldest, ahead);
                 } else
                     now_ahead = std::clamp(now_ahead + std::clamp(allowed - now_ahead, -1.5e-3, turning ? 0.25e-3 : 0.0), oldest, ahead);
-                if (now_ahead != 0) p = g_app.model.predict(t_camera + now_ahead);
+                if (now_ahead != 0) p = predict(t_camera + now_ahead);
             } else if (settings.auto_prediction == 7) {
                 // XPAR adds no latency: the turn shown as of the present less the game's own latency - the median the XPAR row
                 // under the frame counter counts against (LatencyRows), which then reads 0. Not ahead of the game's latency (5,
@@ -2956,7 +2987,7 @@ void render_thread() {
                 // (followed at most 0.1 ms a refresh: the median steps as frames come in - a jump would show as a hitch in a turn)
                 if (!zero_offset_set) { zero_offset = target; zero_offset_set = true; }
                 else zero_offset += std::clamp(target - zero_offset, -0.1e-3, 0.1e-3);
-                p = g_app.model.predict_camera_time(t_camera + zero_offset);
+                p = relative(g_app.model.predict_camera_time(t_camera + zero_offset));
                 now_ahead = zero_offset + g_app.model.latency();  // (the same time, as predict(t_camera + now_ahead) asks it)
             } else {
                 now_ahead = 0;
@@ -3344,13 +3375,17 @@ void render_thread() {
             static std::uint32_t vm_csv_at = 0;
             const int vm = renderer.viewmodel_warps() != vm_csv_at ? 1 : 0;
             vm_csv_at = renderer.viewmodel_warps();
-            wr(g_app.csv_outputs, "%lld,%llu,%d,%.6f,%.6f,%.4f,%.3f,%d,%lld,%lld,%lld,%u,%u,%u,%u,%lld,%ld,%lld,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%.6f,%.6f,%.2f\n",
+            wr(g_app.csv_outputs, "%lld,%llu,%d,%.6f,%.6f,%.4f,%.3f,%d,%lld,%lld,%lld,%u,%u,%u,%u,%lld,%ld,%lld,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%.6f,%.6f,%.2f,%llu,%llu,%s,%s,%ld,%.8f,%.8f,%d,%s,%d\n",
                          qpc_now(), static_cast<unsigned long long>(source_frame), same_picture ? 2 : int(warped), applied.yaw, applied.pitch,
                          applied.horizon * 1000.0, renderer.last_gpu_ms(), mark, tm.submit, tm.gpu_start, tm.gpu_end, pstats.last_present_count,
                          pstats.present_count, pstats.present_refresh, pstats.sync_refresh, pstats.sync_qpc, static_cast<long>(pstats.hr), wake_qpc,
                          dc.pos.x, dc.pos.y, dc.pos.z, dc.fwd.x, dc.fwd.y, dc.fwd.z, g_app.model.orbit(), g_app.model.learned_orbit(),
                          g_app.model.consistent_orbit(), g_app.model.orbit_side(), g_app.model.orbit_lift(), vm,
-                         g_app.model.source_fed_angle(0), g_app.model.source_fed_angle(1), double(sh.feed.horizon_ms));
+                         g_app.model.source_fed_angle(0), g_app.model.source_fed_angle(1), double(sh.feed.horizon_ms),
+                         static_cast<unsigned long long>(sh.session), static_cast<unsigned long long>(shown_frame),
+                         camera_mode_name(source_update.requested), camera_mode_name(source_update.active), source_update.reason,
+                         source_update.applied[0], source_update.applied[1], warped ? int(settings.auto_prediction) : -1,
+                         warped ? (own_engine ? "xpar" : "latewarp") : "none", int(warped && overscan_on));
         }
         record_timeline(sh, settings);
         renderer.set_log_stamps(diag());  // (timestamps read back for the log alone: none without diagnostics)

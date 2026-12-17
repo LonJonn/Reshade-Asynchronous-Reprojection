@@ -31,8 +31,9 @@ bool claims_back_buffer_hud(std::uint64_t resource);
 
 struct Status {
     const char* name = nullptr;  // nullptr: no adapter for this game
-    Health::State health = Health::kProbation;
+    Health::State health = Health::kProbation, first_health = Health::kProbation;
     std::uint32_t offered = 0, enabled = 0;
+    const char* view_error = nullptr;  // why the engine's camera is not hooked (kCapViewTurn)
 };
 Status status();
 

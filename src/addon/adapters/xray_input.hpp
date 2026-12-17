@@ -9,9 +9,19 @@
 //   device gave nothing to is fed by an appended record at most once in 2 ms (a game reading until empty would loop).
 // - GetDeviceState: added to lX / lY.
 // Game-specific (the adapter rule): which API carries the game's camera input is the engine's.
+#include <cstdint>
+
 namespace fw::adapters::xray_input {
 
 // Patches the tables once (later calls do nothing). nullptr: installed, else why not.
 const char* install();
+
+// Read and peek the same buffered relative device. A peek never consumes input.
+struct Reads {
+    long dx = 0, dy = 0, unread_x = 0, unread_y = 0;
+    std::int64_t qpc = 0;
+    bool invalid = false, peeked = false;
+};
+Reads take_reads(bool peek);
 
 }  // namespace fw::adapters::xray_input

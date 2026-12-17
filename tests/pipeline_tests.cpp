@@ -1,3 +1,4 @@
+#include "addon/input_feed.hpp"
 // End-to-end GPU test of the transport + Latewarp path without a game:
 // "game" device A renders a synthetic frame and publishes it through fw::Producer exactly like the
 // add-on does (planar D32S8 depth at render resolution, RGBA8 backbuffer); device B runs the
@@ -113,7 +114,12 @@ int main(int argc, char** argv) {
     std::memcpy(cam.view_to_clip, proj, sizeof(proj));
     cam.right[1] = 1; cam.up[2] = 1; cam.fwd[0] = 1;
     cam.near_plane = znear; cam.fov = 1.5708f; cam.aspect = aspect; cam.depth_inverted = 1;
+    CameraUpdate update{};
+    update.requested = kCameraPredict; update.active = kCameraLate;
+    update.reason = kViewNoForecast; update.read_qpc = 42;
+    input_feed::publish_view(update);
     producer.on_constants(7, cam);
+    input_feed::end_view();
     producer.on_tag(7, kDepth, depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, 0, 0, DW, DH, list.Get());
     const auto token = producer.begin_present(backbuffer.Get(), list.Get());
     EXPECT(token != 0, "begin_present found the frame");
@@ -126,6 +132,8 @@ int main(int argc, char** argv) {
     for (int i = 0; i < kSlots; ++i) if (sh.slots[i].state == kReady && sh.slots[i].frame_id == 7) slot = i;
     EXPECT(slot >= 0, "slot published");
     if (slot < 0) return 1;
+    EXPECT(sh.slots[slot].update.active == kCameraLate && sh.slots[slot].update.read_qpc == 42 &&
+           sh.slots[slot].update.reason == kViewNoForecast, "render update survives publication with its frame");
     EXPECT(sh.slots[slot].tex[kDepth].format == DXGI_FORMAT_R32G8X24_TYPELESS, "depth copied in its planar typeless format");
 
     Renderer renderer;

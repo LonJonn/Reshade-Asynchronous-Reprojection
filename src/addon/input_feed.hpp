@@ -24,7 +24,21 @@ void change_at_read(int& dx, int& dy);
 void placed(int asked_x, int asked_y, int dx, int dy);
 void missed();
 
+// One render scope binds to one producer frame token, including repeated
+// constants for that token. End discards the scope even if the image was dropped.
+void set_view_status(FeedReason status);  // kFeedOn permits qualification, any other value blocks turns
+void set_view_allowed(bool allowed);
+bool observe_reads();
+CameraUpdate begin_view();
+bool view_target(CameraUpdate& update, double target[2]);
+void publish_view(const CameraUpdate& update);
+void end_view();
+CameraUpdate capture(std::uint64_t frame, const Shared& shared);
+
 struct Stats {
+    FeedReason view_status = kViewUnavailable;
+    std::uint32_t selection = kCameraOff;
+    unsigned late_frames = 0, predicted_frames = 0;
     const char* install_error = "not installed (the setting has not been on yet)";  // nullptr: installed
     LONG reason = kFeedOff;  // at the last read
     long reads = 0, fed_reads = 0, missed = 0, fed_x = 0, fed_y = 0;

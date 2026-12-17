@@ -12,6 +12,7 @@ so it costs other games nothing.
 | `host.cpp` | The adapter table, the ReShade events turned into `AdapterEvent`, the hand-over to the producer |
 | `xray.cpp` | The X-Ray adapter: the worked example |
 | `xray_input.cpp` | Its mouse hook (DirectInput 8) |
+| `xray_view.cpp`, `xray_view_math.hpp`, `rtti.hpp` | Its view turn: hooks on engine virtual functions |
 
 ## Capabilities
 
@@ -20,25 +21,25 @@ so it costs other games nothing.
 | `kCapHud` | where the game starts drawing its HUD | the HUD-less picture | Direct3D 11 |
 | `kCapFirstPerson` | which draws are the hands and weapon, and their depth range | [the viewmodel mask](viewmodel-mask-and-predicted-camera.md) | Direct3D 11 |
 | `kCapInputFeed` | where the game reads the mouse | [the predicted camera](viewmodel-mask-and-predicted-camera.md) | any API |
+| `kCapViewTurn` | how to turn only the rendered camera (with the mouse reads) | the predicted camera without moving the game's aim | X-Ray |
 | `kCapSceneBehind`, `kCapOverlays` | the G-buffer behind the hands, screen-fixed overlays | nothing yet | reserved |
 
-Each can be switched off in `[FrameWarp]`: `AdapterHud=0`, `AdapterFirstPerson=0`, `AdapterInputFeed=0`.
+Each can be switched off in `[FrameWarp]`: `AdapterHud=0`, `AdapterFirstPerson=0`, `AdapterInputFeed=0`, `AdapterViewTurn=0`.
 `Adapter=off` disables adapters; `Adapter=<id>` forces one on a game it does not match.
 
 ## Trust
 
-An adapter starts on probation: nothing it says is used. Each frame it returns a verdict from `end_frame()`:
+The host checks HUD and first-person evidence separately. The HUD uses
+`end_frame()`. First-person replay requires matching immediate draws and a
+valid depth interval. Each rule qualifies after 30 confirmed frames and
+detaches after 10 contradictions in its last 60 observations. Missing
+evidence leaves the rule unchanged. A swap-chain reset restarts probation
+for rules that have not detached.
 
-- `kConfirmed`: what it claims was seen and held. After 30 such frames it is trusted.
-- `kContradicted`: seen and broken. 10 of the last 60 verdicts, and it is let go for the run.
-- `kNotSeen`: menus, loading screens, no weapon out. Counts for nothing.
-
-A new swap chain or resolution puts it back on probation. A fault inside an adapter is caught and lets it go; the
-game and FrameWarp carry on.
-
-Trust is for the adapter as a whole. X-Ray's verdicts come from its HUD rule, so its other capabilities ride on that.
-**An adapter without a HUD rule must give verdicts from something else it can check**, such as first-person draws
-appearing where they should, or it is never trusted.
+The input hook checks for a relative mouse. The view hook also checks
+the camera layout, buffered reads, fitted sensitivity and presenter state.
+A failed view check cannot authorize changing input. A fault caught by
+the host disables all adapter output for the run.
 
 ## Writing one for another game
 

@@ -1,4 +1,5 @@
 #include "addon/producer.hpp"
+#include "addon/input_feed.hpp"
 #include "addon/vk_transport.hpp"
 #include <reshade_api.hpp>
 #include "shared/camera_motion.hpp"
@@ -78,6 +79,7 @@ void default_settings(Settings& s) {
     s.whole_pixels = 1;    // the warp's picture from whole game pixels (Renderer::set_whole_pixels)
     s.movement_frames = fw::kMovementNoLimit;  // walking and strafing glide over the whole game frame
     s.predict_strength = 1.0f;  // (the predicted camera, when on: the whole prediction, auto horizon)
+    s.predict_report_times = 1;
 }
 
 Producer::Producer() {
@@ -174,6 +176,7 @@ int Producer::slot_for_frame(std::uint64_t frame, bool create) {
         m.frame_id = frame; m.fence_value = 0; m.qpc_sim_start = 0; m.qpc_constants = 0; m.qpc_present = 0;
         slot_list_[i] = 0; slot_submitted_[i] = false; ui_tagged_[i] = false;
         m.camera.valid = 0;
+        m.update = {};
         for (auto& t : m.tex) t.valid = 0;
         m.generated = m.per_frame = m.gen_last = 0;
         m.hud_candidate = 0; m.hud_learned = 0;
@@ -555,6 +558,9 @@ void Producer::on_constants(std::uint64_t frame, const Camera& camera) {
     const int slot = slot_for_frame(frame, true);
     if (slot < 0) return;
     auto& m = shared_->slots[slot];
+    // Repeated constants after End may refine this camera, never unpair it.
+    if (!m.camera.valid || !view_mode(m.update.active))
+        m.update = input_feed::capture(frame, *shared_);
     m.camera = cam;
     m.camera.valid = 1;
     m.qpc_constants = qpc_now();

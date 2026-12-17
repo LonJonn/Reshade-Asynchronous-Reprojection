@@ -21,10 +21,12 @@ enum Capability : std::uint32_t {
     kCapOverlays = 1u << 3,     // screen-fixed overlays (a gas mask's cracks, a scope's mask)
     kCapInputFeed = 1u << 4,    // the game's mouse reads reached: the predicted camera's feed placed in them (addon/input_feed.hpp);
                                 // offered only for a game that reads its mouse once a frame and applies it at once (no smoothing)
-    kCapabilityCount = 5,
+    kCapViewTurn = 1u << 5,     // the rendered camera turned on its own: the predicted camera without moving the game's aim
+                                // (needs kCapInputFeed's mouse reads)
+    kCapabilityCount = 6,
 };
 inline const char* capability_name(int bit) {
-    static const char* names[kCapabilityCount] = {"Hud", "FirstPerson", "SceneBehind", "Overlays", "InputFeed"};
+    static const char* names[kCapabilityCount] = {"Hud", "FirstPerson", "SceneBehind", "Overlays", "InputFeed", "ViewTurn"};
     return bit >= 0 && bit < kCapabilityCount ? names[bit] : "?";
 }
 
@@ -114,6 +116,9 @@ struct AdapterDescriptor {
     // kCapInputFeed: hooks the game's mouse reads (once; nullptr: installed, else why not). Kept out of the adapter object, which
     // takes plain values only: the host calls it in the game, the first time the feature is wanted.
     const char* (*install_input_feed)() = nullptr;
+    // kCapViewTurn: hooks the engine's camera (likewise once, with the mouse reads); remove: before the add-on goes.
+    const char* (*install_view_turn)() = nullptr;
+    void (*remove_view_turn)() = nullptr;
 };
 
 }  // namespace fw::adapters

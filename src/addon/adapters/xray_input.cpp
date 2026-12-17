@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstring>
 #include <mutex>
+#include <wrl/client.h>
 
 namespace fw::adapters::xray_input {
 namespace {
@@ -32,6 +33,24 @@ std::atomic<LONG64> g_appended_qpc{0};
 LONG64 qpc() { LARGE_INTEGER q; QueryPerformanceCounter(&q); return q.QuadPart; }
 LONG64 qpc_freq() { static const LONG64 f = [] { LARGE_INTEGER q; QueryPerformanceFrequency(&q); return q.QuadPart; }(); return f; }
 
+// What the game has read of its mouse since take_reads, and the device it read it from (for the peek at what it has not).
+std::mutex g_reads_mutex;
+Reads g_reads;
+Microsoft::WRL::ComPtr<IUnknown> g_read_device;
+
+void note_read(void* self, DWORD cb, const DIDEVICEOBJECTDATA* od, DWORD count, bool overflow) {
+    long dx = 0, dy = 0;
+    for (DWORD i = 0; i < count; ++i) {
+        const auto* r = reinterpret_cast<const DIDEVICEOBJECTDATA*>(reinterpret_cast<const std::uint8_t*>(od) + std::size_t(i) * cb);
+        if (r->dwOfs == DIMOFS_X) dx += LONG(r->dwData);
+        else if (r->dwOfs == DIMOFS_Y) dy += LONG(r->dwData);
+    }
+    g_reads.invalid |= overflow || cb != sizeof(DIDEVICEOBJECTDATA) || (g_read_device && g_read_device.Get() != self);
+    g_reads.dx += dx; g_reads.dy += dy;
+    g_reads.qpc = qpc();
+    g_read_device = static_cast<IUnknown*>(self);
+}
+
 const Table* table_of(void* self) {
     void** t = *reinterpret_cast<void***>(self);
     const int n = g_table_count.load(std::memory_order_acquire);
@@ -51,7 +70,7 @@ bool is_mouse(void* self) {
     mode.diph.dwSize = sizeof(mode);
     mode.diph.dwHeaderSize = sizeof(DIPROPHEADER);
     mode.diph.dwHow = DIPH_DEVICE;
-    return FAILED(reinterpret_cast<GetPropertyFn>(vt[kSlotProperty])(self, DIPROP_AXISMODE, &mode.diph)) || mode.dwData != DIPROPAXISMODE_ABS;
+    return SUCCEEDED(reinterpret_cast<GetPropertyFn>(vt[kSlotProperty])(self, DIPROP_AXISMODE, &mode.diph)) && mode.dwData == DIPROPAXISMODE_REL;
 }
 
 HRESULT STDMETHODCALLTYPE get_device_state(void* self, DWORD cb, void* data) {
@@ -72,10 +91,16 @@ HRESULT STDMETHODCALLTYPE get_device_data(void* self, DWORD cb, DIDEVICEOBJECTDA
     const Table* t = table_of(self);
     if (!t || !t->data) return DIERR_GENERIC;
     const DWORD capacity = inout ? *inout : 0;
+    // Serialize a consuming read with its accounting and the render-thread peek.
+    if (!od || !inout || (flags & DIGDD_PEEK) || cb < sizeof(DIDEVICEOBJECTDATA) || !is_mouse(self))
+        return t->data(self, cb, od, inout, flags);
+    std::unique_lock lock(g_reads_mutex);
     const HRESULT hr = t->data(self, cb, od, inout, flags);
-    if ((hr != DI_OK && hr != DI_BUFFEROVERFLOW) || !od || !inout || (flags & DIGDD_PEEK) || cb < sizeof(DIDEVICEOBJECTDATA) ||
-        capacity == INFINITE || !is_mouse(self))
-        return hr;
+    if (hr != DI_OK && hr != DI_BUFFEROVERFLOW) { g_reads.invalid = true; return hr; }
+    if (input_feed::observe_reads()) note_read(self, cb, od, *inout, hr == DI_BUFFEROVERFLOW);
+    else { g_read_device.Reset(); g_reads = {}; }
+    lock.unlock();
+    if (capacity == INFINITE) return hr;
     // (a read the device gave nothing to, fed by a record appended: a game that reads until it is handed no records would read again
     // at once - a change found then waits 2 ms, so such a loop ends)
     const bool empty = *inout == 0;
@@ -108,12 +133,13 @@ HRESULT STDMETHODCALLTYPE get_device_data(void* self, DWORD cb, DIDEVICEOBJECTDA
     return hr;
 }
 
-void patch(void** table, int slot, void* hook) {
+bool patch(void** table, int slot, void* hook) {
     DWORD protect = 0;
-    if (!VirtualProtect(&table[slot], sizeof(void*), PAGE_EXECUTE_READWRITE, &protect)) return;
-    table[slot] = hook;
+    if (!VirtualProtect(&table[slot], sizeof(void*), PAGE_EXECUTE_READWRITE, &protect)) return false;
+    InterlockedExchangePointer(&table[slot], hook);
     VirtualProtect(&table[slot], sizeof(void*), protect, &protect);
     FlushInstructionCache(GetCurrentProcess(), &table[slot], sizeof(void*));
+    return true;
 }
 
 void take_table(void** table) {
@@ -124,8 +150,10 @@ void take_table(void** table) {
     g_tables[n].state = reinterpret_cast<GetDeviceStateFn>(table[kSlotState]);
     g_tables[n].data = reinterpret_cast<GetDeviceDataFn>(table[kSlotData]);
     g_table_count.store(n + 1, std::memory_order_release);  // (known before the hooks can be reached)
-    patch(table, kSlotState, reinterpret_cast<void*>(&get_device_state));
-    patch(table, kSlotData, reinterpret_cast<void*>(&get_device_data));
+    if (patch(table, kSlotData, reinterpret_cast<void*>(&get_device_data))) {
+        patch(table, kSlotState, reinterpret_cast<void*>(&get_device_state));
+        g_result = nullptr;
+    }
 }
 
 void do_install() {
@@ -151,7 +179,7 @@ void do_install() {
             di->Release();
         }
     }
-    g_result = g_table_count.load() == 0 ? "no DirectInput mouse device could be made" : nullptr;
+    if (g_result) g_result = g_table_count.load() == 0 ? "no DirectInput mouse device could be made" : "buffered mouse hook failed";
 }
 
 }  // namespace
@@ -159,6 +187,25 @@ void do_install() {
 const char* install() {
     std::call_once(g_once, do_install);
     return g_result;
+}
+
+Reads take_reads(bool peek) {
+    std::lock_guard lock(g_reads_mutex);
+    Reads r = g_reads;
+    g_reads = {};
+    auto device = std::move(g_read_device);
+    if (!peek || !device || r.invalid) return r;
+    const Table* t = table_of(device.Get());
+    if (!t || !t->data) return r;
+    DIDEVICEOBJECTDATA od[512];
+    DWORD count = 512;
+    if (t->data(device.Get(), sizeof(*od), od, &count, DIGDD_PEEK) != DI_OK || count >= 512) return r;
+    for (DWORD i = 0; i < count; ++i) {
+        if (od[i].dwOfs == DIMOFS_X) r.unread_x += LONG(od[i].dwData);
+        else if (od[i].dwOfs == DIMOFS_Y) r.unread_y += LONG(od[i].dwData);
+    }
+    r.peeked = true;
+    return r;
 }
 
 }  // namespace fw::adapters::xray_input
