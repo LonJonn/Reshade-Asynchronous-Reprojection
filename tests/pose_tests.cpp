@@ -1180,10 +1180,18 @@ static void forecast_braking() {
         check(28, sign * 7, sign * 3.0625, 14);
         s.predict_strength = 1;
         // One abrupt drop after a steady turn, spanning the ring boundary.
+        // No earlier slowing, so retain the ordinary two-span ease of 2/3.
+        const double single_drop = sign * (25.0 * 28 / 16) * (2.0 / 3.0);
         f.raw_count = 0;
         for (int i = -PredictFeed::kRing; i <= 0; ++i) add(i * 8, sign * 15, 8);
         add(8, sign * 10, 8);
-        check(12, sign * 7, sign * 6.125, 28);
+        check(12, sign * 7, single_drop, 28);
+        f.raw_count = 0;
+        add(0, 30 * sign, 8);
+        add(24, 25 * sign, 8);
+        add(32, 15 * sign, 8);
+        add(40, 10 * sign, 8);
+        check(44, sign * 7, single_drop, 28);
         // Mixed older direction, recent reversal, then zero on x. The longer window still points forward.
         f.raw_count = 0;
         for (int i = 0; i <= 16; ++i)
