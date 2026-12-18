@@ -110,21 +110,27 @@ public:
                 const double r[2] = {px - (p.x + p.mx), py - (p.y + p.my)};
                 sum += r[0] * r[0] + r[1] * r[1]; ++n;
                 if (!A) continue;
-                // d(px, py)/dq
+                // Each projection row depends on just one transverse coordinate and z.
+                // Expand dq/d(delta) = -[c]x and dq/dT = d * I so we never form the
+                // zero Ty column for x or Tx column for y. Accumulate x then y as before.
                 const double iz = 1.0 / qz;
-                const double dq[2][3] = {{fp * iz, 0, -fp * qx * iz * iz}, {0, -fp * iz, fp * qy * iz * iz}};
-                // dq/d(delta) = -[c]x  (c = R X), dq/dT = d * I
-                const double sk[3][3] = {{0, c[2], -c[1]}, {-c[2], 0, c[0]}, {c[1], -c[0], 0}};
-                double J[2][6];
-                for (int a = 0; a < 2; ++a) {
-                    for (int k = 0; k < 3; ++k) J[a][k] = dq[a][0] * sk[0][k] + dq[a][1] * sk[1][k] + dq[a][2] * sk[2][k];
-                    for (int k = 0; k < 3; ++k) J[a][3 + k] = dq[a][k] * d;
-                }
-                for (int a = 0; a < 2; ++a)
-                    for (int i = 0; i < 6; ++i) {
-                        g[i] += J[a][i] * r[a];
-                        for (int j = i; j < 6; ++j) A[i][j] += J[a][i] * J[a][j];
+                const double sx = fp * iz, sy = -fp * iz;
+                const double zx = -fp * qx * iz * iz, zy = fp * qy * iz * iz;
+                auto accumulate = [&](const V3& turn, int axis, double lateral, double forward, double residual) {
+                    for (int i = 0; i < 3; ++i) {
+                        g[i] += turn[i] * residual;
+                        for (int j = i; j < 3; ++j) A[i][j] += turn[i] * turn[j];
+                        A[i][axis] += turn[i] * lateral;
+                        A[i][5] += turn[i] * forward;
                     }
+                    g[axis] += lateral * residual;
+                    g[5] += forward * residual;
+                    A[axis][axis] += lateral * lateral;
+                    A[axis][5] += lateral * forward;
+                    A[5][5] += forward * forward;
+                };
+                accumulate({zx * c[1], sx * c[2] - zx * c[0], -sx * c[1]}, 3, sx * d, zx * d, r[0]);
+                accumulate({-sy * c[2] + zy * c[1], -zy * c[0], sy * c[0]}, 4, sy * d, zy * d, r[1]);
             }
             used = n;
             return n ? sum / n : 1e30;
