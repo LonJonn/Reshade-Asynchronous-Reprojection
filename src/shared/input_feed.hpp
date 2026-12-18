@@ -102,8 +102,8 @@ inline bool feed_target(const PredictFeed& f, const Settings& s, bool overlay_op
 // - Overdue (both axes): the next report is late against the spans' mean interval. Full until max(3 ms, 1.25 intervals + 0.5 ms),
 //   none at max(2 intervals, that + 1 ms), never later than the 12 ms cutoff.
 // - A recent span opposing the longer speed estimate vetoes that axis, even if the last report was zero on it.
-//   Only two successive drops justify bounding the full-strength lead by the stopping distance.
-// Short or interrupted history disables just the rules that require it. Never increase lead or change its sign.
+//   A reliable slowdown also bounds the full-strength lead by the distance left before stopping.
+// History too short or a gap over kEaseGap keeps the forecast. Never increase it or change its sign.
 constexpr double kEaseSpan = 0.006, kEaseGap = 0.012, kEaseFull = 0.85, kEaseNone = 0.5, kEaseCounts = 3.0;
 inline void forecast_ease(const PredictFeed& f, std::int64_t now, std::int64_t freq,
                           const double speed[2], double rest, double ease[2]) {
@@ -115,29 +115,27 @@ inline void forecast_ease(const PredictFeed& f, std::int64_t now, std::int64_t f
     while (i >= lowest && f.raw[i % PredictFeed::kRing].qpc > now) --i;
     if (i < lowest) return;
     const std::int64_t newest = f.raw[i % PredictFeed::kRing].qpc;
-    double c[3][2] = {};  // counts [newer, older, optional preceding span][axis]
-    std::int64_t d[3] = {}, end = newest;
+    double c[2][2] = {};  // (counts: [newer, older span][axis])
+    std::int64_t d[2] = {}, end = newest;
     bool positive[2] = {}, negative[2] = {};  // (the older span's reports)
     int reports = 0;
-    auto take_span = [&](int s) {
+    for (int s = 0; s < 2; ++s) {
         for (;;) {
-            if (i <= lowest) return false;
+            if (i <= lowest) return;
             const MouseEvent e = f.raw[i % PredictFeed::kRing], p = f.raw[(i - 1) % PredictFeed::kRing];
-            if (p.qpc > e.qpc || e.qpc - p.qpc > gap_max) return false;
+            if (p.qpc > e.qpc || e.qpc - p.qpc > gap_max) return;
             const double m[2] = {double(e.dx), double(e.dy)};
             for (int a = 0; a < 2; ++a) {
                 c[s][a] += m[a];
-                if (s == 1) { positive[a] |= m[a] > 0; negative[a] |= m[a] < 0; }
+                if (s) { positive[a] |= m[a] > 0; negative[a] |= m[a] < 0; }
             }
             ++reports; --i;
-            if (end - p.qpc >= span_min) { d[s] = end - p.qpc; end = p.qpc; return true; }
+            if (end - p.qpc >= span_min) { d[s] = end - p.qpc; end = p.qpc; break; }
         }
-    };
-    if (!take_span(0) || !take_span(1)) return;
+    }
     const double interval = double(newest - end) / reports / double(freq), age = double(now - newest) / double(freq);
     const double from = std::max(0.003, 1.25 * interval + 0.0005), to = std::min(0.012, std::max(2.0 * interval, from + 0.001));
     const double overdue = to <= from ? 1.0 : std::clamp((to - age) / (to - from), 0.0, 1.0);
-    bool checked_prior = false;
     for (int a = 0; a < 2; ++a) {
         if (c[0][a] * speed[a] < 0 && std::fabs(c[0][a]) >= kEaseCounts) {
             ease[a] = 0.0;
@@ -151,11 +149,6 @@ inline void forecast_ease(const PredictFeed& f, std::int64_t now, std::int64_t f
             ease[a] *= std::clamp((ratio - kEaseNone) / (kEaseFull - kEaseNone), 0.0, 1.0);
             const double lead = std::fabs(speed[a]) * rest;
             if (ratio < kEaseFull && ease[a] > 0 && lead > 0) {
-                // Check the preceding rate only on a possible stop. A missing span
-                // or a single noisy drop leaves the two-span easing in force.
-                if (!checked_prior) { take_span(2); checked_prior = true; }
-                const double prior = c[2][a] * (c[1][a] > 0 ? 1.0 : -1.0);
-                if (!d[2] || prior * double(d[1]) <= (older + 1.0) * double(d[2])) continue;
                 // Rates belong at the span midpoints (counts per QPC tick). Allow one count
                 // of noise as above. Integrate only to zero speed, never through a reversal.
                 const double recent = (along + 1.0) / double(d[0]);
