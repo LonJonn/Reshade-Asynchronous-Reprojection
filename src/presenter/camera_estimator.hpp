@@ -10,7 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <functional>
+#include <utility>
 #include <vector>
 
 namespace fw {
@@ -248,11 +248,13 @@ public:
         // Distant pixels carry rotation almost only (translation parallax falls off with distance):
         // use the farther half of the valid samples.
         std::vector<float> depths;
+        depths.reserve(all.size());
         for (const auto& p : all) if (p.valid > 0.5f) depths.push_back(p.depth);
         std::vector<MotionSample> distant;
         if (depths.size() >= 32) {
             std::nth_element(depths.begin(), depths.begin() + depths.size() / 2, depths.end());
             const float median = depths[depths.size() / 2];
+            distant.reserve(depths.size() / 2 + 1);
             for (const auto& p : all) if (p.valid > 0.5f && p.depth <= median) distant.push_back(p);
         }
         V3 omega{};
@@ -267,15 +269,17 @@ public:
             double e = fit_motion(distant, w, h, f, omega, no_move, fp);  // distant: rotation dominates; T is refitted below
             // Reject samples the rotation does not explain (moving objects, near geometry), then refit.
             std::vector<double> errs;
+            errs.reserve(distant.size());
             const M3 R = rotation(omega);
             for (const auto& p : distant) errs.push_back(sample_error(p, R, w, h, f, fp));
             std::vector<double> sorted = errs;
             std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
             const double limit = std::max(1.0, 3.0 * sorted[sorted.size() / 2]);
             std::vector<MotionSample> inliers;
+            inliers.reserve(distant.size());
             for (std::size_t i = 0; i < distant.size(); ++i) if (errs[i] <= limit) inliers.push_back(distant[i]);
             if (inliers.size() >= 16) { V3 t0{}; e = fit_motion(inliers, w, h, f, omega, t0, fp); }
-            ok = std::isfinite(e) && std::sqrt(e) < acceptable(distant);
+            ok = std::isfinite(e) && accepts_residual(distant, std::sqrt(e));
             last_residual_ = std::sqrt(e);
             // Estimated motion vectors that the plain fit cannot explain (a storm, water): the turn most of
             // them agree with.
@@ -295,12 +299,15 @@ public:
         // can tell, the samples outweigh it.
         const V3* prior = noisy && have_prev_move_ ? &prev_move_ : nullptr;
         V3 T{};
+        std::vector<MotionSample> valid;
+        if (ok) {
+            valid.reserve(depths.size());
+            for (const auto& p : all) if (p.valid > 0.5f) valid.push_back(p);
+            valid = without_carried(std::move(valid));
+        }
         if (ok && consensus) {
             // The move, from all samples: starting from the turn, the samples within a limit of the model are
             // fitted (turn and move together) while the limit comes down to kAgree; kept when enough agree.
-            std::vector<MotionSample> valid;
-            for (const auto& p : all) if (p.valid > 0.5f) valid.push_back(p);
-            valid = without_carried(valid);
             const double f = focal(h), fp = (h * 0.5) / std::tan((follow_zoom ? fprev_fov : fov_) * 0.5);
             V3 o = omega, t{};
             auto error = [&](const MotionSample& p) {
@@ -326,13 +333,11 @@ public:
             }
             if (agree >= 32 && agree * 4 >= valid.size()) { omega = o; T = t; }
         } else if (ok) {
-            std::vector<MotionSample> valid;
-            for (const auto& p : all) if (p.valid > 0.5f) valid.push_back(p);
-            valid = without_carried(valid);
             const double f = focal(h), fp = (h * 0.5) / std::tan((follow_zoom ? fprev_fov : fov_) * 0.5);
             V3 o = omega, t{};
             double e = fit_motion(valid, w, h, f, o, t, fp, prior, move_prior);
             std::vector<double> errs;
+            errs.reserve(valid.size());
             const M3 R0 = rotation(o);
             for (const auto& p : valid) {
                 const double X = (p.x - w * 0.5) / f, Y = -(p.y - h * 0.5) / f;
@@ -346,9 +351,10 @@ public:
             std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
             const double limit = std::max(1.0, 3.0 * sorted[sorted.size() / 2]);
             std::vector<MotionSample> inliers;
+            inliers.reserve(valid.size());
             for (std::size_t i = 0; i < valid.size(); ++i) if (errs[i] <= limit) inliers.push_back(valid[i]);
             if (inliers.size() >= 32) e = fit_motion(inliers, w, h, f, o, t, fp, prior, move_prior);
-            if (std::isfinite(e) && (std::sqrt(e) < acceptable(valid) || (found && typical_error(valid, o, t, w, h, f, fp) < typical_error(valid, omega, V3{}, w, h, f, fp)))) {
+            if (std::isfinite(e) && (accepts_residual(valid, std::sqrt(e)) || (found && typical_error(valid, o, t, w, h, f, fp) < typical_error(valid, omega, V3{}, w, h, f, fp)))) {
                 omega = o; T = t; last_residual_ = std::sqrt(e);
             }
         }
@@ -438,21 +444,28 @@ public:
     // recognised by depth: the nearest samples, all within 16x the near plane, separated from everything
     // else by a gap (nothing at all between 1x and 4x their distance), and less than half of the samples.
     // Only those are left out; without such a gap (walking up to a wall) every sample counts.
-    static std::vector<MotionSample> without_carried(const std::vector<MotionSample>& s) {
-        std::vector<float> d;
-        for (const auto& p : s) d.push_back(p.depth);
-        if (d.size() < 32) return s;
-        std::sort(d.begin(), d.end(), std::greater<float>());
+    static std::vector<MotionSample> without_carried(std::vector<MotionSample> s) {
+        if (s.size() < 32) return s;
         const float kNear = 1.0f / 16.0f;
-        std::size_t n = 0;  // size of the nearest cluster
-        while (n + 1 < d.size() && d[n] > kNear && d[n + 1] * 4.0f >= d[n]) ++n;
-        if (d[n] <= kNear) return s;  // the nearest samples reach out past 16x the near plane without a gap
-        ++n;
-        if (n >= d.size() / 2 || d[n] * 4.0f >= d[n - 1]) return s;
-        const float cut = d[n - 1];
-        std::vector<MotionSample> out;
-        for (const auto& p : s) if (p.depth < cut) out.push_back(p);
-        return out;
+        // Grow the same nearest cluster without sorting. Every sample within 4x
+        // of its far edge is connected. Stop when the edge no longer moves.
+        float cut = 0;
+        for (const auto& p : s) cut = std::max(cut, p.depth);
+        while (cut > kNear) {
+            float next = cut;
+            std::size_t n = 0;
+            for (const auto& p : s) if (p.depth * 4.0f >= cut) {
+                next = std::min(next, p.depth);
+                ++n;
+            }
+            if (n >= s.size() / 2) break;
+            if (next == cut) {
+                s.erase(std::remove_if(s.begin(), s.end(), [cut](const MotionSample& p) { return p.depth >= cut; }), s.end());
+                break;
+            }
+            cut = next;
+        }
+        return s;
     }
 
     // The median error of a turn and a move over these samples (px).
@@ -474,12 +487,14 @@ public:
     // Largest fit error (px, root mean square) still accepted: 4 px, or 6% of the typical motion on fast
     // turns (motion vectors and the model both get less exact with speed; dropping the fit then would
     // show a still camera, or no translation, exactly when it matters most).
-    static double acceptable(const std::vector<MotionSample>& s) {
+    static bool accepts_residual(const std::vector<MotionSample>& s, double rms) {
+        if (rms < 4.0) return true;  // already below the floor, no median needed
         std::vector<double> m;
+        m.reserve(s.size());
         for (const auto& p : s) if (p.valid > 0.5f) m.push_back(std::hypot(p.mx, p.my));
-        if (m.empty()) return 4.0;
+        if (m.empty()) return false;
         std::nth_element(m.begin(), m.begin() + m.size() / 2, m.end());
-        return std::max(4.0, 0.06 * m[m.size() / 2]);
+        return rms < 0.06 * m[m.size() / 2];
     }
 
     double vertical_fov() const { return fov_; }
@@ -628,7 +643,7 @@ private:
         {
             std::vector<MotionSample> valid;
             for (const auto& p : all) if (p.valid > 0.5f) valid.push_back(p);
-            valid = without_carried(valid);
+            valid = without_carried(std::move(valid));
             const std::size_t step = std::max<std::size_t>(1, valid.size() / 900);
             for (std::size_t i = 0; i < valid.size(); i += step) some.push_back(valid[i]);
         }
