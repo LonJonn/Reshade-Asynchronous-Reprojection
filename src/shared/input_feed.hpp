@@ -101,10 +101,12 @@ inline bool feed_target(const PredictFeed& f, const Settings& s, bool overlay_op
 //   with no counts: it eases once the older rate would have put more than about one count in the newer span.
 // - Overdue (both axes): the next report is late against the spans' mean interval. Full until max(3 ms, 1.25 intervals + 0.5 ms),
 //   none at max(2 intervals, that + 1 ms), never later than the 12 ms cutoff.
-// Too little evidence keeps the forecast: history too short, a gap over kEaseGap (a rest), fewer than kEaseCounts or both
-// directions in the older span. Never more than the forecast, never its sign changed.
+// - A recent span opposing the longer speed estimate vetoes that axis, even if the last report was zero on it.
+//   A reliable slowdown also bounds the full-strength lead by the distance left before stopping.
+// History too short or a gap over kEaseGap keeps the forecast. Never increase it or change its sign.
 constexpr double kEaseSpan = 0.006, kEaseGap = 0.012, kEaseFull = 0.85, kEaseNone = 0.5, kEaseCounts = 3.0;
-inline void forecast_ease(const PredictFeed& f, std::int64_t now, std::int64_t freq, double ease[2]) {
+inline void forecast_ease(const PredictFeed& f, std::int64_t now, std::int64_t freq,
+                          const double speed[2], double rest, double ease[2]) {
     ease[0] = ease[1] = 1.0;
     if (freq <= 0) return;
     const std::int64_t span_min = std::int64_t(kEaseSpan * double(freq)), gap_max = std::int64_t(kEaseGap * double(freq));
@@ -135,14 +137,27 @@ inline void forecast_ease(const PredictFeed& f, std::int64_t now, std::int64_t f
     const double from = std::max(0.003, 1.25 * interval + 0.0005), to = std::min(0.012, std::max(2.0 * interval, from + 0.001));
     const double overdue = to <= from ? 1.0 : std::clamp((to - age) / (to - from), 0.0, 1.0);
     for (int a = 0; a < 2; ++a) {
-        double slow = 1.0;
+        if (c[0][a] * speed[a] < 0 && std::fabs(c[0][a]) >= kEaseCounts) {
+            ease[a] = 0.0;
+            continue;
+        }
+        ease[a] = overdue;
         const double older = std::fabs(c[1][a]);
         if (older >= kEaseCounts && !(positive[a] && negative[a])) {
             const double along = std::max(0.0, c[0][a] * (c[1][a] > 0 ? 1.0 : -1.0));
             const double ratio = (along + 1.0) * double(d[1]) / (older * double(d[0]));
-            slow = std::clamp((ratio - kEaseNone) / (kEaseFull - kEaseNone), 0.0, 1.0);
+            ease[a] *= std::clamp((ratio - kEaseNone) / (kEaseFull - kEaseNone), 0.0, 1.0);
+            const double lead = std::fabs(speed[a]) * rest;
+            if (ratio < kEaseFull && ease[a] > 0 && lead > 0) {
+                // Rates belong at the span midpoints (counts per QPC tick). Allow one count
+                // of noise as above. Integrate only to zero speed, never through a reversal.
+                const double recent = (along + 1.0) / double(d[0]);
+                const double brake = (older / double(d[1]) - recent) / (0.5 * double(d[0] + d[1]));
+                const double current = std::max(0.0, recent - brake * (0.5 * double(d[0]) + double(now - newest)));
+                const double distance = current * current / (2.0 * brake);
+                ease[a] = std::min(ease[a], distance / lead);
+            }
         }
-        ease[a] = slow * overdue;
     }
 }
 
@@ -166,7 +181,7 @@ inline bool view_target(const PredictFeed& f, const Settings& s, bool overlay_op
     double v[2]{}, ease[2] = {1.0, 1.0};
     if (s.predict_camera == kCameraPredict && rest > 0 && last.qpc && last.qpc <= now && now - last.qpc <= freq * 12 / 1000) {
         mouse_speed(f, s, now, freq, v);
-        forecast_ease(f, now, freq, ease);
+        forecast_ease(f, now, freq, v, rest, ease);
     }
     if (info) info->report_qpc = last.qpc;
     for (int a = 0; a < 2; ++a) {
