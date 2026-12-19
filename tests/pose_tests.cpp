@@ -1027,6 +1027,11 @@ static void forecast_ease_rules() {
         f.raw_count = f.raw_count + 1;
     };
     double e[2];
+    auto ease_at = [&](std::int64_t t, double rest = 0.028) {
+        double speed[2];
+        report_speed(f, t, freq, speed);
+        forecast_ease(f, t, freq, speed, rest, e);
+    };
     // Sustained motion: 8 ms and 1 ms reports, their arrival jittered, counts as the time between them gave.
     std::mt19937 rng(9);
     for (const int every : {8, 1}) {
@@ -1047,7 +1052,7 @@ static void forecast_ease_rules() {
             last = q;
             if (i < 40 / every + 4) continue;
             for (std::int64_t t = q; t < exact + every * ms; t += ms / 4) {
-                forecast_ease(f, t, freq, e);
+                ease_at(t);
                 least = std::min({least, e[0], e[1]});
             }
         }
@@ -1059,21 +1064,21 @@ static void forecast_ease_rules() {
     const int slowing[] = {28, 23, 21, 14};
     for (int j = 0; j < 4; ++j) add(start + (12 + j) * 8 * ms, slowing[j], 0);
     const std::int64_t last = start + 15 * 8 * ms;
-    forecast_ease(f, last - 4 * ms, freq, e);
+    ease_at(last - 4 * ms);
     EXPECT(e[0] == 1.0, "21 after 23: within the deadband (%.3f)", e[0]);
-    forecast_ease(f, last + 67 * ms / 10, freq, e);
+    // A short horizon keeps the projection inside the stopping distance.
+    ease_at(last + 67 * ms / 10, 0.0005);
     EXPECT(e[0] > 0.55 && e[0] < 0.67 && e[1] == 1.0, "14 after 21, 6.7 ms on: yaw eased (%.3f), pitch untouched (%.3f)", e[0], e[1]);
-    forecast_ease(f, last + 11 * ms, freq, e);
+    ease_at(last + 11 * ms, 0.0005);
     EXPECT(std::fabs(e[0] - 0.6122 * 2 / 3) < 0.01 && std::fabs(e[1] - 2.0 / 3) < 0.01, "overdue at 11 ms (%.3f, %.3f)", e[0], e[1]);
-    forecast_ease(f, last + 12 * ms, freq, e);
+    ease_at(last + 12 * ms);
     EXPECT(e[0] == 0.0 && e[1] == 0.0, "none by the 12 ms cutoff");
-    // Through view_target, both speed choices: only the forecast eased, by the same share. Legacy input is not eased.
+    // A longer horizon reaches the stopping distance with either speed choice. Legacy input is not eased.
     f.ok = 1; f.pitch_ok = 1; f.reason = kFeedOn; f.horizon_ms = 30.0f; f.published_qpc = last;
     Settings s{};
     s.enabled = 1; s.predict_strength = 1.0f;
     const std::int64_t now = last + 67 * ms / 10, read = now - 2 * ms;
     const double unread[2] = {14.0, 0.0};
-    forecast_ease(f, now, freq, e);
     for (const std::uint32_t times : {0u, 1u}) {
         s.predict_report_times = times;
         s.predict_camera = kCameraPredict;
@@ -1082,7 +1087,9 @@ static void forecast_ease_rules() {
         mouse_speed(f, s, now, freq, v);
         view_target(f, s, false, true, now, read, freq, unread, t, reason);
         const double full = v[0] * 0.028;
-        EXPECT(reason == kFeedOn && full > 30 && std::fabs(t[0] - 14.0 - full * e[0]) < 1e-6,
+        // 15 counts per 8 ms after the allowance, losing 6 per interval. The midpoint was 10.7 ms ago.
+        const double remaining = 15.0 - 6.0 * 10.7 / 8.0;
+        EXPECT(reason == kFeedOn && full > 30 && std::fabs(t[0] - 14.0 - remaining * remaining / 12.0) < 1e-6,
                "report times %u: forecast %.2f of %.2f, measured kept", times, t[0] - 14.0, full);
         s.predict_camera = kCameraLegacy;
         f.published_qpc = now;
@@ -1095,46 +1102,96 @@ static void forecast_ease_rules() {
     for (int i = 0; i < 40; ++i) add(start + i * ms, 5, 0);
     const double stop_at[3][2] = {{2.5, 1.0}, {3.5, 0.5}, {4.0, 0.0}};
     for (const auto& c : stop_at) {
-        forecast_ease(f, start + 39 * ms + std::int64_t(c[0] * double(ms)), freq, e);
+        ease_at(start + 39 * ms + std::int64_t(c[0] * double(ms)));
         EXPECT(std::fabs(e[0] - c[1]) < 1e-6 && e[0] == e[1], "1 ms reports stopped %.1f ms: %.3f (%.1f)", c[0], e[0], c[1]);
     }
     // Each axis by itself: one stops while the other carries on, either way round.
     f.raw_count = 0;
     for (int i = 0; i < 40; ++i) add(start + i * ms, 5, i < 34 ? 3 : 0);
-    forecast_ease(f, start + 39 * ms, freq, e);
+    ease_at(start + 39 * ms);
     EXPECT(e[0] == 1.0 && e[1] == 0.0, "pitch stopped, yaw steady: %.3f, %.3f", e[0], e[1]);
     f.raw_count = 0;
     for (int i = 0; i < 40; ++i) add(start + i * ms, i < 34 ? 5 : 2, -3);
-    forecast_ease(f, start + 39 * ms, freq, e);
+    ease_at(start + 39 * ms);
     EXPECT(e[0] == 0.0 && e[1] == 1.0, "yaw slowed to 40%%, pitch steady: %.3f, %.3f", e[0], e[1]);
     // Too little to judge by: kept.
     f.raw_count = 0;
     add(start, 10, 0); add(start + 8 * ms, 2, 0);
-    forecast_ease(f, start + 9 * ms, freq, e);
+    ease_at(start + 9 * ms);
     EXPECT(e[0] == 1.0, "two reports: no older span (%.3f)", e[0]);
     f.raw_count = 0;
     for (int i = 0; i < 10; ++i) add(start + i * 8 * ms, 30, 0);
     add(start + 102 * ms, 40, 0); add(start + 110 * ms, 10, 0);
-    forecast_ease(f, start + 111 * ms, freq, e);
+    ease_at(start + 111 * ms);
     EXPECT(e[0] == 1.0, "a rest inside the spans (%.3f)", e[0]);
     f.raw_count = 0;
     for (int i = 0; i < 5; ++i) add(start + i * 8 * ms, 2, 0);
     add(start + 40 * ms, 0, 1);
-    forecast_ease(f, start + 41 * ms, freq, e);
+    ease_at(start + 41 * ms);
     EXPECT(e[0] == 1.0, "two counts are no evidence of a stop (%.3f)", e[0]);
     f.raw_count = 0;
     for (int i = 0; i < 40; ++i) add(start + i * ms, i % 2 ? 6 : -4, 0);
-    forecast_ease(f, start + 39 * ms, freq, e);
+    ease_at(start + 39 * ms);
     EXPECT(e[0] == 1.0, "a span of both directions (%.3f)", e[0]);
     f.raw_count = 0;
     const int faster[] = {5, 10, 20, 40};
     for (int i = 0; i < 4; ++i) add(start + i * 8 * ms, faster[i], 0);
-    forecast_ease(f, start + 25 * ms, freq, e);
+    ease_at(start + 25 * ms);
     EXPECT(e[0] == 1.0, "speeding up: kept (%.3f)", e[0]);
     f.raw_count = 0;
     add(start + 1000 * freq, 9, 0);  // (a report after `now`: not seen)
-    forecast_ease(f, start, freq, e);
+    ease_at(start);
     EXPECT(e[0] == 1.0, "only reports present at render (%.3f)", e[0]);
+}
+
+static void forecast_braking() {
+    constexpr std::int64_t freq = 10000000, ms = freq / 1000, start = 10 * freq;
+    static PredictFeed f{};
+    f.ok = f.pitch_ok = 1;
+    f.horizon_ms = 30;
+    Settings s{};
+    s.enabled = 1;
+    s.predict_camera = kCameraPredict;
+    s.predict_strength = 1;
+    s.predict_report_times = 1;
+    auto add = [&](int at_ms, int x, int y) {
+        const auto n = f.raw_count;
+        f.raw[n % PredictFeed::kRing] = {start + at_ms * ms, x, y};
+        f.raw_count = n + 1;
+    };
+    auto check = [&](int at_ms, double unread_x, double expected_x, double expected_y) {
+        const auto now = start + at_ms * ms;
+        f.published_qpc = now;
+        double target[2], unread[2] = {unread_x, 3};
+        CameraUpdate u{};
+        LONG reason;
+        EXPECT(view_target(f, s, false, true, now, now - 2 * ms, freq, unread, target, reason, &u) &&
+               reason == kFeedOn && std::fabs(target[0] - unread_x - expected_x) < 1e-6 &&
+               std::fabs(target[1] - 3 - expected_y) < 1e-6 && std::fabs(u.forecast[0] - expected_x) < 1e-5,
+               "at %d ms: measured + forecast (%.3f, %.3f), got (%.3f, %.3f)",
+               at_ms, unread_x + expected_x, 3 + expected_y, target[0], target[1]);
+    };
+    for (int sign : {-1, 1}) {
+        f.raw_count = 0;
+        // A progressive stop like frame 4665. Synthetic times, steady vertical motion.
+        for (int i = 0; i < 4; ++i) add(8 * i, sign * (25 - 5 * i), 8);
+        check(28, sign * 7, sign * 6.125, 28);
+        s.predict_strength = 0.5f;
+        check(28, sign * 7, sign * 3.0625, 14);
+        s.predict_strength = 1;
+        // One abrupt drop after a steady turn, spanning the ring boundary.
+        f.raw_count = 0;
+        for (int i = -PredictFeed::kRing; i <= 0; ++i) add(i * 8, sign * 15, 8);
+        add(8, sign * 10, 8);
+        check(12, sign * 7, sign * 6.125, 28);
+        // Mixed older direction, recent reversal, then zero on x. The longer window still points forward.
+        f.raw_count = 0;
+        for (int i = 0; i <= 16; ++i)
+            add(i, sign * (i >= 15 ? 0 : i > 10 || i == 6 ? -1 : 5), 1);
+        check(16, sign * 2, 0, 28);
+        for (int i = 17; i <= 32; ++i) add(i, -2 * sign, 1);
+        check(32, -sign * 2, -sign * 56, 28);
+    }
 }
 
 // feed_target: the reasons, the pitch limit, the horizon's cap, the menu.
@@ -1269,6 +1326,7 @@ int main() {
     report_speed_rules();
     view_target_rules();
     forecast_ease_rules();
+    forecast_braking();
     feed_horizon_rules();
     movement_limit_windows();
     position_across_skipped_frames();
