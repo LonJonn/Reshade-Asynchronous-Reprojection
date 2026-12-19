@@ -119,8 +119,18 @@ The presenter decides which source to use (`presenter/mouse_arbiter.hpp`), and o
 beats the background's. That also catches a game that retrieves its input only once a frame. It gives the source up
 mid-movement when the game loses the focus, the observer re-hooks or goes silent, the reader overflows or reports arrive
 stale. Neither repeated nor stale counts reach the pose. Every other game, and every failure, keeps the background source.
+
+Once proven, the foreground source stays in use across rests, slow sparse movement and short hitches (E023). Only its
+delivery counts after that: the gap before reports that arrive together, never a gap with no movement in it. A
+game that keeps reading its input once a frame, for half a second of movement, loses the source at the next rest. A
+short background report the foreground has not matched within 12 ms is recovered once, at its own time. The
+foreground stays in use, with no back-off. If the foreground reports the same counts later, they are not passed on
+again. Only three unmatched background reports in a row, rests included, count as a silent observer. That forces the
+background source and starts the back-off. Background counts still owed when a movement ends are absorbed when
+they arrive.
+
 The panel's camera section shows the source in use, both rates and why the foreground one is not in use. The presenter
-log notes each change. `tests/mouse_arbiter_tests.cpp` covers the rules; `tests/foreground_mouse_tests.cpp` runs the real
+log notes each change of source with its reason, each recovery (counts, delay, later matches) and each slow judgement. `tests/mouse_arbiter_tests.cpp` covers the rules; `tests/foreground_mouse_tests.cpp` runs the real
 observer on a real registration. Set FW_TEST_MOUSE_MOVES=1 to include injected relative moves that briefly move the cursor.
 
 ### 5. Test

@@ -57,7 +57,8 @@ enum Fallback : LONG {
     kFallbackObserver,       // the observer is not watching (see Channel::state)
     kFallbackNotForeground,  // the game is not the foreground window
     kFallbackUnproven,       // not enough foreground reports yet to judge their rate
-    kFallbackSlow,           // the observed reports come no sooner than the background ones (retrieved once a frame?)
+    kFallbackSlow,           // the observed reports come no sooner than the background ones (retrieved once a frame?) - or,
+                             // once proven, their delivery stayed slow for MouseArbiter::kSlowSustain of movement (E023)
     kFallbackSilent,         // the background source moved while the observer saw nothing
     kFallbackOverflow,       // the reader fell a whole ring behind
     kFallbackStall,          // foreground reports reached the reader too late
@@ -110,7 +111,9 @@ struct Channel {
     volatile LONG pad1;
     float fg_rate_hz, bg_rate_hz;      // reports a second while moving (from the median interval)
     float fg_wait_ms, bg_wait_ms;      // the time-weighted interval while moving (sum iv^2 / sum iv): how long, from a random
-                                       // moment, until the next report - bursts retrieved once a frame show here, not in the median
+                                       // moment, until the next report - bursts retrieved once a frame show here, not in the median.
+                                       // While the foreground source is in use, fg_wait_ms is its delivery wait instead (E023: gaps
+                                       // before batched reports only - a gap with no movement in it is not a wait)
     volatile LONG64 reader_qpc;        // the reader's last pass
     volatile LONG64 fg_taken, bg_taken;  // reports passed on to the pose and the feed, per source
     volatile LONG64 switches, forced_switches;

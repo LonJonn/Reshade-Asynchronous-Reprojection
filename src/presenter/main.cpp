@@ -3856,6 +3856,7 @@ void foreground_mouse_thread() {
     LONG64 read = 0;
     ULONGLONG open_at = 0, published_at = 0, logged_at = 0;
     LONG logged_source = -1, logged_fallback = -1;
+    std::int64_t logged_recoveries = 0, logged_demotions = 0;
     static Event batch[kRing];
     auto close_channel = [&]() {
         if (c) { c->reader_alive = 0; UnmapViewOfFile(c); }
@@ -3897,20 +3898,26 @@ void foreground_mouse_thread() {
         else if (c->state != kObserverWatching || now - c->heartbeat_qpc > g_qpc_frequency) why = kFallbackObserver;
         else if (!game_in_foreground()) why = kFallbackNotForeground;
         MouseArbiter::Stats st;
+        MouseArbiter::Switch sw;
+        MouseArbiter::Recovery rc;
         LONG source, fallback;
-        double fg_med, bg_med, fg_wait, bg_wait;
+        double fg_med, bg_med, fg_wait, fg_delivery, bg_wait;
         {
             std::lock_guard lock(g_mouse_mutex);
             g_arbiter.set_foreground(now, why == kFallbackNone, why, c ? c->epoch : 0);
             if (overflowed && !bench) g_arbiter.overflow(now);
             if (!bench)
                 for (LONG64 i = 0; i < n; ++i) g_arbiter.foreground(now, batch[i].qpc, batch[i].dx, batch[i].dy);
+            g_arbiter.tick(now);  // (after this pass's reports: a recovery only for what they did not match)
             st = g_arbiter.stats();
+            sw = g_arbiter.last_switch();
+            rc = g_arbiter.last_recovery();
             source = g_arbiter.active();
             fallback = g_arbiter.fallback(now);
             fg_med = g_arbiter.fg_median(); bg_med = g_arbiter.bg_median();
-            fg_wait = g_arbiter.fg_wait(); bg_wait = g_arbiter.bg_wait();
+            fg_wait = g_arbiter.fg_wait(); fg_delivery = g_arbiter.fg_delivery(); bg_wait = g_arbiter.bg_wait();
         }
+        const auto ms_between = [](std::int64_t a, std::int64_t b) { return double(b - a) * 1000.0 / double(g_qpc_frequency); };
         const ULONGLONG tick = GetTickCount64();
         if (c && (tick - published_at >= 100 || source != c->active_source)) {  // (the add-on's panel)
             published_at = tick;
@@ -3918,7 +3925,7 @@ void foreground_mouse_thread() {
             c->fallback = fallback;
             c->fg_rate_hz = fg_med > 0 ? float(1.0 / fg_med) : 0.0f;
             c->bg_rate_hz = bg_med > 0 ? float(1.0 / bg_med) : 0.0f;
-            c->fg_wait_ms = float(fg_wait * 1000.0);
+            c->fg_wait_ms = float((source == kSourceForeground ? fg_delivery : fg_wait) * 1000.0);  // (what the decision uses now)
             c->bg_wait_ms = float(bg_wait * 1000.0);
             c->fg_taken = st.taken[kSourceForeground];
             c->bg_taken = st.taken[kSourceBackground];
@@ -3931,14 +3938,35 @@ void foreground_mouse_thread() {
             c->reader_qpc = now;
             c->reader_alive = 1;
         }
-        // (the log: every change of source; a change of reason at most once a second)
+        // (the log, for live verification: every recovery (E023: a short silence, no fault) and every change of source with its
+        // reason; a change of reason at most once a second)
+        if (st.recoveries != logged_recoveries) {
+            logf("foreground mouse: recovered %+ld,%+ld counts the observer had not matched - background report %.1f ms after the last "
+                 "foreground report, passed on %.1f ms after it arrived; recoveries %lld (%lld counts), later reported by the "
+                 "foreground %lld, never %lld, late background absorbed %lld",
+                 rc.dx, rc.dy, rc.fg_last ? ms_between(rc.fg_last, rc.bg_qpc) : -1.0, ms_between(rc.bg_qpc, rc.at), st.recoveries,
+                 st.recovered, st.matched, st.unmatched, st.late_absorbed);
+            logged_recoveries = st.recoveries;
+        }
+        if (st.slow_demotions != logged_demotions) {
+            logf("foreground mouse: delivery judged slow for %.1f s of movement (wait %.2f ms, background %.2f ms) - the background "
+                 "source from the next rest, until the foreground is proven again", MouseArbiter::kSlowSustain, fg_delivery * 1000.0,
+                 bg_wait * 1000.0);
+            logged_demotions = st.slow_demotions;
+        }
         if (source != logged_source || (fallback != logged_fallback && tick - logged_at >= 1000)) {
-            logf("foreground mouse: %s source in use%s%s - foreground %.0f Hz (wait %.2f ms), background %.0f Hz (wait %.2f ms); "
-                 "switches %lld (forced %lld), counts held back %lld, caught up %lld, dropped %lld, stale %lld",
-                 source == kSourceForeground ? "foreground" : "background", fallback != kFallbackNone ? " - foreground: " : "",
+            char change[160] = "";
+            if (source != logged_source && logged_source >= 0)
+                std::snprintf(change, sizeof change, " (switched %s%s%s)", sw.forced ? "mid-movement" : "at a rest",
+                              sw.why != kFallbackNone ? ": " : "", sw.why != kFallbackNone ? fallback_text(sw.why) : "");
+            logf("foreground mouse: %s source in use%s%s%s - foreground %.0f Hz (wait %.2f ms, delivery %.2f ms%s), background %.0f Hz "
+                 "(wait %.2f ms); switches %lld (forced %lld), counts held back %lld, caught up %lld, dropped %lld, stale %lld; "
+                 "recoveries %lld (%lld counts, later reported %lld, never %lld), late background absorbed %lld, slow demotions %lld",
+                 source == kSourceForeground ? "foreground" : "background", change, fallback != kFallbackNone ? " - foreground: " : "",
                  fallback != kFallbackNone ? fallback_text(fallback) : "", fg_med > 0 ? 1.0 / fg_med : 0.0, fg_wait * 1000.0,
-                 bg_med > 0 ? 1.0 / bg_med : 0.0, bg_wait * 1000.0, st.switches, st.forced, st.suppressed, st.caught_up, st.discarded,
-                 static_cast<long long>(g_arbiter.stale()));
+                 fg_delivery * 1000.0, g_arbiter.fg_proven() ? ", proven" : "", bg_med > 0 ? 1.0 / bg_med : 0.0, bg_wait * 1000.0,
+                 st.switches, st.forced, st.suppressed, st.caught_up, st.discarded, static_cast<long long>(g_arbiter.stale()),
+                 st.recoveries, st.recovered, st.matched, st.unmatched, st.late_absorbed, st.slow_demotions);
             logged_source = source;
             logged_fallback = fallback;
             logged_at = tick;
