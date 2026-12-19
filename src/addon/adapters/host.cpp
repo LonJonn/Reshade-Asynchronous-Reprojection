@@ -1,6 +1,7 @@
 #include "addon/adapters/host.hpp"
 #include "addon/adapters/xray.hpp"
 #include "addon/adapters/xray_input.hpp"
+#include "addon/adapters/xray_mouse.hpp"
 #include "addon/adapters/xray_view.hpp"
 #include "addon/input_feed.hpp"
 #include "addon/diag.hpp"
@@ -21,7 +22,8 @@ using namespace reshade::api;
 // The adapters there are. An entry: {id, name, matches, create}.
 const std::vector<AdapterDescriptor>& table() {
     static const std::vector<AdapterDescriptor> adapters = {
-        {"xray", "X-Ray (S.T.A.L.K.E.R. Anomaly)", xray_matches, xray_create, xray_input::install, xray_view::install, xray_view::remove},
+        {"xray", "X-Ray (S.T.A.L.K.E.R. Anomaly)", xray_matches, xray_create, xray_input::install, xray_view::install, xray_view::remove,
+         xray_mouse::install, xray_mouse::remove},
     };
     return adapters;
 }
@@ -36,6 +38,9 @@ ViewmodelSink g_vm_sink;
 FeedWanted g_feed_wanted;  // (kCapInputFeed: the panel's "Predictive view" - addon.cpp)
 const char* g_view_error = nullptr;  // (why the view turn's hooks are not in, if they were tried)
 bool g_feed_installed = false;  // (tried: the hook is installed once, the first time it is wanted)
+bool g_fg_mouse_tried = false;  // (kCapForegroundMouse: started once given; removed when no longer given and at shutdown)
+bool g_fg_mouse_running = false;
+const char* g_fg_mouse_error = "not started";
 Health::State g_logged_health = Health::kProbation;
 // The state the events are told with (under g_mutex): the swap chain's back buffers, each blend state's kind and whether it
 // writes colour, and per context the blend state and pixel shader bound.
@@ -293,6 +298,34 @@ void feed_present() {
     diag_log(view_error ? reshade::log::level::warning : reshade::log::level::info, text);
 }
 
+// kCapForegroundMouse: the observer runs while the capability is given (the presenter decides whether to use what it sees); given
+// up - the adapter faulted, or switched off - it is removed. It does not depend on the predictive view: the pose uses it too.
+void foreground_mouse_present() {
+    const char* (*install)() = nullptr;
+    void (*remove)() = nullptr;
+    bool given = false;
+    {
+        std::lock_guard lock(g_mutex);
+        given = g_core.gives(kCapForegroundMouse);
+        if (const AdapterDescriptor* d = g_core.descriptor()) { install = d->install_foreground_mouse; remove = d->remove_foreground_mouse; }
+    }
+    if (given && !g_fg_mouse_tried && install) {
+        g_fg_mouse_tried = true;
+        g_fg_mouse_error = install();
+        g_fg_mouse_running = g_fg_mouse_error == nullptr;
+        char text[200];
+        std::snprintf(text, sizeof(text), "FrameWarp: foreground mouse - the game's raw mouse input %s%s",
+                      g_fg_mouse_error ? "not observed: " : "observed on its own thread (the presenter switches to it once proven)",
+                      g_fg_mouse_error ? g_fg_mouse_error : "");
+        diag_log(g_fg_mouse_error ? reshade::log::level::warning : reshade::log::level::info, text);
+    } else if (!given && g_fg_mouse_running && remove) {
+        remove();
+        g_fg_mouse_running = false;
+        g_fg_mouse_error = "given up with the game adapter";
+        diag_log(reshade::log::level::info, "FrameWarp: foreground mouse - observer removed (the game adapter no longer gives it)");
+    }
+}
+
 // (registered after the add-on's own present event, so it runs before the add-on's ReShade present: what the adapter
 // says at a present reaches the producer before it hands that frame over - Producer::begin_present_d3d11)
 void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*, uint32_t, const rect*) {
@@ -312,6 +345,7 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
     dispatch(e);
     viewmodel_present(queue, chain);
     feed_present();
+    foreground_mouse_present();
 }
 void on_destroy_resource(device*, resource res) {
     {
@@ -387,6 +421,9 @@ void init(HudSink hud_sink, ViewmodelWanted viewmodel_wanted, ViewmodelSink view
 void shutdown() {
     std::lock_guard lock(g_mutex);
     if (g_core.descriptor() && g_core.descriptor()->remove_view_turn && g_feed_installed) g_core.descriptor()->remove_view_turn();
+    if (g_core.descriptor() && g_core.descriptor()->remove_foreground_mouse && g_fg_mouse_running) g_core.descriptor()->remove_foreground_mouse();
+    g_fg_mouse_running = g_fg_mouse_tried = false;
+    g_fg_mouse_error = "not started";
     input_feed::set_view_allowed(false);
     input_feed::end_view();
     input_feed::set_shared(nullptr);
@@ -429,6 +466,8 @@ Status status() {
     s.offered = g_core.offered();
     s.enabled = g_core.enabled();
     s.view_error = g_view_error;
+    s.fg_mouse_error = g_fg_mouse_error;
+    s.fg_mouse = g_fg_mouse_running ? xray_mouse::channel() : nullptr;
     return s;
 }
 

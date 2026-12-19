@@ -3,6 +3,7 @@
 // and, only if there is one, registers the ReShade events it needs and passes them on as plain values.
 #include "addon/adapters/adapter.hpp"
 #include "addon/adapters/host_logic.hpp"
+#include "shared/foreground_mouse.hpp"
 #include <functional>
 
 namespace fw::adapters::host {
@@ -39,6 +40,9 @@ struct Status {
     Health::State health = Health::kProbation, first_health = Health::kProbation;
     std::uint32_t offered = 0, enabled = 0;
     const char* view_error = nullptr;  // why the engine's camera is not hooked (kCapViewTurn)
+    // kCapForegroundMouse: the observer's channel while it runs (its state, and the presenter's choice of source), else nullptr and why
+    const fgmouse::Channel* fg_mouse = nullptr;
+    const char* fg_mouse_error = nullptr;
 };
 Status status();
 

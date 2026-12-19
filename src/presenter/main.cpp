@@ -9,6 +9,7 @@
 #include "presenter/renderer.hpp"
 #include "presenter/output_effects.hpp"
 #include "presenter/memory_guard.hpp"
+#include "presenter/mouse_arbiter.hpp"
 #include "shared/camera_check.hpp"
 #include "shared/input_feed.hpp"
 #include "shared/test_bench.hpp"
@@ -536,7 +537,8 @@ void open_recordings() {
             return f;
         };
         g_app.csv_events = open_csv(L"events.csv", "qpc,kind,tid,frame,extra");
-        g_app.csv_mouse = open_csv(L"mouse.csv", "qpc,dx,dy,fed");  // (fed: always 0 since E020 - the retired legacy mouse input's rows were 1)
+        g_app.csv_mouse = open_csv(L"mouse.csv", "qpc,dx,dy,fed,source");  // (fed: always 0 since E020 - the retired legacy mouse input's rows were 1;
+                                                                             // source: 0 background, 1 foreground, 2 test bench - E022, mouse_arbiter.hpp)
         g_app.csv_stick = open_csv(L"stick.csv", "qpc,x,y");
         g_app.csv_upscaler = open_csv(L"upscaler.csv",
             "qpc,ngx_feature,ngx_create_flags,ngx_render_w,ngx_render_h,ngx_out_w,ngx_out_h,ngx_subrect_w,ngx_subrect_h,ngx_depth_w,ngx_depth_h,ngx_depth_format,"
@@ -3782,7 +3784,8 @@ void follow_game_window() {
     }
 }
 
-void take_mouse(std::int64_t q, long dx, long dy);
+void take_mouse(std::int64_t q, long dx, long dy, int source);
+std::mutex g_mouse_mutex;  // (the one writer of the pose's mouse and PredictFeed::raw: the arbiter's emit and the test bench, under it)
 // (TestBench: the test game's scripted mouse moves, from the bench header - see shared/test_bench.hpp; not from Windows)
 void bench_input_thread() {
     const std::wstring base = L"Local\\XPAR_Bench_" + std::to_wstring(g_app.pid);
@@ -3807,7 +3810,7 @@ void bench_input_thread() {
         if (n - taken > bench::kMouseRing) taken = n - bench::kMouseRing;
         for (; taken < n; ++taken) {
             const auto& e = h->mouse[taken % bench::kMouseRing];
-            if (owned) take_mouse(e.qpc, e.dx, e.dy);
+            if (owned) { std::lock_guard lock(g_mouse_mutex); take_mouse(e.qpc, e.dx, e.dy, 2); }
         }
     }
     if (h) UnmapViewOfFile(h);
@@ -3815,7 +3818,8 @@ void bench_input_thread() {
     if (signal) CloseHandle(signal);
 }
 
-void take_mouse(std::int64_t q, long dx, long dy) {
+// (under g_mouse_mutex: from the arbiter - one source at a time, each movement once - or the test bench)
+void take_mouse(std::int64_t q, long dx, long dy, int source) {
     // (not while the ReShade menu has the mouse: the game's camera does not move then)
     if (!g_app.shared || !g_app.shared->overlay_open) g_app.model.mouse.add(seconds(q), dx, dy);
     // (the predicted camera: every event for the add-on, which takes the speed from them at each of the game's reads - PredictFeed;
@@ -3826,7 +3830,127 @@ void take_mouse(std::int64_t q, long dx, long dy) {
         f.raw[n % PredictFeed::kRing] = {q, std::int32_t(dx), std::int32_t(dy)};
         InterlockedExchange64(&f.raw_count, n + 1);
     }
-    if (rec(g_app.csv_mouse)) wr(g_app.csv_mouse, "%lld,%ld,%ld,0\n", q, dx, dy);
+    if (rec(g_app.csv_mouse)) wr(g_app.csv_mouse, "%lld,%ld,%ld,0,%d\n", q, dx, dy, source);
+}
+
+// E022: the raw mouse's two sources, one in use at a time (presenter/mouse_arbiter.hpp). The background one is this presenter's own
+// registration (or its helper's, inside the game); the foreground one is the game's own WM_INPUT, observed by its adapter
+// (shared/foreground_mouse.hpp) and read here on a thread of its own, woken at each report - not at the game's frames.
+MouseArbiter g_arbiter{1};
+void background_mouse(std::int64_t q, long dx, long dy) {
+    if (g_bench_input_owned.load(std::memory_order_relaxed)) return;
+    std::lock_guard lock(g_mouse_mutex);
+    g_arbiter.background(q, dx, dy);
+}
+
+bool game_in_foreground() {
+    DWORD pid = 0;
+    const HWND w = GetForegroundWindow();
+    return w && GetWindowThreadProcessId(w, &pid) && pid == g_app.pid;
+}
+
+void foreground_mouse_thread() {
+    using namespace fgmouse;
+    HANDLE map = nullptr, signal = nullptr;
+    Channel* c = nullptr;
+    LONG64 read = 0;
+    ULONGLONG open_at = 0, published_at = 0, logged_at = 0;
+    LONG logged_source = -1, logged_fallback = -1;
+    static Event batch[kRing];
+    auto close_channel = [&]() {
+        if (c) { c->reader_alive = 0; UnmapViewOfFile(c); }
+        if (map) CloseHandle(map);
+        if (signal) CloseHandle(signal);
+        c = nullptr; map = signal = nullptr;
+    };
+    while (g_app.running) {
+        if (!c && GetTickCount64() >= open_at) {  // (the adapter starts its observer at a present: looked for until it is there)
+            open_at = GetTickCount64() + 500;
+            map = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, fgmouse::map_name(g_app.pid).c_str());
+            c = map ? static_cast<Channel*>(MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Channel))) : nullptr;
+            signal = c ? OpenEventW(SYNCHRONIZE, FALSE, fgmouse::signal_name(g_app.pid).c_str()) : nullptr;
+            if (c && signal && c->magic == fgmouse::kMagic && c->version == fgmouse::kVersion) {
+                read = InterlockedCompareExchange64(&c->written, 0, 0);  // (what came before is not this presenter's)
+                c->reader_alive = 1;
+                logf("foreground mouse: the game's observer found (%s) - the background source until the foreground one is proven",
+                     observer_state_text(c->state));
+            } else {
+                close_channel();
+            }
+        }
+        // (the reports since the last pass, copied out, then checked against being overwritten meanwhile)
+        bool overflowed = false;
+        LONG64 n = 0;
+        if (c) {
+            const LONG64 written = InterlockedCompareExchange64(&c->written, 0, 0);
+            if (written - read > kRing) { overflowed = true; read = written; }
+            n = written - read;
+            for (LONG64 i = 0; i < n; ++i) batch[i] = c->events[(read + i) % kRing];
+            if (InterlockedCompareExchange64(&c->written, 0, 0) - read > kRing) { overflowed = true; n = 0; }
+            read = written;
+        }
+        const std::int64_t now = qpc_now();
+        const bool bench = g_bench_input_owned.load(std::memory_order_relaxed);
+        Fallback why = kFallbackNone;
+        if (!c) why = kFallbackNoChannel;
+        else if (bench) why = kFallbackBench;
+        else if (c->state != kObserverWatching || now - c->heartbeat_qpc > g_qpc_frequency) why = kFallbackObserver;
+        else if (!game_in_foreground()) why = kFallbackNotForeground;
+        MouseArbiter::Stats st;
+        LONG source, fallback;
+        double fg_med, bg_med, fg_wait, bg_wait;
+        {
+            std::lock_guard lock(g_mouse_mutex);
+            g_arbiter.set_foreground(now, why == kFallbackNone, why, c ? c->epoch : 0);
+            if (overflowed && !bench) g_arbiter.overflow(now);
+            if (!bench)
+                for (LONG64 i = 0; i < n; ++i) g_arbiter.foreground(now, batch[i].qpc, batch[i].dx, batch[i].dy);
+            st = g_arbiter.stats();
+            source = g_arbiter.active();
+            fallback = g_arbiter.fallback(now);
+            fg_med = g_arbiter.fg_median(); bg_med = g_arbiter.bg_median();
+            fg_wait = g_arbiter.fg_wait(); bg_wait = g_arbiter.bg_wait();
+        }
+        const ULONGLONG tick = GetTickCount64();
+        if (c && (tick - published_at >= 100 || source != c->active_source)) {  // (the add-on's panel)
+            published_at = tick;
+            c->active_source = source;
+            c->fallback = fallback;
+            c->fg_rate_hz = fg_med > 0 ? float(1.0 / fg_med) : 0.0f;
+            c->bg_rate_hz = bg_med > 0 ? float(1.0 / bg_med) : 0.0f;
+            c->fg_wait_ms = float(fg_wait * 1000.0);
+            c->bg_wait_ms = float(bg_wait * 1000.0);
+            c->fg_taken = st.taken[kSourceForeground];
+            c->bg_taken = st.taken[kSourceBackground];
+            c->switches = st.switches;
+            c->forced_switches = st.forced;
+            c->suppressed_counts = st.suppressed;
+            c->caught_up_counts = st.caught_up;
+            c->discarded_counts = st.discarded;
+            for (int i = 0; i < kFallbackCount; ++i) c->faults[i] = st.faults[i];
+            c->reader_qpc = now;
+            c->reader_alive = 1;
+        }
+        // (the log: every change of source; a change of reason at most once a second)
+        if (source != logged_source || (fallback != logged_fallback && tick - logged_at >= 1000)) {
+            logf("foreground mouse: %s source in use%s%s - foreground %.0f Hz (wait %.2f ms), background %.0f Hz (wait %.2f ms); "
+                 "switches %lld (forced %lld), counts held back %lld, caught up %lld, dropped %lld, stale %lld",
+                 source == kSourceForeground ? "foreground" : "background", fallback != kFallbackNone ? " - foreground: " : "",
+                 fallback != kFallbackNone ? fallback_text(fallback) : "", fg_med > 0 ? 1.0 / fg_med : 0.0, fg_wait * 1000.0,
+                 bg_med > 0 ? 1.0 / bg_med : 0.0, bg_wait * 1000.0, st.switches, st.forced, st.suppressed, st.caught_up, st.discarded,
+                 static_cast<long long>(g_arbiter.stale()));
+            logged_source = source;
+            logged_fallback = fallback;
+            logged_at = tick;
+        }
+        if (c && signal) {
+            InterlockedExchange(&c->reader_waiting, 1);
+            if (InterlockedCompareExchange64(&c->written, 0, 0) == read) WaitForSingleObject(signal, 10);  // (10 ms: rests and focus)
+        } else {
+            Sleep(10);
+        }
+    }
+    close_channel();
 }
 
 // (2.2 Phase 0, development: inside the game the raw mouse is read by a small process of its own -
@@ -3870,8 +3994,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             UINT size = sizeof(raw);
             if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lp), RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER)) != UINT(-1) &&
                 raw.header.dwType == RIM_TYPEMOUSE && !(raw.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) &&
-                (raw.data.mouse.lLastX || raw.data.mouse.lLastY) && !g_bench_input_owned.load(std::memory_order_relaxed))
-                take_mouse(qpc_now(), raw.data.mouse.lLastX, raw.data.mouse.lLastY);
+                (raw.data.mouse.lLastX || raw.data.mouse.lLastY))
+                background_mouse(qpc_now(), raw.data.mouse.lLastX, raw.data.mouse.lLastY);
             break;  // DefWindowProc must still run for WM_INPUT cleanup
         }
         case WM_TIMER:
@@ -3915,7 +4039,7 @@ std::thread start_mouse_from_helper() {
             if (written - read > LONG64(MouseRing::kSize)) read = written - MouseRing::kSize;
             for (; read < written; ++read) {
                 const MouseRing::Event e = ring->events[read % MouseRing::kSize];
-                take_mouse(e.qpc, e.dx, e.dy);
+                background_mouse(e.qpc, e.dx, e.dy);
             }
         }
     });
@@ -4073,12 +4197,17 @@ static int presenter_main(HINSTANCE instance, DWORD pid, const std::filesystem::
     SetLayeredWindowAttributes(g_app.overlay, 0, 255, LWA_ALPHA);
     // (not inside the game: raw input is one registration per process and usage - ours would take the game's mouse; there
     // a helper process reads it - see MouseRing)
+    // (E022: every raw mouse report passes the arbiter - set before any source can deliver one)
+    g_arbiter = MouseArbiter(g_qpc_frequency, [](const MouseArbiter::Out& o) { take_mouse(o.qpc, o.dx, o.dy, int(o.source)); });
     RAWINPUTDEVICE rid{0x01, 0x02, RIDEV_INPUTSINK, g_app.overlay};  // generic desktop / mouse
     std::thread mouse_reader;
     if (g_app.shadow) logf("shadow intake (development): Show original's intake beside FrameWarpPresenter.exe - no window, no claims");
     else if (g_app.game_intake) logf("the intake in the game: frames taken in on the game's own queue, handed to FrameWarpPresenter.exe - no window");
     else if (g_app.in_process) mouse_reader = start_mouse_from_helper();
     else if (!RegisterRawInputDevices(&rid, 1, sizeof(rid))) logf("raw input registration failed");
+    // (E022: the game's own raw mouse, where its adapter observes it - only where this presenter takes the mouse at all)
+    std::thread fg_mouse;
+    if (!g_app.shadow && !g_app.game_intake) fg_mouse = std::thread(foreground_mouse_thread);
     SetTimer(g_app.overlay, 1, 100, nullptr);
     follow_game_window();
     std::thread bench_input;
@@ -4099,6 +4228,7 @@ static int presenter_main(HINSTANCE instance, DWORD pid, const std::filesystem::
     renderer.join();
     controller.join();
     if (mouse_reader.joinable()) mouse_reader.join();
+    if (fg_mouse.joinable()) fg_mouse.join();
     if (bench_input.joinable()) bench_input.join();
     if (g_app.shared) g_app.shared->presenter.pid = 0;
     logf("exit");

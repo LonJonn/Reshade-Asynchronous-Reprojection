@@ -22,9 +22,11 @@ so it costs other games nothing.
 | `kCapFirstPerson` | which draws are the hands and weapon, and their depth range | [the viewmodel mask](viewmodel-mask-and-predicted-camera.md) | Direct3D 11 |
 | `kCapInputFeed` | where the game reads the mouse (observed, never changed) | [the predictive view](viewmodel-mask-and-predicted-camera.md) | any API |
 | `kCapViewTurn` | how to turn only the rendered camera (with the mouse reads) | the predictive view without moving the game's aim | X-Ray |
+| `kCapForegroundMouse` | the game's own raw mouse input, observed as it arrives (never changed) | every mouse report for the pose and the predictive feed while the game is in the foreground (E022) | X-Ray |
 | `kCapSceneBehind`, `kCapOverlays` | the G-buffer behind the hands, screen-fixed overlays | nothing yet | reserved |
 
-Each can be switched off in `[FrameWarp]`: `AdapterHud=0`, `AdapterFirstPerson=0`, `AdapterInputFeed=0`, `AdapterViewTurn=0`.
+Each can be switched off in `[FrameWarp]`: `AdapterHud=0`, `AdapterFirstPerson=0`, `AdapterInputFeed=0`, `AdapterViewTurn=0`,
+`AdapterForegroundMouse=0`.
 `Adapter=off` disables adapters; `Adapter=<id>` forces one on a game it does not match.
 
 ## Trust
@@ -99,6 +101,27 @@ relative movement. See `xray_input.cpp` and `xray_view.cpp`.
 
 Never change what the game reads. FrameWarp used to add counts to the game's mouse reads ("legacy mouse input"). E020
 retired that path.
+
+### 4b. Foreground mouse (optional)
+
+Windows merges raw mouse input for a background receiver - the presenter's own registration - into ~8 ms reports, while
+the foreground game gets every report (E021: 0.995 ms against 8 ms). An adapter whose game takes its mouse from raw input
+in its own process can offer `kCapForegroundMouse` (descriptor: `install_foreground_mouse`, `remove_foreground_mouse`). The
+X-Ray one (`xray_mouse.cpp`) finds the game's raw mouse registration (`GetRegisteredRawInputDevices`) and puts a
+thread-specific `WH_GETMESSAGE` hook on the thread its `WM_INPUT` reaches - in the game's process only, no global hook. It
+counts a `WM_INPUT` only as it is removed (`PM_REMOVE`), reads it with `GetRawInputData`, passes it on untouched, and
+writes foreground (`RIM_INPUT`) relative motion to its channel (`shared/foreground_mouse.hpp`). It never registers,
+re-registers or consumes anything. A maintenance thread follows the registration every 100 ms, because DirectInput drops
+and remakes it on focus and menus.
+
+The presenter decides which source to use (`presenter/mouse_arbiter.hpp`), and only it writes the pose's mouse and
+`PredictFeed::raw`. It takes the foreground source only at a rest, and only once that source's time-weighted interval
+beats the background's. That also catches a game that retrieves its input only once a frame. It gives the source up
+mid-movement when the game loses the focus, the observer re-hooks or goes silent, the reader overflows or reports arrive
+stale. Neither repeated nor stale counts reach the pose. Every other game, and every failure, keeps the background source.
+The panel's camera section shows the source in use, both rates and why the foreground one is not in use. The presenter
+log notes each change. `tests/mouse_arbiter_tests.cpp` covers the rules; `tests/foreground_mouse_tests.cpp` runs the real
+observer on a real registration with injected input.
 
 ### 5. Test
 

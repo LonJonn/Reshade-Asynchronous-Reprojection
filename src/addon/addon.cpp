@@ -1535,6 +1535,24 @@ void draw_overlay(effect_runtime*) {
         ImGui::Text("            pitch: %s gain %.3g mrad/count, smoothing %.0f ms, quality %.2f",
                     p.calibrated_y ? "fitted" : "learning", p.gain_y * 1000.0f, p.tau_y_ms, p.fit_quality_y);
         ImGui::Text("Input delay %.0f ms | game latency %.1f ms", p.delay_ms, p.latency_ms);  // (no orbit pivot since 2.2)
+        // (E022: which raw mouse source drives the pose and the predictive feed - the presenter's choice, shared/foreground_mouse.hpp)
+        if (const fw::fgmouse::Channel* fg = adapter.fg_mouse) {
+            const bool reading = fg->reader_alive && fw::qpc_now() - fg->reader_qpc < sh.qpc_frequency;
+            if (!reading)
+                ImGui::TextDisabled("Mouse source: background (the presenter is not reading the foreground channel)");
+            else if (fg->active_source == fw::fgmouse::kSourceForeground)
+                ImGui::Text("Mouse source: foreground, the game's raw input - %.0f Hz (wait %.2f ms) | background %.0f Hz (wait %.2f ms)",
+                            fg->fg_rate_hz, fg->fg_wait_ms, fg->bg_rate_hz, fg->bg_wait_ms);
+            else
+                ImGui::Text("Mouse source: background %.0f Hz (wait %.2f ms) - foreground %s%s%s", fg->bg_rate_hz, fg->bg_wait_ms,
+                            fw::fgmouse::fallback_text(fg->fallback), fg->fallback == fw::fgmouse::kFallbackObserver ? ": " : "",
+                            fg->fallback == fw::fgmouse::kFallbackObserver ? fw::fgmouse::observer_state_text(fg->state) : "");
+            if (reading && (fg->forced_switches || fg->discarded_counts))
+                ImGui::TextDisabled("  switches %lld (forced %lld), counts held back %lld, caught up %lld, dropped %lld", fg->switches,
+                                    fg->forced_switches, fg->suppressed_counts, fg->caught_up_counts, fg->discarded_counts);
+        } else if (adapter.offered & fw::adapters::kCapForegroundMouse) {
+            ImGui::TextDisabled("Mouse source: background (foreground observer %s)", adapter.fg_mouse_error ? adapter.fg_mouse_error : "off");
+        }
         if (!p.controller)
             ImGui::TextDisabled("Controller: none connected (XInput)");
         else if (p.stick_gain_x == 0.0f && p.stick_gain_y == 0.0f)

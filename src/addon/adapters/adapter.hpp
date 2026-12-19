@@ -24,10 +24,13 @@ enum Capability : std::uint32_t {
                                 // once (no smoothing). (The name is the protocol's: it once fed counts in - retired in E020.)
     kCapViewTurn = 1u << 5,     // the rendered camera turned on its own: the predicted camera without moving the game's aim
                                 // (needs kCapInputFeed's mouse reads)
-    kCapabilityCount = 6,
+    kCapForegroundMouse = 1u << 6,  // the game's own raw mouse input observed as it arrives, never changed, for the presenter's pose
+                                    // and the predictive feed between game frames (shared/foreground_mouse.hpp, E022); the presenter
+                                    // keeps its background source wherever this is off, unproven or failing
+    kCapabilityCount = 7,
 };
 inline const char* capability_name(int bit) {
-    static const char* names[kCapabilityCount] = {"Hud", "FirstPerson", "SceneBehind", "Overlays", "InputFeed", "ViewTurn"};
+    static const char* names[kCapabilityCount] = {"Hud", "FirstPerson", "SceneBehind", "Overlays", "InputFeed", "ViewTurn", "ForegroundMouse"};
     return bit >= 0 && bit < kCapabilityCount ? names[bit] : "?";
 }
 
@@ -120,6 +123,10 @@ struct AdapterDescriptor {
     // kCapViewTurn: hooks the engine's camera (likewise once, with the mouse reads); remove: before the add-on goes.
     const char* (*install_view_turn)() = nullptr;
     void (*remove_view_turn)() = nullptr;
+    // kCapForegroundMouse: starts observing the game's raw mouse input (once; nullptr: started, else why not) - the host calls it in
+    // the game at a present once the capability is given, whatever the predictive view; remove: when given up and before the add-on goes.
+    const char* (*install_foreground_mouse)() = nullptr;
+    void (*remove_foreground_mouse)() = nullptr;
 };
 
 }  // namespace fw::adapters

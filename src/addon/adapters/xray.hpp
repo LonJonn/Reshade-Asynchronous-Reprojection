@@ -21,6 +21,7 @@
 //
 // Input feed (kCapInputFeed): X-Ray reads its mouse through DirectInput 8 - xray_input.hpp.
 // View turn (kCapViewTurn): the rendered camera turned without the game's aim, by hooks on the engine - xray_view.hpp.
+// Foreground mouse (kCapForegroundMouse): the raw input DirectInput takes the mouse from, observed on its thread - xray_mouse.hpp.
 #include "addon/adapters/adapter.hpp"
 #include "addon/fourth_pattern.hpp"
 #include <unordered_map>
@@ -33,7 +34,7 @@ public:
 
     static constexpr float kFirstPersonMaxDepth = 0.0201f;
 
-    std::uint32_t capabilities() const override { return kCapHud | kCapFirstPerson | kCapInputFeed | kCapViewTurn; }
+    std::uint32_t capabilities() const override { return kCapHud | kCapFirstPerson | kCapInputFeed | kCapViewTurn | kCapForegroundMouse; }
     void on_event(const AdapterEvent& event, Output& out) override;
     Verdict end_frame() override;
     void reset() override;

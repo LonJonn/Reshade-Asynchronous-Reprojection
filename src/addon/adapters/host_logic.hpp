@@ -179,6 +179,7 @@ public:
         if (!adapter_ || faulted_ || !(enabled_ & cap)) return false;
         if (cap == kCapFirstPerson) return first_.state() == Health::kHealthy;
         if (cap == kCapInputFeed) return true;
+        if (cap == kCapForegroundMouse) return true;  // (the presenter proves it before use - mouse_arbiter.hpp)
         if (cap == kCapViewTurn) return (enabled_ & kCapInputFeed) != 0;
         return health_.state() == Health::kHealthy;
     }
