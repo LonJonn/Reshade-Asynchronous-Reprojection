@@ -397,7 +397,7 @@ static void test_forecast_report() {
     f.raw_count = 40;
     f.ok = 1; f.pitch_ok = 0; f.reason = kFeedOn; f.horizon_ms = 30; f.published_qpc = now;
     Settings s{};
-    s.enabled = 1; s.predict_camera = kCameraPredict; s.predict_strength = 1; s.predict_report_times = 1;
+    s.enabled = 1; s.predict_camera = kCameraPredict; s.predict_strength = 1;
     const double unread[2] = {37, -21};
     const double gain = 0.0008;
     auto turns = [&](CameraUpdate& u, x::AxisTurn t[2]) {
@@ -420,15 +420,35 @@ static void test_forecast_report() {
     u = {};
     EXPECT(turns(u, t) && t[0].forecast > 0 && t[0].counts == 37 + std::lround(t[0].forecast) && t[1].counts == 0 && t[1].forecast == 0,
            "steep pitch with a yaw forecast: pitch still reports none (%.0f)", t[1].forecast);
-    s.predict_camera = kCameraLate;
+    s.predict_strength = 0;
     f.pitch_ok = 1;
     u = {};
-    EXPECT(!turns(u, t) && t[0].counts == 37 && t[1].counts == -21, "late view: measured counts on both axes, no forecast");
+    EXPECT(!turns(u, t) && t[0].counts == 37 && t[1].counts == -21,
+           "no forecast to apply: the measured counts on both axes alone (the internal late fallback)");
+    s.predict_strength = 1;
     // The cap and rounding: what the capped turn adds beyond the capped measured counts (limit 500 at 0.001).
     EXPECT(x::axis_turn(700, 100, 0.001, 1, 0).forecast == 0 && x::axis_turn(700, 100, 0.001, 1, 0).counts == 500, "both capped");
     EXPECT(x::axis_turn(550, 100, 0.001, 1, 0).forecast == 50 && x::axis_turn(-550, -100, 0.001, 1, 0).forecast == -50, "forecast capped");
     const auto margin = x::axis_turn(550, 100, 0.001, 1, 0.9);  // (overscan absorbs 52.6 counts)
     EXPECT(margin.counts == 497 && margin.forecast == 47 && std::fabs(margin.target - 497.4) < 0.1, "margin then rounding (%ld)", margin.counts);
+    // Overscan before forecasting, automatic (E020): only a crop the presenter shows now (state 1) with a real margin.
+    EXPECT(forecast_margin_shown(1, 0.9f) == 0.9f, "active overscan: its margin is taken before forecasting");
+    EXPECT(forecast_margin_shown(2, 0.9f) == 0.0f && forecast_margin_shown(0, 0.9f) == 0.0f, "asked for but not in use, or off: no margin");
+    EXPECT(forecast_margin_shown(1, 1.0f) == 0.0f && forecast_margin_shown(1, 0.0f) == 0.0f && forecast_margin_shown(1, -0.5f) == 0.0f &&
+           forecast_margin_shown(1, NAN) == 0.0f, "no margin from a whole frame or an invalid share");
+    // With the margin, measured input is never cut and a forecast inside the margin is not applied at all.
+    const auto inside = x::axis_turn(137, 100, 0.001, 1, forecast_margin_shown(1, 0.8f));  // (margin 110.7 counts)
+    EXPECT(inside.counts == 37 && inside.forecast == 0, "a forecast within the margin: the measured counts alone (%ld)", inside.counts);
+}
+
+// Saved CameraUpdate values (ReShade.ini) to the panel's choice: 2 stays the predictive view; Late view (1), the retired legacy
+// mouse input (3) and anything unknown, negative, fractional or not finite read as Off.
+static void test_camera_migration() {
+    using namespace fw;
+    EXPECT(camera_selection(2.0) == kCameraPredict, "CameraUpdate=2 stays the predictive view");
+    for (const double v : {0.0, 1.0, 3.0, 4.0, 255.0, -1.0, 2.5, 1e9, double(NAN), double(INFINITY)})
+        EXPECT(camera_selection(v) == kCameraOff, "CameraUpdate=%g reads as Off", v);
+    EXPECT(std::strcmp(camera_mode_name(3), "off") == 0, "the retired value has no mode name of its own");
 }
 
 static void test_view_layout() {
@@ -561,29 +581,24 @@ static void test_camera_update() {
     input_feed::set_shared(&sh);
     input_feed::set_allowed(true);
     input_feed::set_view_allowed(true);
-    int dx = 0, dy = 0;
-    for (const auto mode : {kCameraOff, kCameraLate, kCameraPredict}) {
+    for (const std::uint32_t mode : {1u, 3u, std::uint32_t(kCameraOff), std::uint32_t(kCameraPredict)}) {  // (Predict last: used below)
         s.predict_camera = mode;
         for (bool ready : {false, true}) {
             input_feed::set_view_status(ready ? kFeedOn : kViewUnavailable);
-            input_feed::change_at_read(dx, dy);
-            EXPECT(!dx && !dy, "no mouse mutation mode %d ready %d", int(mode), int(ready));
             const auto gate = input_feed::begin_view();
-            if (!ready && mode != kCameraOff) EXPECT(gate.reason == kViewUnavailable, "missing hook is explicit");
+            if (!ready && mode == kCameraPredict) EXPECT(gate.reason == kViewUnavailable, "missing hook is explicit");
+            if (mode != kCameraPredict) EXPECT(gate.reason == kFeedOff && !input_feed::observe_reads(), "selection %u: no view update", mode);
+            input_feed::end_view();
         }
     }
     EXPECT(std::strcmp(feed_status_text(kFeedOn), "ready") == 0, "feed readiness does not claim a camera update");
     input_feed::set_view_status(kViewFault);
     EXPECT(!input_feed::observe_reads() && input_feed::capture(6, sh).reason == kViewFault, "adapter fault survives a missing scope");
     input_feed::set_view_status(kViewLayoutFailed);
-    for (const auto mode : {kCameraLate, kCameraPredict}) {
-        s.predict_camera = mode;
-        EXPECT(!input_feed::observe_reads() && input_feed::begin_view().reason == kViewLayoutFailed &&
-               input_feed::capture(7, sh).reason == kViewLayoutFailed &&
-               input_feed::stats().view_status == kViewLayoutFailed, "layout failure persists in both view modes");
-        input_feed::change_at_read(dx, dy);
-        EXPECT(!dx && !dy && !f.fed_count, "failed layout must never redirect to mouse input");
-    }
+    s.predict_camera = kCameraPredict;
+    EXPECT(!input_feed::observe_reads() && input_feed::begin_view().reason == kViewLayoutFailed &&
+           input_feed::capture(7, sh).reason == kViewLayoutFailed &&
+           input_feed::stats().view_status == kViewLayoutFailed && !f.fed_count, "layout failure persists, nothing is fed instead");
     input_feed::set_view_status(kFeedOn);
     const auto warmup = input_feed::begin_view();
     EXPECT(warmup.reason == kViewUnpaired && !warmup.active, "no turn before confirming frame association");
@@ -613,19 +628,27 @@ static void test_camera_update() {
     input_feed::end_view();
     EXPECT(input_feed::stats().late_frames == 1 && input_feed::stats().predicted_frames == 1,
            "late-only turns stay separate from forecasts in predictive mode");
-    s.predict_camera = kCameraLegacy;
-    input_feed::begin_view();
+    // Overscan before forecasting follows the presenter: its margin while a crop is shown, none otherwise.
+    {
+        CameraUpdate v{};
+        v.requested = kCameraPredict;
+        v.render_qpc = qpc_now();
+        v.read_qpc = v.render_qpc - sh.qpc_frequency / 500;
+        double target[2];
+        sh.presenter.overscan_state = 1; sh.presenter.overscan_shown = 0.9f;
+        input_feed::view_target(v, target);
+        EXPECT(v.overscan_shown == 0.9f && v.report_times == 1, "active overscan used automatically, report times always");
+        sh.presenter.overscan_state = 2;
+        input_feed::view_target(v, target);
+        EXPECT(v.overscan_shown == 0.0f, "overscan asked for but not in use: no margin");
+        sh.presenter.overscan_state = 0; sh.presenter.overscan_shown = 0;
+    }
+    // A value the panel can no longer choose (an unmigrated 3, the legacy mouse input) selects nothing and feeds nothing.
+    s.predict_camera = 3;
+    EXPECT(input_feed::begin_view().reason == kFeedOff, "a retired selection is off");
     EXPECT(!input_feed::stats().predicted_frames && !input_feed::stats().late_frames, "clear last selection's counts");
-    input_feed::change_at_read(dx, dy);
-    EXPECT(dx > 0 && dy == 0, "only explicit legacy mode feeds input");
-    input_feed::placed(dx, dy, dx, dy);
-    s.predict_camera = kCameraLate;
-    int undo = 0;
-    input_feed::change_at_read(undo, dy);
-    EXPECT(undo == -dx && input_feed::capture(15, sh).reason == kViewDraining, "repay legacy balance once");
-    input_feed::placed(undo, dy, undo, dy);
-    input_feed::change_at_read(dx, dy);
-    EXPECT(!dx && !dy && !f.fed_x && f.fed_count == 2, "no new mouse lead");
+    const auto off = input_feed::capture(15, sh);
+    EXPECT(!off.active && off.reason == kFeedOff && !f.fed_count && !f.fed_x && !f.fed_y, "no turn and no mouse lead");
     input_feed::set_shared(nullptr);
 }
 
@@ -633,6 +656,7 @@ int main() {
     test_view_layout();
     test_camera_update();
     test_forecast_report();
+    test_camera_migration();
     test_rtti();
     test_view_math();
     test_selection();

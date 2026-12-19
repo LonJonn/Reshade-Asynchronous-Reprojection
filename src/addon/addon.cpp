@@ -23,6 +23,7 @@
 #include "addon/viewmodel_cover.hpp"
 #include "addon/input_feed.hpp"
 #include "shared/dev_keys.hpp"
+#include "shared/input_feed.hpp"
 #include <d3d12.h>
 #include <d3dcompiler.h>
 #include <dxgi1_2.h>
@@ -330,7 +331,10 @@ bool presenter_running() {
 // remembered: Enable reprojection and the comparison/debug switches (Show original, Debug strip, Invert warp,
 // Show the mask) - those never stick.
 // keep: also kept over an update (how big the panel and the counter are drawn - a reader who needs them bigger needs them so
-// after every update too).
+// after every update too; and the predictive view with its strength and horizon, chosen by the player for this game: E020 kept
+// a saved CameraUpdate=2 on, where an update used to switch it off).
+// Retired keys, ignored where an old ReShade.ini still has them (E020): PredictUseMargin and PredictReportTimes (both automatic
+// now - shared/input_feed.hpp) and ViewmodelMask (automatic where the game adapter supports it - Settings::viewmodel_mask).
 struct Persisted { const char* key; std::uint32_t fw::Settings::*u; float fw::Settings::*f; bool keep = false; };
 constexpr Persisted kPersisted[] = {
     {"UseMouse", &fw::Settings::use_mouse, nullptr},
@@ -371,12 +375,9 @@ constexpr Persisted kPersisted[] = {
     {"ManualGainYaw", nullptr, &fw::Settings::manual_gain_x},
     {"ManualGainPitch", nullptr, &fw::Settings::manual_gain_y},
     {"ManualInputDelay", nullptr, &fw::Settings::manual_delay_ms},
-    {"ViewmodelMask", &fw::Settings::viewmodel_mask, nullptr},
-    {"CameraUpdate", &fw::Settings::predict_camera, nullptr},
-    {"PredictUseMargin", &fw::Settings::predict_use_margin, nullptr},
-    {"PredictStrength", nullptr, &fw::Settings::predict_strength},
-    {"PredictHorizon", nullptr, &fw::Settings::predict_horizon_ms},
-    {"PredictReportTimes", &fw::Settings::predict_report_times, nullptr},
+    {"CameraUpdate", &fw::Settings::predict_camera, nullptr, true},  // (camera_selection: 2 Predictive view, anything else Off)
+    {"PredictStrength", nullptr, &fw::Settings::predict_strength, true},
+    {"PredictHorizon", nullptr, &fw::Settings::predict_horizon_ms, true},
 };
 constexpr std::size_t kPersistedCount = sizeof(kPersisted) / sizeof(kPersisted[0]);
 double g_persisted[kPersistedCount];  // the values as last written or read
@@ -407,11 +408,15 @@ void load_persisted(fw::Settings& s, bool reset) {
             if (end != text && std::isfinite(v)) {
                 if (p.u) s.*(p.u) = static_cast<std::uint32_t>(std::max(0.0, v));
                 else s.*(p.f) = static_cast<float>(v);
+                // (CameraUpdate from an older build: 1 Late view, 3 legacy mouse input or anything unknown is Off now, and written so)
+                if (p.u == &fw::Settings::predict_camera) {
+                    s.predict_camera = fw::camera_selection(v);
+                    if (double(s.predict_camera) != v) write_persisted(p, persisted_value(s, p));
+                }
             }
         } else if (reset) {
             write_persisted(p, persisted_value(s, p));
         }
-        if (s.predict_camera > fw::kCameraLegacy) s.predict_camera = fw::kCameraOff;
         g_persisted[i] = persisted_value(s, p);
     }
 }
@@ -1035,6 +1040,8 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
         command_list* immediate = queue && queue->get_device()->get_api() == device_api::d3d11 ? queue->get_immediate_command_list() : nullptr;
         fw::ui_probe::on_present(chain, g_producer->shared()->settings.record_diagnostics != 0, immediate ? immediate->get_native() : 0);
         fw::input_feed::set_shared(g_producer->shared());  // (the predicted camera - input_feed.hpp)
+        // (the exact weapon/hands outline: automatic, wherever the game adapter can tell the first-person draws - E020)
+        g_producer->shared()->settings.viewmodel_mask = fw::adapters::host::viewmodel_available() ? 1u : 0u;
         fw::g_diag = g_producer->shared()->settings.record_diagnostics != 0;  // (the add-on's log lines - see diag.hpp)
         fw::ui_layer::on_present(chain);
         {
@@ -1484,51 +1491,43 @@ void draw_overlay(effect_runtime*) {
         }
         if (shown_in_ui(kHiddenFromUi.max_extrapolation)) ImGui::SliderFloat("Max extrapolation (ms)", &s.max_horizon_ms, 0.0f, 200.0f, "%.0f");
         {
-            // (the predicted camera - input_feed.hpp. Here, after Auto latency: its auto horizon is what that mode shows)
+            // (the predictive view - input_feed.hpp. Here, after Auto latency: its auto horizon is what that mode shows)
             const char* const why = !(adapter.offered & fw::adapters::kCapInputFeed)
                                         ? "no game adapter here reaches the game's mouse reads" : nullptr;
-            int mode = int(s.predict_camera);
+            bool predictive = s.predict_camera == fw::kCameraPredict;
             ImGui::BeginDisabled(why != nullptr);
-            if (ImGui::Combo("Camera update", &mode, "Off\0Late view\0Predictive view\0Legacy mouse input\0"))
-                s.predict_camera = std::uint32_t(mode);
+            if (ImGui::Checkbox("Predictive view", &predictive)) s.predict_camera = predictive ? fw::kCameraPredict : fw::kCameraOff;
             ImGui::EndDisabled();
-            hint("Late view includes unread mouse movement. Predictive view also estimates the remaining movement. "
-                 "Both leave game input alone. Only legacy mouse input changes what the game reads.", why);
-            if (s.predict_camera && !why) {
+            hint("The game renders each image turned by the mouse movement it has not read yet, plus a forecast of the movement until "
+                 "the image is shown, so the warp has less to cover. Only the rendered view turns: what the game reads and its aim are "
+                 "left alone. Where overscan is in use the forecast covers only the movement beyond its margin. Remembered per game, "
+                 "also over updates.", why);
+            if (predictive && !why) {
                 const auto f = fw::input_feed::stats();
-                const bool view = fw::view_mode(s.predict_camera);
                 const char* error = f.install_error;
-                if (!error && view) error = adapter.view_error;
-                if (!error && view && f.view_status != fw::kFeedOn) error = fw::feed_reason_text(f.view_status);
+                if (!error) error = adapter.view_error;
+                if (!error && f.view_status != fw::kFeedOn) error = fw::feed_reason_text(f.view_status);
                 if (error) {
-                    ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "  Camera update inactive - %s", error);
+                    ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "  Predictive view inactive - %s", error);
                 } else {
-                    if (view && f.selection == s.predict_camera) {
+                    if (f.selection == s.predict_camera) {
                         if (f.late_frames || f.predicted_frames)
-                            ImGui::Text("  Frames updated since selection - late %u, predictive %u", f.late_frames, f.predicted_frames);
+                            ImGui::Text("  Frames updated since selection - predictive %u, unread input only %u", f.predicted_frames, f.late_frames);
                         else
                             ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "  No view updates yet - close the menu and turn");
                     }
                     if (alive && p.update.requested == s.predict_camera)
                         ImGui::TextDisabled("  Last image %s (%s)", fw::camera_mode_name(p.update.active), fw::feed_reason_text(p.update.reason));
+                    if (alive && fw::forecast_margin_shown(p.overscan_state, p.overscan_shown) > 0.0f)
+                        ImGui::TextDisabled("  Overscan in use: forecasting only beyond its margin");
                 }
+                ImGui::SliderFloat("Prediction strength", &s.predict_strength, 0.0f, 1.5f, "%.2f");
+                hint("The share of the forecast applied: 1 the whole of it, 0 none (the unread movement alone). Remembered per game.");
+                ImGui::SliderFloat("Prediction horizon (ms, 0 = auto)", &s.predict_horizon_ms, 0.0f, 80.0f, "%.1f");
+                hint("How far ahead to forecast, from the game's mouse read to the camera shown. Auto: how far past its frame's input "
+                     "cutoff the camera shown is (the median of the last ~2 s) - what the latency mode in use really shows. Remembered "
+                     "per game.");
             }
-            ImGui::BeginDisabled(why != nullptr || s.predict_camera < fw::kCameraPredict);
-            ImGui::SliderFloat("Prediction strength", &s.predict_strength, 0.0f, 1.5f, "%.2f");
-            hint("The share of the prediction fed: 1 the whole of it, 0 none. Remembered per game.", why);
-            ImGui::SliderFloat("Prediction horizon (ms, 0 = auto)", &s.predict_horizon_ms, 0.0f, 80.0f, "%.1f");
-            hint("How far ahead to feed, from the game's mouse read to the camera shown. Auto: how far past its frame's input cutoff "
-                 "the camera shown is (the median of the last ~2 s) - what the latency mode in use really shows. Remembered per game.", why);
-            if (s.predict_camera == fw::kCameraPredict) {
-                bool margin = s.predict_use_margin != 0;
-                if (ImGui::Checkbox("Use overscan before predicting", &margin)) s.predict_use_margin = margin;
-                hint("Only forecast the movement beyond the extra field of view currently in use. Unread input stays in full.");
-            }
-            bool report_times = s.predict_report_times != 0;
-            if (ImGui::Checkbox("Mouse speed from report times", &report_times)) s.predict_report_times = report_times;
-            hint("How the mouse's speed is measured for the prediction. On: from the mouse reports' own times - steadier where "
-                 "Windows delivers them 8 ms apart. Off: the counts in the last 16 ms. Remembered per game.", why);
-            ImGui::EndDisabled();
         }
         ImGui::Separator();
         ImGui::Text("Camera model  yaw: %s gain %.3g mrad/count, smoothing %.0f ms, quality %.2f",
@@ -1744,25 +1743,6 @@ void draw_overlay(effect_runtime*) {
             hint("What moves with the camera (third-person character, first-person weapon) is not warped and moves at the game's "
                  "frame rate; the HUD is detected in games without HUD layers.");
         }
-        {
-            // (the viewmodel mask - here with "Keep still", which it serves; not greyed by it: it holds the weapon whatever is chosen)
-            const char* const why = first({why_engine, !(adapter.offered & fw::adapters::kCapFirstPerson)
-                                                           ? "no game adapter here tells the first-person draws" : nullptr});
-            bool vm = s.viewmodel_mask != 0;
-            ImGui::BeginDisabled(why != nullptr);
-            if (ImGui::Checkbox("Exact weapon/hands outline (game adapter, XPAR engine)", &vm)) s.viewmodel_mask = vm;
-            ImGui::EndDisabled();
-            hint("The first-person hands and weapon, as a game adapter tells their draws, drawn once more into an exact coverage at "
-                 "the screen's size: wholly covered pixels are kept as the game's frame has them, the edge pixels taken apart against "
-                 "the scenery behind them, and the warp cut at their outline - no rim of old background round the gun on a quick pan. "
-                 "\"Keep still\"'s character/weapon mask takes their exact outline too, in place of the motion's estimate. Needs the "
-                 "continuous warp (with or without the forward splat). Remembered per game.", why);
-            if (s.viewmodel_mask && !why) {
-                const auto c = fw::viewmodel_cover::stats();
-                if (!c.in_use) ImGui::TextDisabled("  Not in use: %s", c.reason);
-                else if (p.viewmodel_state == 2) ImGui::TextDisabled("  Not in use: %s", p.viewmodel_note);
-            }
-        }
         // (the character/weapon's settings stay listed when it is left out - greyed, as every setting the path does not read)
         if (attached) {
             if (p.mv_scale_x == 0.0f) ImGui::TextDisabled("Character/weapon: starts after a few seconds of turning the camera");
@@ -1975,12 +1955,6 @@ void draw_overlay(effect_runtime*) {
             bool show = s.show_mask != 0;
             if (ImGui::Checkbox("Show the mask (debug: magenta = kept still; learned HUD: green = being learned)", &show)) s.show_mask = show;
         }
-        bool record = s.record_diagnostics != 0;
-        if (ImGui::Checkbox("Record detailed diagnostics (for troubleshooting)", &record)) {
-            s.record_diagnostics = record;
-            reshade::set_config_value(nullptr, "FrameWarp", "RecordDiagnostics", record ? "1" : "0");
-        }
-        hint("Frame-by-frame recordings in the FrameWarp\\logs folder; remembered for this game.");
         if (!adapter.name) ImGui::TextDisabled("Game adapter: none for this game");
         else {
             std::string caps;
@@ -1991,24 +1965,35 @@ void draw_overlay(effect_runtime*) {
                         fw::adapters::health_name(adapter.first_health), caps.c_str());
         }
         hint("What FrameWarp is told about this game's engine, checked before it is used ([FrameWarp] Adapter=off turns it off).");
-        // (our two features' counters and the viewmodel debug view; their switches are under Camera motion and Warp)
+        // (the exact weapon/hands outline - automatic where the game adapter tells the first-person draws, Settings::viewmodel_mask -
+        // its debug view and counters; the predictive view's turn)
         if (s.viewmodel_mask) {
             static const char* const kViews[] = {"Off", "Coverage (white: covered, orange: edge, blue: by depth only)", "Scenery behind the edge (magenta: none found)"};
             int view = static_cast<int>(std::min(s.viewmodel_view, 2u));
-            if (ImGui::Combo("Weapon outline view (debug)", &view, kViews, 3)) s.viewmodel_view = static_cast<std::uint32_t>(view);
+            if (ImGui::Combo("Weapon outline view", &view, kViews, 3)) s.viewmodel_view = static_cast<std::uint32_t>(view);
+            hint("The exact weapon/hands outline is built in where the game adapter tells the first-person draws (XPAR engine, "
+                 "continuous warp): this shows what it covers. A frame without it warps as before.");
             const auto c = fw::viewmodel_cover::stats();
-            if (c.in_use)
+            if (!c.in_use)
+                ImGui::TextDisabled("Weapon outline not in use: %s", c.reason);
+            else
                 ImGui::TextDisabled("Weapon outline, game: %u draw%s again at %ux%u, %ux samples, GPU %.3f ms, p95 %.3f", c.draws,
                                     c.draws == 1 ? "" : "s", c.width, c.height, c.samples, c.gpu_ms_med, c.gpu_ms_p95);
             if (p.viewmodel_state == 1)
                 ImGui::TextDisabled("Weapon outline, presenter: the last 10 s, %u warps of %u refreshes", p.viewmodel_warped, p.viewmodel_refreshes);
+            else if (alive && p.viewmodel_state == 2)
+                ImGui::TextDisabled("Weapon outline, presenter: not in use: %s", p.viewmodel_note);
         }
-        {
-            const auto f = fw::input_feed::stats();
-            if (s.predict_camera || f.fed_x || f.fed_y)
-                ImGui::TextDisabled("Mouse reads %ld, modified %ld, missed %ld, outstanding %ld / %ld. View %.3f / %.3f rad",
-                                    f.reads, f.fed_reads, f.missed, f.fed_x, f.fed_y, p.update.applied[0], p.update.applied[1]);
+        if (s.predict_camera == fw::kCameraPredict)
+            ImGui::TextDisabled("Predictive view: last turn %.3f / %.3f rad, forecast %.1f / %.1f counts", p.update.applied[0], p.update.applied[1],
+                                p.update.forecast[0], p.update.forecast[1]);
+        // (last in the section)
+        bool record = s.record_diagnostics != 0;
+        if (ImGui::Checkbox("Record detailed diagnostics (for troubleshooting)", &record)) {
+            s.record_diagnostics = record;
+            reshade::set_config_value(nullptr, "FrameWarp", "RecordDiagnostics", record ? "1" : "0");
         }
+        hint("Frame-by-frame recordings in the FrameWarp\\logs folder; remembered for this game.");
     }
 
     // Feature test (development, ShowAllSettings=1 only - Settings::dev_features_off): each category of work switched off by what
@@ -2232,13 +2217,18 @@ void register_callbacks() {
             if (g_producer && g_producer->shared() && fw::hud_layers_on(g_producer->shared()->settings))
                 g_producer->on_hud_before_d3d11(reinterpret_cast<ID3D11Resource*>(picture), kind, reinterpret_cast<ID3D11DeviceContext*>(context));
         },
-        // (the viewmodel mask: the box, and its coverage with the frame)
-        []() { return g_producer && g_producer->shared() && g_producer->shared()->settings.enabled && g_producer->shared()->settings.viewmodel_mask; },
+        // (the viewmodel mask: built in - wanted while reprojection is on with XPAR's own engine, the only one that reads it; and its
+        // coverage with the frame)
+        []() {
+            const fw::Shared* sh = g_producer ? g_producer->shared() : nullptr;
+            return sh && sh->settings.enabled && sh->settings.warp_engine == 1;
+        },
         [](std::uint64_t texture, std::uint64_t, float lo, float hi) {
             if (g_producer) g_producer->on_viewmodel_d3d11(reinterpret_cast<ID3D11Texture2D*>(texture), lo, hi);
         },
-        // (the predicted camera: the box - the adapter's hook on the game's mouse is installed the first time it is on)
-        []() { return g_producer && g_producer->shared() && g_producer->shared()->settings.enabled && g_producer->shared()->settings.predict_camera; });
+        // (the predictive view: the box - the adapter's hooks, observing the game's mouse and turning the rendered camera, are installed
+        // the first time it is on; never while it stays off)
+        []() { return g_producer && g_producer->shared() && g_producer->shared()->settings.enabled && g_producer->shared()->settings.predict_camera == fw::kCameraPredict; });
 }
 void unregister_callbacks() {
     fw::adapters::host::shutdown();

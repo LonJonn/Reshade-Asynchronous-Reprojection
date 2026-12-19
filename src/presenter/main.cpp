@@ -536,7 +536,7 @@ void open_recordings() {
             return f;
         };
         g_app.csv_events = open_csv(L"events.csv", "qpc,kind,tid,frame,extra");
-        g_app.csv_mouse = open_csv(L"mouse.csv", "qpc,dx,dy,fed");  // (fed 1: counts the add-on fed the game - the predicted camera)
+        g_app.csv_mouse = open_csv(L"mouse.csv", "qpc,dx,dy,fed");  // (fed: always 0 since E020 - the retired legacy mouse input's rows were 1)
         g_app.csv_stick = open_csv(L"stick.csv", "qpc,x,y");
         g_app.csv_upscaler = open_csv(L"upscaler.csv",
             "qpc,ngx_feature,ngx_create_flags,ngx_render_w,ngx_render_h,ngx_out_w,ngx_out_h,ngx_subrect_w,ngx_subrect_h,ngx_depth_w,ngx_depth_h,ngx_depth_format,"
@@ -1090,7 +1090,6 @@ std::uint32_t hardware_scheduling(const LUID& adapter) {
     return caps.HwSchEnabled ? 2u : 1u;
 }
 
-void take_fed();  // (the predicted camera - below)
 void render_thread() {
     auto& sh = *g_app.shared;
     OutputEffects fx;  // (before the renderer: it outlives it - see Renderer::set_output_effects)
@@ -1421,8 +1420,8 @@ void render_thread() {
     std::uint64_t log_paced = 0;  // (presents whose turn even pacing made, since the last log line)
     // Auto latency "camera as of now": the time ahead of Auto's camera in use (s).
     double now_ahead = 0;
-    // The predicted camera (input_feed.hpp): the horizon fed, how far past its frame's input cutoff each refresh's camera is (the
-    // auto horizon); the log every 5 s.
+    // The predictive view (input_feed.hpp): the forecast's horizon, how far past its frame's input cutoff each refresh's camera is
+    // (the auto horizon); the log every 5 s.
     FeedHorizon feed_horizon;
     double feed_logged = 0;
     LONG feed_reason_was = -1;
@@ -1471,31 +1470,26 @@ void render_thread() {
         // (development, the panel's "Feature test" - Settings::dev_features_off: categories switched off over the settings, by
         // what they do in the picture; logged with the GPU time of the time before each change - see apply_feature_test)
         apply_feature_test(settings, renderer);
-        take_fed();
         {
             PredictFeed& fd = sh.feed;
             const double t = now_seconds();
-            // (fed only while the camera shown follows the mouse: the model's gate open, the camera following, a gain fitted)
+            // (forecast only while the camera shown follows the mouse: the model's gate open, the camera following, a gain fitted)
             LONG reason = kFeedOn;
             if (!g_app.visible || !settings.enabled || settings.show_original || !g_app.has_frames || !source.has_depth) reason = kFeedNoPresenter;
             else if (!settings.use_mouse || !g_app.model.camera_follows_mouse() || !g_app.model.mouse_gate() ||
                      (g_app.model.gain(0) == 0.0 && g_app.model.gain(1) == 0.0)) reason = kFeedNotFollowing;
-            else if (settings.predict_camera == kCameraLegacy && !(settings.predict_horizon_ms > 0) &&
-                     (!feed_horizon.known() || feed_horizon.horizon() <= 0.0)) reason = kFeedNothing;
             fd.horizon_ms = float(feed_horizon.horizon() * 1000.0);
             InterlockedExchange(&fd.pitch_ok, std::fabs(g_app.model.source_pitch()) < kFeedPitchLimit ? 1 : 0);
             InterlockedExchange(&fd.reason, reason);
             InterlockedExchange(&fd.ok, reason == kFeedOn ? 1 : 0);
             InterlockedExchange64(&fd.published_qpc, qpc_now());
-            if (settings.predict_camera) {
-                if (reason != feed_reason_was) logf("camera input feed: %s", feed_status_text(reason));
+            if (settings.predict_camera == kCameraPredict) {
+                if (reason != feed_reason_was) logf("predictive view input: %s", feed_status_text(reason));
                 if (t - feed_logged >= 5.0) {
-                    logf("camera input feed: horizon %.1f ms (auto; override %.1f), strength %.2f, speed from %s; add-on reads %ld, fed at %ld, "
-                         "missed %ld; fed total %ld, %ld; %s",
-                         feed_horizon.horizon() * 1000.0,
-                         double(settings.predict_horizon_ms), double(settings.predict_strength),
-                         settings.predict_report_times ? "report times" : "the last 16 ms", long(fd.reads), long(fd.fed_reads),
-                         long(fd.missed), long(fd.fed_x), long(fd.fed_y), feed_status_text(reason));
+                    logf("predictive view input: horizon %.1f ms (auto; override %.1f), strength %.2f, speed from report times; overscan margin %s; %s",
+                         feed_horizon.horizon() * 1000.0, double(settings.predict_horizon_ms), double(settings.predict_strength),
+                         forecast_margin_shown(sh.presenter.overscan_state, sh.presenter.overscan_shown) > 0.0f ? "used" : "none",
+                         feed_status_text(reason));
                     if (shown_frame && source_update.requested == settings.predict_camera)
                         logf("camera update: frame %llu requested %s, active %s (%s)", static_cast<unsigned long long>(shown_frame),
                              camera_mode_name(source_update.requested), camera_mode_name(source_update.active), feed_reason_text(source_update.reason));
@@ -1960,7 +1954,6 @@ void render_thread() {
                 if (!cam.estimated || camera_followed_now || camera_agrees_now) game_camera_t = now_seconds();  // (the game's camera: see measured_orbit)
                 camera_agrees_now = false;
                 if (!cam.estimated) sh.presenter.estimate_unreliable_pct = 0;
-                take_fed();
                 g_app.model.add_source(m.frame_id, source_time, seconds(qpc_now()), game_basis(incoming.basis, incoming.update), cam.reset != 0, now_seconds(),
                                        cam.position_epoch);
                 if (rec(g_app.csv_sources)) {
@@ -1975,8 +1968,9 @@ void render_thread() {
                     for (float v : c.view_to_clip) wr(g_app.csv_sources, ",%.7g", v);
                     for (float v : c.clip_to_prev_clip) wr(g_app.csv_sources, ",%.7g", v);
                     const auto& u = incoming.update;
-                    wr(g_app.csv_sources, ",%.0f,%.0f,%llu,%s,%s,%ld,%lld,%lld,%lld,%.0f,%.0f,%.0f,%.0f,%.8f,%.8f,%u,%.6f\n",
-                       g_app.model.source_fed(0), g_app.model.source_fed(1), static_cast<unsigned long long>(sh.session),
+                    // (fed_x, fed_y: the retired legacy mouse input's columns, kept for the recordings' layout - always 0 since E020)
+                    wr(g_app.csv_sources, ",0,0,%llu,%s,%s,%ld,%lld,%lld,%lld,%.0f,%.0f,%.0f,%.0f,%.8f,%.8f,%u,%.6f\n",
+                       static_cast<unsigned long long>(sh.session),
                        camera_mode_name(u.requested), camera_mode_name(u.active), u.reason, u.read_qpc, u.render_qpc, u.report_qpc,
                        u.unread[0], u.unread[1], u.forecast[0], u.forecast[1], u.applied[0], u.applied[1], u.report_times, u.overscan_shown);
                 }
@@ -2610,7 +2604,6 @@ void render_thread() {
                     handed_mv_valid = (hs.flags & 32u) != 0;
                     handed_mv[0] = hs.mv_scale[0]; handed_mv[1] = hs.mv_scale[1];
                     g_app.model.set_camera_trusted((hs.flags & 2u) != 0);
-                    take_fed();
                     g_app.model.add_source(hs.frame_id, hs.source_time, seconds(hs.taken_qpc), game_basis(source_basis, hs.update), hs.camera.reset != 0, now_seconds(),
                                            hs.position_epoch);
                     first_eval = true;
@@ -2840,9 +2833,10 @@ void render_thread() {
             std::snprintf(sh.presenter.overscan_note, sizeof(sh.presenter.overscan_note), "%s", note);
             sh.presenter.overscan_state = state;
         }
-        // The viewmodel mask (Settings::viewmodel_mask - our features, testing): the first-person models by their exact outline, from a
-        // game adapter's coverage and depth range (Renderer::set_viewmodel). Only the own engine's continuous warp can; otherwise, or
-        // for a frame without them, the warp as without it. The panel's line: the last 10 s.
+        // The viewmodel mask (Settings::viewmodel_mask - automatic since E020: the add-on sets it while the game adapter tells the
+        // first-person draws): the first-person models by their exact outline, from the adapter's coverage and depth range
+        // (Renderer::set_viewmodel). Only the own engine's continuous warp can; otherwise, or for a frame without them, the warp as
+        // without it. The panel's line: the last 10 s.
         renderer.set_viewmodel(own_engine && settings.viewmodel_mask != 0, int(std::min(settings.viewmodel_view, 2u)));
         {
             static std::uint32_t vm_refreshes = 0, vm_with = 0, vm_warps_at = 0;
@@ -2861,8 +2855,8 @@ void render_thread() {
             const std::uint32_t state = !wanted ? 0u : note[0] ? 2u : 1u;
             if (state != sh.presenter.viewmodel_state) {
                 if (state == 1) logf("viewmodel mask: in use");
-                else if (state == 2) logf("viewmodel mask: asked for but not in use: %s", note);
-                else logf("viewmodel mask: off");
+                else if (state == 2) logf("viewmodel mask: available but not in use: %s", note);
+                else logf("viewmodel mask: off (no game adapter tells the first-person draws)");
             }
             std::snprintf(sh.presenter.viewmodel_note, sizeof(sh.presenter.viewmodel_note), "%s", note);
             sh.presenter.viewmodel_state = state;
@@ -3375,13 +3369,13 @@ void render_thread() {
             static std::uint32_t vm_csv_at = 0;
             const int vm = renderer.viewmodel_warps() != vm_csv_at ? 1 : 0;
             vm_csv_at = renderer.viewmodel_warps();
-            wr(g_app.csv_outputs, "%lld,%llu,%d,%.6f,%.6f,%.4f,%.3f,%d,%lld,%lld,%lld,%u,%u,%u,%u,%lld,%ld,%lld,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%.6f,%.6f,%.2f,%llu,%llu,%s,%s,%ld,%.8f,%.8f,%d,%s,%d\n",
+            wr(g_app.csv_outputs, "%lld,%llu,%d,%.6f,%.6f,%.4f,%.3f,%d,%lld,%lld,%lld,%u,%u,%u,%u,%lld,%ld,%lld,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.4f,%.4f,%.4f,%.4f,%.4f,%d,0,0,%.2f,%llu,%llu,%s,%s,%ld,%.8f,%.8f,%d,%s,%d\n",
                          qpc_now(), static_cast<unsigned long long>(source_frame), same_picture ? 2 : int(warped), applied.yaw, applied.pitch,
                          applied.horizon * 1000.0, renderer.last_gpu_ms(), mark, tm.submit, tm.gpu_start, tm.gpu_end, pstats.last_present_count,
                          pstats.present_count, pstats.present_refresh, pstats.sync_refresh, pstats.sync_qpc, static_cast<long>(pstats.hr), wake_qpc,
                          dc.pos.x, dc.pos.y, dc.pos.z, dc.fwd.x, dc.fwd.y, dc.fwd.z, g_app.model.orbit(), g_app.model.learned_orbit(),
-                         g_app.model.consistent_orbit(), g_app.model.orbit_side(), g_app.model.orbit_lift(), vm,
-                         g_app.model.source_fed_angle(0), g_app.model.source_fed_angle(1), double(sh.feed.horizon_ms),
+                         g_app.model.consistent_orbit(), g_app.model.orbit_side(), g_app.model.orbit_lift(), vm,  // (fed_yaw, fed_pitch: 0 - retired)
+                         double(sh.feed.horizon_ms),
                          static_cast<unsigned long long>(sh.session), static_cast<unsigned long long>(shown_frame),
                          camera_mode_name(source_update.requested), camera_mode_name(source_update.active), source_update.reason,
                          source_update.applied[0], source_update.applied[1], warped ? int(settings.auto_prediction) : -1,
@@ -3833,27 +3827,6 @@ void take_mouse(std::int64_t q, long dx, long dy) {
         InterlockedExchange64(&f.raw_count, n + 1);
     }
     if (rec(g_app.csv_mouse)) wr(g_app.csv_mouse, "%lld,%ld,%ld,0\n", q, dx, dy);
-}
-
-// The predicted camera: what the add-on fed the game since the last call, into the camera model (PoseModel::add_fed) - before
-// each frame is taken and every refresh. More than the ring behind (or the add-on started again): its totals taken as they are.
-void take_fed() {
-    static LONG64 taken = 0;
-    if (!g_app.shared) return;
-    const PredictFeed& f = g_app.shared->feed;
-    const LONG64 n = f.fed_count;
-    if (n < taken || n - taken > PredictFeed::kRing) {
-        g_app.model.add_fed(now_seconds(), long(f.fed_x - g_app.model.fed_total(0)), long(f.fed_y - g_app.model.fed_total(1)));
-        if (n != taken) logf("predicted camera: %lld fed changes not taken in (the add-on started again, or the presenter fell behind) - totals taken as they are",
-                             static_cast<long long>(n - taken));
-        taken = n;
-        return;
-    }
-    for (; taken < n; ++taken) {
-        const MouseEvent& e = f.fed[taken % PredictFeed::kRing];
-        g_app.model.add_fed(seconds(e.qpc) - 0.002, e.dx, e.dy);  // (at the read, 2 ms early: on the frame's side of its cutoff)
-        if (rec(g_app.csv_mouse)) wr(g_app.csv_mouse, "%lld,%ld,%ld,1\n", static_cast<long long>(e.qpc), long(e.dx), long(e.dy));
-    }
 }
 
 // (2.2 Phase 0, development: inside the game the raw mouse is read by a small process of its own -

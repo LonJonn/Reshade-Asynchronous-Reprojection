@@ -31,9 +31,9 @@ std::mutex g_mutex;  // (events come from the game's threads; only ever taken wh
 std::atomic<std::uint64_t> g_immediate{0};  // Direct3D 11: the immediate context's command list (from the present)
 bool g_registered = false;
 HudSink g_hud_sink;  // (the producer's entry point for kCapHud - addon.cpp)
-ViewmodelWanted g_vm_wanted;  // (kCapFirstPerson: the panel's box, and the producer's entry point - addon.cpp)
+ViewmodelWanted g_vm_wanted;  // (kCapFirstPerson: reprojection on - automatic since E020 - and the producer's entry point - addon.cpp)
 ViewmodelSink g_vm_sink;
-FeedWanted g_feed_wanted;  // (kCapInputFeed: the panel's box - addon.cpp)
+FeedWanted g_feed_wanted;  // (kCapInputFeed: the panel's "Predictive view" - addon.cpp)
 const char* g_view_error = nullptr;  // (why the view turn's hooks are not in, if they were tried)
 bool g_feed_installed = false;  // (tried: the hook is installed once, the first time it is wanted)
 Health::State g_logged_health = Health::kProbation;
@@ -282,7 +282,7 @@ void feed_present() {
     const char* error = install();
     input_feed::set_install_error(error);
     char text[200];
-    std::snprintf(text, sizeof(text), "FrameWarp: predicted camera - the game's mouse reads %s%s", error ? "not hooked: " : "hooked",
+    std::snprintf(text, sizeof(text), "FrameWarp: predictive view - the game's mouse reads %s%s", error ? "not observed: " : "observed",
                   error ? error : "");
     diag_log(error ? reshade::log::level::warning : reshade::log::level::info, text);
     if (error || !install_view) return;
@@ -395,7 +395,7 @@ void shutdown() {
     g_vm_wanted = nullptr;
     g_vm_sink = nullptr;
     g_feed_wanted = nullptr;
-    input_feed::set_allowed(false);  // (the hook, if installed, stays: it passes the reads on, and the total is given back)
+    input_feed::set_allowed(false);  // (the hook, if installed, stays: it passes the reads on unchanged)
     viewmodel_cover::reset();
     g_back_buffers.clear();
     g_blend_states.clear();
@@ -405,6 +405,13 @@ void shutdown() {
 bool gives(Capability cap) {
     std::lock_guard lock(g_mutex);
     return g_core.gives(cap);
+}
+
+bool viewmodel_available() {
+    if (!g_registered) return false;  // (no adapter: no lock taken)
+    std::lock_guard lock(g_mutex);
+    return g_core.active() && !g_core.faulted() && (g_core.offered() & g_core.enabled() & kCapFirstPerson) &&
+           g_core.first_health() != Health::kDetached;
 }
 
 bool claims_back_buffer_hud(std::uint64_t resource) {

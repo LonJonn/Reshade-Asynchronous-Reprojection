@@ -20,8 +20,8 @@ so it costs other games nothing.
 |---|---|---|---|
 | `kCapHud` | where the game starts drawing its HUD | the HUD-less picture | Direct3D 11 |
 | `kCapFirstPerson` | which draws are the hands and weapon, and their depth range | [the viewmodel mask](viewmodel-mask-and-predicted-camera.md) | Direct3D 11 |
-| `kCapInputFeed` | where the game reads the mouse | [the predicted camera](viewmodel-mask-and-predicted-camera.md) | any API |
-| `kCapViewTurn` | how to turn only the rendered camera (with the mouse reads) | the predicted camera without moving the game's aim | X-Ray |
+| `kCapInputFeed` | where the game reads the mouse (observed, never changed) | [the predictive view](viewmodel-mask-and-predicted-camera.md) | any API |
+| `kCapViewTurn` | how to turn only the rendered camera (with the mouse reads) | the predictive view without moving the game's aim | X-Ray |
 | `kCapSceneBehind`, `kCapOverlays` | the G-buffer behind the hands, screen-fixed overlays | nothing yet | reserved |
 
 Each can be switched off in `[FrameWarp]`: `AdapterHud=0`, `AdapterFirstPerson=0`, `AdapterInputFeed=0`, `AdapterViewTurn=0`.
@@ -86,30 +86,25 @@ Rules:
 - Add `{"<id>", "<name for the panel>", my_matches, my_create}` to `table()` in `host.cpp`.
 - Add the `.cpp` to the add-on's and `adapter_tests`' sources in `CMakeLists.txt`.
 
-### 4. Mouse feed (optional)
+### 4. Mouse reads and view turn (optional)
 
 Only for a single-player game that reads the mouse **once a frame and applies it at once**, with no smoothing.
 
 Write an `install` function (the descriptor's `install_input_feed`; return `nullptr` on success, else why not) that
-hooks the game's mouse read. In the hook, after calling the original:
+hooks the game's mouse read to **observe** it: pass every read on unchanged, and note what the game read and when
+while `fw::input_feed::observe_reads()` says a turn can use it. The view turn (`install_view_turn`, `kCapViewTurn`)
+then asks `fw::input_feed::view_target` once per rendered image for the turn: the counts the game has not read yet
+plus the forecast. It turns only the rendered camera and restores it before the UI. Hook only the mouse, and only
+relative movement. See `xray_input.cpp` and `xray_view.cpp`.
 
-```cpp
-int dx = 0, dy = 0;
-fw::input_feed::change_at_read(dx, dy);   // what to add to this read
-if (dx || dy) {
-    // add it to what the game is about to read, then report what was really placed
-    fw::input_feed::placed(dx, dy, placed_x, placed_y);   // always call it; call missed() too if it did not all fit
-}
-```
-
-`placed` matters: the presenter takes out of the shown camera exactly what reached the game. Hook only the mouse,
-and only relative movement. See `xray_input.cpp` for buffered and state reads.
+Never change what the game reads. FrameWarp used to add counts to the game's mouse reads ("legacy mouse input"). E020
+retired that path.
 
 ### 5. Test
 
 - `tests/adapter_tests.cpp`: feed synthetic events; check what is classified, and when trust is given and lost.
 - In game: the Debug section shows the adapter's name, state and capabilities. Use the outline views for first
-  person, and turn the camera for a minute before judging the predicted camera, so the mouse gain is learned.
+  person, and turn the camera for a minute before judging the predictive view, so the mouse gain is learned.
 
 ## What belongs in an adapter
 

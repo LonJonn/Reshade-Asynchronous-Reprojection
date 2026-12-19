@@ -1,6 +1,6 @@
 #pragma once
-// Late and predictive views are captured with the rendered image. Only
-// the legacy mode uses feed_target and a running balance of changed counts.
+// The predictive view, captured with the rendered image: the measured, unread mouse counts plus a forecast over the rest of the
+// horizon. Nothing here changes what the game reads (the legacy mouse input that did was retired in E020).
 #include "shared/protocol.hpp"
 #include <algorithm>
 #include <cmath>
@@ -8,7 +8,7 @@
 
 namespace fw {
 
-constexpr double kFeedWindow = 0.016;   // the speed: the raw counts over this much before the read (s)
+constexpr double kFeedWindow = 0.016;   // the speed's span: the reports over this much before the read (s)
 constexpr double kFeedMaxHorizon = 0.1;
 constexpr double kFeedPitchLimit = 75.0 * 3.14159265358979 / 180.0;  // (pitch not fed past it: games clamp near straight up/down)
 
@@ -24,27 +24,31 @@ inline void recent_counts(const PredictFeed& f, std::int64_t now, std::int64_t w
     }
 }
 
-// The mouse's speed at `now` from the reports' own times (Settings::predict_report_times), counts a second per axis: the counts
-// between the newest report and the first one at least a window older, over the time between those two. A fixed window counts
-// whole reports over a time they do not span: with Windows' 8 ms merged reports it catches one, two or three of them, and the
-// speed swings by half. Zero once the newest report is older than the window or 1.5x the last gap. A gap of kFeedRest or more
-// is a rest: a move after one is counted over the window, as before (its start is not known).
+// The mouse's speed at `now` from the reports' own times, counts a second per axis: the counts between the newest report and the
+// first one at least a window older, over the time between those two. A fixed window counts whole reports over a time they do
+// not span: with Windows' 8 ms merged reports it catches one, two or three of them, and the speed swings by half (E008 replay:
+// mean forecast error 9.59 counts against 9.85 with the fixed window). Zero once the newest report is older than the window or
+// 1.5x the last gap. A gap of kFeedRest or more is a rest: a move after one is counted over the window (its start is not known).
+// false: the report times are out of order within the span (never seen - the presenter stamps them as it takes them), and the
+// speed is to be taken over the fixed window instead (mouse_speed).
 // (The method of chasmlol/reflex2-framewarp-reshade, reimplemented.)
 constexpr double kFeedRest = 0.025;
-inline void report_speed(const PredictFeed& f, std::int64_t now, std::int64_t freq, double out[2]) {
+inline bool report_speed(const PredictFeed& f, std::int64_t now, std::int64_t freq, double out[2]) {
     out[0] = out[1] = 0.0;
     const std::int64_t window = std::int64_t(kFeedWindow * double(freq)), slack = freq / 2000, rest = std::int64_t(kFeedRest * double(freq));
     const LONG64 n = f.raw_count, lowest = std::max<LONG64>(0, n - PredictFeed::kRing);
     LONG64 last = n - 1;
     while (last >= lowest && f.raw[last % PredictFeed::kRing].qpc > now) --last;
-    if (last <= lowest) return;  // (two reports needed)
+    if (last <= lowest) return true;  // (two reports needed)
     const std::int64_t newest = f.raw[last % PredictFeed::kRing].qpc;
     const std::int64_t gap = newest - f.raw[(last - 1) % PredictFeed::kRing].qpc;
-    if (now - newest > (gap < rest ? std::max(window, gap * 3 / 2) : window)) return;
+    if (gap < 0) return false;
+    if (now - newest > (gap < rest ? std::max(window, gap * 3 / 2) : window)) return true;
     double c[2] = {0.0, 0.0};
     std::int64_t span = window, later = newest;
     for (LONG64 i = last; i >= lowest; --i) {
         const MouseEvent& e = f.raw[i % PredictFeed::kRing];
+        if (e.qpc > later) return false;
         if (newest - e.qpc >= window - slack) {  // (the span starts at this report: its own counts came before it)
             if (later - e.qpc < rest) span = newest - e.qpc;
             break;
@@ -52,7 +56,9 @@ inline void report_speed(const PredictFeed& f, std::int64_t now, std::int64_t fr
         c[0] += e.dx; c[1] += e.dy;
         later = e.qpc;
     }
+    if (span <= 0) return false;
     for (int a = 0; a < 2; ++a) out[a] = c[a] * double(freq) / double(span);
+    return true;
 }
 
 // The horizon fed: the override, else the presenter's (s).
@@ -61,36 +67,23 @@ inline double feed_horizon_seconds(const PredictFeed& f, const Settings& s) {
     return std::clamp(std::isfinite(ms) ? ms / 1000.0 : 0.0, 0.0, kFeedMaxHorizon);
 }
 
-// The mouse's speed at `now`, counts a second per axis, measured as Settings::predict_report_times says.
-inline void mouse_speed(const PredictFeed& f, const Settings& s, std::int64_t now, std::int64_t freq, double out[2]) {
-    if (s.predict_report_times) {
-        report_speed(f, now, freq, out);
-    } else {
-        recent_counts(f, now, std::int64_t(kFeedWindow * double(freq)), out);
-        out[0] /= kFeedWindow; out[1] /= kFeedWindow;
-    }
+// The mouse's speed at `now`, counts a second per axis: from the reports' own times (report_speed, the only choice since E020 -
+// the PredictReportTimes switch is retired), else - report times out of order - the counts in the last 16 ms. fixed_window: the
+// last 16 ms always - never the product's choice, kept for the historical replay's comparison column (tests/camera_replay.cpp).
+inline void mouse_speed(const PredictFeed& f, std::int64_t now, std::int64_t freq, double out[2], bool fixed_window = false) {
+    if (!fixed_window && report_speed(f, now, freq, out)) return;
+    recent_counts(f, now, std::int64_t(kFeedWindow * double(freq)), out);
+    out[0] /= kFeedWindow; out[1] /= kFeedWindow;
 }
 
-// At a read at `now` (qpc): the counts the game should be fed ahead in all (target), or false to change nothing (the menu open:
-// the game's mouse may be blocked - nothing is counted that did not arrive). reason: why the target is 0, if it is.
-// allowed: the game adapter trusted with kCapInputFeed (host).
-inline bool feed_target(const PredictFeed& f, const Settings& s, bool overlay_open, bool allowed, std::int64_t now, std::int64_t freq,
-                        double target[2], LONG& reason) {
-    target[0] = target[1] = 0;
-    if (overlay_open) { reason = kFeedMenu; return false; }
-    reason = s.predict_camera != kCameraLegacy || !s.enabled ? kFeedOff : !allowed ? kFeedNotTrusted
-           : freq <= 0 || now - f.published_qpc > freq / 10 ? kFeedNoPresenter : f.ok ? kFeedOn : f.reason;
-    if (reason != kFeedOn) return true;
-    const double h = feed_horizon_seconds(f, s);
-    if (h <= 0.0) { reason = kFeedNothing; return true; }  // (no horizon known yet: nothing fed)
-    const double k = std::clamp(double(s.predict_strength), 0.0, 1.5);
-    double v[2];  // (counts a second)
-    mouse_speed(f, s, now, freq, v);
-    for (int a = 0; a < 2; ++a) {
-        if (a == 1 && !f.pitch_ok) continue;
-        target[a] = std::clamp(k * v[a] * h, -3000.0, 3000.0);
-    }
-    return true;
+// Active overscan, taken before forecasting (E020: automatic, the PredictUseMargin switch is retired): the share of the rendered
+// frame shown when the presenter is showing a crop of a wider render now (PresenterStatus::overscan_state 1 - its own engine and
+// continuous warp; 2, asked for but not in use, is no margin) and that share leaves a real margin; else 0, no margin. The forecast
+// is then cut by the margin's angle (xray_view_math.hpp, beyond_margin): what a turn within the margin needs, the game rendered
+// already, and the warp shows it as rendered, so only the forecast beyond it is applied - less lead to overshoot at a stop.
+// Measured input is never cut. Caveat: margin used for the forecast is no longer slack for an under-predicted turn.
+inline float forecast_margin_shown(std::uint32_t overscan_state, float shown) {
+    return overscan_state == 1 && std::isfinite(shown) && shown > 0.0f && shown < 0.999f ? shown : 0.0f;
 }
 
 // The share of the view's forecast kept per axis (0..1) from the reports present at `now`: one bounded pass back through the
@@ -165,10 +158,11 @@ inline void forecast_ease(const PredictFeed& f, std::int64_t now, std::int64_t f
 // reversal cannot add lead to the measured DirectInput movement, and
 // forecast_ease takes it back as the reports slow or stop.
 inline bool view_target(const PredictFeed& f, const Settings& s, bool overlay_open, bool allowed, std::int64_t now, std::int64_t read,
-                        std::int64_t freq, const double unread[2], double target[2], LONG& reason, CameraUpdate* info = nullptr) {
+                        std::int64_t freq, const double unread[2], double target[2], LONG& reason, CameraUpdate* info = nullptr,
+                        bool fixed_window = false) {
     target[0] = target[1] = 0;
     if (overlay_open) { reason = kFeedMenu; return false; }
-    reason = !s.enabled || !view_mode(s.predict_camera) ? kFeedOff : !allowed ? kFeedNotTrusted
+    reason = !s.enabled || s.predict_camera != kCameraPredict ? kFeedOff : !allowed ? kFeedNotTrusted
            : freq <= 0 || !f.published_qpc || now - f.published_qpc > freq / 10 ? kFeedNoPresenter
            : !read || read > now || now - read > freq / 10 ? kViewStale
            : f.ok ? kFeedOn : f.reason == kFeedOn ? kFeedNoPresenter : f.reason;
@@ -179,8 +173,9 @@ inline bool view_target(const PredictFeed& f, const Settings& s, bool overlay_op
     const MouseEvent last = n > 0 ? f.raw[(n - 1) % PredictFeed::kRing] : MouseEvent{};
     const double latest[2] = {double(last.dx), double(last.dy)};
     double v[2]{}, ease[2] = {1.0, 1.0};
-    if (s.predict_camera == kCameraPredict && rest > 0 && last.qpc && last.qpc <= now && now - last.qpc <= freq * 12 / 1000) {
-        mouse_speed(f, s, now, freq, v);
+    // (no forecast - nothing left of the horizon, no recent report: the measured part alone, the internal late fallback)
+    if (rest > 0 && last.qpc && last.qpc <= now && now - last.qpc <= freq * 12 / 1000) {
+        mouse_speed(f, now, freq, v, fixed_window);
         forecast_ease(f, now, freq, v, rest, ease);
     }
     if (info) info->report_qpc = last.qpc;

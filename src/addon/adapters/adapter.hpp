@@ -19,8 +19,9 @@ enum Capability : std::uint32_t {
     kCapFirstPerson = 1u << 1,  // which draws are the first-person hands / weapon
     kCapSceneBehind = 1u << 2,  // ...and the scene's G-buffer just before them (the world behind the hands)
     kCapOverlays = 1u << 3,     // screen-fixed overlays (a gas mask's cracks, a scope's mask)
-    kCapInputFeed = 1u << 4,    // the game's mouse reads reached: the predicted camera's feed placed in them (addon/input_feed.hpp);
-                                // offered only for a game that reads its mouse once a frame and applies it at once (no smoothing)
+    kCapInputFeed = 1u << 4,    // the game's mouse reads observed, never changed (addon/input_feed.hpp): what each frame read and
+                                // what waits unread; offered only for a game that reads its mouse once a frame and applies it at
+                                // once (no smoothing). (The name is the protocol's: it once fed counts in - retired in E020.)
     kCapViewTurn = 1u << 5,     // the rendered camera turned on its own: the predicted camera without moving the game's aim
                                 // (needs kCapInputFeed's mouse reads)
     kCapabilityCount = 6,
@@ -113,8 +114,8 @@ struct AdapterDescriptor {
     const char* name;  // for the panel and the log
     bool (*matches)(const GameInfo& game);  // a cheap static check (the exe's name, files next to it)
     std::unique_ptr<GameAdapter> (*create)();
-    // kCapInputFeed: hooks the game's mouse reads (once; nullptr: installed, else why not). Kept out of the adapter object, which
-    // takes plain values only: the host calls it in the game, the first time the feature is wanted.
+    // kCapInputFeed: hooks the game's mouse reads to observe them (once; nullptr: installed, else why not). Kept out of the adapter
+    // object, which takes plain values only: the host calls it in the game, the first time the predictive view is wanted.
     const char* (*install_input_feed)() = nullptr;
     // kCapViewTurn: hooks the engine's camera (likewise once, with the mouse reads); remove: before the add-on goes.
     const char* (*install_view_turn)() = nullptr;

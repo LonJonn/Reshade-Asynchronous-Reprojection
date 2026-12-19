@@ -1,6 +1,9 @@
 // CPU-only historical probe. Input in QPC order: M qpc dx dy for each
 // raw report, V render_qpc read_qpc unread_x unread_y for a view decision.
 // Keep the production decision functions here and scoring outside the product.
+// Output per decision, three columns as Research's evaluator reads them: late (the measured counts alone - the predictive view
+// with strength 0, what a frame without a forecast renders since E020 retired the Late view choice), fixed (the speed over the
+// last 16 ms - retired from the product, kept here for comparison) and report (the product: speed from the reports' times).
 #include "shared/input_feed.hpp"
 #include <iostream>
 
@@ -32,12 +35,12 @@ int main() {
         double unread[2];
         if (type != 'V' || !(std::cin >> read >> unread[0] >> unread[1])) return 4;
         f.published_qpc = now;
+        s.predict_camera = kCameraPredict;
         for (int i = 0; i < 3; ++i) {
-            s.predict_camera = i == 0 ? kCameraLate : kCameraPredict;
-            s.predict_report_times = i == 2;
+            s.predict_strength = i == 0 ? 0.0f : 1.0f;
             LONG reason = kFeedOff;
             double target[2];
-            if (!view_target(f, s, false, true, now, read, freq, unread, target, reason) || reason != kFeedOn) return 5;
+            if (!view_target(f, s, false, true, now, read, freq, unread, target, reason, nullptr, i == 1) || reason != kFeedOn) return 5;
             std::cout << std::lround(target[0]) << ' ' << std::lround(target[1]) << (i == 2 ? '\n' : ' ');
         }
     }

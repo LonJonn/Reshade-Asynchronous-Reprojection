@@ -11,7 +11,7 @@ inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); re
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
 constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
-constexpr std::uint32_t kVersion = 108;  // (108: per-frame camera pair, CameraUpdate; 107: Settings::predict_view_only, view_test_deg; 106: Settings::predict_report_times; 105: FeedReason without kFeedNoFreshFrame; 104: Settings::predict_smooth_ms, predict_cap_deg and PredictFeed::lead_cap gone; 103: Settings::predict_cap_deg, PredictFeed::lead_cap; 102: Settings::predict_smooth_ms for predict_window_ms and predict_accel; 101: Settings::predict_window_ms, predict_accel; 100: PredictFeed::kRing 1024; 99: Settings::predict_*, Shared::feed (the predicted camera); 98: Tex kViewmodel, SlotMeta::fp_depth, Settings::viewmodel_*, PresenterStatus::viewmodel_*; 97: Settings::movement_frames; 96: Settings::overscan_pct, PresenterStatus::overscan_*; 95: Shared::handoff, the intake in the game; 94: Settings::dev_features_off; 93: Settings::whole_pixels; 92: Settings::even_pacing; 90: a test build installed 2026-11-12, never committed)
+constexpr std::uint32_t kVersion = 108;  // (108: per-frame camera pair, CameraUpdate - E020 kept the layout: legacy mouse input, PredictUseMargin, PredictReportTimes and ViewmodelMask retired, their fields reserved; 107: Settings::predict_view_only, view_test_deg; 106: Settings::predict_report_times; 105: FeedReason without kFeedNoFreshFrame; 104: Settings::predict_smooth_ms, predict_cap_deg and PredictFeed::lead_cap gone; 103: Settings::predict_cap_deg, PredictFeed::lead_cap; 102: Settings::predict_smooth_ms for predict_window_ms and predict_accel; 101: Settings::predict_window_ms, predict_accel; 100: PredictFeed::kRing 1024; 99: Settings::predict_*, Shared::feed (the predicted camera); 98: Tex kViewmodel, SlotMeta::fp_depth, Settings::viewmodel_*, PresenterStatus::viewmodel_*; 97: Settings::movement_frames; 96: Settings::overscan_pct, PresenterStatus::overscan_*; 95: Shared::handoff, the intake in the game; 94: Settings::dev_features_off; 93: Settings::whole_pixels; 92: Settings::even_pacing; 90: a test build installed 2026-11-12, never committed)
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -67,13 +67,16 @@ constexpr std::uint32_t kMatrixCandidates = 2048;
 
 // A view update is an attribute of one rendered image. Both rotations use the same
 // adapter space. The position and projection are shared with the source camera.
-enum CameraMode : std::uint32_t { kCameraOff, kCameraLate, kCameraPredict, kCameraLegacy };
+// Requested (Settings::predict_camera): Off or Predict only - the panel's "Predictive view". Late is an active state only: a
+// predictive frame with no forecast still renders the measured, unread counts. Value 3 was the legacy mouse input, retired in
+// E020 together with Late as a selection; a saved 1, 3 or anything else unknown reads as Off (camera_selection).
+enum CameraMode : std::uint32_t { kCameraOff, kCameraLate, kCameraPredict };
 inline bool view_mode(std::uint32_t mode) { return mode == kCameraLate || mode == kCameraPredict; }
+inline std::uint32_t camera_selection(double saved) { return saved == double(kCameraPredict) ? kCameraPredict : kCameraOff; }
 inline const char* camera_mode_name(std::uint32_t mode) {
     switch (mode) {
         case kCameraLate: return "late";
         case kCameraPredict: return "predictive";
-        case kCameraLegacy: return "mouse";
         default: return "off";
     }
 }
@@ -208,16 +211,18 @@ struct Settings {
     std::uint32_t movement_frames;     // default kMovementNoLimit: the most refreshes after a game frame over which walking and strafing are
                                        // interpolated; the camera's turns always are. 0: none - movement steps at the game's frame rate
                                        // (PoseSettings::movement_refreshes; saved per game)
-    std::uint32_t viewmodel_mask;      // default off (our features, testing): the first-person models kept still by their exact outline
-                                       // (Tex kViewmodel + SlotMeta::fp_depth): the warp's field cut at their edge, wholly covered pixels
-                                       // held, edge pixels taken apart against the scenery behind them (Renderer::set_viewmodel; saved)
+    std::uint32_t viewmodel_mask;      // automatic (E020, not saved; the old ViewmodelMask key is ignored): set by the add-on at each present
+                                       // to 1 while the game adapter offers its first-person draws (kCapFirstPerson, enabled, not detached).
+                                       // The first-person models kept still by their exact outline (Tex kViewmodel + SlotMeta::fp_depth):
+                                       // the warp's field cut at their edge, wholly covered pixels held, edge pixels taken apart against the
+                                       // scenery behind them (Renderer::set_viewmodel). A frame without coverage warps as without it
     std::uint32_t viewmodel_view;      // (debug, not saved) 0 off, 1 the coverage, 2 the scenery estimated behind the edge pixels
-    std::uint32_t predict_camera;      // CameraMode, saved as CameraUpdate. Only explicit legacy mode changes input.
-    float predict_strength;            // 0..1.5, default 1: the share of the prediction fed (saved)
-    float predict_horizon_ms;          // the horizon fed, ms; 0: auto, the presenter's (PredictFeed::horizon_ms) (saved)
-    std::uint32_t predict_use_margin;  // opt in to subtracting available overscan from the forecast
-    std::uint32_t predict_report_times;  // default on: the speed from the mouse reports' own times (report_speed); off: the counts in
-                                         // the last 16 ms (saved)
+    std::uint32_t predict_camera;      // kCameraOff or kCameraPredict ("Predictive view"), saved as CameraUpdate (camera_selection). Never
+                                       // changes what the game reads: only the rendered camera is turned.
+    float predict_strength;            // 0..1.5, default 1: the share of the forecast applied (saved)
+    float predict_horizon_ms;          // the forecast's horizon, ms; 0: auto, the presenter's (PredictFeed::horizon_ms) (saved)
+    std::uint32_t retired_use_margin;  // (reserved since E020: active overscan is always taken before forecasting - forecast_margin_shown)
+    std::uint32_t retired_report_times;  // (reserved since E020: the speed always comes from the reports' own times - mouse_speed)
 };
 // (Settings::dev_features_off: each bit one category, by what it does in the final picture)
 enum DevFeature : std::uint32_t {
@@ -473,11 +478,10 @@ struct Handoff {
     volatile LONG64 game_beat_qpc;    // the game side's last pass (QPC): older than half a second, the exe takes frames in again
 };
 
-// The predicted camera (Settings::predict_camera; shared/input_feed.hpp). One record of each side:
-// - the presenter's: each raw mouse event as it takes it (raw ring), how far ahead to feed (horizon_ms, from its pacing), and
-//   whether to (ok, with reason when not; pitch_ok) - published every refresh (published_qpc);
-// - the add-on's: each change it placed in the game's mouse data at a read (fed ring: the read's qpc and counts) and their
-//   running total (fed_x, fed_y), the counts the game's camera is ahead of the player's; and its counters.
+// The predicted camera (Settings::predict_camera; shared/input_feed.hpp), the presenter's record: each raw mouse event as it takes
+// it (raw ring), how far ahead to forecast (horizon_ms, from its pacing), and whether to (ok, with reason when not; pitch_ok) -
+// published every refresh (published_qpc). The add-on side's fed ring and totals belonged to the legacy mouse input, retired in
+// E020: kept for the layout, never written (always 0).
 struct MouseEvent { std::int64_t qpc; std::int32_t dx, dy; };
 enum FeedReason : LONG {
     kFeedOn = 0, kFeedOff, kFeedNoPresenter, kFeedNotFollowing, kFeedMenu, kFeedNothing, kFeedNotTrusted,
@@ -522,7 +526,7 @@ struct PredictFeed {
     float horizon_ms;
     volatile LONG ok, pitch_ok, reason;
     volatile LONG64 published_qpc;
-    volatile LONG64 fed_count;
+    volatile LONG64 fed_count;  // (retired: the legacy mouse input's record, never written)
     MouseEvent fed[kRing];
     volatile LONG fed_x, fed_y;
     volatile LONG reads, fed_reads, missed;

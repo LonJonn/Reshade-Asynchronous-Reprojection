@@ -153,8 +153,8 @@ Advanced: both files also accept a game name or folder directly (`install.bat "E
 The panel has four sections: **Camera motion**, **Latency**, **Warp** and **Debug**; rest the mouse on an option
 to see what it does. The settings are remembered per game (in the game's `ReShade.ini`), except **Enable
 reprojection** and the comparison and debug switches (Show original, Debug strip, Invert warp, Show the mask).
-Updating FrameWarp resets them to the defaults (except *Record detailed diagnostics*, *Panel size* and the frame
-counter's size), and **Reset all settings
+Updating FrameWarp resets them to the defaults (except *Record detailed diagnostics*, *Panel size*, the frame
+counter's size and *Predictive view* with its strength and horizon), and **Reset all settings
 to defaults** at the top of the panel does the same at any time.
 
 | Setting | What it does |
