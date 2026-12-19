@@ -139,7 +139,7 @@ if(BUILD_TESTING)
   target_link_libraries(mouse_arbiter_tests PRIVATE fw_options)
   add_test(NAME mouse_arbiter COMMAND mouse_arbiter_tests)
   # (E022: the real observer on a real raw input registration in the test's own process; injects a few balanced relative moves
-  # through SendInput - FW_NO_INPUT_INJECTION=1 skips those checks)
+  # through SendInput - FW_TEST_MOUSE_MOVES=1 opts into those checks)
   add_executable(foreground_mouse_tests tests/foreground_mouse_tests.cpp src/addon/adapters/xray_mouse.cpp)
   target_link_libraries(foreground_mouse_tests PRIVATE fw_options user32)
   add_test(NAME foreground_mouse COMMAND foreground_mouse_tests)

@@ -6,7 +6,7 @@
 // registration that went.
 //
 // Real input: a few relative moves through SendInput, balanced to a net zero (the cursor is put back where it was). Where the
-// desktop does not take injected input (locked, another session, UIPI) or FW_NO_INPUT_INJECTION=1, the input checks are skipped
+// desktop does not take injected input (locked, another session, UIPI) or without FW_TEST_MOUSE_MOVES=1, the input checks are skipped
 // and said so - the discovery, hook and lifetime checks still run. The test window is registered with RIDEV_INPUTSINK (it is never
 // the foreground), so the observer is told to accept background reports here (set_accept_background_for_tests) - in the game only
 // RIM_INPUT is written.
@@ -141,7 +141,8 @@ int inject(int pairs) {
 
 int main() {
     char env[8]{};
-    const bool no_injection = GetEnvironmentVariableA("FW_NO_INPUT_INJECTION", env, sizeof(env)) && env[0] == '1';
+    const bool no_injection = GetEnvironmentVariableA("FW_TEST_MOUSE_MOVES", env, sizeof(env)) != 1 || env[0] != '1' ||
+                              GetEnvironmentVariableA("FW_NO_INPUT_INJECTION", env, sizeof(env)) != 0;
     POINT cursor{};
     const bool have_cursor = GetCursorPos(&cursor) != 0;
 
@@ -177,7 +178,7 @@ int main() {
     // --- real input: the observer sees exactly what the game reads ---
     bool injected = false;
     if (no_injection) {
-        std::printf("SKIP input checks: FW_NO_INPUT_INJECTION=1\n");
+        std::printf("SKIP cursor movement checks (opt in with FW_TEST_MOUSE_MOVES=1)\n");
     } else {
         const LONG64 w0 = c->written;
         const long r0 = g_game.reports, x0 = g_game.x, y0 = g_game.y, f0 = g_game.read_failures;

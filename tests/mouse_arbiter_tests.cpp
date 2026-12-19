@@ -156,6 +156,26 @@ void test_forced_focus_loss() {
     EXPECT(r.a.active() == kSourceForeground, "foreground again after a rest");
 }
 
+void test_fine_movement() {
+    Rig r;
+    proven(r);
+    const long start = r.sink.x;
+    r.a.background(ms(200), 1, 0);
+    r.state(ms(210));
+    EXPECT(r.sink.x == start, "allow the foreground report to arrive");
+    r.state(ms(220));
+    EXPECT(r.a.active() == kSourceBackground && r.sink.x == start + 1, "recover a single missing count");
+    rest(r, 300);
+    EXPECT(r.sink.x == start + 1, "no duplicate at rest");
+
+    Rig paired;
+    proven(paired);
+    paired.a.background(ms(200), 0, -1);
+    paired.a.foreground(ms(205), ms(204), 0, -1);
+    paired.state(ms(220));
+    EXPECT(paired.a.active() == kSourceForeground && paired.sink.y == -1, "late foreground match counted once");
+}
+
 // The observer goes silent mid-movement (another reader took the input): after three background reports with no foreground
 // report in 20 ms it faults; the background's own recent reports are caught up once, at their times - the movement whole.
 void test_silent() {
@@ -272,6 +292,7 @@ int main() {
     test_switch_at_rest();
     test_bursty_not_proven();
     test_forced_focus_loss();
+    test_fine_movement();
     test_silent();
     test_overflow();
     test_stall();

@@ -43,7 +43,7 @@ public:
     static constexpr int kBgMinIntervals = 8;
     static constexpr double kSilentWindow = 0.020;    // a background report with no foreground report this long before it...
     static constexpr int kSilentReports = 3;          // ...this many in a row...
-    static constexpr int kSilentMinCounts = 2;        // ...each with at least this many counts: the observer is silent
+    static constexpr double kSilentGrace = 0.012;    // allow a delayed matching report before recovering a short movement
     static constexpr double kStall = 0.040;           // a foreground report older than this when read: stale
     static constexpr double kPendingExpire = 0.050;   // held-back counts after a forced switch kept at most this long
     static constexpr double kHeldMaxAge = 0.040;      // background reports kept for a catch-up at most this old
@@ -93,8 +93,7 @@ public:
         rest_check(qpc);
         bg_.add(qpc, ticks(kRest), freq_);
         seen_[fgmouse::kSourceBackground][0] += dx; seen_[fgmouse::kSourceBackground][1] += dy;
-        const bool moving = std::labs(dx) + std::labs(dy) >= kSilentMinCounts;
-        if (moving) silent_run_ = available_ && (!fg_.last || qpc - fg_.last > ticks(kSilentWindow)) ? silent_run_ + 1 : 0;
+        silent_run_ = available_ && (!fg_.last || qpc - fg_.last > ticks(kSilentWindow)) ? silent_run_ + 1 : 0;
         const bool silent = silent_run_ >= kSilentReports;
         if (silent) silent_run_ = 0;
         if (active_ == fgmouse::kSourceForeground) {
@@ -124,6 +123,11 @@ public:
 
     // Time passing without reports: a rest is noticed (and the source chosen for the next movement).
     void tick(std::int64_t now) {
+        // A fine adjustment can end before the third background packet. Recover it while
+        // still recent, before at_rest clears the held counts. Never replay an old burst.
+        if (active_ == fgmouse::kSourceForeground && silent_run_ && held_n_ &&
+            now - any_last_ >= ticks(kSilentGrace) && now - any_last_ < ticks(kRest))
+            fault(now, fgmouse::kFallbackSilent);
         if (now - any_last_ < ticks(kRest)) return;
         if (!rested_) { at_rest(now); return; }
         const Source want = proven(now) ? fgmouse::kSourceForeground : fgmouse::kSourceBackground;  // (still at rest: free to change)

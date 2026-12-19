@@ -121,7 +121,7 @@ mid-movement when the game loses the focus, the observer re-hooks or goes silent
 stale. Neither repeated nor stale counts reach the pose. Every other game, and every failure, keeps the background source.
 The panel's camera section shows the source in use, both rates and why the foreground one is not in use. The presenter
 log notes each change. `tests/mouse_arbiter_tests.cpp` covers the rules; `tests/foreground_mouse_tests.cpp` runs the real
-observer on a real registration with injected input.
+observer on a real registration. Set FW_TEST_MOUSE_MOVES=1 to include injected relative moves that briefly move the cursor.
 
 ### 5. Test
 
