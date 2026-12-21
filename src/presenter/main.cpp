@@ -6,6 +6,7 @@
 #include "presenter/motion_search.hpp"
 #include "presenter/frame_clock.hpp"
 #include "presenter/camera_search.hpp"
+#include "presenter/direct_camera_gate.hpp"
 #include "presenter/renderer.hpp"
 #include "presenter/output_effects.hpp"
 #include "presenter/memory_guard.hpp"
@@ -1323,8 +1324,12 @@ void render_thread() {
     double intake_wait_ms = 0;  // how long the refresh loop had to wait for motion samples (camera estimation)
     double intake_cpu_ms = 0;   // CPU time of the first step of the frame being taken in
     // A game frame taken in over two steps (see take_in_start / take_in_finish below).
-    struct Intake { int slot = -1; IngestedSource s; bool sampled = false; };
+    struct Intake { int slot = -1; IngestedSource s; bool sampled = false; DirectCameraGate::Frame direct; };
     Intake intake;
+    // E030: the engine's own camera handed with the frame (direct_camera_gate.hpp) - proven, followed without the camera search or the fit
+    DirectCameraGate direct_gate;
+    std::uint64_t direct_logged_frames = 0;
+    InterlockedExchange(&g_app.shared->direct.verdict, kDirectChecking);  // (a presenter starting again proves it again)
     std::uint64_t intake_fence = 0;  // submission carrying the motion samples of the frame in `intake`
     std::vector<MotionSample> motion_samples;
     CameraSearchWorker camera_worker;
@@ -1581,7 +1586,14 @@ void render_thread() {
                 taken_before = m.frame_id;
             }
             intake.s = renderer.ingest(sh, newest, [&](const IngestedSource& early) {
-                if (wants_samples && early.has_depth && early.has_motion) intake.sampled = renderer.record_motion_samples(early, 80, 45);
+                bool want = wants_samples;
+                // (E030: a direct camera proven and holding for the frame needs no samples - but one frame in a few, to go on checking it)
+                if (wants_samples && !dev_off(settings, kDevDirectCamera)) {
+                    intake.direct = DirectCameraGate::prepare(m.matrix, std::min(m.matrices, kMatrixCandidates), m.camera.depth_inverted != 0,
+                                                              early.depth_rect.w, early.depth_rect.h);
+                    want = direct_gate.wants_samples(intake.direct) || early.motion_candidate != 0;
+                }
+                if (want && early.has_depth && early.has_motion) intake.sampled = renderer.record_motion_samples(early, 80, 45);
             });
             held.push_back({newest, renderer.intake_submitted() + 1});
             return true;
@@ -1718,8 +1730,41 @@ void render_thread() {
                          s.motion_estimated ? "XPAR's own motion vectors (estimated from the picture)" : "the upscaler's motion vectors (estimated)");
                 }
                 have_source_kind = true; source_was_estimated = cam.estimated != 0; source_motion_estimated = s.motion_estimated;
+                // E030: the engine's own camera (direct_camera_gate.hpp) - judged against the frame's motion where it is sampled, followed where
+                // the gate says so (the camera search's pick and the fit then sit out), as a reset on a cut; otherwise the generic way below.
+                const DirectCameraGate::Frame direct = intake.direct;
+                intake.direct = {};
+                bool direct_used = false;
+                std::uint32_t direct_reason = direct_camera::kUnavailable;
+                const auto follow_direct = [&](double rw, double rh) {
+                    Camera game = m.camera;
+                    CameraEstimator::M3 turn{};
+                    CameraEstimator::V3 move{};
+                    if (direct.cut) {
+                        game.reset = 1;
+                        for (int i = 0; i < 3; ++i) turn[i][i] = 1;
+                    } else {
+                        for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) turn[i][j] = direct.motion.turn[i][j];
+                        move = {direct.motion.move[0], direct.motion.move[1], direct.motion.move[2]};
+                    }
+                    camera_followed_now = true;
+                    return estimator.follow(turn, move, direct.motion.now.fov, rw, rh, game, direct.cut ? 0.0 : direct.motion.before.fov);
+                };
                 if (cam.estimated && s.has_depth && s.has_motion && s.depth_rect.w && s.depth_rect.h) {
                     constexpr std::uint32_t kGridW = 80, kGridH = 45;
+                    if (!sampled && direct.present) {
+                        // (no samples: the camera proven and holding for this frame - nothing to judge it by, nothing else to follow)
+                        direct_used = direct_gate.use(direct, DirectCameraGate::kNotJudged, direct_reason);
+                        if (direct_used) {
+                            cam = follow_direct(s.depth_rect.w, s.depth_rect.h);
+                            // (explained, as a frame followed with samples is: the camera model learns from it - estimate_trusted, below)
+                            estimate_rejects.push_back(false);
+                            if (estimate_rejects.size() > 60) estimate_rejects.pop_front();
+                            int rejected = 0;
+                            for (const bool r : estimate_rejects) rejected += r;
+                            estimate_trusted = (estimate_rejects.size() < 30 || double(rejected) / double(estimate_rejects.size()) <= 0.3);
+                        }
+                    }
                     if (sampled) {
                         const double rw = s.depth_rect.w, rh = s.depth_rect.h;
                         motion_samples.clear();
@@ -1742,12 +1787,20 @@ void render_thread() {
                         // (CameraDump=2: the objects' matrices come after the camera's values - flags 4 - for the dump alone)
                         std::uint32_t camera_count = camera_all;
                         while (camera_count && (m.matrix[camera_count - 1].flags & 4)) --camera_count;
+                        // (E030: the direct camera's block leads the values - never one of the search's)
+                        const std::uint32_t camera_first = direct_camera::leading(m.matrix, camera_count);
+                        const MatrixCandidate* const camera_at = m.matrix + camera_first;
+                        camera_count -= camera_first;
                         camera_some.clear();
                         for (std::size_t i = 0; i < motion_samples.size(); i += 8) if (motion_samples[i].valid > 0.5f) { const MotionSample& p = motion_samples[i]; camera_some.push_back({p.x, p.y, p.mx, p.my, p.depth}); }
                         std::vector<float> camera_values;
                         for (const auto& p : camera_some) camera_values.push_back(std::hypot(p.mx, p.my));
                         const float camera_size = camera_values.size() >= 32 ? CameraSearch::median(camera_values) : 0.0f;
                         const bool camera_moving_now = camera_size >= CameraSearch::kMovingPx, camera_follows = camera_last_frame && camera_last_frame + 1 == m.frame_id;
+                        if (direct.present) {
+                            const DirectCameraGate::Judged judged = direct_gate.judge(direct, camera_some, rw, rh);
+                            direct_used = direct_gate.use(direct, judged, direct_reason);
+                        }
                         // (the places that win go back to the add-on, which then reads them every frame: Shared::camera_held)
                         static_assert(CameraSearch::kPlaces == sizeof(sh.camera_held) / sizeof(sh.camera_held[0]));
                         for (std::size_t k = 0; k < CameraSearch::kPlaces; ++k) {
@@ -1758,10 +1811,10 @@ void render_thread() {
                         // searching whole frames all through it - 164 of 300)
                         if (const LONG worker = camera_worker.held_state.load(std::memory_order_acquire), state = camera_use && camera_use_state && worker ? (camera_moving_now ? camera_use_state : 1) : worker; sh.camera_held_state != state)
                             InterlockedExchange(&sh.camera_held_state, state);
-                        if (camera_count && camera_follows && camera_moving_now && !camera_worker.busy.load(std::memory_order_acquire)) {
+                        if (!direct_used && camera_count && camera_follows && camera_moving_now && !camera_worker.busy.load(std::memory_order_acquire)) {
                             camera_worker.before2 = camera_previous2;
                             camera_worker.before = camera_previous;
-                            camera_worker.now.assign(m.matrix, m.matrix + camera_count);
+                            camera_worker.now.assign(camera_at, camera_at + camera_count);
                             camera_worker.points = camera_some;
                             camera_worker.w = rw; camera_worker.h = rh;
                             camera_worker.start();
@@ -1785,8 +1838,8 @@ void render_thread() {
                         }
                         // A camera found (CameraUse=1): the estimate is given the motion that camera alone makes, not what the pictures or the game's vectors show - the value
                         // that agrees best with the motion measured, this frame's values or the frame before's (CameraSearch::pick), and none if none agrees.
-                        camera_cur.assign(m.matrix, m.matrix + camera_count);
-                        if (camera_use && !m.camera.reset && camera_follows && (!camera_cur.empty() || !camera_previous.empty()) && camera_some.size() >= 32) {
+                        camera_cur.assign(camera_at, camera_at + camera_count);
+                        if (!direct_used && camera_use && !m.camera.reset && camera_follows && (!camera_cur.empty() || !camera_previous.empty()) && camera_some.size() >= 32) {
                             std::uint32_t places[CameraSearch::kPlaces];
                             for (std::size_t k = 0; k < CameraSearch::kPlaces; ++k) places[k] = camera_worker.places[k].load(std::memory_order_acquire);
                             const bool turned = camera_worker.turned.load(std::memory_order_acquire);
@@ -1841,12 +1894,14 @@ void render_thread() {
                             }
                         }
                         if (camera_follows) camera_previous2.swap(camera_previous); else camera_previous2.clear();
-                        camera_previous.assign(m.matrix, m.matrix + camera_count);
+                        camera_previous.assign(camera_at, camera_at + camera_count);
                         camera_last_frame = m.frame_id;
                         const double t1 = now_seconds();
                         camera_ms_sum += (t1 - t0) * 1000.0;
-                        // (a camera found: followed, not estimated - see CameraEstimator::follow)
-                        if (camera_found) {
+                        // (a camera found: followed, not estimated - see CameraEstimator::follow; the engine's own before it - E030)
+                        if (direct_used) {
+                            cam = follow_direct(rw, rh);
+                        } else if (camera_found) {
                             CameraEstimator::M3 turn;
                             for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) turn[i][j] = camera_motion.turn[i][j];
                             cam = estimator.follow(turn, CameraEstimator::V3{camera_motion.move[0], camera_motion.move[1], camera_motion.move[2]}, camera_motion.fov, rw, rh, m.camera);
@@ -1929,6 +1984,37 @@ void render_thread() {
                             logf("field of view learned: %.1f deg vertical", estimator.vertical_fov() * 180.0 / 3.14159265358979);
                             fov_logged = true;
                         }
+                    }
+                }
+                // (E030: the verdict the add-on goes by, the counts - and every 600 frames with a block, what happened to them)
+                if (direct.present || direct_gate.verdict() != sh.direct.verdict) {
+                    const LONG verdict_before = sh.direct.verdict;
+                    InterlockedExchange(&sh.direct.verdict, direct_gate.verdict());
+                    InterlockedExchange(&sh.direct.presenter_reason, static_cast<LONG>(direct_used ? direct_camera::kOk : direct_reason));
+                    InterlockedExchange64(&sh.direct.used, static_cast<LONG64>(direct_gate.used()));
+                    InterlockedExchange64(&sh.direct.verified, static_cast<LONG64>(direct_gate.verified()));
+                    InterlockedExchange64(&sh.direct.disagreed, static_cast<LONG64>(direct_gate.disagreed()));
+                    InterlockedExchange64(&sh.direct.presenter_fallback, static_cast<LONG64>(direct_gate.fallback()));
+                    InterlockedExchange64(&sh.direct.cuts, static_cast<LONG64>(direct_gate.cuts()));
+                    for (std::uint32_t r = 0; r < direct_camera::kReasonCount; ++r)
+                        InterlockedExchange64(&sh.direct.presenter_by_reason[r], static_cast<LONG64>(direct_gate.by_reason(r)));
+                    if (verdict_before != sh.direct.verdict)
+                        logf("direct camera: %s (agreed on %llu frames, disagreed on %llu; last error %.2f px of %.2f px of motion)",
+                             sh.direct.verdict == kDirectProven ? "proven against the frames' motion - followed without the camera search or the fit"
+                             : sh.direct.verdict == kDirectRejected ? "rejected - the camera search and the fit until it is checked again"
+                                                                     : "being checked", static_cast<unsigned long long>(direct_gate.verified()),
+                             static_cast<unsigned long long>(direct_gate.disagreed()), direct_gate.last_error(), direct_gate.last_size());
+                    if (direct.present && ++direct_logged_frames % 600 == 0) {
+                        std::string why;
+                        for (std::uint32_t r = 1; r < direct_camera::kReasonCount; ++r)
+                            if (const std::uint64_t n = direct_gate.by_reason(r)) { char one[64]; std::snprintf(one, sizeof one, "%s%s %llu", why.empty() ? "" : ", ", direct_camera::reason_text(r), static_cast<unsigned long long>(n)); why += one; }
+                        logf("direct camera: followed on %llu frames (cuts %llu), checked and agreed on %llu, disagreed on %llu, the generic way on %llu (%s); "
+                             "the add-on: %lld frames captured, %lld sent, the camera search skipped on %lld, none sent on %lld (last: %s)",
+                             static_cast<unsigned long long>(direct_gate.used()), static_cast<unsigned long long>(direct_gate.cuts()),
+                             static_cast<unsigned long long>(direct_gate.verified()), static_cast<unsigned long long>(direct_gate.disagreed()),
+                             static_cast<unsigned long long>(direct_gate.fallback()), why.empty() ? "none" : why.c_str(), static_cast<long long>(sh.direct.captured),
+                             static_cast<long long>(sh.direct.sent), static_cast<long long>(sh.direct.search_skipped), static_cast<long long>(sh.direct.addon_fallback),
+                             direct_camera::reason_text(static_cast<std::uint32_t>(sh.direct.addon_reason)));
                     }
                 }
                 // XPAR's own motion vectors (estimated from the picture) are in uv by construction: nothing to

@@ -4,6 +4,7 @@
 #include "addon/ngx_hooks.hpp"
 #include "addon/mv_probe.hpp"
 #include "addon/camera_search.hpp"
+#include "addon/direct_camera.hpp"
 #include "addon/vk_transport.hpp"
 #include <reshade.hpp>
 #include <d3d12.h>
@@ -21,6 +22,34 @@ namespace {
 using namespace reshade::api;
 
 Producer* g_producer = nullptr;
+
+// E030: the direct camera (direct_camera.hpp) goes in front of the camera search's values; while the presenter has it proven and it holds,
+// the camera search sits out the next frame (its hooks return at once - E028 measured them at 2.1 ms a frame on Anomaly's game thread).
+// A frame it does not hold for goes with whatever the search found, and the search runs again from the next. Every pause and resume of
+// the search goes through set_search, so a present knows whether the search ran through the frame it presents.
+bool g_search_running = true;  // (the last set_search; the search starts unpaused)
+unsigned g_presents = 0, g_sat_out_at = 0;
+void set_search(bool on) {
+    if (on) camera_search::resume(); else camera_search::pause();
+    g_search_running = on;
+}
+// The search on - unless the direct camera decided at this present, or the one before, that the search sits out the next frame. (Not
+// renewed - no take of a direct camera at a present - the search comes back.)
+void search_on() { set_search(!(direct_camera::search_paused() && g_presents - g_sat_out_at <= 1)); }
+struct SearchArgs { const volatile long* held; long held_state; std::uint64_t frame; };
+std::uint32_t search_take(MatrixCandidate* out, std::uint32_t capacity, void* ctx) {
+    const auto* a = static_cast<const SearchArgs*>(ctx);
+    return camera_search::take(out, capacity, a->held, a->held_state, a->frame);
+}
+// The frame's camera values: the direct block, then the search's (if it ran through the frame). searched: g_search_running at the present's
+// start, before anything here changed it.
+std::uint32_t camera_values(Shared* sh, MatrixCandidate* out, std::uint64_t frame, bool searched) {
+    SearchArgs args{sh ? sh->camera_held : nullptr, sh ? sh->camera_held_state : 0, frame};
+    const std::uint32_t n = direct_camera::take(out, kMatrixCandidates, sh, searched, &search_take, &args);
+    if (direct_camera::search_paused()) g_sat_out_at = g_presents;
+    search_on();
+    return n;
+}
 
 struct State {
     bool scanned = false;
@@ -155,6 +184,8 @@ void on_reshade_reloaded_effects(effect_runtime*) { g.scanned = false; }  // (ev
 void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, resource_view, resource_view) {
     Producer* p = g_producer;
     if (!p || !p->ready() || !runtime || !cmd_list) return;
+    ++g_presents;
+    const bool searched = g_search_running;  // (the camera search ran through the frame this present shows - E030)
     device* dev = runtime->get_device();
     if (!dev || (dev->get_api() != device_api::d3d12 && !(dev->get_api() == device_api::d3d11 && p->d3d11()) &&
                  !(dev->get_api() == device_api::vulkan && p->vulkan())))
@@ -185,18 +216,16 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
     // generation, with the frame whose images were taken last (its presents are frame generation's). Paused once the game's own camera
     // comes (Streamline). (Off during frame generation until 2026-11-13: Returnal's camera stayed estimated while it ran.)
     const bool upscaler_search = p->shared()->settings.enabled && !wanted && p->upscaler_camera_estimated();
-    if (wanted) { track_depth_buffers(); camera_search::resume(); } else release_depth_choice(runtime);
+    if (wanted) { track_depth_buffers(); search_on(); } else release_depth_choice(runtime);
     if (upscaler_search) {
-        camera_search::resume();
-        Shared* ush = p->shared();
         static MatrixCandidate upscaler_matrices[kMatrixCandidates];
-        const std::uint32_t count = camera_search::take(upscaler_matrices, kMatrixCandidates, ush->camera_held, ush->camera_held_state);
+        const std::uint32_t count = camera_values(p->shared(), upscaler_matrices, 0, searched);
         if (count) p->set_present_matrices(upscaler_matrices, count);
     }
     // (an upscaler's data now: nothing of the motion search stays - its scale, its timing, its hooks at work on every target. Found again if the feed comes back)
     if (!wanted) {
         mv_probe::pause();
-        if (!upscaler_search) camera_search::pause();
+        if (!upscaler_search) set_search(false);
         if (p->shared()->motion_found) { InterlockedExchange(&p->shared()->motion_found, 0); InterlockedIncrement(&p->shared()->motion_restarts); }
     }
     // (why the feed has not started, every 300 frames while it has not: a game that stays without depth says what holds it)
@@ -395,7 +424,7 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
     // before - every picture paired with the depth and motion of the frame before it (Enshrouded: colour fitted the next index's motion in 27 of 27 frames).
     {
         static MatrixCandidate matrices[kMatrixCandidates];
-        if (const std::uint32_t count = camera_search::take(matrices, kMatrixCandidates, sh ? sh->camera_held : nullptr, sh ? sh->camera_held_state : 0, frame)) p->set_matrices(frame, matrices, count);
+        if (const std::uint32_t count = camera_values(sh, matrices, frame, searched)) p->set_matrices(frame, matrices, count);
     }
     p->on_present_marker(frame);
     char text[200];

@@ -5,6 +5,7 @@
 #include "addon/adapters/xray_mouse.hpp"
 #include "addon/adapters/xray_view.hpp"
 #include "addon/input_feed.hpp"
+#include "addon/direct_camera.hpp"
 #include "addon/diag.hpp"
 #include "addon/streamline_hooks.hpp"
 #include "addon/viewmodel_cover.hpp"
@@ -24,7 +25,7 @@ using namespace reshade::api;
 const std::vector<AdapterDescriptor>& table() {
     static const std::vector<AdapterDescriptor> adapters = {
         {"xray", "X-Ray (S.T.A.L.K.E.R. Anomaly)", xray_matches, xray_create, xray_input::install, xray_view::install, xray_view::remove,
-         xray_mouse::install, xray_mouse::remove},
+         xray_mouse::install, xray_mouse::remove, xray_view::install_camera},
     };
     return adapters;
 }
@@ -42,6 +43,9 @@ bool g_feed_installed = false;  // (tried: the hook is installed once, the first
 bool g_fg_mouse_tried = false;  // (kCapForegroundMouse: started once given; removed when no longer given and at shutdown)
 bool g_fg_mouse_running = false;
 const char* g_fg_mouse_error = "not started";
+bool g_direct_tried = false;  // (kCapDirectCamera: the engine's camera hooked once given - E030)
+bool g_direct_running = false;
+const char* g_direct_error = "not started";
 Health::State g_logged_health = Health::kProbation;
 // The state the events are told with (under g_mutex): the swap chain's back buffers, each blend state's kind and whether it
 // writes colour, and per context the blend state and pixel shader bound.
@@ -105,6 +109,7 @@ bool dispatch(const AdapterEvent& event) {
             g_core.detach();
             input_feed::set_allowed(false);
             input_feed::set_view_allowed(false);
+            direct_camera::set_allowed(false);
             char text[160];
             std::snprintf(text, sizeof(text), "FrameWarp: the game adapter %s faulted - let go for this run, FrameWarp carries on without it",
                           g_core.name() ? g_core.name() : "?");
@@ -329,6 +334,29 @@ void foreground_mouse_present() {
     }
 }
 
+// kCapDirectCamera (E030): the engine's camera hooked once the capability is given, whatever the predictive view - each present tells the
+// direct camera whether it may be sent (the capability still given). Given up (the adapter faulted, switched off), nothing is sent; the hooks
+// stay (they pass the engine's own calls on, and the view turn may use them).
+void direct_camera_present() {
+    const char* (*install)() = nullptr;
+    bool given = false;
+    {
+        std::lock_guard lock(g_mutex);
+        given = g_core.gives(kCapDirectCamera);
+        if (const AdapterDescriptor* d = g_core.descriptor()) install = d->install_direct_camera;
+    }
+    if (given && !g_direct_tried && install) {
+        g_direct_tried = true;
+        g_direct_error = install();
+        g_direct_running = g_direct_error == nullptr;
+        char text[200];
+        std::snprintf(text, sizeof(text), "FrameWarp: direct camera - the engine's camera %s%s",
+                      g_direct_error ? "not hooked: " : "hooked (sent with each frame once its layout is verified)", g_direct_error ? g_direct_error : "");
+        diag_log(g_direct_error ? reshade::log::level::warning : reshade::log::level::info, text);
+    }
+    direct_camera::set_allowed(given && g_direct_running);
+}
+
 // (registered after the add-on's own present event, so it runs before the add-on's ReShade present: what the adapter
 // says at a present reaches the producer before it hands that frame over - Producer::begin_present_d3d11)
 void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*, uint32_t, const rect*) {
@@ -352,6 +380,7 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
     }
     game_cost::Scope cost(game_cost::kCameraFeed);  // (E028)
     feed_present();
+    direct_camera_present();
     foreground_mouse_present();
 }
 void on_destroy_resource(device*, resource res) {
@@ -427,7 +456,10 @@ void init(HudSink hud_sink, ViewmodelWanted viewmodel_wanted, ViewmodelSink view
 
 void shutdown() {
     std::lock_guard lock(g_mutex);
-    if (g_core.descriptor() && g_core.descriptor()->remove_view_turn && g_feed_installed) g_core.descriptor()->remove_view_turn();
+    if (g_core.descriptor() && g_core.descriptor()->remove_view_turn && (g_feed_installed || g_direct_running)) g_core.descriptor()->remove_view_turn();
+    direct_camera::set_allowed(false);
+    g_direct_running = g_direct_tried = false;
+    g_direct_error = "not started";
     if (g_core.descriptor() && g_core.descriptor()->remove_foreground_mouse && g_fg_mouse_running) g_core.descriptor()->remove_foreground_mouse();
     g_fg_mouse_running = g_fg_mouse_tried = false;
     g_fg_mouse_error = "not started";
@@ -475,6 +507,7 @@ Status status() {
     s.view_error = g_view_error;
     s.fg_mouse_error = g_fg_mouse_error;
     s.fg_mouse = g_fg_mouse_running ? xray_mouse::channel() : nullptr;
+    s.direct_error = g_direct_error;
     return s;
 }
 

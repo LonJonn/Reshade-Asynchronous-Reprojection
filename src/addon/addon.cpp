@@ -23,6 +23,7 @@
 #include "addon/adapters/host.hpp"
 #include "addon/viewmodel_cover.hpp"
 #include "addon/input_feed.hpp"
+#include "addon/direct_camera.hpp"
 #include "shared/dev_keys.hpp"
 #include "shared/input_feed.hpp"
 #include <d3d12.h>
@@ -2026,6 +2027,17 @@ void draw_overlay(effect_runtime*) {
             else if (alive && p.viewmodel_state == 2)
                 ImGui::TextDisabled("Weapon outline, presenter: not in use: %s", p.viewmodel_note);
         }
+        // (E030: the engine's own camera - what it is doing, and the counts of both sides)
+        if ((adapter.offered & fw::adapters::kCapDirectCamera) && g_producer && g_producer->shared()) {
+            const fw::DirectStatus& d = g_producer->shared()->direct;
+            if (adapter.direct_error) ImGui::TextDisabled("Camera from the engine: not hooked: %s", adapter.direct_error);
+            else ImGui::TextDisabled("%s", fw::direct_camera::status().c_str());
+            ImGui::TextDisabled("  game: %lld captured, %lld sent, search skipped on %lld, none on %lld | presenter: followed %lld (cuts %lld), "
+                                "agreed %lld, disagreed %lld, generic %lld (last: %s)", static_cast<long long>(d.captured), static_cast<long long>(d.sent),
+                                static_cast<long long>(d.search_skipped), static_cast<long long>(d.addon_fallback), static_cast<long long>(d.used),
+                                static_cast<long long>(d.cuts), static_cast<long long>(d.verified), static_cast<long long>(d.disagreed),
+                                static_cast<long long>(d.presenter_fallback), fw::direct_camera::reason_text(static_cast<std::uint32_t>(d.presenter_reason)));
+        }
         if (s.predict_camera == fw::kCameraPredict)
             ImGui::TextDisabled("Predictive view: last turn %.3f / %.3f rad, forecast %.1f / %.1f counts", p.update.applied[0], p.update.applied[1],
                                 p.update.forecast[0], p.update.forecast[1]);
@@ -2078,6 +2090,10 @@ void draw_overlay(effect_runtime*) {
              "On: the continuous warp still decides what holds, but nothing is shown stretched or pulled - the scenery the field "
              "dragged is shown where its own motion lands it, and the gaps that leaves beside the weapon, a character or anything "
              "nearer are filled from behind, steady across game frames. Off: the scenery beside them stretched, as before."},
+            {fw::kDevDirectCamera, "Camera from the engine (E030)",
+             "On: where the game adapter captures the engine's own camera (X-Ray), it goes with each frame, is proven against the "
+             "frame's motion and then followed - the camera search in the game and the fit in the presenter sit out. Off: the "
+             "camera search and the fit as before, for the A/B."},
         };
         ImGui::TextUnformatted("Unticked = switched off now (not saved). Each change is logged with the GPU time before it.");
         for (const auto& c : categories) {

@@ -8,6 +8,7 @@
 #include "addon/input_feed.hpp"
 #include "presenter/camera_update.hpp"
 #include "shared/input_feed.hpp"
+#include "shared/direct_camera.hpp"
 #include <cmath>
 #include <cstdio>
 #include <map>
@@ -164,6 +165,31 @@ void test_switches() {
     for (int i = 0; i < Health::kConfirmFrames; ++i) present(host, Verdict::kConfirmed);
     EXPECT(host.gives(kCapHud) && !host.gives(kCapFirstPerson), "a switched-off capability is not given while trusted");
     host.shutdown();
+}
+
+// E030: the direct camera is given from the start (each frame is checked as captured and proven by the presenter, not by the HUD's
+// trust), unless switched off; never once the adapter faulted. The X-Ray adapter offers it.
+struct DirectAdapter final : GameAdapter {
+    std::uint32_t capabilities() const override { return kCapHud | kCapDirectCamera; }
+    void on_event(const AdapterEvent&, Output&) override {}
+    Verdict end_frame() override { return Verdict::kContradicted; }
+};
+std::unique_ptr<GameAdapter> create_direct() { return std::make_unique<DirectAdapter>(); }
+void test_direct_camera_capability() {
+    EXPECT(std::string(capability_name(7)) == "DirectCamera" && kCapDirectCamera == (1u << 7) && kCapabilityCount == 8, "its name and bit");
+    const std::vector<AdapterDescriptor> table = {{"direct", "Direct", matches_fake, create_direct}};
+    CountingRegistrar reg;
+    HostCore host;
+    host.init(table, GameInfo{L"FakeGame.exe"}, settings({}), reg);
+    EXPECT(host.gives(kCapDirectCamera) && !host.gives(kCapHud), "given while the HUD is still being checked");
+    for (int i = 0; i < Health::kWindow; ++i) present(host, Verdict::kContradicted);
+    EXPECT(host.health() == Health::kDetached && host.gives(kCapDirectCamera), "...and when the HUD was let go: its own checks decide");
+    host.detach();
+    EXPECT(!host.gives(kCapDirectCamera), "never once the adapter faulted");
+    host.init(table, GameInfo{L"FakeGame.exe"}, settings({{"AdapterDirectCamera", "0"}}), reg);
+    EXPECT(!host.gives(kCapDirectCamera) && !(host.enabled() & kCapDirectCamera), "AdapterDirectCamera=0 switches it off");
+    host.shutdown();
+    EXPECT(XRayAdapter().capabilities() & kCapDirectCamera, "the X-Ray adapter offers it");
 }
 
 // What an adapter says reaches the producer only while it is trusted and the capability is on.
@@ -589,6 +615,18 @@ static void test_view_layout() {
     EXPECT(check_layout(device).failure, "mismatched HUD camera refused");
     put(64, view);
     EXPECT(!check_layout(device).failure, "a later valid frame can qualify");
+    // (E030: what the direct camera's capture reads from this layout passes its checks - the view, the engine's position, SSS's projection)
+    namespace dc = fw::direct_camera;
+    dc::M4 v4, p4;
+    std::memcpy(v4.m, &view, sizeof v4.m);
+    std::memcpy(p4.m, &proj, sizeof p4.m);
+    dc::Projection shape;
+    EXPECT(dc::check_view(v4, pos) == dc::kOk, "the layout's view at the engine's position");
+    EXPECT(dc::projection_of(p4, shape) == dc::kOk && shape.standard && std::fabs(shape.plane - 0.2) < 1e-6,
+           "SSS's projection: standard depth, near 0.2 m");
+    EXPECT(close(multiply(view, proj), full, 1e-3), "full = view * projection, as the capture checks it");
+    const float away[3] = {pos[0] + 1.0f, pos[1], pos[2]};
+    EXPECT(dc::check_view(v4, away) == dc::kPosition, "a position that is not the view's refused");
 }
 
 static void test_camera_update() {
@@ -738,6 +776,7 @@ int main() {
     test_registration();
     test_health();
     test_switches();
+    test_direct_camera_capability();
     test_output_gate();
     test_xray();
     if (failures) std::printf("%d failure(s)\n", failures);

@@ -396,7 +396,9 @@ public:
     // One game frame whose camera was found in the game's constants (camera_search.hpp): its turn and move from the frame before are known, nothing is fitted
     // (R and T as in update: current camera to previous, x right, y up, z forward, the move in near planes). Its field of view is the game's: it stays for the frames
     // in between where the camera is not found, which go on being fitted from the motion, so the two never disagree on it.
-    Camera follow(const M3& R, const V3& move, double fov, double w, double h, const Camera& game) {
+    // prev_fov (E030, the direct camera): the frame before's own field of view, for the step back to it (clip_to_prev_clip) while the view
+    // zooms (aiming down sights); 0: this frame's (the camera search's values give one frame's).
+    Camera follow(const M3& R, const V3& move, double fov, double w, double h, const Camera& game, double prev_fov = 0) {
         fov_ = learned_fov_ = fov;
         fov_locked_ = learned_locked_ = true;
         game_fov_mode_ = 3;  // (the game's own field of view, as handed to the upscaler, is not needed)
@@ -410,7 +412,9 @@ public:
         last_omega_ = omega;
         last_translation_ = T;
         prev_move_ = T; have_prev_move_ = !game.reset;
-        return advance(omega, T, game, w, h, false, false);
+        const bool zoom = prev_fov > 0 && !game.reset;
+        if (zoom) prev_fov_ = prev_fov;
+        return advance(omega, T, game, w, h, false, zoom);
     }
 
 private:

@@ -27,10 +27,14 @@ enum Capability : std::uint32_t {
     kCapForegroundMouse = 1u << 6,  // the game's own raw mouse input observed as it arrives, never changed, for the presenter's pose
                                     // and the predictive feed between game frames (shared/foreground_mouse.hpp, E022); the presenter
                                     // keeps its background source wherever this is off, unproven or failing
-    kCapabilityCount = 7,
+    kCapDirectCamera = 1u << 7,  // the engine's own verified world view and projection captured as each frame's rendering starts, sent with
+                                 // that frame (shared/direct_camera.hpp, E030): proven by the presenter against the frame's motion, it stands
+                                 // in for the camera search and the fit; whatever does not hold goes the generic way
+    kCapabilityCount = 8,
 };
 inline const char* capability_name(int bit) {
-    static const char* names[kCapabilityCount] = {"Hud", "FirstPerson", "SceneBehind", "Overlays", "InputFeed", "ViewTurn", "ForegroundMouse"};
+    static const char* names[kCapabilityCount] = {"Hud", "FirstPerson", "SceneBehind", "Overlays", "InputFeed", "ViewTurn", "ForegroundMouse",
+                                                  "DirectCamera"};
     return bit >= 0 && bit < kCapabilityCount ? names[bit] : "?";
 }
 
@@ -127,6 +131,9 @@ struct AdapterDescriptor {
     // the game at a present once the capability is given, whatever the predictive view; remove: when given up and before the add-on goes.
     const char* (*install_foreground_mouse)() = nullptr;
     void (*remove_foreground_mouse)() = nullptr;
+    // kCapDirectCamera: hooks the engine's camera to capture it (once; nullptr: installed, else why not) - the host calls it in the game at
+    // a present once the capability is given, whatever the predictive view; remove_view_turn takes those hooks out too (the same hooks).
+    const char* (*install_direct_camera)() = nullptr;
 };
 
 }  // namespace fw::adapters

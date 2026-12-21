@@ -5,6 +5,7 @@
 #include "addon/adapters/xray_input.hpp"
 #include "addon/adapters/xray_view_layout.hpp"
 #include "addon/diag.hpp"
+#include "addon/direct_camera.hpp"
 #include "addon/input_feed.hpp"
 #include "shared/protocol.hpp"
 #include <reshade.hpp>
@@ -13,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <atomic>
 #include <mutex>
 
 namespace fw::adapters::xray_view {
@@ -31,8 +33,12 @@ struct Original { VoidFn begin, end, render_ui; CacheXformFn cache_xform; };
 Original g_original{};
 void** g_device_table = nullptr;
 void** g_hud_table = nullptr;
-std::once_flag g_once;
+// The tables are patched once (install_hooks), for the view turn (install: the mouse reads first) or the direct camera (install_camera), or
+// both - each switched on by its own install; remove() takes the hooks out for both.
+std::once_flag g_hooks_once, g_turn_once;
+const char* g_hooks_result = "not installed";
 const char* g_result = "not installed";
+std::atomic<bool> g_turn_on{false}, g_camera_on{false};
 
 // (all below: the render thread's)
 std::uint8_t* g_device = nullptr;  // &Device.mView, from SetCacheXform
@@ -54,8 +60,10 @@ Matrix& at(int offset) { return *reinterpret_cast<Matrix*>(g_device + offset); }
 
 // A new scene can spend several frames without a world camera. Do not
 // consume the qualification budget until it has left the origin.
-bool find_layout(CameraUpdate& u) {
-    constexpr int limit = 600;
+// (u: the turn's update, told why not - nullptr from the direct camera's capture)
+constexpr int kLayoutLimit = 600;
+bool find_layout(CameraUpdate* u) {
+    constexpr int limit = kLayoutLimit;
     const Vec position = device_vector(g_device, kCameraPosition);
     if (dot(position, position) < 25.0) return false;
     const LayoutCheck check = check_layout(g_device);
@@ -78,7 +86,7 @@ bool find_layout(CameraUpdate& u) {
         diag_log(failed ? reshade::log::level::warning : reshade::log::level::info, text);
     }
     if (failed) {
-        u.reason = kViewLayoutFailed;
+        if (u) u->reason = kViewLayoutFailed;
         input_feed::set_view_status(kViewLayoutFailed);
     }
     return false;
@@ -98,7 +106,7 @@ void try_turn(void* self, CameraUpdate& u, const xray_input::Reads& reads) {
     u.reason = kViewLayout;
     if (!g_device) return;
     if (!g_layout.view_saved) {
-        if (!find_layout(u)) return;
+        if (g_layout_tries >= kLayoutLimit || !find_layout(&u)) { if (g_layout_tries >= kLayoutLimit) u.reason = kViewLayoutFailed; return; }
     } else if (!valid_view(at(0))) {
         u.reason = kViewInvalid;
         g_have_aim = false;
@@ -187,6 +195,54 @@ void turn_frame(void* self) {
     }
 }
 
+// E030, the direct camera (addon/direct_camera.hpp): Device's camera as the frame's rendering starts - after the view turn, so the camera the
+// picture is rendered from, with the game's own beside it. Read only, at the offsets the layout check verified, and checked again each frame:
+// the view a rotation and a move, the position the view's, the full transform view * projection, a perspective projection of a known depth
+// convention. Anything else, or no verified layout, sends a capture that says why (the frame goes the generic way).
+constexpr double kCutDistance = 4.0;  // metres between two frames' positions: a jump (a teleport, a level), not a walk or a ride
+bool g_have_last = false;
+Vec g_last_position{};
+direct_camera::M4 m4(const Matrix& m) { direct_camera::M4 r; std::memcpy(r.m, &m, sizeof r.m); return r; }
+direct_camera::Capture capture() {
+    namespace dc = direct_camera;  // (its reasons share names with the layout's offsets: kProjection, kFull)
+    dc::Capture c;
+    if (!g_device) { c.reason = dc::kUnavailable; return c; }
+    if (!g_layout.view_saved) {
+        if (g_layout_tries >= kLayoutLimit || !find_layout(nullptr)) { c.reason = dc::kLayout; return c; }
+    }
+    const Vec position = device_vector(g_device, kCameraPosition);
+    if (dot(position, position) < 25.0) { c.reason = dc::kNoWorld; g_have_last = false; return c; }
+    const Matrix view = at(0), projection = at(kProjection), full = at(kFull);
+    const Matrix game = g_turned ? g_view : view;
+    c.view = m4(view); c.projection = m4(projection); c.game_view = m4(game);
+    c.pos[0] = float(position.x); c.pos[1] = float(position.y); c.pos[2] = float(position.z);
+    dc::Projection shape;
+    std::uint32_t r = dc::check_view(c.view, c.pos);
+    if (r == dc::kOk) r = dc::check_view(c.game_view, c.pos);
+    if (r == dc::kOk) r = dc::projection_of(c.projection, shape);
+    if (r == dc::kOk && !close(multiply(view, projection), full, 1e-3)) r = dc::kFull;
+    if (r != dc::kOk) { c.reason = r; g_have_last = false; return c; }
+    c.turned = g_turned;
+    const Vec moved = position + g_last_position * -1.0;
+    c.cut = g_have_last && !(dot(moved, moved) <= kCutDistance * kCutDistance);
+    g_have_last = true;
+    g_last_position = position;
+    c.reason = dc::kOk;
+    return c;
+}
+void capture_frame(void*) { direct_camera::begin(capture()); }
+// (its own guard: a fault in the capture switches the capture off for the run, not the turn)
+bool g_capture_faulted = false;
+void guarded_capture(void* self) {
+    if (g_capture_faulted) return;
+    __try {
+        capture_frame(self);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_capture_faulted = true;
+        diag_log(reshade::log::level::warning, "FrameWarp: direct camera - the capture faulted, switched off for this run");
+    }
+}
+
 void roll_back(void* self) {
     if (!g_turned) return;
     __try {
@@ -218,6 +274,7 @@ void hook_cache_xform(void* self, Matrix& view, Matrix& projection) {
         !g_turned && g_device != reinterpret_cast<std::uint8_t*>(&view)) {
         g_device = reinterpret_cast<std::uint8_t*>(&view);
         g_layout = {}; g_layout_tries = 0; g_have_aim = false; g_yaw = {}; g_pitch = {};
+        g_have_last = false;
     }
     game_cost::Scope game(game_cost::kGameOriginal);  // (E028: the engine's own, not ours)
     g_original.cache_xform(self, view, projection);
@@ -231,15 +288,20 @@ void hook_begin(void* self) {
         game_cost::Scope game(game_cost::kGameOriginal);
         g_original.begin(self);
     }
-    guarded(&turn_frame, self);
+    if (g_turn_on.load(std::memory_order_acquire)) guarded(&turn_frame, self);
+    if (g_camera_on.load(std::memory_order_acquire)) {
+        guarded_capture(self);
+        if (g_capture_faulted) direct_camera::begin(direct_camera::Capture{});  // (a frame with no capture: none sent with it)
+    }
 }
 void hook_end(void* self) {
     game_cost::Scope cost(game_cost::kCameraView);
     guarded(&restore, self);
     {
         game_cost::Scope game(game_cost::kGameOriginal);
-        g_original.end(self);
+        g_original.end(self);  // (the engine presents in here: the direct camera captured at Begin goes with that present)
     }
+    if (g_camera_on.load(std::memory_order_acquire)) direct_camera::end();
     input_feed::end_view();
 }
 void hook_render_ui(void* self) {
@@ -257,16 +319,15 @@ bool patch(void** table, int slot, void* hook) {
     return true;
 }
 
-void do_install() {
-    if (const char* error = xray_input::install()) { g_result = error; return; }
+void do_install_hooks() {
     const HMODULE exe = GetModuleHandleW(nullptr);
     const rtti::Vtable device = rtti::find_vtable(exe, ".?AVdxRenderDeviceRender@@");
     const rtti::Vtable hud = rtti::find_vtable(exe, ".?AVCHUDManager@@");
-    if (!device.table || !hud.table) { g_result = "the engine's render device or HUD manager was not found"; return; }
+    if (!device.table || !hud.table) { g_hooks_result = "the engine's render device or HUD manager was not found"; return; }
     if (device.count != kDeviceFunctions || hud.count != kHudFunctions ||
         rtti::function_length(device.table[kSlotCacheXform]) != kCacheXformLength ||
         rtti::function_length(device.table[kSlotCacheXformPrev]) != kCacheXformLength) {
-        g_result = "the engine's functions are not the ones known (another engine build)";
+        g_hooks_result = "the engine's functions are not the ones known (another engine build)";
         return;
     }
     g_original.begin = reinterpret_cast<VoidFn>(device.table[kSlotBegin]);
@@ -280,21 +341,40 @@ void do_install() {
         !patch(hud.table, kSlotRenderUI, reinterpret_cast<void*>(&hook_render_ui)) ||
         !patch(device.table, kSlotBegin, reinterpret_cast<void*>(&hook_begin))) {  // (last: nothing is turned without the rest)
         remove();
-        g_result = "the engine's function tables could not be written";
+        g_hooks_result = "the engine's function tables could not be written";
         return;
     }
+    g_hooks_result = nullptr;
+}
+const char* install_hooks() {
+    std::call_once(g_hooks_once, do_install_hooks);
+    return g_hooks_result;
+}
+
+void do_install() {
+    if (const char* error = xray_input::install()) { g_result = error; return; }
+    if (const char* error = install_hooks()) { g_result = error; return; }
     g_result = nullptr;
+    g_turn_on.store(true, std::memory_order_release);
     input_feed::set_view_status(kFeedOn);
 }
 
 }  // namespace
 
 const char* install() {
-    std::call_once(g_once, do_install);
+    std::call_once(g_turn_once, do_install);
     return g_result;
 }
 
+const char* install_camera() {
+    if (const char* error = install_hooks()) return error;
+    g_camera_on.store(true, std::memory_order_release);
+    return nullptr;
+}
+
 void remove() {
+    g_turn_on.store(false, std::memory_order_release);
+    g_camera_on.store(false, std::memory_order_release);
     if (g_device_table) {
         if (g_original.begin) patch(g_device_table, kSlotBegin, reinterpret_cast<void*>(g_original.begin));
         if (g_original.end) patch(g_device_table, kSlotEnd, reinterpret_cast<void*>(g_original.end));

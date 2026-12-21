@@ -11,7 +11,7 @@ inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); re
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
 constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
-constexpr std::uint32_t kVersion = 108;  // (108: per-frame camera pair, CameraUpdate - E020 kept the layout: legacy mouse input, PredictUseMargin, PredictReportTimes and ViewmodelMask retired, their fields reserved; 107: Settings::predict_view_only, view_test_deg; 106: Settings::predict_report_times; 105: FeedReason without kFeedNoFreshFrame; 104: Settings::predict_smooth_ms, predict_cap_deg and PredictFeed::lead_cap gone; 103: Settings::predict_cap_deg, PredictFeed::lead_cap; 102: Settings::predict_smooth_ms for predict_window_ms and predict_accel; 101: Settings::predict_window_ms, predict_accel; 100: PredictFeed::kRing 1024; 99: Settings::predict_*, Shared::feed (the predicted camera); 98: Tex kViewmodel, SlotMeta::fp_depth, Settings::viewmodel_*, PresenterStatus::viewmodel_*; 97: Settings::movement_frames; 96: Settings::overscan_pct, PresenterStatus::overscan_*; 95: Shared::handoff, the intake in the game; 94: Settings::dev_features_off; 93: Settings::whole_pixels; 92: Settings::even_pacing; 90: a test build installed 2026-11-12, never committed)
+constexpr std::uint32_t kVersion = 109;  // (109: Shared::direct, the direct camera's verdict and counts - E030; 108: per-frame camera pair, CameraUpdate - E020 kept the layout: legacy mouse input, PredictUseMargin, PredictReportTimes and ViewmodelMask retired, their fields reserved; 107: Settings::predict_view_only, view_test_deg; 106: Settings::predict_report_times; 105: FeedReason without kFeedNoFreshFrame; 104: Settings::predict_smooth_ms, predict_cap_deg and PredictFeed::lead_cap gone; 103: Settings::predict_cap_deg, PredictFeed::lead_cap; 102: Settings::predict_smooth_ms for predict_window_ms and predict_accel; 101: Settings::predict_window_ms, predict_accel; 100: PredictFeed::kRing 1024; 99: Settings::predict_*, Shared::feed (the predicted camera); 98: Tex kViewmodel, SlotMeta::fp_depth, Settings::viewmodel_*, PresenterStatus::viewmodel_*; 97: Settings::movement_frames; 96: Settings::overscan_pct, PresenterStatus::overscan_*; 95: Shared::handoff, the intake in the game; 94: Settings::dev_features_off; 93: Settings::whole_pixels; 92: Settings::even_pacing; 90: a test build installed 2026-11-12, never committed)
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -253,6 +253,9 @@ enum DevFeature : std::uint32_t {
     // was a variant 2026-11-28) the continuous warp's field decides what holds, but nothing is shown stretched: what the field
     // dragged is shown where its own motion lands it, the gaps filled steady from behind (Renderer::set_tether_dither)
     kDevTetherDither = 4096u,
+    // (a category since E030 - set: off) the engine's own camera handed with each frame (shared/direct_camera.hpp): proven, the camera
+    // search skipped in the game and followed in the presenter without discovery or fitting; off: the search and the fit as before
+    kDevDirectCamera = 8192u,
 };
 // (the no-stretch test's picks, in dev_features_off's high bits - 0: the default / the env's. Fill bits 16-19: 1 + the fill 0-7
 // (Renderer::set_tether_fill); outline bits 20-22: 1 + the outline 0-3 (set_tether_outline). dev/PLAN_fill_visibility.md)
@@ -532,6 +535,25 @@ struct PredictFeed {
     volatile LONG reads, fed_reads, missed;
 };
 
+// E030: the engine's own camera handed with each frame (shared/direct_camera.hpp). The presenter's verdict, which the add-on goes by (it
+// skips the camera search only while the camera is proven), why the last frame had none on each side (direct_camera::Reason), and counts
+// since start: the add-on's per present, the presenter's per frame taken in with an estimated camera.
+enum DirectVerdict : LONG { kDirectChecking = 0, kDirectProven = 1, kDirectRejected = 2 };
+struct DirectStatus {
+    volatile LONG verdict;           // presenter: DirectVerdict
+    volatile LONG addon_reason;      // add-on: at the last present
+    volatile LONG presenter_reason;  // presenter: at the last frame taken in
+    volatile LONG pad;
+    // add-on: frames the engine rendered with a camera captured, presents that sent one, presents whose frame skipped the camera search,
+    // presents that sent none (by why)
+    volatile LONG64 captured, sent, search_skipped, addon_fallback;
+    volatile LONG64 addon_by_reason[24];
+    // presenter: frames followed by the direct camera, frames it was checked against the measured motion and agreed, disagreed, frames
+    // that went the generic way (by why), cuts followed as one
+    volatile LONG64 used, verified, disagreed, presenter_fallback, cuts;
+    volatile LONG64 presenter_by_reason[24];
+};
+
 struct Shared {
     std::uint32_t magic, version;
     std::uint32_t producer_pid, pad0;
@@ -585,6 +607,7 @@ struct Shared {
     PredictFeed feed;  // (the predicted camera - see PredictFeed)
     volatile LONG64 timeline_count;
     TimelineEvent timeline[kTimeline];
+    DirectStatus direct;  // (E030: the direct camera - see DirectStatus)
 };
 
 inline void push_event(Shared* s, EventKind kind, std::uint64_t frame, std::uint64_t extra = 0) {

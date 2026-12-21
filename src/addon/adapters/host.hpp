@@ -43,6 +43,7 @@ struct Status {
     // kCapForegroundMouse: the observer's channel while it runs (its state, and the presenter's choice of source), else nullptr and why
     const fgmouse::Channel* fg_mouse = nullptr;
     const char* fg_mouse_error = nullptr;
+    const char* direct_error = nullptr;  // kCapDirectCamera: why the engine's camera is not hooked (nullptr: hooked)
 };
 Status status();
 
