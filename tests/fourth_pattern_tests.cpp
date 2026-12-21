@@ -1,5 +1,6 @@
 // The fourth HUD pattern's steps (src/addon/fourth_pattern.hpp): what each draw onto a back buffer means.
 #include "addon/fourth_pattern.hpp"
+#include "addon/ui_layer_aside.hpp"
 #include <cstdio>
 
 using fw::fourth::Act;
@@ -44,6 +45,18 @@ int main() {
         State s;
         step(s, true, false, picture);
         EXPECT(step(s, false, false, hud) == Act::None && s.step == 1, "additive: still waiting for the HUD");
+    }
+    {  // (E030) ui_layer's Direct3D 11 discovery standing aside for a trusted adapter's HUD, present by present
+        using fw::ui_layer::Aside;
+        Aside a;
+        EXPECT(a.update(false, true) == Aside::Change::kNone && !a.on, "the adapter on probation: discovery runs");
+        EXPECT(a.update(true, false) == Aside::Change::kNone && !a.on, "another API: never aside");
+        EXPECT(a.update(true, true) == Aside::Change::kEnter && a.on, "trusted on Direct3D 11: aside");
+        EXPECT(a.update(true, true) == Aside::Change::kNone && a.on, "...and stays so (a menu, no verdict: still trusted)");
+        EXPECT(a.update(false, true) == Aside::Change::kLeave && !a.on, "probation after a resize, let go or switched off: back");
+        EXPECT(a.update(false, true) == Aside::Change::kNone && !a.on, "...once");
+        EXPECT(a.update(true, true) == Aside::Change::kEnter && a.entered == 2 && a.left == 1, "trusted again: aside again, counted for the log");
+        EXPECT(a.update(true, false) == Aside::Change::kLeave && !a.on, "the device no longer Direct3D 11: back");
     }
     std::printf(failures ? "fourth_pattern_tests: %d FAILED\n" : "fourth_pattern_tests: all passed\n", failures);
     return failures ? 1 : 0;

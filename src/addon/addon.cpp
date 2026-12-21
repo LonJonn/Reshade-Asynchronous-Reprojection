@@ -1050,7 +1050,9 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
         fw::g_diag = g_producer->shared()->settings.record_diagnostics != 0;  // (the add-on's log lines - see diag.hpp)
         {  // (E028: the HUD's work at the present)
         fw::game_cost::Scope hud_cost(fw::game_cost::kHudPresent);
-        fw::ui_layer::on_present(chain);
+        // (E030: what a trusted game adapter's HUD makes redundant - adapters/host.hpp hud_aside)
+        const auto aside = fw::adapters::host::hud_aside();
+        fw::ui_layer::on_present(chain, aside.discovery);
         {
             const auto& sh = *g_producer->shared();
             // (paused too while the game's frame generation hands the frames over - generation_active, the presents' own test:
@@ -1068,7 +1070,9 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
                     fw::diag_log(reshade::log::level::info, "XPAR: Relearn - how the game draws its HUD forgotten, found again as on a fresh start");
                 }
             }
-            fw::hud_learn::on_present(chain, fw::hud_learn_on(sh.settings), g_producer->game_gives_hud() || g_producer->generation_active() || sh.overlay_open != 0,
+            // (and while a trusted game adapter gives the HUD that is used - the HUD layers on: nothing learned would be)
+            fw::hud_learn::on_present(chain, fw::hud_learn_on(sh.settings), g_producer->game_gives_hud() || g_producer->generation_active() || sh.overlay_open != 0 ||
+                                          (aside.learning && fw::hud_layers_on(sh.settings)),
                                       sh.presenter.hud_learn_pick,
                                       sh.presenter.hud_learn_fail, sh.settings.hud_relearn + sh.presenter.bench_relearn,
                                       sh.presents_without_frame < 3);  // (3: as the presenter's "has frames")

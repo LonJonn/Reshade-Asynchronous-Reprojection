@@ -69,6 +69,7 @@ thread_local std::uint32_t tl_gen = 0;
 // details, as before E030)
 bool g_fast_events = true;
 bool g_target_details = true;  // (the adapter's needs_target_details, or AdapterFastEvents=0 - set at init)
+bool g_discovery_aside_on = true, g_learn_aside_on = true;  // (HudDiscoveryAside=0, HudLearnAside=0: see hud_aside)
 // (E030 diagnostics, a frame: draws seen, passed on. Counted without a lock - lost counts between threads do not matter)
 std::atomic<std::uint32_t> g_draws_seen{0}, g_draws_passed{0};
 void bump(std::atomic<std::uint32_t>& n) { n.store(n.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
@@ -475,6 +476,8 @@ void init(HudSink hud_sink, ViewmodelWanted viewmodel_wanted, ViewmodelSink view
     g_feed_wanted = std::move(feed_wanted);
     g_logged_health = Health::kProbation;
     g_fast_events = config("AdapterFastEvents") != "0";
+    g_discovery_aside_on = config("HudDiscoveryAside") != "0";
+    g_learn_aside_on = config("HudLearnAside") != "0";
     g_core.init(table(), GameInfo{exe}, config, g_registrar);
     g_target_details = !g_fast_events || g_core.needs_target_details();
     char text[200];
@@ -524,6 +527,27 @@ bool claims_back_buffer_hud(std::uint64_t resource) {
     if (!g_registered) return false;  // (no adapter: no lock taken)
     std::lock_guard lock(g_mutex);
     return g_core.gives(kCapHud) && g_back_buffers.count(resource) != 0;
+}
+
+HudAside hud_aside() {
+    if (!g_registered) return {};  // (no adapter: no lock taken)
+    bool gives_hud;
+    {
+        std::lock_guard lock(g_mutex);
+        gives_hud = g_core.gives(kCapHud);
+    }
+    const HudAside now{gives_hud && g_discovery_aside_on, gives_hud && g_learn_aside_on};
+    static HudAside said{};
+    static int changes = 0;
+    if ((now.discovery != said.discovery || now.learning != said.learning) && ++changes <= 40) {
+        char text[240];
+        std::snprintf(text, sizeof(text), "FrameWarp: game adapter %s the HUD - generic HUD discovery %s, HUD learning %s", gives_hud ? "gives" : "no longer gives",
+                      now.discovery ? "stands aside" : g_discovery_aside_on ? "runs" : "runs (HudDiscoveryAside=0)",
+                      now.learning ? "paused" : g_learn_aside_on ? "as set" : "as set (HudLearnAside=0)");
+        diag_log(reshade::log::level::info, text);
+    }
+    said = now;
+    return now;
 }
 
 Status status() {

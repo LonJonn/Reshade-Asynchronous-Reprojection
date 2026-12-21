@@ -1,6 +1,7 @@
 #include "addon/ui_layer.hpp"
 #include "addon/game_cost.hpp"
 #include "addon/fourth_pattern.hpp"
+#include "addon/ui_layer_aside.hpp"
 #include <reshade.hpp>
 #include <algorithm>
 #include <atomic>
@@ -31,6 +32,11 @@ bool g_vk_layer_frame = false, g_vk_hudless_logged = false;
 std::uint32_t g_vk_hudless_n = 0;
 std::mutex g_mutex;
 device_api g_api = device_api::d3d12;  // the game's (its swapchain's device)
+// (E030, ui_layer_aside.hpp) Direct3D 11 discovery standing aside: a trusted game adapter gives the HUD. Read without the lock
+// by every event below; set at a present (g_aside_gate under g_mutex).
+std::atomic<bool> g_aside{false};
+Aside g_aside_gate;
+bool aside() { return g_aside.load(std::memory_order_relaxed); }
 bool g_triggered = false;              // a frame's end was seen since the last present
 // Third pattern (Direct3D 11): the render target bound on each context, with or without depth; the blending of each
 // pipeline (render target 0: 0 overwrite, 1 alpha blend, 2 other); the pictures overwritten since their last HUD copy.
@@ -180,6 +186,7 @@ void cleared_to_transparent(device* dev, resource_view rtv, bool inverted = fals
     else { g_inverted.erase(r.handle); g_inverted_seen.erase(r.handle); g_inverted_draws.erase(r.handle); }
 }
 bool on_clear(command_list* cmd, resource_view rtv, const float color[4], uint32_t, const rect*) {
+    if (aside()) return false;
     if (!cmd || !rtv.handle || !color || color[0] != 0 || color[1] != 0 || color[2] != 0 || (color[3] != 0 && color[3] != 1)) return false;
     device* dev = cmd->get_device();
     if (layer_api(dev) || (dev && dev->get_api() == device_api::d3d11)) cleared_to_transparent(dev, rtv, color[3] == 1);
@@ -350,9 +357,9 @@ void copied(command_list* cmd, resource src, resource dst) {
     }
     if (end) end_of_frame(dev, cmd, "a copy onto the back buffer");
 }
-bool on_copy_resource(command_list* cmd, resource src, resource dst) { copied(cmd, src, dst); return false; }
+bool on_copy_resource(command_list* cmd, resource src, resource dst) { if (!aside()) copied(cmd, src, dst); return false; }
 bool on_copy_region(command_list* cmd, resource src, uint32_t, const subresource_box*, resource dst, uint32_t, const subresource_box*, filter_mode) {
-    copied(cmd, src, dst);
+    if (!aside()) copied(cmd, src, dst);
     return false;
 }
 void target(command_list* cmd, resource_view first, bool depth) {
@@ -487,6 +494,7 @@ void end_of_frame(device* dev, command_list* cmd, const char* at) {
     }
 }
 void on_bind(command_list* cmd, uint32_t n, const resource_view* rtvs, resource_view dsv) {
+    if (aside()) return;
     if (cmd && tl_pass_list == cmd->get_native()) tl_pass_list = 0;
     target_set(cmd, n, rtvs);
     if (n && rtvs) target(cmd, rtvs[0], dsv.handle != 0);
@@ -536,6 +544,7 @@ void on_destroy_pipeline(device* dev, pipeline p) {
     g_blend.erase(p.handle);
 }
 void on_bind_pipeline(command_list* cmd, pipeline_stage stages, pipeline p) {
+    if (aside()) return;
     if (g_api == device_api::d3d12 && cmd && (static_cast<uint32_t>(stages) & static_cast<uint32_t>(pipeline_stage::output_merger))) {
         tl_pipe_list = cmd->get_native();  // (looked up only at a draw into a back buffer)
         tl_pipeline = p.handle;
@@ -785,10 +794,10 @@ void drawn(command_list* cmd) {
     if (given_up) g_take_before(given_up, 3, cmd->get_native());
     g_take_before(picture, kind, cmd->get_native());
 }
-bool on_draw(command_list* cmd, uint32_t, uint32_t, uint32_t, uint32_t) { drawn(cmd); return false; }
-bool on_draw_indexed(command_list* cmd, uint32_t, uint32_t, uint32_t, int32_t, uint32_t) { drawn(cmd); return false; }
+bool on_draw(command_list* cmd, uint32_t, uint32_t, uint32_t, uint32_t) { if (!aside()) drawn(cmd); return false; }
+bool on_draw_indexed(command_list* cmd, uint32_t, uint32_t, uint32_t, int32_t, uint32_t) { if (!aside()) drawn(cmd); return false; }
 void on_reset(command_list* cmd) {
-    if (!cmd) return;
+    if (!cmd || aside()) return;
     std::lock_guard<std::mutex> lock(g_mutex);
     g_states.erase(cmd->get_native());
     for (auto& [res, fin] : g_finals) fin.states.erase(cmd->get_native());
@@ -853,7 +862,7 @@ void shutdown() {
     g_take_hudless_vk = nullptr;
 }
 
-void on_present(swapchain* chain) {
+void on_present(swapchain* chain, bool adapter_gives_hud) {
     if (!chain) return;
     device* dev = chain->get_device();
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -869,6 +878,24 @@ void on_present(swapchain* chain) {
             g_width = d.texture.width; g_height = d.texture.height;
             g_api = dev->get_api();
         }
+    }
+    // (E030: standing aside, or back - for the next frame. Back: what was followed per context is stale - the binds made
+    // meanwhile were not seen - so it starts over, as on a fresh start; the frame's own state starts over below)
+    switch (g_aside_gate.update(adapter_gives_hud, g_api == device_api::d3d11)) {
+    case Aside::Change::kEnter:
+        g_aside.store(true, std::memory_order_relaxed);
+        if (g_aside_gate.entered <= 20)
+            fw::diag_log(reshade::log::level::info, "XPAR: HUD discovery (Direct3D 11) stands aside - the game adapter gives the HUD (HudDiscoveryAside=0 keeps it)");
+        break;
+    case Aside::Change::kLeave:
+        g_aside.store(false, std::memory_order_relaxed);
+        g_rt.clear(); g_bound_blend.clear(); g_bound_ps.clear();
+        g_cleared.clear(); g_with_depth.clear(); g_inverted.clear(); g_last_state.clear(); g_order = 0; g_taken = false;
+        g_end_pending = false; g_triggered = false;
+        if (g_aside_gate.left <= 20)
+            fw::diag_log(reshade::log::level::info, "XPAR: HUD discovery (Direct3D 11) resumes - the game adapter no longer gives the HUD");
+        break;
+    case Aside::Change::kNone: break;
     }
     g_overwritten.clear();
     g_took = 0;
