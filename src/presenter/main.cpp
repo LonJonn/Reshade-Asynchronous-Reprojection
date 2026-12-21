@@ -9,6 +9,7 @@
 #include "presenter/renderer.hpp"
 #include "presenter/output_effects.hpp"
 #include "presenter/memory_guard.hpp"
+#include "presenter/refresh_budget.hpp"
 #include "presenter/mouse_arbiter.hpp"
 #include "shared/camera_check.hpp"
 #include "shared/input_feed.hpp"
@@ -1271,6 +1272,16 @@ void render_thread() {
     std::uint64_t as_is_frame = 0;
     std::uint32_t as_is_w = 0, as_is_h = 0;
     bool presented_last = true, paced_last = false;
+    // The warp's share of the GPU (E025, presenter/refresh_budget.hpp): an unchanged warp not drawn again, an expensive one drawn on
+    // part of the refreshes. FW_WARP_GPU_SHARE (development): the share, 0-1 (0: no thinning; default 0.5).
+    fw::RefreshBudget refresh_budget;
+    {
+        wchar_t v[32] = {};
+        if (GetEnvironmentVariableW(L"FW_WARP_GPU_SHARE", v, 32) > 0) refresh_budget.share = std::clamp(_wtof(v), 0.0, 1.0);
+        logf("warp GPU budget: %.0f%% of the GPU at most for the warp, an unchanged warp not drawn again", refresh_budget.share * 100.0);
+    }
+    float refresh_budget_seen_ms = -1.0f;
+    double refresh_budget_told = 0;
     double enabled_since = 0;
     bool generation_logged = false;
     CameraCheck camera_check;        // the game's own camera against its motion vectors
@@ -2780,6 +2791,7 @@ void render_thread() {
             source_frame = sh.latest_ready_frame;
             pacing_paused = true;
             as_is_frame = 0;  // (the window may have been hidden: drawn again when it comes back)
+            refresh_budget.presented_other();
             presented_last = true;
             Sleep(10);
             continue;
@@ -2798,6 +2810,14 @@ void render_thread() {
         // Without pacing, the frame is taken in right here, in the refresh (paced loops take frames in
         // between refreshes, above).
         auto* list = renderer.begin_frame();
+        // (the warp's GPU budget: this refresh's share, and the warp's latest measured time)
+        refresh_budget.refresh(vblank.valid() ? vblank.period * 1000.0 / double(g_qpc_frequency) : 0.0);
+        if (renderer.last_gpu_ms() != refresh_budget_seen_ms) {
+            refresh_budget_seen_ms = renderer.last_gpu_ms();
+            refresh_budget.measured(refresh_budget_seen_ms);
+        }
+        fw::PictureKey warp_key;  // (what this refresh's warp draws - own engine only)
+        bool warp_held = false;   // (the budget: not drawn - the picture on screen stays)
         if (!paced && !renderer.split()) {
             const int newest = find_newest();
             if (newest >= 0) take_in(newest);
@@ -3113,9 +3133,26 @@ void render_thread() {
                 } else {
                     renderer.set_fill_cross(nullptr);
                 }
-                warped = unmoved || renderer.own_warp(source, settings.use_ui_tags != 0, inputs.no_warp_mask != nullptr, m.data(), inputs.depth_inverted,
-                                                     settings.background_memory != 0, generated,
-                                                     settings.edge_fill == 1, input_part ? m_input.data() : nullptr);
+                // (the warp's GPU budget - see presenter/refresh_budget.hpp: decided before anything is recorded; not with anything else
+                // drawn that changes - debug views, recording, the test bench, a frame counter change - nor a picture known to be gone)
+                if (!unmoved) {
+                    warp_key.valid = true;
+                    warp_key.shown = shown_frame; warp_key.taken = source_frame;
+                    std::memcpy(warp_key.m, m.data(), sizeof(warp_key.m));
+                    warp_key.input = input_part;
+                    if (input_part) std::memcpy(warp_key.m_input, m_input.data(), sizeof(warp_key.m_input));
+                    warp_key.generated = generated;
+                    warp_key.held_back = float(held_back); warp_key.held_between = held_between;
+                    warp_key.objects = objects_between ? int(std::min<std::uint32_t>(settings.object_interp, 2u)) : 0;
+                    warp_key.w = renderer.width(); warp_key.h = renderer.height();
+                    const bool may_hold = g_app.visible && g_app.has_frames && !settings.overlay_debug && !settings.show_mask && !g_rec.active &&
+                                          !g_rec.busy && !g_bench.on && !g_always_warp && !renderer.fps_counter_dirty();
+                    warp_held = refresh_budget.decide(warp_key, may_hold) != fw::RefreshBudget::kDraw;
+                }
+                warped = unmoved || (!warp_held &&
+                                     renderer.own_warp(source, settings.use_ui_tags != 0, inputs.no_warp_mask != nullptr, m.data(), inputs.depth_inverted,
+                                                       settings.background_memory != 0, generated,
+                                                       settings.edge_fill == 1, input_part ? m_input.data() : nullptr));
                 if (!unmoved && warped) { fill_cam = p.camera; fill_cam_ok = generated < 0; }
                 // Sequence recording: the first refresh drawn for each game frame shown, as drawn - and its warp's inputs, for
                 // seq_replay FW_MATCH to draw it again from the clip (see Renderer::record_output)
@@ -3180,7 +3217,8 @@ void render_thread() {
         }
         const bool as_is = !(warped && !unmoved) && !settings.overlay_debug && !settings.show_mask && g_app.has_frames && !g_rec.busy &&
                            !renderer.fps_counter_dirty();
-        const bool same_picture = as_is && shown_frame && as_is_frame == shown_frame && as_is_w == renderer.width() && as_is_h == renderer.height();
+        // (or the warp's GPU budget held the warp: the warp on screen stays - see presenter/refresh_budget.hpp)
+        const bool same_picture = warp_held || (as_is && shown_frame && as_is_frame == shown_frame && as_is_w == renderer.width() && as_is_h == renderer.height());
         // (development, TestBench: this refresh's picture copied for the test game's scorer - BenchDoor)
         const int bench_slot = g_bench.on && !same_picture ? g_bench.arm(g_app.pid, renderer) : -1;
         const std::int64_t bench_call = qpc_now();
@@ -3226,7 +3264,19 @@ void render_thread() {
             g_bench.publish(e);
         }
         presented_last = !same_picture;
-        as_is_frame = as_is ? shown_frame : 0;
+        as_is_frame = as_is && !warp_held ? shown_frame : 0;
+        if (!same_picture) {
+            if (warped && !unmoved && warp_key.valid) refresh_budget.presented(warp_key);
+            else refresh_budget.presented_other();
+        }
+        if (now_seconds() - refresh_budget_told >= 10.0) {
+            if (refresh_budget_told > 0 && (refresh_budget.repeated || refresh_budget.thinned))
+                logf("warp GPU budget: last 10 s %u warps drawn, %u unchanged not drawn again, %u held for the budget | warp %.2f ms, budget %.0f%% of %.2f ms",
+                     refresh_budget.drawn, refresh_budget.repeated, refresh_budget.thinned, refresh_budget.cost_ms, refresh_budget.share * 100.0,
+                     vblank.valid() ? vblank.period * 1000.0 / double(g_qpc_frequency) : 0.0);
+            refresh_budget.drawn = refresh_budget.repeated = refresh_budget.thinned = 0;
+            refresh_budget_told = now_seconds();
+        }
         as_is_w = renderer.width(); as_is_h = renderer.height();
         // Ctrl+Shift+M marks "it looks bad now" in the log. Both keys (this and Ctrl+Shift+D below) only with
         // "Record detailed diagnostics" ticked: pressed by accident, a capture freezes the game for a second.
