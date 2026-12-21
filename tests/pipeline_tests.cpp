@@ -1428,117 +1428,6 @@ int main(int argc, char** argv) {
             EXPECT(std::fabs(b_turned - b_x) > 20.0, "the shown frame warps (%.0f -> %.0f)", b_x, b_turned);
             EXPECT(std::fabs(plain_x - b_x) < 1.0, "an unwarped refresh shows the shown frame (%.0f)", plain_x);
             EXPECT(back && std::fabs(after_x - b_x) < 1.0, "back on one queue the shown frame stays (%.0f)", after_x);
-            // (E030) The weapon's motion between frames made only for a frame whose warps read it (Renderer::set_gun_on_demand). With
-            // split queues it waits for the frame's mask: the two frames blended along each pixel's own motion (set_objects_between 2)
-            // never read it - not made; the shift (1) does - made there, the same to the bit as made at the analysis. One queue: made
-            // at the analysis, as before. A warp whose mode changed after the intake never reads an older frame's motion.
-            {
-                own_engine = true;
-                const float weapon_before = weapon_mv;
-                weapon_mv = -5.0f * shift;  // (the weapon moves on its own: vectors on it)
-                const bool gun_split = renderer.set_split(true);
-                EXPECT(gun_split && renderer.split(), "split queues (weapon motion on demand)");
-                // (three frames taken in as the presenter takes them: the analysis, the follow share, the mask with the shares)
-                auto take = [&](bool on_demand, int mode, std::uint64_t first_id, std::vector<std::uint16_t>* gun) {
-                    renderer.set_gun_on_demand(on_demand);
-                    renderer.set_held_between(true, 0.5f);
-                    renderer.set_objects_between(mode, 0.5f);
-                    renderer.reset_share();  // (the follow share's sums from this run's frames alone - the weapon check reads them)
-                    IngestedSource s{};
-                    for (int i = 0; i < 3; ++i) {
-                        const int bs = publish(first_id + i, 0.1f, 0, true, false);
-                        EXPECT(bs >= 0, "frame published (weapon motion on demand)");
-                        if (bs < 0) break;
-                        renderer.set_keep_previous_colour(true);
-                        renderer.set_frames_consecutive(i > 0);
-                        renderer.begin_intake();
-                        s = renderer.ingest(sh, bs);
-                        renderer.analyze_motion(s, moving_cam.clip_to_prev_clip, 1.0f, 1.0f, true);
-                        renderer.follow_share(s, moving_cam.clip_to_prev_clip, true, true, false, 0);
-                        renderer.build_no_warp_mask(s, moving_cam.clip_to_prev_clip, false, true, true, true, false, false, 0, false, true);
-                        renderer.submit_work();
-                        renderer.mark_intake_complete();
-                        renderer.wait_for_intake(renderer.intake_submitted());
-                        EXPECT(renderer.show_intake(), "frame shown (weapon motion on demand)");
-                    }
-                    if (gun) { std::uint32_t gw = 0, gh = 0; gun->clear(); renderer.read_back(44, *gun, gw, gh); }  // (44: kPGunMove, the shown set's)
-                    return s;
-                };
-                auto moving = [](const std::vector<std::uint16_t>& g) {  // (texels with a motion)
-                    std::size_t n = 0;
-                    for (std::size_t i = 0; i + 1 < g.size(); i += 4) n += (g[i] & 0x7FFFu) != 0 || (g[i + 1] & 0x7FFFu) != 0;
-                    return n;
-                };
-                (void)renderer.take_held_stats();
-                // (first frame numbers 16 apart: the same scenery stripes - see publish - in every run)
-                // The shift: made either way - at the analysis, or once the mask is built - from the same inputs, the same to the bit.
-                std::vector<std::uint16_t> gun_eager, gun_demand;
-                take(false, 1, 1200, &gun_eager);
-                const Renderer::HeldStats eager_shift = renderer.take_held_stats();
-                IngestedSource shift_src = take(true, 1, 1216, &gun_demand);
-                const Renderer::HeldStats demand_shift = renderer.take_held_stats();
-                std::size_t gun_differ = gun_eager.size() == gun_demand.size() ? 0 : std::max(gun_eager.size(), gun_demand.size());
-                for (std::size_t i = 0; i < std::min(gun_eager.size(), gun_demand.size()); ++i) gun_differ += gun_eager[i] != gun_demand[i];
-                show(shift_src, yaw);
-                const Renderer::HeldStats shift_warp = renderer.take_held_stats();
-                // The two frames blended: at the analysis, made and never read; on demand, not made.
-                IngestedSource eager_blend_src = take(false, 2, 1232, nullptr);
-                const Renderer::HeldStats eager_blend = renderer.take_held_stats();
-                show(eager_blend_src, yaw);
-                const Renderer::HeldStats eager_blend_warp = renderer.take_held_stats();
-                IngestedSource blend_src = take(true, 2, 1248, nullptr);
-                const Renderer::HeldStats demand_blend = renderer.take_held_stats();
-                show(blend_src, yaw);
-                const Renderer::HeldStats blend_warp = renderer.take_held_stats();
-                // ...and a warp switched to the shift before the next frame: that frame's motion was not made - not read, nor an older one.
-                renderer.set_objects_between(1, 0.5f);
-                show(blend_src, yaw);
-                const Renderer::HeldStats switched_warp = renderer.take_held_stats();
-                std::printf("weapon motion between frames: shift - made on %u / %u frames (at the analysis / on demand), %zu texels moving, "
-                            "%zu values differ, warp shifted %u; blend - made on %u / %u frames (on demand not needed %u), warp shifted %u / %u; "
-                            "switched to the shift - shifted %u, without it %u\n", eager_shift.sums, demand_shift.sums, moving(gun_eager),
-                            gun_differ, shift_warp.shifted, eager_blend.sums, demand_blend.sums, demand_blend.skipped, eager_blend_warp.shifted,
-                            blend_warp.shifted, switched_warp.shifted, switched_warp.not_made);
-                EXPECT(eager_shift.sums == 3 && demand_shift.sums == 3 && demand_shift.skipped == 0, "the shift: the weapon's motion made for every frame (%u, %u)",
-                       eager_shift.sums, demand_shift.sums);
-                EXPECT(!gun_eager.empty() && moving(gun_eager) > 0, "the weapon's motion has the weapon moving (%zu texels)", moving(gun_eager));
-                EXPECT(gun_differ == 0, "made once the mask is built: the same weapon motion as made at the analysis, to the bit (%zu differ)", gun_differ);
-                EXPECT(shift_warp.shifted == 1 && shift_warp.not_made == 0, "the shift's warp moves the weapon by it (%u)", shift_warp.shifted);
-                EXPECT(eager_blend.sums == 3 && eager_blend_warp.shifted == 0 && eager_blend_warp.warps == 1,
-                       "the two frames blended: made at the analysis (%u), never read (%u of %u warps)", eager_blend.sums, eager_blend_warp.shifted,
-                       eager_blend_warp.warps);
-                EXPECT(blend_warp.shifted == 0, "...nor on demand (%u)", blend_warp.shifted);
-                EXPECT(demand_blend.sums == 0 && demand_blend.skipped == 3, "...on demand not made (%u made, %u not needed)", demand_blend.sums,
-                       demand_blend.skipped);
-                EXPECT(blend_warp.not_made == 0, "...and no warp wanted it (%u)", blend_warp.not_made);
-                EXPECT(switched_warp.shifted == 0 && switched_warp.not_made == 1, "a warp switched to the shift reads no motion not made for its frame (%u, %u)",
-                       switched_warp.shifted, switched_warp.not_made);
-                // One queue: made at the analysis whatever the mode, as before.
-                const bool gun_one = renderer.set_split(false);
-                EXPECT(gun_one && !renderer.split(), "back on one queue (weapon motion on demand)");
-                renderer.set_objects_between(2, 0.5f);
-                {
-                    const int bs = publish(1264, 0.1f, 0, true, false);
-                    EXPECT(bs >= 0, "frame published (weapon motion, one queue)");
-                    if (bs >= 0) {
-                        renderer.begin_frame();
-                        IngestedSource s = renderer.ingest(sh, bs);
-                        renderer.analyze_motion(s, moving_cam.clip_to_prev_clip, 1.0f, 1.0f, true);
-                        renderer.follow_share(s, moving_cam.clip_to_prev_clip, true, true, false, 0);
-                        renderer.build_no_warp_mask(s, moving_cam.clip_to_prev_clip, false, true, true, true, false, false, 0, false, true);
-                        renderer.finish_frame(false, 0);
-                        renderer.wait_idle();
-                    }
-                }
-                const Renderer::HeldStats one_queue = renderer.take_held_stats();
-                EXPECT(one_queue.sums == 1 && one_queue.skipped == 0, "one queue: the weapon's motion made at the analysis (%u made, %u not)",
-                       one_queue.sums, one_queue.skipped);
-                renderer.set_held_between(false, 0.0f);
-                renderer.set_objects_between(0, 0.0f);
-                renderer.set_gun_on_demand(true);
-                weapon_mv = weapon_before;
-                own_engine = false;
-            }
             // Without the background memory, a held area wider than the fill's search reach keeps its own colour
             // where nothing unheld is found - never anything read from the memory's slot (a red depth value).
             own_engine = true;
@@ -1700,6 +1589,124 @@ int main(int argc, char** argv) {
             EXPECT(trusted == 1, "a HUD layer drawn over the finished picture is trusted (%d)", trusted);
             EXPECT(hp0 > 0 && std::fabs(hp1 - hp0) > 20.0, "with the trusted layer hidden, a patch that stays put is not held (%.1f -> %.1f)", hp0, hp1);
             EXPECT(rejected == 2, "a layer that is part of the 3D picture is not trusted (%d)", rejected);
+        }
+        // (E030) The weapon's motion between frames made only for a frame whose warps read it (Renderer::set_gun_on_demand). With
+        // split queues it waits for the frame's mask: the two frames blended along each pixel's own motion (set_objects_between 2)
+        // never read it - not made; the shift (1) does - made there, the same to the bit as made at the analysis. One queue: made
+        // at the analysis, as before. A warp whose mode changed after the intake never reads an older frame's motion.
+        {
+            own_engine = true;
+            const float weapon_before = weapon_mv;
+            const LONG strip_before = strip_half;
+            // (the weapon moves on its own: vectors on it, 5 scene steps a frame - in a strip wide enough that the check against the
+            // frame before (cs_gun_check) passes part of it and refuses the rest: both of its verdicts in what is compared below. In
+            // the 16 px strip it refuses all: nothing moving to compare)
+            weapon_mv = -5.0f * shift;
+            strip_half = 40;
+            const bool gun_split = renderer.set_split(true);
+            EXPECT(gun_split && renderer.split(), "split queues (weapon motion on demand)");
+            // (three frames taken in as the presenter takes them: the analysis, the follow share, the mask with the shares)
+            auto take = [&](bool on_demand, int mode, std::uint64_t first_id, std::vector<std::uint16_t>* gun) {
+                renderer.set_gun_on_demand(on_demand);
+                renderer.set_held_between(true, 0.5f);
+                renderer.set_objects_between(mode, 0.5f);
+                renderer.reset_share();  // (the follow share's sums from this run's frames alone - the weapon check reads them)
+                IngestedSource s{};
+                for (int i = 0; i < 3; ++i) {
+                    const int bs = publish(first_id + i, 0.1f, 0, true, false);
+                    EXPECT(bs >= 0, "frame published (weapon motion on demand)");
+                    if (bs < 0) break;
+                    renderer.set_keep_previous_colour(true);
+                    renderer.set_frames_consecutive(i > 0);
+                    renderer.begin_intake();
+                    s = renderer.ingest(sh, bs);
+                    renderer.analyze_motion(s, moving_cam.clip_to_prev_clip, 1.0f, 1.0f, true);
+                    renderer.follow_share(s, moving_cam.clip_to_prev_clip, true, true, false, 0);
+                    renderer.build_no_warp_mask(s, moving_cam.clip_to_prev_clip, false, true, true, true, false, false, 0, false, true);
+                    renderer.submit_work();
+                    renderer.mark_intake_complete();
+                    renderer.wait_for_intake(renderer.intake_submitted());
+                    EXPECT(renderer.show_intake(), "frame shown (weapon motion on demand)");
+                }
+                if (gun) { std::uint32_t gw = 0, gh = 0; gun->clear(); renderer.read_back(44, *gun, gw, gh); }  // (44: kPGunMove, the shown set's)
+                return s;
+            };
+            auto moving = [](const std::vector<std::uint16_t>& g) {  // (texels with a motion)
+                std::size_t n = 0;
+                for (std::size_t i = 0; i + 1 < g.size(); i += 4) n += (g[i] & 0x7FFFu) != 0 || (g[i + 1] & 0x7FFFu) != 0;
+                return n;
+            };
+            (void)renderer.take_held_stats();
+            // (first frame numbers 16 apart: the same scenery stripes - see publish - in every run. Past every number published above:
+            // the producer takes only newer frames)
+            // The shift: made either way - at the analysis, or once the mask is built - from the same inputs, the same to the bit.
+            std::vector<std::uint16_t> gun_eager, gun_demand;
+            take(false, 1, 1200, &gun_eager);
+            const Renderer::HeldStats eager_shift = renderer.take_held_stats();
+            IngestedSource shift_src = take(true, 1, 1216, &gun_demand);
+            const Renderer::HeldStats demand_shift = renderer.take_held_stats();
+            std::size_t gun_differ = gun_eager.size() == gun_demand.size() ? 0 : std::max(gun_eager.size(), gun_demand.size());
+            for (std::size_t i = 0; i < std::min(gun_eager.size(), gun_demand.size()); ++i) gun_differ += gun_eager[i] != gun_demand[i];
+            show(shift_src, yaw);
+            const Renderer::HeldStats shift_warp = renderer.take_held_stats();
+            // The two frames blended: at the analysis, made and never read; on demand, not made.
+            IngestedSource eager_blend_src = take(false, 2, 1232, nullptr);
+            const Renderer::HeldStats eager_blend = renderer.take_held_stats();
+            show(eager_blend_src, yaw);
+            const Renderer::HeldStats eager_blend_warp = renderer.take_held_stats();
+            IngestedSource blend_src = take(true, 2, 1248, nullptr);
+            const Renderer::HeldStats demand_blend = renderer.take_held_stats();
+            show(blend_src, yaw);
+            const Renderer::HeldStats blend_warp = renderer.take_held_stats();
+            // ...and a warp switched to the shift before the next frame: that frame's motion was not made - not read, nor an older one.
+            renderer.set_objects_between(1, 0.5f);
+            show(blend_src, yaw);
+            const Renderer::HeldStats switched_warp = renderer.take_held_stats();
+            std::printf("weapon motion between frames: shift - made on %u / %u frames (at the analysis / on demand), %zu texels moving, "
+                        "%zu values differ, warp shifted %u; blend - made on %u / %u frames (on demand not needed %u), warp shifted %u / %u; "
+                        "switched to the shift - shifted %u, without it %u\n", eager_shift.sums, demand_shift.sums, moving(gun_eager),
+                        gun_differ, shift_warp.shifted, eager_blend.sums, demand_blend.sums, demand_blend.skipped, eager_blend_warp.shifted,
+                        blend_warp.shifted, switched_warp.shifted, switched_warp.not_made);
+            EXPECT(eager_shift.sums == 3 && demand_shift.sums == 3 && demand_shift.skipped == 0, "the shift: the weapon's motion made for every frame (%u, %u)",
+                   eager_shift.sums, demand_shift.sums);
+            EXPECT(!gun_eager.empty() && moving(gun_eager) > 0, "the weapon's motion has the weapon moving (%zu texels)", moving(gun_eager));
+            EXPECT(gun_differ == 0, "made once the mask is built: the same weapon motion as made at the analysis, to the bit (%zu differ)", gun_differ);
+            EXPECT(shift_warp.shifted == 1 && shift_warp.not_made == 0, "the shift's warp moves the weapon by it (%u)", shift_warp.shifted);
+            EXPECT(eager_blend.sums == 3 && eager_blend_warp.shifted == 0 && eager_blend_warp.warps == 1,
+                   "the two frames blended: made at the analysis (%u), never read (%u of %u warps)", eager_blend.sums, eager_blend_warp.shifted,
+                   eager_blend_warp.warps);
+            EXPECT(blend_warp.shifted == 0, "...nor on demand (%u)", blend_warp.shifted);
+            EXPECT(demand_blend.sums == 0 && demand_blend.skipped == 3, "...on demand not made (%u made, %u not needed)", demand_blend.sums,
+                   demand_blend.skipped);
+            EXPECT(blend_warp.not_made == 0, "...and no warp wanted it (%u)", blend_warp.not_made);
+            EXPECT(switched_warp.shifted == 0 && switched_warp.not_made == 1, "a warp switched to the shift reads no motion not made for its frame (%u, %u)",
+                   switched_warp.shifted, switched_warp.not_made);
+            // One queue: made at the analysis whatever the mode, as before.
+            const bool gun_one = renderer.set_split(false);
+            EXPECT(gun_one && !renderer.split(), "back on one queue (weapon motion on demand)");
+            renderer.set_objects_between(2, 0.5f);
+            {
+                const int bs = publish(1264, 0.1f, 0, true, false);
+                EXPECT(bs >= 0, "frame published (weapon motion, one queue)");
+                if (bs >= 0) {
+                    renderer.begin_frame();
+                    IngestedSource s = renderer.ingest(sh, bs);
+                    renderer.analyze_motion(s, moving_cam.clip_to_prev_clip, 1.0f, 1.0f, true);
+                    renderer.follow_share(s, moving_cam.clip_to_prev_clip, true, true, false, 0);
+                    renderer.build_no_warp_mask(s, moving_cam.clip_to_prev_clip, false, true, true, true, false, false, 0, false, true);
+                    renderer.finish_frame(false, 0);
+                    renderer.wait_idle();
+                }
+            }
+            const Renderer::HeldStats one_queue = renderer.take_held_stats();
+            EXPECT(one_queue.sums == 1 && one_queue.skipped == 0, "one queue: the weapon's motion made at the analysis (%u made, %u not)",
+                   one_queue.sums, one_queue.skipped);
+            renderer.set_held_between(false, 0.0f);
+            renderer.set_objects_between(0, 0.0f);
+            renderer.set_gun_on_demand(true);
+            weapon_mv = weapon_before;
+            strip_half = strip_before;
+            own_engine = false;
         }
         std::printf("HUD from the upscaler's output: patch x %.1f -> %.1f, bar x %.0f -> %.0f; semi-transparent patch x %.1f -> %.1f; "
                     "no HUD: bar x %.0f -> %.0f\n", sp_x0, sp_x1, sb_x0, sb_x1, sg_x0, sg_x1, sc_x0, sc_x1);
