@@ -208,11 +208,11 @@ struct Recorder final : Output {
     void hud_before_d3d11(std::uint64_t context, std::uint64_t picture, HudBefore kind) override { said.push_back({context, picture, kind}); }
 };
 constexpr std::uint64_t kCtx = 0x10, kBackBuffer = 0xB0, kSceneTarget = 0x50, kPictureShader = 0x900, kHudShader = 0x901;
-void bind(XRayAdapter& a, Recorder& r, std::uint64_t target, bool back_buffer, bool depth = true) {
+void bind(XRayAdapter& a, Recorder& r, std::uint64_t target, bool back_buffer, bool depth = true, std::uint64_t context = kCtx) {
     AdapterEvent e;
     e.kind = EventKind::kBindTargets;
-    e.context = kCtx;
-    e.target_count = 1;
+    e.context = context;
+    e.target_count = target ? 1 : 0;
     e.targets[0].resource = target;
     e.targets[0].back_buffer = back_buffer;
     if (depth) e.depth.resource = 0xD0;
@@ -236,11 +236,12 @@ void viewport(XRayAdapter& a, Recorder& r, float max_depth, std::uint64_t contex
     a.on_event(e, r);
 }
 // A draw as draw() makes it, and whether the adapter calls it first-person.
-bool fp_draw(XRayAdapter& a, Recorder& r, Blend blend = Blend::kNone, std::uint64_t context = kCtx, bool writes_colour = true) {
+bool fp_draw(XRayAdapter& a, Recorder& r, std::uint32_t vertices = 3000, Blend blend = Blend::kNone,
+             std::uint64_t context = kCtx, bool writes_colour = true) {
     AdapterEvent e;
     e.kind = EventKind::kDraw;
     e.context = context;
-    e.vertices = 3000;
+    e.vertices = vertices;
     e.blend = blend;
     e.writes_colour = writes_colour;
     a.on_event(e, r);
@@ -308,18 +309,92 @@ void test_xray() {
         EXPECT(!fp_draw(a, r), "a draw with the full depth range: scenery");
         viewport(a, r, 0.02f);
         EXPECT(fp_draw(a, r), "a draw squashed into the near depth: first-person");
-        EXPECT(!fp_draw(a, r, Blend::kNone, kCtx, false), "...but not one writing no colour");
-        EXPECT(!fp_draw(a, r, Blend::kNone, 0x20), "another context (its own viewport, never squashed): not first-person");
+        EXPECT(!fp_draw(a, r, 3000, Blend::kNone, kCtx, false), "...but not one writing no colour");
+        EXPECT(!fp_draw(a, r, 3000, Blend::kNone, 0x20), "another context (its own viewport, never squashed): not first-person");
         viewport(a, r, 1.0f, 0x20);
         viewport(a, r, 0.02f);
         bind(a, r, kBackBuffer, true);
         draw(a, r, 6, Blend::kNone, kPictureShader);
         draw(a, r, 120, Blend::kAlpha, kHudShader);  // (the HUD copy)
-        EXPECT(!fp_draw(a, r, Blend::kAlpha), "after the frame's HUD copy: the HUD's, not first-person");
+        EXPECT(!fp_draw(a, r, 3000, Blend::kAlpha), "after the frame's HUD copy: the HUD's, not first-person");
         end(a, r);
         EXPECT(fp_draw(a, r), "the next frame: first-person again");
         a.reset();
         EXPECT(!fp_draw(a, r), "reset: the viewport forgotten");
+    }
+    {  // GAMMA (ui_probe_2): the weapon's nine draws with depth, then two screen passes still in the squashed viewport
+        XRayAdapter a;
+        Recorder r;
+        bind(a, r, 0, false, false);  // (targets: none)
+        viewport(a, r, 0.02f);
+        bind(a, r, 0x49, false);  // (T49 + depth)
+        int weapon = 0;
+        for (int i = 0; i < 9; ++i) weapon += fp_draw(a, r) ? 1 : 0;
+        EXPECT(weapon == 9, "the nine weapon draws with a depth buffer: first-person (%d)", weapon);
+        viewport(a, r, 1.0f);
+        viewport(a, r, 0.02f);
+        bind(a, r, 0, false, false);
+        bind(a, r, 0x50, false, false);  // (T50, no depth)
+        EXPECT(!fp_draw(a, r, 6), "the first screen pass (6 vertices, overwriting, no depth): not first-person");
+        bind(a, r, 0, false, false);
+        bind(a, r, 0x51, false, false);  // (T51, no depth)
+        EXPECT(!fp_draw(a, r, 6), "the second screen pass: not first-person");
+        viewport(a, r, 1.0f);
+        EXPECT(!fp_draw(a, r, 6), "the full depth range after: not first-person either");
+        end(a, r);
+    }
+    {  // the two screen passes alone (the earlier run): neither is first-person
+        XRayAdapter a;
+        Recorder r;
+        viewport(a, r, 0.02f);
+        bind(a, r, 0x50, false, false);
+        const bool first = fp_draw(a, r, 6);
+        bind(a, r, 0x51, false, false);
+        const bool second = fp_draw(a, r, 6);
+        EXPECT(!first && !second, "a depthless overwriting quad pair: no first-person coverage");
+        EXPECT(!fp_draw(a, r, 3), "fewer than 6 vertices the same way: left out too");
+    }
+    {  // what stays first-person in the squashed viewport
+        XRayAdapter a;
+        Recorder r;
+        viewport(a, r, 0.02f);
+        EXPECT(fp_draw(a, r, 6), "no targets known on the context yet: a small draw kept");
+        bind(a, r, kSceneTarget, false);  // (with depth)
+        EXPECT(fp_draw(a, r, 6) && fp_draw(a, r, 3), "small draws with a depth buffer bound: kept");
+        bind(a, r, kSceneTarget, false, false);  // (no depth)
+        EXPECT(fp_draw(a, r, XRayAdapter::kMaxPictureVertices + 1), "a depthless draw of more than a quad: kept");
+        EXPECT(fp_draw(a, r, 6, Blend::kAlpha), "a depthless alpha-blended quad: kept");
+        EXPECT(fp_draw(a, r, 6, Blend::kOther), "a depthless additively blended quad: kept");
+        EXPECT(!fp_draw(a, r, 6), "...but a depthless overwriting quad: left out");
+    }
+    {  // the depth buffer followed per context, bind by bind
+        XRayAdapter a;
+        Recorder r;
+        constexpr std::uint64_t kOther = 0x20;
+        viewport(a, r, 0.02f);
+        viewport(a, r, 0.02f, kOther);
+        bind(a, r, kSceneTarget, false, true);
+        EXPECT(fp_draw(a, r, 6), "depth bound: a quad kept");
+        bind(a, r, kSceneTarget, false, false);
+        EXPECT(!fp_draw(a, r, 6), "the depth buffer unbound: left out");
+        bind(a, r, kSceneTarget, false, true);
+        EXPECT(fp_draw(a, r, 6), "bound again: kept again");
+        bind(a, r, 0x51, false, false);
+        bind(a, r, kSceneTarget, false, true, kOther);
+        EXPECT(fp_draw(a, r, 6, Blend::kNone, kOther), "another context with its own depth buffer: kept");
+        EXPECT(!fp_draw(a, r, 6), "...while this one, without, is left out");
+        bind(a, r, 0x52, false, false, kOther);
+        EXPECT(!fp_draw(a, r, 6, Blend::kNone, kOther), "the other context without one: left out");
+        bind(a, r, kSceneTarget, false, true);
+        EXPECT(fp_draw(a, r, 6), "this one with one again: kept");
+        viewport(a, r, 1.0f);
+        bind(a, r, kSceneTarget, false, false);
+        EXPECT(!fp_draw(a, r, 3000), "the full depth range: scenery whatever is bound");
+        viewport(a, r, 0.02f);
+        EXPECT(fp_draw(a, r, 3000) && !fp_draw(a, r, 6), "squashed again: a mesh kept, a depthless quad not");
+        a.reset();
+        viewport(a, r, 0.02f);
+        EXPECT(fp_draw(a, r, 6), "reset: the bound targets forgotten (a small draw kept, as with none known)");
     }
     {  // before the HUD was ever seen drawn this way, a picture draw alone says nothing
         XRayAdapter a;
