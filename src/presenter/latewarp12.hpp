@@ -25,7 +25,22 @@ struct LatewarpInputs {
     ID3D12Resource* no_warp_mask = nullptr;  // optional: pixels (non-zero) that stay where they are (HUD, first-person weapon)
     Rect2 color_rect, depth_rect, mask_rect;
     bool depth_inverted = true;
+    bool ui_premultiplied = false;  // Latewarp.UsePremultiplyUIAlpha (0 default; 1 for premultiplied UI layers)
 };
+
+struct LatewarpModuleInfo {
+    bool loaded = false;
+    std::uint32_t module_count = 0;  // number of nvngx_latewarp.dll modules loaded in this process
+    std::filesystem::path path;
+    std::array<std::uint16_t, 4> version{};
+    std::string version_string;
+    std::string sha256;  // uppercase 64-char hex digest of the loaded DLL
+};
+
+// Cryptographic / file metadata helpers used to verify the actually loaded Latewarp runtime.
+bool sha256_bytes(const void* data, std::size_t size, std::string& hex_out);
+bool sha256_file(const std::filesystem::path& path, std::string& hex_out);
+bool file_version_info(const std::filesystem::path& path, std::array<std::uint16_t, 4>& version_out, std::string& text_out);
 
 class Latewarp12 {
 public:
@@ -40,6 +55,10 @@ public:
     void shutdown();
     const std::string& status() const { return status_; }
     bool ready() const { return supported_; }
+    const std::filesystem::path& feature_dir() const { return feature_dir_; }
+    const LatewarpModuleInfo& module_info() const { return module_info_; }
+    // Enumerates loaded process modules and inspects nvngx_latewarp.dll directly.
+    static LatewarpModuleInfo inspect_loaded_module();
 
 private:
     bool check(int result, const char* what);
@@ -49,6 +68,8 @@ private:
     std::uint32_t width_ = 0, height_ = 0, frame_id_ = 0;
     bool initialized_ = false, supported_ = false;
     Mat4 target_{}, source_{}, projection_{};
+    std::filesystem::path feature_dir_;
+    LatewarpModuleInfo module_info_;
     std::string status_ = "not initialized";
 };
 

@@ -47,7 +47,7 @@ target_link_libraries(fw_bench PRIVATE fw_options pdh winmm)
 # Out-of-process presenter (dynamic CRT to match NVIDIA's nvsdk_ngx_d.lib).
 add_library(fw_presenter_core STATIC src/presenter/renderer.cpp src/presenter/latewarp12.cpp src/presenter/output_effects.cpp)
 target_link_libraries(fw_presenter_core PUBLIC fw_options d3d12 dxgi dcomp d3dcompiler
-                      "${FW_NGX_LIB}" advapi32 shlwapi shell32 ole32)
+                      "${FW_NGX_LIB}" advapi32 bcrypt version shlwapi shell32 ole32)
 target_include_directories(fw_presenter_core SYSTEM PUBLIC "${FW_NGX_INCLUDE}")
 target_include_directories(fw_presenter_core SYSTEM PRIVATE third_party/reshade/include)  # (output_effects.cpp: ReShade loaded as a library)
 set_target_properties(fw_presenter_core PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
@@ -170,6 +170,21 @@ if(BUILD_TESTING)
   target_link_libraries(foreground_mouse_tests PRIVATE fw_options user32)
   add_test(NAME foreground_mouse COMMAND foreground_mouse_tests)
   set_tests_properties(foreground_mouse PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+
+  # E033: pure-CPU verification of NVIDIA hybrid module checks and routing safeguards.
+  add_executable(latewarp_hybrid_tests tests/latewarp_hybrid_tests.cpp)
+  target_link_libraries(latewarp_hybrid_tests PRIVATE fw_presenter_core)
+  set_target_properties(latewarp_hybrid_tests PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+  add_test(NAME latewarp_hybrid COMMAND latewarp_hybrid_tests)
+
+  # E033: decisive GPU test for NVIDIA 310.7 NoWarpMask and trusted HUD semantics.
+  # Kept out of FrameWarp/ (so 310.2 next to the presenter cannot shadow --latewarp-dir) and out of default CTest
+  # (which runs parallel with 310.2); run serially with --latewarp-dir <310.7 folder>.
+  add_executable(latewarp_mask_tests tests/latewarp_mask_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
+  add_dependencies(latewarp_mask_tests shader_pack)
+  target_link_libraries(latewarp_mask_tests PRIVATE fw_presenter_core user32 dxgi)
+  target_include_directories(latewarp_mask_tests SYSTEM PRIVATE third_party/reshade/include third_party/vulkan/include)
+  set_target_properties(latewarp_mask_tests PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
 
   # End-to-end on the real GPU: producer on one device, presenter renderer + Latewarp on another.
   add_executable(pipeline_tests tests/pipeline_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")

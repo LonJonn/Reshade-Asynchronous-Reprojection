@@ -12603,6 +12603,15 @@ LatewarpInputs Renderer::latewarp_inputs(const IngestedSource& src, bool use_ui_
     in.output = private_[kPOutput].texture.Get();
     in.color_rect = src.color_rect;
     in.depth_rect = src.depth_rect;
+    if (for_latewarp) {
+        if (in.backbuffer) transition(private_[kPBackbuffer], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        if (split && private_[kPHudless].texture) transition(private_[kPHudless], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        if (split && private_[kPUi].texture) transition(private_[kPUi], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        else if (!split && private_[kPZeroUi].texture) transition(private_[kPZeroUi], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        if (in.depth) transition(private_[kPDepth], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        if (in.motion) transition(private_[kPMotion], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        if (src.has_viewmodel && private_[kPVmCover].texture) transition(private_[kPVmCover], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
     if (in.output) transition(private_[kPOutput], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     return in;
 }

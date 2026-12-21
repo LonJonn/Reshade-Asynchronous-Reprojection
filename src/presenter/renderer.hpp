@@ -658,6 +658,13 @@ public:
         if (split_) return shown_.mask ? front_[kPMask].texture.Get() : nullptr;
         return mask_ready_ ? private_[kPMask].texture.Get() : nullptr;
     }
+    // E033: exact first-person viewmodel coverage (R8_UNORM at output resolution) for the same ingested source.
+    // Returns nullptr under split queues or whenever the source has no matching coverage.
+    ID3D12Resource* viewmodel_cover_mask(const IngestedSource& src) const {
+        if (split_ || !src.has_viewmodel || !private_[kPVmCover].texture) return nullptr;
+        if (private_[kPVmCover].width != src.color_w || private_[kPVmCover].height != src.color_h) return nullptr;
+        return private_[kPVmCover].texture.Get();
+    }
     void reset_hud_detection() { reset_hud_ = true; hud_full_left_ = 16; mask_ready_ = false; shown_.mask = false; mem_last_ = -1; flow_previous_ = false; }
 
     // Test/diagnostic helper: synchronously reads back the warped output (RGBA16F) or private backbuffer.

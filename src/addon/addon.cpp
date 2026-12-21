@@ -2291,11 +2291,15 @@ void register_callbacks() {
             if (g_producer && g_producer->shared() && fw::hud_layers_on(g_producer->shared()->settings))
                 g_producer->on_hud_before_d3d11(reinterpret_cast<ID3D11Resource*>(picture), kind, reinterpret_cast<ID3D11DeviceContext*>(context));
         },
-        // (the viewmodel mask: built in - wanted while reprojection is on with XPAR's own engine, the only one that reads it; and its
-        // coverage with the frame)
+        // (the viewmodel mask: built in - wanted while reprojection is on with XPAR's own engine, or with the opt-in
+        // E033 NVIDIA hybrid when FW_NVIDIA_HYBRID=1; and its coverage with the frame)
         []() {
+            static const bool nvidia_hybrid = [] {
+                wchar_t v[8]{};
+                return GetEnvironmentVariableW(L"FW_NVIDIA_HYBRID", v, 8) > 0 && v[0] != L'0';
+            }();
             const fw::Shared* sh = g_producer ? g_producer->shared() : nullptr;
-            return sh && sh->settings.enabled && sh->settings.warp_engine == 1;
+            return sh && sh->settings.enabled && (sh->settings.warp_engine == 1 || (nvidia_hybrid && sh->settings.warp_engine == 0));
         },
         [](std::uint64_t texture, std::uint64_t, float lo, float hi) {
             if (g_producer) g_producer->on_viewmodel_d3d11(reinterpret_cast<ID3D11Texture2D*>(texture), lo, hi);
