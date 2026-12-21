@@ -1230,12 +1230,12 @@ void render_thread() {
     bool guard_was_enabled = sh.settings.enabled != 0;
     Latewarp12 latewarp;
     // E033 opt-in NVIDIA hybrid configuration (default off: E030 XPAR and standard Latewarp paths unchanged).
+    // When opt-in is enabled, strict path + version (>=310.7) + SHA-256 validation is mandatory (no silent 310.2).
     auto env_flag = [](const wchar_t* name) {
         wchar_t v[16]{};
         return GetEnvironmentVariableW(name, v, 16) > 0 && v[0] != L'0';
     };
     const bool nvidia_hybrid = env_flag(L"FW_NVIDIA_HYBRID");
-    const bool hybrid_strict = env_flag(L"FW_NVIDIA_HYBRID_STRICT");
     int hybrid_ui_premul = -1;
     {
         wchar_t v[8]{};
@@ -1245,39 +1245,65 @@ void render_thread() {
         }
     }
     std::filesystem::path latewarp_dir = g_app.base_dir;
+    bool latewarp_dir_from_env = false;
     {
         wchar_t dir_buf[MAX_PATH * 4]{};
         const DWORD n = GetEnvironmentVariableW(L"FW_LATEWARP_DIR", dir_buf, static_cast<DWORD>(std::size(dir_buf)));
-        if (n > 0 && n < std::size(dir_buf)) latewarp_dir = std::filesystem::path(dir_buf);
+        if (n > 0 && n < std::size(dir_buf)) {
+            latewarp_dir = std::filesystem::path(dir_buf);
+            latewarp_dir_from_env = true;
+        }
     }
     ModuleExpectation hybrid_expect{};
-    bool hybrid_verify_module = hybrid_strict;
-    {
-        char sha_buf[128]{};
-        const DWORD n = GetEnvironmentVariableA("FW_LATEWARP_EXPECT_SHA256", sha_buf, static_cast<DWORD>(std::size(sha_buf)));
-        if (n > 0 && n < std::size(sha_buf)) {
-            hybrid_expect.expected_sha256 = sha_buf;
-            hybrid_verify_module = true;
-        } else if (hybrid_strict) {
-            hybrid_expect.expected_sha256 = kLatewarp310_7Sha256;
-        }
-        if (hybrid_verify_module) {
-            hybrid_expect.expected_dll = std::filesystem::absolute(latewarp_dir) / L"nvngx_latewarp.dll";
-            hybrid_expect.min_major = 310;
-            hybrid_expect.min_minor = 7;
-        }
-    }
+    const bool hybrid_verify_module = nvidia_hybrid;
     bool hybrid_module_verified = true;
     bool hybrid_fallback_xpar = false;
     bool hybrid_module_logged = false;
+    std::string hybrid_reject_reason;
     if (nvidia_hybrid) {
-        logf("E033 NVIDIA hybrid: opt-in enabled (active only when WarpEngine=0, single-queue, out-of-process; dir=%s, strict=%d, ui_premul=%d)",
-             latewarp_dir.u8string().c_str(), int(hybrid_verify_module), hybrid_ui_premul);
+        if (!latewarp_dir_from_env) {
+            const auto perm = find_permanent_latewarp_310_7_dir(g_app.base_dir);
+            if (!perm.empty()) latewarp_dir = perm;
+        }
+        char sha_buf[128]{};
+        const DWORD n = GetEnvironmentVariableA("FW_LATEWARP_EXPECT_SHA256", sha_buf, static_cast<DWORD>(std::size(sha_buf)));
+        hybrid_expect.expected_sha256 = (n > 0 && n < std::size(sha_buf)) ? std::string(sha_buf) : std::string(kLatewarp310_7Sha256);
+        hybrid_expect.expected_dll = std::filesystem::absolute(latewarp_dir) / L"nvngx_latewarp.dll";
+        hybrid_expect.min_major = 310;
+        hybrid_expect.min_minor = 7;
+        logf("E033 NVIDIA hybrid: opt-in enabled (active only when WarpEngine=0, single-queue, out-of-process; dir=%s, source=%s, ui_premul=%d, strict=1)",
+             latewarp_dir.u8string().c_str(), latewarp_dir_from_env ? "FW_LATEWARP_DIR" : "permanent-310.7-discovery", hybrid_ui_premul);
+        // Pre-flight disk check before initializing NGX so missing or 310.2 runtimes are rejected immediately.
+        LatewarpModuleInfo disk_info{};
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(hybrid_expect.expected_dll, ec) && !ec) {
+            disk_info.loaded = true;
+            disk_info.module_count = 1;
+            disk_info.path = hybrid_expect.expected_dll;
+            file_version_info(hybrid_expect.expected_dll, disk_info.version, disk_info.version_string);
+            sha256_file(hybrid_expect.expected_dll, disk_info.sha256);
+        }
+        const auto pre = verify_latewarp_module(disk_info, hybrid_expect, true);
+        if (!pre.ok) {
+            hybrid_module_verified = false;
+            hybrid_fallback_xpar = true;
+            hybrid_reject_reason = "pre-flight 310.7 check failed: " + pre.reason;
+            logf("E033 NVIDIA hybrid: %s; falling back to XPAR", hybrid_reject_reason.c_str());
+        } else {
+            logf("E033 NVIDIA hybrid: pre-flight 310.7 verified on disk (path=%s, version=%s, sha256=%s)",
+                 disk_info.path.u8string().c_str(), disk_info.version_string.c_str(), disk_info.sha256.c_str());
+        }
     }
     if (g_app.in_process) logf("in the game's process on its device: latewarp not used");  // (the game's own NGX)
-    else if (!latewarp.initialize(renderer.device(), latewarp_dir, g_app.data_dir / L"logs"))
+    else if (hybrid_fallback_xpar) logf("E033 NVIDIA hybrid: skipping latewarp init after pre-flight rejection; XPAR active");
+    else if (!latewarp.initialize(renderer.device(), latewarp_dir, g_app.data_dir / L"logs")) {
         logf("latewarp unavailable: %s", latewarp.status().c_str());
-    else {
+        if (nvidia_hybrid) {
+            hybrid_module_verified = false;
+            hybrid_fallback_xpar = true;
+            hybrid_reject_reason = "latewarp init failed: " + latewarp.status();
+        }
+    } else {
         const auto& mi = latewarp.module_info();
         if (mi.loaded) {
             logf("latewarp ready (loaded=%s, version=%s, sha256=%s, count=%u)",
@@ -1286,9 +1312,13 @@ void render_thread() {
             if (hybrid_verify_module) {
                 const auto chk = verify_latewarp_module(mi, hybrid_expect, true);
                 if (!chk.ok) {
+                    const bool shadowed = is_shadowed_by_adjacent_dll(mi, g_app.base_dir, hybrid_expect.expected_dll);
                     hybrid_module_verified = false;
                     hybrid_fallback_xpar = true;
-                    logf("E033 NVIDIA hybrid: module verification failed (%s); falling back to XPAR", chk.reason.c_str());
+                    hybrid_reject_reason = (shadowed ? "shadowed by presenter-adjacent nvngx_latewarp.dll: " : "") + chk.reason;
+                    logf("E033 NVIDIA hybrid: loaded module failed verification (%s); shutting down latewarp and falling back to XPAR",
+                         hybrid_reject_reason.c_str());
+                    latewarp.shutdown();
                 }
             }
         } else {
@@ -1641,6 +1671,12 @@ void render_thread() {
                                               (settings.hold_reticles != 0 && settings.keep_attached != 0));
             renderer.set_ui_from_hudless(settings.use_ui_tags != 0);
             renderer.set_mem_resolution(settings.memory_resolution);
+            // Set viewmodel intake BEFORE the first ingest so frame 0 captures kPVmCover under E033 hybrid as well as XPAR.
+            {
+                const bool own_now = own_engine_on();
+                const bool hybrid_vm_now = nvidia_hybrid && !own_now && !g_app.in_process && !renderer.split() && !renderer.warp_only();
+                renderer.set_viewmodel((own_now || hybrid_vm_now) && settings.viewmodel_mask != 0, int(std::min(settings.viewmodel_view, 2u)));
+            }
             intake = {};
             intake.slot = newest;
             const bool wants_samples = m.camera.estimated != 0;
@@ -3019,11 +3055,13 @@ void render_thread() {
         double bench_held_back = 0;  // (TestBench: what this refresh drew moving things for)
         bool bench_held_between = false, bench_objects_between = false;
         Prediction applied{};
-        // FrameWarp's own warp engine when chosen, when Latewarp is not available, or on strict hybrid verification fallback.
-        const bool own_engine = own_engine_on();
+        // FrameWarp's own warp engine when chosen, when Latewarp is not available, on strict hybrid verification
+        // fallback, or while a split-queue intake is draining across a live WarpEngine 1 -> 0 switch.
+        const bool own_engine = own_engine_on() || renderer.split();
         const bool hybrid_vm_enabled = nvidia_hybrid && !own_engine && !g_app.in_process && !renderer.split() && !renderer.warp_only();
         HybridDecision hybrid_decision{};
         bool hybrid_vm_used = false;
+        static std::uint32_t hybrid_vm_warps_total = 0;
         // Overscan (Settings::overscan_pct): the game renders a wider view than is shown - m% of the shown width more on each
         // side, set by the player through the game's FOV - and the warp shows its centre, scaled up to the screen, so a turn
         // uncovers pixels the game rendered in the margin. The HUD stays where the game drew it (Renderer::set_overscan). Only
@@ -3054,7 +3092,7 @@ void render_thread() {
         // without it. The panel's line: the last 10 s.
         renderer.set_viewmodel((own_engine || hybrid_vm_enabled) && settings.viewmodel_mask != 0, int(std::min(settings.viewmodel_view, 2u)));
         {
-            static std::uint32_t vm_refreshes = 0, vm_with = 0, vm_warps_at = 0;
+            static std::uint32_t vm_refreshes = 0, vm_with = 0, vm_warps_at = 0, hybrid_vm_at = 0;
             static std::int64_t vm_window = 0;
             const bool wanted = settings.viewmodel_mask != 0;
             if (wanted && source.valid) {
@@ -3069,7 +3107,7 @@ void render_thread() {
                 : "";
             const std::uint32_t state = !wanted ? 0u : note[0] ? 2u : 1u;
             if (state != sh.presenter.viewmodel_state) {
-                if (state == 1) logf("viewmodel mask: in use");
+                if (state == 1) logf("viewmodel mask: in use%s", hybrid_vm_enabled ? " (E033 NVIDIA hybrid NoWarpMask)" : "");
                 else if (state == 2) logf("viewmodel mask: available but not in use: %s", note);
                 else logf("viewmodel mask: off (no game adapter tells the first-person draws)");
             }
@@ -3077,12 +3115,13 @@ void render_thread() {
             sh.presenter.viewmodel_state = state;
             const std::int64_t q = qpc_now();
             if (q - vm_window >= 10 * g_qpc_frequency) {
-                const std::uint32_t warps = renderer.viewmodel_warps() - vm_warps_at;
+                const std::uint32_t warps = (renderer.viewmodel_warps() - vm_warps_at) + (hybrid_vm_warps_total - hybrid_vm_at);
                 if (wanted && vm_window) logf("viewmodel mask: last 10 s %u refreshes, %u with a coverage, %u warps drew with it", vm_refreshes, vm_with, warps);
                 sh.presenter.viewmodel_refreshes = vm_refreshes;
                 sh.presenter.viewmodel_warped = warps;
                 vm_refreshes = vm_with = 0;
                 vm_warps_at = renderer.viewmodel_warps();
+                hybrid_vm_at = hybrid_vm_warps_total;
                 vm_window = q;
             }
         }
@@ -3414,21 +3453,26 @@ void render_thread() {
             } else {
                 warped = latewarp.evaluate(list, inputs, first_eval, view_matrix(p.camera, origin, z_sign),
                                            view_matrix(source_basis, origin, z_sign), projection);
-                if (warped && !hybrid_module_logged) {
-                    const auto& mi = latewarp.module_info();
-                    logf("latewarp loaded module: loaded=%d path=%s version=%s sha256=%s count=%u",
-                         int(mi.loaded), mi.path.u8string().c_str(), mi.version_string.c_str(), mi.sha256.c_str(), mi.module_count);
-                    hybrid_module_logged = true;
+                if (!hybrid_module_logged) {
+                    const LatewarpModuleInfo mi = Latewarp12::inspect_loaded_module();
+                    logf("latewarp loaded module: loaded=%d path=%s version=%s sha256=%s count=%u (eval_ok=%d)",
+                         int(mi.loaded), mi.path.u8string().c_str(), mi.version_string.c_str(), mi.sha256.c_str(),
+                         mi.module_count, int(warped));
+                    if (mi.loaded || warped) hybrid_module_logged = true;
                     if (hybrid_verify_module) {
                         const auto chk = verify_latewarp_module(mi, hybrid_expect, true);
                         if (!chk.ok) {
+                            const bool shadowed = is_shadowed_by_adjacent_dll(mi, g_app.base_dir, hybrid_expect.expected_dll);
                             hybrid_module_verified = false;
                             hybrid_fallback_xpar = true;
+                            hybrid_reject_reason = (shadowed ? "shadowed by presenter-adjacent nvngx_latewarp.dll: " : "") + chk.reason;
                             warped = false;
-                            logf("E033 NVIDIA hybrid: loaded module failed verification (%s); discarding frame and falling back to XPAR", chk.reason.c_str());
+                            logf("E033 NVIDIA hybrid: loaded module failed verification (%s); discarding frame and falling back to XPAR",
+                                 hybrid_reject_reason.c_str());
                         }
                     }
                 }
+                if (warped && hybrid_vm_used) ++hybrid_vm_warps_total;
             }
             if (warped) first_eval = false;
             if (warped && settings.show_mask && inputs.no_warp_mask) renderer.tint_mask();
@@ -3838,7 +3882,7 @@ void render_thread() {
                 ExitProcess(0);
             }
             auto& st = sh.presenter;
-            st.latewarp = latewarp.ready() ? 2u : 1u;
+            st.latewarp = (latewarp.ready() && !hybrid_fallback_xpar) ? 2u : 1u;
             st.output_fps = float(stat_frames / (now - stat_start));
             st.source_fps = float(stat_sources / (now - stat_start));  // (over the window: one interval alone swings from 7 to 35 ms in Enshrouded)
             st.warp_gpu_ms = renderer.last_gpu_ms();
@@ -3944,9 +3988,13 @@ void render_thread() {
             st.frames_presented += stat_frames; st.sources_consumed += stat_sources;
             st.heartbeat_qpc = qpc_now();
             if (!source.valid) set_status("Waiting for frames (need Streamline tags + camera constants)");
+            else if (hybrid_fallback_xpar) set_status("E033 hybrid fallback to XPAR (%s)", hybrid_reject_reason.c_str());
             else if (!latewarp.ready()) set_status("Latewarp unavailable: %s", latewarp.status().c_str());
             else if (!source.has_depth) set_status("No depth tag from the game: showing unwarped frames");
-            else set_status("%s | queue %s, process %s | HUD split %s | mouse %s | %s", warped ? "warping" : "passthrough", renderer.queue_priority(), g_gpu_priority,
+            else set_status("%s (%s) | queue %s, process %s | HUD split %s | mouse %s | %s",
+                            warped ? "warping" : "passthrough",
+                            own_engine ? "xpar" : hybrid_decision.active ? hybrid_decision.reason : "latewarp",
+                            renderer.queue_priority(), g_gpu_priority,
                             (source.has_hudless && source.has_ui) ? "yes" : "no",
                             !g_app.model.mouse_gate() ? "cursor visible (ignored)" : g_app.model.camera_follows_mouse() ? "camera" : "camera not following (ignored)", latewarp.status().c_str());
             {

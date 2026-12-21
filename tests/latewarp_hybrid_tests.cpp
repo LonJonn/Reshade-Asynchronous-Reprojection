@@ -1,6 +1,8 @@
 // Pure CPU unit tests for E033 NVIDIA hybrid runtime verification and routing safeguards.
 #include "presenter/nvidia_hybrid.hpp"
+#include "shared/dev_keys.hpp"
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -161,6 +163,66 @@ int main() {
         bad_mod.module_verified = false;
         d = decide_nvidia_hybrid(bad_mod);
         EXPECT(!d.active && d.force_xpar_fallback, "failed module verification forces XPAR fallback");
+    }
+
+    // 5. Explorer-safe single-digit dev keys reject arbitrary strings and survive Explorer forwarding.
+    {
+        const DevKey* hybrid_key = nullptr;
+        const DevKey* premul_key = nullptr;
+        for (const auto& k : kDevKeys) {
+            if (std::strcmp(k.ini, "NvidiaHybrid") == 0) hybrid_key = &k;
+            if (std::strcmp(k.ini, "NvidiaHybridUiPremul") == 0) premul_key = &k;
+        }
+        EXPECT(hybrid_key != nullptr && std::strcmp(hybrid_key->env, "FW_NVIDIA_HYBRID") == 0,
+               "NvidiaHybrid present in kDevKeys");
+        EXPECT(premul_key != nullptr && std::strcmp(premul_key->env, "FW_NVIDIA_HYBRID_UI_PREMUL") == 0,
+               "NvidiaHybridUiPremul present in kDevKeys");
+        if (hybrid_key) {
+            EXPECT(dev_key_value(*hybrid_key, '1') == '1', "NvidiaHybrid accepts 1");
+            EXPECT(dev_key_value(*hybrid_key, '0') == 0, "NvidiaHybrid treats 0 as unset");
+            EXPECT(dev_key_value(*hybrid_key, '2') == 0 && dev_key_value(*hybrid_key, '"') == 0,
+                   "NvidiaHybrid rejects arbitrary chars");
+        }
+        if (premul_key) {
+            EXPECT(dev_key_value(*premul_key, '0') == '0' && dev_key_value(*premul_key, '1') == '1',
+                   "NvidiaHybridUiPremul accepts 0 and 1");
+            EXPECT(dev_key_value(*premul_key, '2') == 0 && dev_key_value(*premul_key, ';') == 0,
+                   "NvidiaHybridUiPremul rejects arbitrary chars");
+        }
+    }
+
+    // 6. Bounded permanent 310.7 directory discovery and presenter-adjacent 310.2 shadowing detection.
+    {
+        const auto root = std::filesystem::temp_directory_path() / L"fw_e033_layout_test";
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
+        const auto pres_dir = root / L"Games" / L"Anomaly" / L"bin" / L"FrameWarp";
+        const auto dir_310_7 = root / L"Data" / L"dependencies" / L"latewarp" / L"310.7";
+        std::filesystem::create_directories(pres_dir, ec);
+        std::filesystem::create_directories(dir_310_7, ec);
+        {
+            std::ofstream f1(pres_dir / L"nvngx_latewarp.dll", std::ios::binary);
+            f1 << "310.2";
+            std::ofstream f2(dir_310_7 / L"nvngx_latewarp.dll", std::ios::binary);
+            f2 << "310.7";
+        }
+        const auto found = find_permanent_latewarp_310_7_dir(pres_dir);
+        EXPECT(!found.empty() && std::filesystem::equivalent(found, dir_310_7, ec),
+               "find_permanent_latewarp_310_7_dir resolves Lab 310.7 from Games/Anomaly/bin/FrameWarp");
+
+        LatewarpModuleInfo shadowed_info{};
+        shadowed_info.loaded = true;
+        shadowed_info.module_count = 1;
+        shadowed_info.path = pres_dir / L"nvngx_latewarp.dll";
+        EXPECT(is_shadowed_by_adjacent_dll(shadowed_info, pres_dir, dir_310_7 / L"nvngx_latewarp.dll"),
+               "detects shadowing by presenter-adjacent 310.2 DLL");
+
+        LatewarpModuleInfo expected_info = shadowed_info;
+        expected_info.path = dir_310_7 / L"nvngx_latewarp.dll";
+        EXPECT(!is_shadowed_by_adjacent_dll(expected_info, pres_dir, dir_310_7 / L"nvngx_latewarp.dll"),
+               "does not flag expected 310.7 DLL as shadowed");
+
+        std::filesystem::remove_all(root, ec);
     }
 
     if (g_failures) {

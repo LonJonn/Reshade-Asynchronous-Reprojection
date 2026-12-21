@@ -64,6 +64,41 @@ inline ModuleCheckResult verify_latewarp_module(const LatewarpModuleInfo& info, 
     return {true, "verified"};
 }
 
+// Bounded ancestor search from the presenter's directory for permanent Data/dependencies/latewarp/310.7.
+// Used when opt-in NVIDIA hybrid runs under Explorer launch without passing filesystem paths on the command line.
+inline std::filesystem::path find_permanent_latewarp_310_7_dir(const std::filesystem::path& start_dir) {
+    if (start_dir.empty()) return {};
+    std::error_code ec;
+    std::filesystem::path cur = std::filesystem::weakly_canonical(start_dir, ec);
+    if (ec || cur.empty()) {
+        ec.clear();
+        cur = std::filesystem::absolute(start_dir, ec);
+    }
+    for (int depth = 0; depth <= 6 && !cur.empty(); ++depth) {
+        const std::filesystem::path cand_dir = cur / L"Data" / L"dependencies" / L"latewarp" / L"310.7";
+        const std::filesystem::path cand_dll = cand_dir / L"nvngx_latewarp.dll";
+        ec.clear();
+        if (std::filesystem::is_regular_file(cand_dll, ec) && !ec) return cand_dir;
+        const std::filesystem::path parent = cur.parent_path();
+        if (parent == cur) break;
+        cur = parent;
+    }
+    return {};
+}
+
+// Returns true when NGX loaded the default nvngx_latewarp.dll sitting next to FrameWarpPresenter.exe (e.g. 310.2)
+// instead of the expected 310.7 runtime path.
+inline bool is_shadowed_by_adjacent_dll(const LatewarpModuleInfo& loaded, const std::filesystem::path& presenter_dir,
+                                        const std::filesystem::path& expected_dll) {
+    if (!loaded.loaded || presenter_dir.empty()) return false;
+    std::error_code ec;
+    const std::filesystem::path adjacent = presenter_dir / L"nvngx_latewarp.dll";
+    if (!std::filesystem::is_regular_file(adjacent, ec) || ec) return false;
+    if (!expected_dll.empty() && std::filesystem::equivalent(adjacent, expected_dll, ec) && !ec) return false;
+    ec.clear();
+    return std::filesystem::equivalent(loaded.path, adjacent, ec) && !ec;
+}
+
 enum class HybridMaskMode {
     kStandard,              // hybrid off: preserve ordinary XPAR or ordinary NVIDIA Latewarp
     kExactViewmodel,        // hybrid on: route same-source Anomaly exact R8 viewmodel coverage to NoWarpMask + trusted HUD

@@ -239,6 +239,23 @@ bool launch_through_explorer(const std::wstring& path, const std::wstring& args,
 // the usual way instead)
 std::uint64_t g_explorer_tick = 0;
 bool g_explorer_failed = false;
+// E033: cached opt-in state (ReShade.ini [FrameWarp] NvidiaHybrid=1, or FW_NVIDIA_HYBRID=1 when INI key absent).
+// Updated at device init (before any draw) and at presenter launch so g_vm_wanted never races launch_presenter.
+std::atomic<bool> g_nvidia_hybrid_opt_in{false};
+
+bool sync_nvidia_hybrid_opt_in() {
+    char value[8] = {};
+    size_t size = sizeof(value);
+    bool on = false;
+    if (reshade::get_config_value(nullptr, "FrameWarp", "NvidiaHybrid", value, &size)) {
+        on = value[0] == '1';
+    } else {
+        wchar_t env[4] = {};
+        on = GetEnvironmentVariableW(L"FW_NVIDIA_HYBRID", env, 4) == 1 && env[0] == L'1';
+    }
+    g_nvidia_hybrid_opt_in.store(on, std::memory_order_relaxed);
+    return on;
+}
 
 void launch_presenter() {
     if (g_presenter_launched) {
@@ -264,10 +281,20 @@ void launch_presenter() {
     for (const fw::DevKey& key : fw::kDevKeys) {
         char value[8] = {};
         size_t size = sizeof(value);
-        const char c = reshade::get_config_value(nullptr, "FrameWarp", key.ini, value, &size) ? fw::dev_key_value(key, value[0]) : 0;
+        char c = 0;
+        if (reshade::get_config_value(nullptr, "FrameWarp", key.ini, value, &size)) {
+            c = fw::dev_key_value(key, value[0]);
+        } else {
+            // Preserve an existing single-digit process env var (e.g. FW_NVIDIA_HYBRID=1 set by a launcher)
+            // when the corresponding [FrameWarp] INI key is absent; validated via dev_key_value (no arbitrary strings).
+            wchar_t existing[4] = {};
+            if (GetEnvironmentVariableW(key.wenv, existing, 4) == 1 && existing[0] < 128)
+                c = fw::dev_key_value(key, static_cast<char>(existing[0]));
+        }
         const wchar_t text[2] = {static_cast<wchar_t>(c), 0};
         SetEnvironmentVariableW(key.wenv, c ? text : nullptr);
     }
+    sync_nvidia_hybrid_opt_in();
     // (detailed diagnostics on at launch: the presenter's log from its first line - see its set_diagnostics)
     SetEnvironmentVariableW(L"FW_DIAG", g_producer && g_producer->shared() && g_producer->shared()->settings.record_diagnostics ? L"1" : nullptr);
     // (the same switches on the command line for a presenter Explorer starts - its environment is Explorer's)
@@ -695,6 +722,7 @@ void attach_swapchain(swapchain* sc) {
         shared->settings.gpu_priority = static_cast<std::uint32_t>(std::clamp(saved("GpuPriority"), 0, 2));
         shared->settings.use_controller = saved("Controller") != 0;
         load_persisted(shared->settings, settings_reset);
+        sync_nvidia_hybrid_opt_in();
         // What the presenter found out about the game's own camera in an earlier run (Shared::game_camera_check).
         InterlockedExchange(&shared->game_camera_check, std::clamp(saved("GameCameraCheck"), 0, 2));
     }
@@ -2292,14 +2320,12 @@ void register_callbacks() {
                 g_producer->on_hud_before_d3d11(reinterpret_cast<ID3D11Resource*>(picture), kind, reinterpret_cast<ID3D11DeviceContext*>(context));
         },
         // (the viewmodel mask: built in - wanted while reprojection is on with XPAR's own engine, or with the opt-in
-        // E033 NVIDIA hybrid when FW_NVIDIA_HYBRID=1; and its coverage with the frame)
+        // E033 NVIDIA hybrid when NvidiaHybrid=1 / FW_NVIDIA_HYBRID=1; and its coverage with the frame)
         []() {
-            static const bool nvidia_hybrid = [] {
-                wchar_t v[8]{};
-                return GetEnvironmentVariableW(L"FW_NVIDIA_HYBRID", v, 8) > 0 && v[0] != L'0';
-            }();
             const fw::Shared* sh = g_producer ? g_producer->shared() : nullptr;
-            return sh && sh->settings.enabled && (sh->settings.warp_engine == 1 || (nvidia_hybrid && sh->settings.warp_engine == 0));
+            return sh && sh->settings.enabled &&
+                   (sh->settings.warp_engine == 1 ||
+                    (g_nvidia_hybrid_opt_in.load(std::memory_order_relaxed) && sh->settings.warp_engine == 0));
         },
         [](std::uint64_t texture, std::uint64_t, float lo, float hi) {
             if (g_producer) g_producer->on_viewmodel_d3d11(reinterpret_cast<ID3D11Texture2D*>(texture), lo, hi);
