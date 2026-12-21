@@ -8293,6 +8293,8 @@ void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_pre
     // (whether the follow share measured the frame taken in before this one - set again by this frame's: see cs_gun_motion's check)
     const bool share_before = share_measured_;
     share_measured_ = false;
+    // (E030: this frame's weapon motion not recorded yet, its own motion not made yet - see set_gun_on_demand)
+    gun_pending_ = gun_skipped_ = own_built_ = false;
     if (!src.has_depth || !src.has_motion) return;
     const auto& depth = private_[kPDepth];
     const UINT w = depth.width, h = depth.height, gx = (w + 7) / 8, gy = (h + 7) / 8;
@@ -8439,37 +8441,89 @@ void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_pre
         c.flags = flags0;
         ++held_stats_.sums;
     } else if (held_between_ && ensure_private(kPGunMove, w, h, DXGI_FORMAT_R16G16_FLOAT)) {
-        for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXGunSrv + i, kPDepth);
-        set_x_srv(kXGunSrv + 0, kPObject);
-        set_x_srv(kXGunSrv + 1, kPMotion);
-        set_x_uav(kXGunUav + 0, kPGunMove); set_x_uav(kXGunUav + 1, kPGunMove);
-        transition(private_[kPGunMove], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        // (each vector checked against the frame before - cs_gun_check: the follow share's sums of that frame, the ones its
-        // next measure reads. Only when it measured the frame taken in before this one, at this size: otherwise unchecked)
-        XConstants g = c;
-        const PrivateId before = share_flip_ ? kPShareB : kPShareA;
-        static const bool gun_check_off = std::getenv("FW_GUN_CHECK_OFF") != nullptr;  // (development: the vectors as they are)
-        if (!gun_check_off && share_before && private_[before].texture && private_[before].width == (c.rect[2] + 1) / 2 &&
-            private_[before].height == (c.rect[3] + 1) / 2 && ensure_private(kPGunFlag, w, h, DXGI_FORMAT_R8_UNORM)) {
-            for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXGunCheckSrv + i, kPDepth);
-            set_x_srv(kXGunCheckSrv + 0, kPObject);
-            set_x_srv(kXGunCheckSrv + 1, kPMotion);
-            set_x_srv(kXGunCheckSrv + 3, before);
-            set_x_uav(kXGunCheckUav + 0, kPGunFlag); set_x_uav(kXGunCheckUav + 1, kPGunFlag);
-            transition(private_[before], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            transition(private_[kPGunFlag], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            x_dispatch(cs_gun_check_.Get(), &g, kXGunCheckSrv, kXGunCheckUav, gx, gy);
-            transition(private_[kPGunFlag], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            set_x_srv(kXGunSrv + 4, kPGunFlag);
-            g.flags |= 8192u;
-        }
-        x_dispatch(cs_gun_motion_.Get(), &g, kXGunSrv, kXGunUav, gx, gy);
-        transition(private_[kPGunMove], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        gun_built_ = true;
-        ++held_stats_.sums;
+        // (E030: recorded - this frame's constants, and the follow share's sums of the frame before if it measured the frame taken
+        // in before this one, at this size - then made: now, or once the frame's mask says a warp reads it - see set_gun_on_demand)
+        static_assert(sizeof(gun_constants_) == sizeof(XConstants), "the weapon motion's constants kept whole");
+        std::memcpy(gun_constants_, &c, sizeof(XConstants));
+        gun_before_ = share_flip_ ? kPShareB : kPShareA;
+        gun_before_res_ = private_[gun_before_].texture.Get();
+        gun_check_ = share_before && private_[gun_before_].texture && private_[gun_before_].width == (c.rect[2] + 1) / 2 &&
+                     private_[gun_before_].height == (c.rect[3] + 1) / 2;
+        gun_pending_ = true;
+        if (gun_deferred()) gun_skipped_ = true;  // (until made - the warp reads none of it before)
+        else make_gun_motion();
     }
     fit_pending_[frame_index_] = true;
     fit_frame_[frame_index_] = frame;
+}
+
+// (development, FW_GUN_APART: the weapon by its own shift with the two frames blended too - see cs_share_resid and own_warp)
+static bool gun_apart_env() { static const bool on = std::getenv("FW_GUN_APART") != nullptr; return on; }
+
+// E030 - set_gun_on_demand: whether the weapon's motion between frames waits for the frame's mask (split queues: the warps read the shown
+// set, made whole before it is shown; one queue warps from what the intake leaves, so it is made at the analysis as before).
+bool Renderer::gun_deferred() const {
+    static const bool eager = std::getenv("FW_GUN_EAGER") != nullptr;  // (development: made at every analysis, as before E030)
+    return gun_on_demand_ && !eager && split_;
+}
+
+// The held weapon's motion between game frames (set_held_between - cs_gun_check, cs_gun_motion into kPGunMove), as analyze_motion
+// recorded it: its constants, kPObject and the motion as the analysis left them (nothing between rewrites them - hold_characters and
+// stencil_character make it first, see resolve_gun_motion), the follow share's sums of the frame before (this frame's follow share
+// writes the other texture).
+void Renderer::make_gun_motion() {
+    if (!gun_pending_) return;
+    gun_pending_ = false;
+    XConstants c;
+    std::memcpy(&c, gun_constants_, sizeof(XConstants));
+    const UINT w = c.grid[0], h = c.grid[1], gx = (w + 7) / 8, gy = (h + 7) / 8;
+    if (!private_[kPGunMove].texture || private_[kPGunMove].width != w || private_[kPGunMove].height != h ||
+        !private_[kPObject].texture || private_[kPObject].width != w || private_[kPObject].height != h) return;
+    transition(private_[kPObject], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXGunSrv + i, kPDepth);
+    set_x_srv(kXGunSrv + 0, kPObject);
+    set_x_srv(kXGunSrv + 1, kPMotion);
+    set_x_uav(kXGunUav + 0, kPGunMove); set_x_uav(kXGunUav + 1, kPGunMove);
+    transition(private_[kPGunMove], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    // (each vector checked against the frame before - cs_gun_check: the follow share's sums of that frame, the ones its
+    // next measure reads. Only when it measured the frame taken in before this one, at this size: otherwise unchecked)
+    XConstants g = c;
+    const PrivateId before = gun_before_;
+    static const bool gun_check_off = std::getenv("FW_GUN_CHECK_OFF") != nullptr;  // (development: the vectors as they are)
+    if (!gun_check_off && gun_check_ && private_[before].texture.Get() == gun_before_res_ && ensure_private(kPGunFlag, w, h, DXGI_FORMAT_R8_UNORM)) {
+        for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXGunCheckSrv + i, kPDepth);
+        set_x_srv(kXGunCheckSrv + 0, kPObject);
+        set_x_srv(kXGunCheckSrv + 1, kPMotion);
+        set_x_srv(kXGunCheckSrv + 3, before);
+        set_x_uav(kXGunCheckUav + 0, kPGunFlag); set_x_uav(kXGunCheckUav + 1, kPGunFlag);
+        transition(private_[before], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        transition(private_[kPGunFlag], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        x_dispatch(cs_gun_check_.Get(), &g, kXGunCheckSrv, kXGunCheckUav, gx, gy);
+        transition(private_[kPGunFlag], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        set_x_srv(kXGunSrv + 4, kPGunFlag);
+        g.flags |= 8192u;
+    }
+    x_dispatch(cs_gun_motion_.Get(), &g, kXGunSrv, kXGunUav, gx, gy);
+    transition(private_[kPGunMove], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    gun_built_ = true;
+    gun_skipped_ = false;
+    ++held_stats_.sums;
+    ++gun_report_[0];
+}
+
+// (E030) The frame's mask built - see build_no_warp_mask: the weapon's motion made unless no warp of this frame reads it. own_warp reads
+// kPGunMove only with a mask, a moment back (held_back_ != 0) and not where the two frames are blended along each pixel's own motion:
+// set_objects_between 2 (as it is now - the warp's own setting; a switch before the frame is shown leaves the weapon as the frame has
+// it, HeldStats::not_made), this frame's own motion made (follow_share, from the game's vectors), the warp reading the shares and the
+// stretch (share_mask, stretch). Its moment back is the weapon's (the presenter sets both from one value - main.cpp's held_back, and
+// the handoff's): whenever the weapon would be shifted, so would the blend. Not with FW_GUN_APART (development): the weapon by its own
+// shift there too. Nor with the game's own generated images (frame generation): a warp showing one carries no own motion - own_warp's
+// own_frames - so it shifts the weapon.
+void Renderer::resolve_gun_motion(bool generated) {
+    if (!gun_pending_) return;
+    const bool unread = objects_between_ && objects_blend_ && own_built_ && share_mask_built_ && stretch_built_ && !generated && !gun_apart_env();
+    if (unread) { gun_pending_ = false; ++held_stats_.skipped; ++gun_report_[1]; }
+    else make_gun_motion();
 }
 
 // The projection's depth terms (row vectors: clip z = vz a + b, clip w = vz c + e) for view_w in the shaders.
@@ -8511,6 +8565,7 @@ void Renderer::sten_learn(const std::uint32_t* counts) {
 
 void Renderer::stencil_character(const IngestedSource& src, const float view_to_clip[16], const float clip_to_prev[16], float scale_x,
                                   float scale_y, bool scale_valid, bool depth_inverted) {
+    make_gun_motion();  // (E030: the weapon's motion from the analysis as it was - this rewrites kPObject; see resolve_gun_motion)
     const bool had = sten_prev_;
     sten_prev_ = false;
     if (!src.has_stencil || !src.has_depth || !src.has_motion) { sten_found_ = false; return; }
@@ -8792,6 +8847,7 @@ void Renderer::prepare_generated(const IngestedSource& src, float scale_x, float
 
 void Renderer::hold_characters(const IngestedSource& src, const float clip_to_prev_clip[16], const float view_to_clip[16], bool scale_valid,
                                 bool depth_inverted) {
+    make_gun_motion();  // (E030: the weapon's motion from the analysis as it was - this rewrites kPObject; see resolve_gun_motion)
     const auto& depth = private_[kPDepth];
     if (!src.has_depth || !src.has_motion || !private_[kPObject].texture || !depth.texture) return;
     const UINT w = depth.width, h = depth.height;
@@ -9096,8 +9152,7 @@ void Renderer::follow_share(const IngestedSource& src, const float clip_to_prev_
         if (own_carried_only_) rc.flags |= 512u;
         // (the two frames blended: the weapon and hands are movers as any - each pixel by its own vector outside the blocks'
         // solve, what they leave taken from the frame before; the warp then leaves their own shift out - see own_warp)
-        static const bool gun_apart = std::getenv("FW_GUN_APART") != nullptr;  // (development: the weapon by its own shift in this mode too)
-        if (objects_between_ && held_between_ && (!objects_blend_ || gun_apart)) rc.flags |= 65536u;
+        if (objects_between_ && held_between_ && (!objects_blend_ || gun_apart_env())) rc.flags |= 65536u;  // (gun_apart_env, development: the weapon by its own shift in this mode too)
         if (auto_whole) rc.flags |= 4u;  // (the shares as the warp applies them: one for the whole motion)
         w_dispatch(cs_share_resid_.Get(), &rc, wc, kWShareResid, (cw + 7) / 8, (ch + 7) / 8);
         transition(private_[kPShareResid], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -9131,6 +9186,7 @@ void Renderer::follow_share(const IngestedSource& src, const float clip_to_prev_
             if (tiles) transition(private_[kPOwnTiles], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             w_dispatch(cs_own_up_.Get(), &uc, wc, kWOwnUp, (c.rect[2] + 7) / 8, (c.rect[3] + 7) / 8);
             transition(private_[kPOwnMove], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            own_built_ = true;  // (this frame's own motion, at the depth's size - see resolve_gun_motion)
             if (tiles) transition(private_[kPOwnTiles], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             // (between game frames: the scenery around each mover - cs_own_halo_h into T, _v back; the reach 24 rendered px at 720)
             if (objects_between_ && ensure_private(kPOwnT, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT)) {
@@ -9802,6 +9858,9 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
         retire(kPMaskRaw);
     }
     if (!direct) transition(private_[kPWarpMask], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    // (E030: the weapon's motion between frames, now that it is known whether a warp of this frame reads it - see set_gun_on_demand.
+    // Timed with the mask when made)
+    resolve_gun_motion(src.generated > 0);
     mask_ready_ = true;
     built_mask_ = true;
     pass_stamp(kPassMask);
@@ -9912,7 +9971,7 @@ bool Renderer::own_warp(const IngestedSource& src, bool use_ui_tags, bool use_ma
         unscramble.saved = live_values(); unscramble.r = this;
         LiveValues x = unscramble.saved;
         for (bool* b : {&x.built_mask, &x.mask_ready, &x.fill_ready, &x.stretch_built, &x.share_mask_built, &x.layer_built, &x.game_vectors, &x.flow_ui_masked, &x.share_orbit, &x.mem_front_valid,
-                        &x.blend_linear, &x.layer_linear, &x.layer_full}) *b = !*b;
+                        &x.blend_linear, &x.layer_linear, &x.layer_full, &x.gun_skipped}) *b = !*b;
         x.layer_trust = x.layer_trust == 2 ? 1 : 2;
         x.ret_latest = x.ret_latest == kPRetA ? kPRetB : kPRetA;
         x.mem_pending = x.mem_pending == 0 ? 1 : 0; x.mem_last = x.mem_last == 0 ? 1 : 0;
@@ -10086,7 +10145,11 @@ bool Renderer::own_warp(const IngestedSource& src, bool use_ui_tags, bool use_ma
     else if (!mask) ++held_stats_.no_mask;
     else if (held_back_ <= 0.0f) ++held_stats_.at_zero;
     // (not with the two frames blended while what moves on its own is shifted: the weapon is one of those there - twice otherwise)
-    if (held_between_ && held_back_ != 0.0f && shown(kPGunMove).texture && mask && !(objects_blend_ && own_motion && !std::getenv("FW_GUN_APART"))) {
+    // (E030: only the shown frame's own - not made for it, set_gun_on_demand, it is not read: the weapon as the frame has it)
+    const bool gun_made = !(split_ ? shown_.gun_skipped : gun_skipped_);
+    const bool gun_wanted = held_between_ && held_back_ != 0.0f && shown(kPGunMove).texture && mask && !(objects_blend_ && own_motion && !gun_apart_env());
+    if (gun_wanted && !gun_made) { ++held_stats_.not_made; ++gun_report_[2]; }
+    if (gun_wanted && gun_made) {
         ++held_stats_.shifted; held_stats_.back += held_back_;
         set_x_srv(t + 18, kPGunMove, true);
         c.threshold = float(static_cast<std::uint32_t>(c.threshold + 0.5f) | 256u | (motion_ref_ ? 65536u : 0u));
@@ -10837,8 +10900,10 @@ bool Renderer::set_split(bool on) {
         shown_.mask = mask_ready_; shown_.fill = fill_ready_; shown_.stretch = stretch_built_; shown_.share_mask = share_mask_built_; shown_.layer = layer_built_; shown_.ret = ret_latest_;
         shown_.game_vectors = game_vectors_; shown_.flow_ui_masked = flow_ui_masked_; shown_.share_orbit = share_orbit_; shown_.mem_front_valid = mem_front_valid_;
         shown_.blend_linear = blend_linear_; shown_.layer_linear = layer_linear_; shown_.layer_full = layer_full_; shown_.layer_trust = layer_trust_;
+        shown_.gun_skipped = gun_skipped_;
     }
-    else { mask_ready_ = shown_.mask; fill_ready_ = shown_.fill; }
+    else { mask_ready_ = shown_.mask; fill_ready_ = shown_.fill; gun_skipped_ = shown_.gun_skipped; }
+    gun_pending_ = false;  // (E030: between frames - nothing recorded is left to make)
     private_[kPPrevious] = Private{};  // (with split queues an alias of a shown texture)
     previous_valid_ = false;
     pending_show_ = 0; release_wait_ = 0;
@@ -10856,12 +10921,13 @@ ID3D12GraphicsCommandList* Renderer::begin_intake() {
     built_mask_ = false;
     fill_ready_ = false;
     mem_pending_ = -1;
+    gun_pending_ = gun_skipped_ = false;  // (E030: see set_gun_on_demand)
     return begin(1);
 }
 
 Renderer::LiveValues Renderer::live_values() const {
     return {built_mask_, mask_ready_, fill_ready_, stretch_built_, share_mask_built_, layer_built_, game_vectors_, flow_ui_masked_, share_orbit_,
-            mem_front_valid_, blend_linear_, layer_linear_, layer_full_, layer_trust_, ret_latest_, mem_pending_, mem_last_};
+            mem_front_valid_, blend_linear_, layer_linear_, layer_full_, layer_trust_, ret_latest_, mem_pending_, mem_last_, gun_skipped_};
 }
 
 void Renderer::set_live_values(const LiveValues& v) {
@@ -10869,6 +10935,7 @@ void Renderer::set_live_values(const LiveValues& v) {
     share_mask_built_ = v.share_mask_built; layer_built_ = v.layer_built; game_vectors_ = v.game_vectors; flow_ui_masked_ = v.flow_ui_masked;
     share_orbit_ = v.share_orbit; mem_front_valid_ = v.mem_front_valid; ret_latest_ = v.ret_latest; mem_pending_ = v.mem_pending; mem_last_ = v.mem_last;
     blend_linear_ = v.blend_linear; layer_linear_ = v.layer_linear; layer_full_ = v.layer_full; layer_trust_ = v.layer_trust;
+    gun_skipped_ = v.gun_skipped;
 }
 
 Renderer::FrameMeta Renderer::made_meta() const {
@@ -10877,6 +10944,7 @@ Renderer::FrameMeta Renderer::made_meta() const {
     m.ret = ret_latest_; m.mem = mem_pending_;
     m.game_vectors = game_vectors_; m.flow_ui_masked = flow_ui_masked_; m.share_orbit = share_orbit_; m.mem_front_valid = mem_front_valid_;
     m.blend_linear = blend_linear_; m.layer_linear = layer_linear_; m.layer_full = layer_full_; m.layer_trust = layer_trust_;
+    m.gun_skipped = gun_skipped_;
     return m;
 }
 
@@ -12600,10 +12668,16 @@ void Renderer::intake_break(int next_piece) {
 }
 
 std::string Renderer::intake_gate_report() {
-    char text[256];
-    std::snprintf(text, sizeof(text), "pieces started after the next warp %u, 1 later %u, 2 later %u, 3 later %u; released by hand %u | measured (ms): start %.2f, analysis %.2f, HUD/mask/memory %.2f, warp %.2f",
-                  gate_gaps_[1], gate_gaps_[2], gate_gaps_[3], gate_gaps_[4], gate_released_, piece_ema_[0], piece_ema_[1], piece_ema_[2], warp_ema_);
+    char text[384];
+    int n = std::snprintf(text, sizeof(text), "pieces started after the next warp %u, 1 later %u, 2 later %u, 3 later %u; released by hand %u | measured (ms): start %.2f, analysis %.2f, HUD/mask/memory %.2f, warp %.2f",
+                          gate_gaps_[1], gate_gaps_[2], gate_gaps_[3], gate_gaps_[4], gate_released_, piece_ema_[0], piece_ema_[1], piece_ema_[2], warp_ema_);
+    // (E030 - set_gun_on_demand: the weapon's motion between frames - game frames it was made for, not made for as no warp of theirs
+    // reads it, and warps that wanted it for a frame it was not made for: a mode switched between the intake and the warp)
+    if ((gun_report_[0] || gun_report_[1] || gun_report_[2]) && n > 0 && std::size_t(n) < sizeof(text))
+        std::snprintf(text + n, sizeof(text) - std::size_t(n), " | weapon motion between frames: made %u, not needed %u (on demand %s), warps without it %u",
+                      gun_report_[0], gun_report_[1], gun_deferred() ? "on" : "off", gun_report_[2]);
     for (auto& g : gate_gaps_) g = 0;
+    for (auto& g : gun_report_) g = 0;
     gate_released_ = 0;
     return text;
 }
