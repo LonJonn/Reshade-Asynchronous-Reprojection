@@ -12,6 +12,7 @@
 #include "presenter/refresh_budget.hpp"
 #include "presenter/mouse_arbiter.hpp"
 #include "shared/camera_check.hpp"
+#include "shared/game_input.hpp"
 #include "shared/input_feed.hpp"
 #include "shared/test_bench.hpp"
 #include <shellapi.h>
@@ -222,6 +223,7 @@ struct BenchDoor {
 };
 BenchDoor g_bench;
 std::atomic<bool> g_bench_input_owned{false};  // (TestBench: the test game's script drives the mouse - bench_input_thread)
+bool game_in_foreground();  // (the game's window is the foreground window - with the foreground mouse thread)
 struct SequenceRecorder {
     static constexpr double kRecMaxSeconds = 10.0;
     static constexpr std::size_t kRecMaxBytes = std::size_t(6) << 30;
@@ -2697,10 +2699,46 @@ void render_thread() {
         ps.manual_gain_x = settings.manual_gain_x; ps.manual_gain_y = settings.manual_gain_y;
         ps.manual_delay = settings.manual_delay_ms / 1000.0;
         g_app.model.configure(ps);
-        CURSORINFO cursor{sizeof(cursor)};
-        const bool cursor_visible = GetCursorInfo(&cursor) && (cursor.flags & CURSOR_SHOWING);
-        // (TestBench, the test game's script driving the mouse: the cursor is the user's, working in another window - not a menu)
-        g_app.model.set_mouse_gate(!cursor_visible || g_bench_input_owned.load(std::memory_order_relaxed));
+        {
+            CURSORINFO cursor{sizeof(cursor)};
+            const bool cursor_visible = GetCursorInfo(&cursor) && (cursor.flags & CURSOR_SHOWING);
+            // (TestBench, the test game's script driving the mouse: the cursor is the user's, working in another window - not a menu.
+            // E030: a game adapter's fresh evidence that its engine holds the mouse - X-Ray shows a stray Windows cursor in play and
+            // draws its menus' cursor itself - stands in for the cursor only, with the game in the foreground and the ReShade menu
+            // closed; absent, stale or not claimed, the cursor decides - shared/game_input.hpp)
+            static gameinput::Reader game_input;
+            static int logged_basis = -1;
+            static LONG logged_why = -1;
+            static bool logged_open = false;
+            static double logged_at = 0;
+            const bool bench = g_bench_input_owned.load(std::memory_order_relaxed);
+            const gameinput::Verdict gi = cursor_visible && !bench ? gameinput::verdict(game_input.get(g_app.pid), qpc_now(), g_qpc_frequency)
+                                                                   : gameinput::Verdict{};
+            const bool game_front = gi.captured && game_in_foreground();  // (asked only where it can decide)
+            const bool overlay = sh.overlay_open != 0;
+            const bool open = gameinput::mouse_gate_open(cursor_visible, bench, gi, game_front, overlay);
+            g_app.model.set_mouse_gate(open);
+            // (the log: every opening and closing at once, a change of what decided it at most once a second - held back, it is
+            // logged later if it lasts)
+            const int basis = gameinput::gate_basis(cursor_visible, bench, gi, game_front, overlay);
+            const LONG why = basis == gameinput::kBasisCursorVisible ? (!gi.present ? -2 : !gi.fresh ? -3 : gi.captured ? -4 : gi.why) : -1;
+            const double t_gate = now_seconds();
+            if ((basis != logged_basis || why != logged_why) && (open != logged_open || logged_basis < 0 || t_gate - logged_at >= 1.0)) {
+                if (basis != gameinput::kBasisCursorVisible)
+                    logf("mouse gate: open (%s)", basis == gameinput::kBasisCursorHidden ? "Windows cursor hidden"
+                                                  : basis == gameinput::kBasisBench ? "the test bench drives the mouse"
+                                                  : "Windows cursor showing, ignored: the game's engine holds the mouse");
+                else
+                    logf("mouse gate: closed (Windows cursor showing; the game's engine is not shown to hold the mouse: %s)",
+                         why == -2 ? "no evidence from the game's adapter" : why == -3 ? "its evidence is stale"
+                         : why == -4 ? (overlay ? "the ReShade menu is open" : "the game is not the foreground window")
+                         : gameinput::why_text(why));
+                logged_basis = basis;
+                logged_why = why;
+                logged_open = open;
+                logged_at = t_gate;
+            }
+        }
         if (settings.reset_calibration != last_reset) {
             last_reset = settings.reset_calibration;
             g_app.model.reset_fit();
