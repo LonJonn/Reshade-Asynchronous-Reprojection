@@ -435,6 +435,13 @@ public:
     void set_dither_holes(bool on) { dither_holes_ = on; }  // (development: what no frame has dithered - see ow_scene_from)
     void set_share_scenery(bool on) { share_scenery_ = on; }  // (see cs_share_up, flag 262144)
     void set_held_between(bool on, float frames_back) { held_between_ = on; held_back_ = frames_back; }
+    // (E030: the weapon's motion between frames - cs_gun_check, cs_gun_motion, kPGunMove - made only for a frame whose warps can read
+    // it. With split queues it is decided once the frame's mask is built (build_no_warp_mask): the two frames blended along each
+    // pixel's own motion (set_objects_between 2, with the frame's own motion made, no generated images of the game's own) show the
+    // weapon by that motion, and the warp never reads kPGunMove then - see own_warp. The same passes with the same inputs when it is made: the output is the same to the bit.
+    // Off - FW_GUN_EAGER=1, development: made at every analysis, as before. One queue: always made at the analysis)
+    void set_gun_on_demand(bool on) { gun_on_demand_ = on; }
+    bool gun_on_demand() const { return gun_on_demand_; }
     // Object interpolation (Settings::object_interp, A/B): whatever the analysis finds not scenery - a third-person character,
     // other things moving on their own - at the same moment too: each spot back along what its motion has over the shares the
     // warp applies (cs_share_resid, spread over the thing and read per rendered pixel: ow_own - the passes of set_warp_ahead,
@@ -454,7 +461,10 @@ public:
     // camera alone - kept off the camera's warp and shown along its own motion between game frames (cs_ref_pick)
     void set_motion_reference(bool on) { motion_ref_ = on; }
     // (for the log: warps since the last call, of them with the weapon moved, the frames back on those, and why not otherwise)
-    struct HeldStats { unsigned warps = 0, shifted = 0, off = 0, no_texture = 0, no_mask = 0, at_zero = 0, sums = 0; double back = 0; };
+    // (E030 - set_gun_on_demand: skipped, game frames whose weapon motion was not made - no warp of theirs reads it; not_made, warps that
+    // would have shifted the weapon but the shown frame's motion was not made - a mode switched between the intake and the warp: the
+    // weapon as the frame has it there, never an older frame's motion)
+    struct HeldStats { unsigned warps = 0, shifted = 0, off = 0, no_texture = 0, no_mask = 0, at_zero = 0, sums = 0, skipped = 0, not_made = 0; double back = 0; };
     HeldStats take_held_stats() { const HeldStats s = held_stats_; held_stats_ = {}; return s; }
     // The motion estimate's textures released (once the game gives its own motion vectors; made again if needed).
     void release_own_motion() { for (const PrivateId id : {kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB}) if (private_[id].texture) retire(id); }
@@ -741,6 +751,9 @@ private:
         // (the layer's verdicts read back from the intake - see begin)
         bool blend_linear = false, layer_linear = false, layer_full = false;
         int layer_trust = 0;
+        // (E030: the weapon's motion between frames not made for this frame - set_gun_on_demand. Last, and 0 for made: a set
+        // handed over by a build without it reads as before)
+        bool gun_skipped = false;
     };
     FrameMeta shown_;
     FrameMeta made_meta() const;  // the intake's values for the frame it took in last (what show_intake hands over)
@@ -752,6 +765,7 @@ private:
         int layer_trust;
         PrivateId ret_latest;
         int mem_pending, mem_last;
+        bool gun_skipped;
     };
     LiveValues live_values() const;
     void set_live_values(const LiveValues& v);
@@ -945,6 +959,16 @@ private:
     int beside_moved_ = 0;
     bool edge_dither_band_ = true, att_absolute_ = false, held_between_ = false, gun_built_ = false, motion_ref_ = false, ref_built_ = false, ref_frac_built_ = false;
     float held_back_ = 0;
+    // (E030 - set_gun_on_demand: the weapon's motion between frames recorded at the analysis - its constants, the follow share's sums
+    // of the frame before and whether they are checked against - and made once it is known a warp reads it: make_gun_motion)
+    bool gun_on_demand_ = true, gun_pending_ = false, gun_skipped_ = false, gun_check_ = false, own_built_ = false;
+    PrivateId gun_before_ = kPShareA;
+    ID3D12Resource* gun_before_res_ = nullptr;
+    std::uint32_t gun_constants_[32] = {};  // (XConstants)
+    std::uint32_t gun_report_[3] = {};      // (intake_gate_report: made, not needed, warps without it)
+    bool gun_deferred() const;
+    void make_gun_motion();
+    void resolve_gun_motion(bool generated);
     bool objects_between_ = false;  // set_objects_between
     bool objects_blend_ = false;    // (mode 2: the two frames blended)
     bool frames_consecutive_ = false;
