@@ -765,6 +765,104 @@ static void test_camera_update() {
     input_feed::set_shared(nullptr);
 }
 
+// (E030) The host's draw filter: X-Ray's draws_matter leaves out only draws that change nothing. Two adapters fed the same
+// random frames - one every draw, the other only the draws on a context whose last bind or viewport left draws_matter true
+// (as host.cpp keeps it, every context true again after a reset) - say the same, frame by frame, and call the same draws
+// first-person.
+void test_xray_draw_filter() {
+    {  // what matters, by hand
+        XRayAdapter a;
+        Recorder r;
+        EXPECT(!a.draws_matter(kCtx), "a context never told of: no draw can matter");
+        bind(a, r, kSceneTarget, false);
+        EXPECT(!a.draws_matter(kCtx), "the 3D scene's target: its draws do not matter");
+        viewport(a, r, 0.02f);
+        EXPECT(a.draws_matter(kCtx), "the near viewport: first-person draws matter");
+        viewport(a, r, 1.0f);
+        EXPECT(!a.draws_matter(kCtx), "the full depth range again: not");
+        bind(a, r, kBackBuffer, true);
+        EXPECT(a.draws_matter(kCtx), "a back buffer bound: the HUD's steps matter");
+        EXPECT(!a.draws_matter(0x20), "another context: its own state");
+        bind(a, r, 0, true);
+        EXPECT(!a.draws_matter(kCtx), "no render target: not");
+        a.reset();
+        EXPECT(!a.draws_matter(kCtx), "reset: forgotten");
+        EXPECT(!a.needs_target_details(), "X-Ray reads render target 0 and the depth buffer's presence only");
+        FakeAdapter f;
+        EXPECT(f.draws_matter(kCtx) && f.needs_target_details(), "the default: every draw, every detail");
+    }
+    std::uint32_t seed = 12345;
+    const auto rnd = [&seed](std::uint32_t n) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % n; };
+    constexpr std::uint64_t kContexts[2] = {kCtx, 0x20};
+    constexpr std::uint64_t kTargets[4] = {0, kSceneTarget, kBackBuffer, 0x51};
+    constexpr std::uint32_t kVerts[5] = {3, 6, 7, 36, 3000};
+    constexpr std::uint64_t kShaders[3] = {kPictureShader, kHudShader, 0x77};
+    for (int run = 0; run < 40; ++run) {
+        XRayAdapter all, some;
+        Recorder ra, rs;
+        std::map<std::uint64_t, bool> matters;  // (absent: true - the host's default)
+        int passed = 0, skipped = 0, fp = 0;
+        bool same = true;
+        for (int frame = 0; frame < 30; ++frame) {
+            const int events = 20 + static_cast<int>(rnd(60));
+            for (int i = 0; i < events; ++i) {
+                AdapterEvent e;
+                e.context = kContexts[rnd(2)];
+                const std::uint32_t what = rnd(10);
+                if (what < 2) {
+                    e.kind = EventKind::kBindTargets;
+                    const std::uint64_t t = kTargets[rnd(4)];
+                    e.target_count = t ? 1 : 0;
+                    e.targets[0].resource = t;
+                    e.targets[0].back_buffer = t == kBackBuffer;
+                    e.depth.resource = rnd(3) ? 0xD0 : 0;
+                } else if (what < 3) {
+                    e.kind = EventKind::kViewport;
+                    e.max_depth = rnd(3) ? 1.0f : 0.02f;
+                } else {
+                    e.kind = EventKind::kDraw;
+                    e.vertices = kVerts[rnd(5)];
+                    e.blend = static_cast<Blend>(rnd(3));
+                    e.pixel_shader = kShaders[rnd(3)];
+                    e.writes_colour = rnd(8) != 0;
+                }
+                all.on_event(e, ra);
+                const bool fp_all = e.kind == EventKind::kDraw && all.first_person_draw(e);
+                if (e.kind != EventKind::kDraw) {
+                    some.on_event(e, rs);
+                    matters[e.context] = some.draws_matter(e.context);
+                    continue;
+                }
+                const auto m = matters.find(e.context);
+                if (m != matters.end() && !m->second) {
+                    ++skipped;
+                    same = same && !fp_all;
+                    continue;
+                }
+                ++passed;
+                some.on_event(e, rs);
+                same = same && fp_all == some.first_person_draw(e);
+                fp += fp_all ? 1 : 0;
+            }
+            AdapterEvent p;
+            p.kind = EventKind::kPresent;
+            all.on_event(p, ra);
+            some.on_event(p, rs);
+            same = same && all.end_frame() == some.end_frame();
+            if (rnd(15) == 0) {  // (a resize: both forget, the host passes every draw on again)
+                all.reset();
+                some.reset();
+                matters.clear();
+            }
+        }
+        same = same && ra.said.size() == rs.said.size();
+        for (std::size_t i = 0; same && i < ra.said.size(); ++i)
+            same = ra.said[i].context == rs.said[i].context && ra.said[i].picture == rs.said[i].picture && ra.said[i].kind == rs.said[i].kind;
+        EXPECT(same, "run %d: the filtered adapter says the same and calls the same draws first-person (passed %d, left out %d)", run, passed, skipped);
+        EXPECT(skipped > 0 && passed > 0 && (run > 0 || fp > 0), "run %d: the filter left some out (%d) and passed some on (%d)", run, skipped, passed);
+    }
+}
+
 int main() {
     test_view_layout();
     test_camera_update();
@@ -779,6 +877,7 @@ int main() {
     test_direct_camera_capability();
     test_output_gate();
     test_xray();
+    test_xray_draw_filter();
     if (failures) std::printf("%d failure(s)\n", failures);
     else std::printf("adapter host: all passed\n");
     return failures ? 1 : 0;

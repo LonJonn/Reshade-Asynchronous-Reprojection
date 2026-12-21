@@ -29,6 +29,21 @@ Each can be switched off in `[FrameWarp]`: `AdapterHud=0`, `AdapterFirstPerson=0
 `AdapterForegroundMouse=0`.
 `Adapter=off` disables adapters; `Adapter=<id>` forces one on a game it does not match.
 
+### What a trusted adapter spares the game's render thread (E030)
+
+- **Draw filter.** After each bind and viewport the host asks `draws_matter(context)`. Draws on a context where the
+  adapter has no use for them are stopped before any lock or event. X-Ray uses only a back buffer bound (the HUD) or
+  the near viewport (first person). Pipeline binds keep only handles; blend states are looked up for draws passed on.
+  `needs_target_details() == false` spares every target description at binds. `AdapterFastEvents=0` passes every draw
+  with every detail. The default (`true`, every draw) keeps other adapters unchanged.
+- **Generic HUD paths.** While the adapter gives the HUD (`kCapHud`, trusted), ui_layer's own Direct3D 11 discovery
+  stands aside (`ui_layer_aside.hpp`) and HUD learning is paused. On probation after a resize, after being let go
+  or when switched off, discovery resumes from a fresh start. `HudDiscoveryAside=0` and `HudLearnAside=0` keep
+  either running.
+
+With diagnostics on, the log notes each change of what stands aside, and every 600 presents the draws per frame
+and how many reached the adapter.
+
 ## Trust
 
 The host checks HUD and first-person evidence separately. The HUD uses
