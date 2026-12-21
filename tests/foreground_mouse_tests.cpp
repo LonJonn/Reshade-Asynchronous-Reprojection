@@ -10,9 +10,15 @@
 // and said so - the discovery, hook and lifetime checks still run. The test window is registered with RIDEV_INPUTSINK (it is never
 // the foreground), so the observer is told to accept background reports here (set_accept_background_for_tests) - in the game only
 // RIM_INPUT is written.
+//
+// E030: the judge of whether the X-Ray engine holds the mouse (addon/adapters/xray_input_capture.hpp) on recorded passes, the
+// presenter's mouse gate built on it (shared/game_input.hpp), and the observer publishing its verdict - never claimed here: the test
+// process is not the foreground and its build observes no engine reads.
 #include <windows.h>
 
+#include "addon/adapters/xray_input_capture.hpp"
 #include "addon/adapters/xray_mouse.hpp"
+#include "shared/game_input.hpp"
 
 #include <atomic>
 #include <cstdio>
@@ -25,6 +31,8 @@ static int failures = 0;
 
 namespace xm = fw::adapters::xray_mouse;
 namespace fg = fw::fgmouse;
+namespace xc = fw::adapters::xray_capture;
+namespace gi = fw::gameinput;
 
 namespace {
 
@@ -137,9 +145,149 @@ int inject(int pairs) {
     return sent;
 }
 
+
+// --- E030: the judge on recorded passes (100 ms apart, as the maintenance thread runs) ---
+struct Game {
+    static constexpr std::int64_t kFreq = 10'000'000, kPass = kFreq / 10;
+    xc::Pass p;
+    xc::CaptureJudge judge;
+    Game() {
+        p.freq = kFreq; p.qpc = 100 * kFreq;
+        p.enabled = p.hooked = p.foreground = p.registration = true;
+    }
+    // One pass: the engine read `reads` times (the last just now) and received `counts`; the game's raw mouse moved `raw`.
+    xc::CaptureJudge::Result pass(std::int64_t reads = 6, std::int64_t counts = 0, std::int64_t raw = 0) {
+        p.qpc += kPass;
+        p.reads += reads;
+        if (reads) p.ok_qpc = p.qpc - kPass / 20;
+        p.counts += counts;
+        p.raw_counts += raw;
+        return judge.judge(p);
+    }
+};
+
+void capture_judge_tests() {
+    using R = xc::CaptureJudge::Result;
+    {   // switched off, no hook: never claimed
+        Game g;
+        g.p.enabled = false;
+        R r = g.pass(6, 40, 40);
+        EXPECT(r.capture == gi::kCaptureOff && r.why == gi::kWhyOff, "switched off: %ld/%ld", r.capture, r.why);
+        g.p.enabled = true; g.p.hooked = false;
+        r = g.pass(6, 40, 40);
+        EXPECT(r.capture == gi::kCaptureNot && r.why == gi::kWhyNoHook, "no hook on the engine's reads: %ld/%ld", r.capture, r.why);
+    }
+    {   // the window, its registration, the engine's reads: each one missing is a reason
+        Game g;
+        g.pass();
+        R r = g.pass(6, 40, 40);
+        EXPECT(r.capture == gi::kCaptureEngine && r.proved, "reads that received movement prove it: %ld/%ld", r.capture, r.why);
+        r = g.pass();
+        EXPECT(r.capture == gi::kCaptureEngine && !r.proved, "held through a still mouse: %ld/%ld", r.capture, r.why);
+        g.p.foreground = false;
+        r = g.pass(6, 40, 40);
+        EXPECT(r.capture == gi::kCaptureNot && r.why == gi::kWhyNotForeground, "not the foreground: %ld", r.why);
+        g.p.foreground = true;
+        r = g.pass();
+        EXPECT(r.capture == gi::kCaptureNot && r.why == gi::kWhyUnproven, "the foreground again: proven again first: %ld", r.why);
+        r = g.pass(6, 12, 12);
+        EXPECT(r.capture == gi::kCaptureEngine, "proven again: %ld", r.why);
+        g.p.minimized = true;
+        EXPECT(g.pass().why == gi::kWhyMinimized, "minimized");
+        g.p.minimized = false;
+        g.pass(6, 5, 5);
+        g.p.registration = false;
+        EXPECT(g.pass().why == gi::kWhyNoRegistration, "the engine's mouse not acquired (no registration)");
+        g.p.registration = true;
+        g.pass(6, 5, 5);
+        EXPECT(g.pass(0).capture == gi::kCaptureEngine && g.pass(0).capture == gi::kCaptureEngine,
+               "200 ms without a read (a hitch) is within the read window");
+        r = g.pass(0);
+        EXPECT(r.capture == gi::kCaptureNot && r.why == gi::kWhyNoReads, "no read for over 250 ms (loading): %ld", r.why);
+        EXPECT(g.pass(6, 5, 5).capture == gi::kCaptureEngine, "reading and receiving again");
+        g.p.fail_qpc = g.p.qpc + Game::kPass / 2;  // (a read failed after the last good one: not acquired, input lost)
+        r = g.pass(0);
+        EXPECT(r.capture == gi::kCaptureNot && r.why == gi::kWhyReadFailing, "the last read failed: %ld", r.why);
+        r = g.pass(6, 0, 0);
+        EXPECT(r.capture == gi::kCaptureNot && r.why == gi::kWhyUnproven, "a good read after it: proven again first: %ld", r.why);
+    }
+    {   // never moved: unproven, whatever the cursor
+        Game g;
+        for (int i = 0; i < 20; ++i) g.pass();
+        const R r = g.pass();
+        EXPECT(r.capture == gi::kCaptureNot && r.why == gi::kWhyUnproven, "reads without movement prove nothing: %ld", r.why);
+    }
+    {   // starved: the raw mouse moves, the engine reads on and receives none (an overlay takes the mouse); then it gets it back
+        Game g;
+        g.pass();
+        g.pass(6, 30, 30);
+        R r = g.pass(6, 0, 20);
+        EXPECT(r.capture == gi::kCaptureEngine, "the first pass of missed movement is not yet starvation: %ld", r.why);
+        r = g.pass(6, 0, 20);
+        EXPECT(r.capture == gi::kCaptureNot && r.why == gi::kWhyStarved && r.starved, "starved after reads that missed 40 counts over 200 ms: %ld/%ld",
+               r.capture, r.why);
+        r = g.pass(6, 0, 20);
+        EXPECT(r.why == gi::kWhyStarved && !r.starved, "still starved, counted once");
+        r = g.pass(6, 0, 0);
+        EXPECT(r.why == gi::kWhyStarved, "a still mouse does not end it");
+        r = g.pass(6, 25, 25);
+        EXPECT(r.capture == gi::kCaptureEngine && r.proved, "the engine receives movement again: claimed again: %ld", r.why);
+    }
+    {   // a slow engine (a hitch, few reads) or a small movement is not starvation
+        Game g;
+        g.pass();
+        g.pass(6, 30, 30);
+        R r = g.pass(1, 0, 30);
+        r = g.pass(1, 0, 30);
+        EXPECT(r.capture == gi::kCaptureEngine, "two reads since the movement began: not starved yet: %ld", r.why);
+        r = g.pass(2, 60, 0);
+        EXPECT(r.capture == gi::kCaptureEngine && !r.starved, "it read the movement late: never starved: %ld", r.why);
+        for (int i = 0; i < 10; ++i) r = g.pass(6, 0, i == 0 ? 4 : 0);
+        EXPECT(r.capture == gi::kCaptureEngine, "4 counts missed are too few to judge by: %ld", r.why);
+        r = g.pass(6, 0, 40);  // (the engine flushed its buffer as a dialog opened: 40 counts never read, then a still mouse)
+        for (int i = 0; i < 10; ++i) r = g.pass(6, 0, 0);
+        EXPECT(r.capture == gi::kCaptureEngine && !r.starved, "movement missed once, then still, is not starvation: %ld", r.why);
+    }
+}
+
+void gate_tests() {
+    gi::State s{};
+    const std::int64_t f = 10'000'000, now = 1000 * f;
+    gi::Verdict v = gi::verdict(&s, now, f);
+    EXPECT(!v.present && !v.captured, "no state (wrong magic): nothing");
+    s.magic = gi::kMagic; s.version = gi::kVersion + 1;
+    EXPECT(!gi::verdict(&s, now, f).present, "another version: nothing");
+    s.version = gi::kVersion;
+    s.capture = gi::kCaptureEngine;
+    s.judged_qpc = now - f / 10;
+    v = gi::verdict(&s, now, f);
+    EXPECT(v.present && v.fresh && v.captured, "a fresh claim");
+    s.judged_qpc = now - f * 6 / 10;
+    EXPECT(!gi::verdict(&s, now, f).captured, "a claim older than 0.5 s is not used");
+    s.judged_qpc = now - f / 10;
+    s.capture = gi::kCaptureNot; s.why = gi::kWhyStarved;
+    v = gi::verdict(&s, now, f);
+    EXPECT(v.fresh && !v.captured && v.why == gi::kWhyStarved, "a fresh refusal");
+    s.capture = gi::kCaptureEngine;
+    const gi::Verdict yes = gi::verdict(&s, now, f), no{};
+    // cursor visible, bench, verdict, foreground, ReShade menu
+    EXPECT(gi::mouse_gate_open(false, false, no, false, true), "no cursor: open, as before");
+    EXPECT(gi::mouse_gate_open(true, true, no, false, false), "the test bench: open, as before");
+    EXPECT(!gi::mouse_gate_open(true, false, no, true, false), "a cursor and no claim: closed, as before");
+    EXPECT(gi::mouse_gate_open(true, false, yes, true, false), "a cursor and the engine's claim: open");
+    EXPECT(!gi::mouse_gate_open(true, false, yes, false, false), "...not with the game behind another window");
+    EXPECT(!gi::mouse_gate_open(true, false, yes, true, true), "...not with the ReShade menu open");
+    EXPECT(gi::gate_basis(true, false, yes, true, false) == gi::kBasisEngine && gi::gate_basis(true, false, no, true, false) == gi::kBasisCursorVisible &&
+           gi::gate_basis(false, false, yes, true, false) == gi::kBasisCursorHidden && gi::gate_basis(true, true, no, true, false) == gi::kBasisBench,
+           "what decided the gate");
+}
+
 }  // namespace
 
 int main() {
+    capture_judge_tests();
+    gate_tests();
+
     char env[8]{};
     const bool no_injection = GetEnvironmentVariableA("FW_TEST_MOUSE_MOVES", env, sizeof(env)) != 1 || env[0] != '1' ||
                               GetEnvironmentVariableA("FW_NO_INPUT_INJECTION", env, sizeof(env)) != 0;
@@ -170,6 +318,27 @@ int main() {
            "hooked the registration's thread: state %ld thread %ld (game %lu)", c->state, c->thread_id, game.tid.load());
     EXPECT(c->reg_has_window == 1 && (c->reg_flags & RIDEV_INPUTSINK), "the registration as found: window %ld flags 0x%lx", c->reg_has_window, c->reg_flags);
     const LONG64 epoch_hooked = c->epoch;
+    {   // E030: the verdict is published by name for the presenter, judged every pass - and never claimed here: this build observes
+        // no engine reads, and this process is never the foreground
+        const gi::State* st = xm::capture_state();
+        EXPECT(st && st->magic == gi::kMagic && st->version == gi::kVersion, "the capture state made");
+        gi::Reader reader;
+        const gi::State* by_name = reader.get(GetCurrentProcessId());
+        EXPECT(by_name != nullptr, "the capture state opens by name, read-only");
+        if (st && by_name) {
+            const LONG64 j0 = by_name->judgements;
+            EXPECT(wait_for([&] { return by_name->judgements >= j0 + 2; }, 1000), "judged every pass: %lld", by_name->judgements);
+            EXPECT(by_name->capture == gi::kCaptureNot && by_name->why == gi::kWhyNoHook, "no engine reads observed in this build: %ld/%ld",
+                   by_name->capture, by_name->why);
+            EXPECT(by_name->registration == 1, "the test game's registration seen as the engine's mouse acquired");
+            xc::g_engine.hooked = true;  // (as if the engine's reads were observed: still the foreground missing)
+            for (int i = 0; i < 4; ++i) { xc::note_engine_read(qpc(), 0, 5, 0); Sleep(50); }
+            EXPECT(wait_for([&] { return by_name->why == gi::kWhyNotForeground; }, 500), "a background process is never claimed: %ld", by_name->why);
+            EXPECT(!gi::verdict(by_name, qpc(), [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f.QuadPart; }()).captured,
+                   "the presenter's verdict: not captured");
+            xc::g_engine.hooked = false;
+        }
+    }
     EXPECT(epoch_hooked >= 1 && c->hooks == 1, "one hook, one epoch: epoch %lld hooks %lld", c->epoch, c->hooks);
     Sleep(300);
     EXPECT(same(before, registrations()), "the process's raw input registration unchanged by the observer");
@@ -212,6 +381,7 @@ int main() {
     // --- removed: the hook goes, the game still reads every report ---
     xm::remove();
     EXPECT(c->state == fg::kObserverStopped && c->thread_id == 0, "stopped: state %ld", c->state);
+    EXPECT(xm::capture_state() && xm::capture_state()->capture == gi::kCaptureUnknown, "no claim once stopped");
     EXPECT(c->epoch > epoch_hooked, "a new epoch at the stop");
     if (injected) {
         const LONG64 w1 = c->written;

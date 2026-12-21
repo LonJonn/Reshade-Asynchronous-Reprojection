@@ -20,6 +20,7 @@
 // Lifetime: the channel's mapping and signal are made once and never released while the process lives; the add-on is pinned
 // (AddonInit), so the hook procedure never points at code that has gone. remove() unhooks on the maintenance thread and ends it.
 #include "shared/foreground_mouse.hpp"
+#include "shared/game_input.hpp"
 
 namespace fw::adapters::xray_mouse {
 
@@ -33,6 +34,12 @@ void remove();
 
 // The channel (nullptr before install): the observer's half and the presenter's decision, for the panel.
 const fgmouse::Channel* channel();
+
+// E030: whether the engine holds the mouse (xray_input_capture.hpp), judged on the maintenance thread at every pass and published
+// for the presenter's mouse gate (shared/game_input.hpp); nullptr before install. [FrameWarp] XRayInputCapture=0 switches the claim
+// off (the Windows cursor alone decides again, and the engine's reads are not hooked for it); the foreground, registration and
+// Windows cursor evidence is still published and logged.
+const gameinput::State* capture_state();
 
 // Development and tests only: also write RIM_INPUTSINK reports (a test window registered with RIDEV_INPUTSINK, which is not the
 // foreground) - never set in the game.

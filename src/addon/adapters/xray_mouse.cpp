@@ -3,8 +3,10 @@
 #include "addon/game_cost.hpp"
 
 #include "addon/adapters/xray_mouse.hpp"
+#include "addon/adapters/xray_input_capture.hpp"
 
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <vector>
@@ -27,6 +29,13 @@ const char* g_result = "not installed";
 std::atomic<DWORD> g_writer{0};       // the hooked thread: the only one whose reports are written
 std::atomic<int> g_in_hook{0};        // hook calls writing now (a re-hook waits for them: one writer at a time)
 std::atomic<bool> g_accept_sink{false};
+
+// E030: whether the engine holds the mouse (xray_input_capture.hpp), judged on the maintenance thread and published for the
+// presenter (shared/game_input.hpp). The state is made with the channel and, like it, never released while the process lives.
+gameinput::State* g_capture = nullptr;
+bool g_capture_enabled = true;        // ([FrameWarp] XRayInputCapture=0: off - read once, at install)
+const char* g_capture_hook = "not installed";  // (the engine's reads observed: nullptr, else why not)
+std::atomic<std::int64_t> g_raw_counts{0};     // the game's raw mouse movement observed (|dx| + |dy|), for the judge
 
 LONG64 qpc() { LARGE_INTEGER q; QueryPerformanceCounter(&q); return q.QuadPart; }
 
@@ -57,6 +66,7 @@ void observe(const MSG& m) {
         return;
     }
     if (!raw.data.mouse.lLastX && !raw.data.mouse.lLastY) return;  // (a button or wheel alone)
+    g_raw_counts.fetch_add(std::int64_t(std::labs(raw.data.mouse.lLastX)) + std::labs(raw.data.mouse.lLastY), std::memory_order_relaxed);
     const LONG64 n = c->written;
     c->events[n % fgmouse::kRing] = {now, std::int32_t(raw.data.mouse.lLastX), std::int32_t(raw.data.mouse.lLastY)};
     InterlockedExchange64(&c->written, n + 1);  // (the entry first, then the count)
@@ -137,8 +147,130 @@ void unhook(Hooked& h) {
     InterlockedExchange(&g_channel->thread_id, 0);
 }
 
+// E030: one judgement of who holds the mouse (xray_input_capture.hpp), published for the presenter, and the evidence logged when
+// the verdict changes, when the Windows cursor shows or hides while the game is in the foreground, and every 30 s.
+struct CaptureLog {
+    LONG capture = -1, why = -1;   // last logged
+    ULONGLONG logged_at = 0, summary_at = 0;
+    LONG cursor = -1;              // the Windows cursor as last logged (CURSOR_SHOWING), while in the foreground
+    ULONGLONG cursor_at = 0;
+    std::int64_t passes = 0, captured = 0;
+};
+
+void capture_log(const char* text, bool warning = false) {
+    const xray_capture::Binding* b = xray_capture::g_binding.load(std::memory_order_acquire);
+    if (b && b->log) b->log(warning, text);
+}
+
+void capture_pass(xray_capture::CaptureJudge& judge, CaptureLog& cl, bool registration, LONG reg_flags) {
+    gameinput::State* s = g_capture;
+    if (!s) return;
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    xray_capture::Pass p;
+    p.qpc = qpc();
+    p.freq = f.QuadPart;
+    p.enabled = g_capture_enabled;
+    p.hooked = xray_capture::g_engine.hooked.load(std::memory_order_relaxed);
+    const HWND fg = GetForegroundWindow();
+    DWORD pid = 0;
+    p.foreground = fg && GetWindowThreadProcessId(fg, &pid) && pid == GetCurrentProcessId();
+    p.minimized = p.foreground && IsIconic(fg);
+    p.registration = registration;
+    p.raw_counts = g_raw_counts.load(std::memory_order_relaxed);
+    const auto& e = xray_capture::g_engine;
+    p.reads = e.reads.load(std::memory_order_acquire);
+    p.ok_qpc = e.ok_qpc.load(std::memory_order_relaxed);
+    p.failures = e.failures.load(std::memory_order_acquire);
+    p.fail_qpc = e.fail_qpc.load(std::memory_order_relaxed);
+    p.counts = e.counts.load(std::memory_order_relaxed);
+    const xray_capture::CaptureJudge::Result r = judge.judge(p);
+
+    // (the evidence beside the verdict: the Windows cursor and its clip as the game's process sees them - what the engine's
+    // activation sets: hidden, clipped to the window)
+    CURSORINFO ci{sizeof(ci)};
+    const LONG cursor = GetCursorInfo(&ci) ? LONG(ci.flags) : -1;
+    RECT clip{}, client{};
+    LONG clip_is_window = -1;
+    if (GetClipCursor(&clip) && p.foreground && GetClientRect(fg, &client)) {
+        MapWindowPoints(fg, nullptr, reinterpret_cast<POINT*>(&client), 2);
+        // (the engine clips to its window's rectangle: the client area, give or take a border)
+        clip_is_window = clip.left >= client.left - 16 && clip.top >= client.top - 40 && clip.right <= client.right + 16 &&
+                         clip.bottom <= client.bottom + 16 && clip.right - clip.left >= (client.right - client.left) / 2 &&
+                         clip.bottom - clip.top >= (client.bottom - client.top) / 2;
+    }
+    s->foreground = p.foreground; s->minimized = p.minimized;
+    s->registration = registration; s->reg_flags = reg_flags;
+    s->cursor_flags = cursor; s->clip_is_window = clip_is_window;
+    s->clip = clip; s->window = client;
+    s->engine_reads = p.reads; s->engine_failures = p.failures; s->engine_counts = p.counts;
+    s->engine_error = e.error.load(std::memory_order_relaxed);
+    s->raw_counts = p.raw_counts;
+    if (r.proved) InterlockedIncrement64(&s->proofs);
+    if (r.starved) InterlockedIncrement64(&s->starvations);
+    if (r.capture == gameinput::kCaptureEngine) InterlockedIncrement64(&s->captured_passes);
+    InterlockedExchange(&s->capture, r.capture);
+    InterlockedExchange(&s->why, r.why);
+    InterlockedIncrement64(&s->judgements);
+    InterlockedExchange64(&s->judged_qpc, p.qpc);  // (last: the verdict before its time)
+
+    ++cl.passes;
+    if (r.capture == gameinput::kCaptureEngine) ++cl.captured;
+    const ULONGLONG tick = GetTickCount64();
+    const double good_ms = p.ok_qpc ? double(p.qpc - p.ok_qpc) * 1000.0 / double(p.freq) : -1.0;
+    char evidence[480];
+    std::snprintf(evidence, sizeof evidence,
+                  "foreground %d%s, raw mouse registration %s (flags 0x%lx), engine reads %lld (failed %lld, last error 0x%08lx; last good "
+                  "%.0f ms ago), counts received %lld, raw counts %lld, proofs %lld, starved %lld; Windows cursor %s, clip %s",
+                  int(p.foreground), p.minimized ? " (minimized)" : "", registration ? "present" : "absent", reg_flags,
+                  static_cast<long long>(p.reads), static_cast<long long>(p.failures), static_cast<unsigned long>(s->engine_error), good_ms,
+                  static_cast<long long>(p.counts), static_cast<long long>(p.raw_counts), static_cast<long long>(s->proofs),
+                  static_cast<long long>(s->starvations), cursor < 0 ? "unknown" : (cursor & CURSOR_SHOWING) ? "showing" : "hidden",
+                  clip_is_window < 0 ? "unknown" : clip_is_window ? "the window's" : "not the window's");
+    char text[720];
+    // (a change of verdict: logged at once when the claim begins or ends, other changes of reason at most twice a second - a
+    // change held back is logged at a later pass if it lasts)
+    const bool claim_changed = (r.capture == gameinput::kCaptureEngine) != (cl.capture == gameinput::kCaptureEngine);
+    if ((r.capture != cl.capture || r.why != cl.why) && (claim_changed || tick - cl.logged_at >= 500)) {
+        std::snprintf(text, sizeof text, "FrameWarp: X-Ray input capture - %s%s | %s",
+                      r.capture == gameinput::kCaptureEngine ? "the engine holds the mouse: a visible Windows cursor does not close the "
+                                                               "mouse gate"
+                                                             : "not claimed, the Windows cursor decides: ",
+                      r.capture == gameinput::kCaptureEngine ? "" : gameinput::why_text(r.why), evidence);
+        capture_log(text, r.why == gameinput::kWhyStarved);
+        cl.capture = r.capture; cl.why = r.why;
+        cl.logged_at = tick;
+    }
+    // (the Windows cursor shown or hidden while the game is in the foreground: what closed the gate in E029 - its clip says whether
+    // the engine's activation (hide, clip to the window) is in effect)
+    const LONG showing = cursor < 0 ? -1 : (cursor & CURSOR_SHOWING) ? 1 : 0;
+    if (p.foreground && showing != cl.cursor && tick - cl.cursor_at >= 1000) {
+        std::snprintf(text, sizeof text, "FrameWarp: X-Ray input capture - Windows cursor %s with the game in the foreground (clip %ld,%ld-%ld,%ld, "
+                      "game client area %ld,%ld-%ld,%ld) | %s | %s",
+                      showing < 0 ? "unknown" : showing ? "SHOWING" : "hidden", clip.left, clip.top, clip.right, clip.bottom, client.left,
+                      client.top, client.right, client.bottom,
+                      r.capture == gameinput::kCaptureEngine ? "the engine holds the mouse" : gameinput::why_text(r.why), evidence);
+        capture_log(text);
+        cl.cursor = showing;
+        cl.cursor_at = tick;
+    } else if (!p.foreground) {
+        cl.cursor = -1;
+    }
+    if (tick - cl.summary_at >= 30000) {
+        if (cl.summary_at) {
+            std::snprintf(text, sizeof text, "FrameWarp: X-Ray input capture - %lld of %lld passes claimed in the last 30 s | %s",
+                          static_cast<long long>(cl.captured), static_cast<long long>(cl.passes), evidence);
+            capture_log(text);
+        }
+        cl.summary_at = tick;
+        cl.passes = cl.captured = 0;
+    }
+}
+
 DWORD WINAPI maintain(void*) {
     Hooked h;
+    xray_capture::CaptureJudge judge;
+    CaptureLog capture_log_state;
     ULONGLONG retry_at = 0;  // (a refused hook is tried again after a while, not every pass)
     DWORD refused_tid = 0;
     for (;;) {
@@ -146,6 +278,7 @@ DWORD WINAPI maintain(void*) {
         if (h.thread && WaitForSingleObject(h.thread, 0) == WAIT_OBJECT_0) unhook(h);
         LONG state = fgmouse::kObserverWatching, flags = 0, has_window = 0;
         const DWORD tid = find_thread(state, flags, has_window);
+        const bool registration = state != fgmouse::kObserverNoRegistration;
         InterlockedExchange(&c->reg_flags, flags);
         InterlockedExchange(&c->reg_has_window, has_window);
         if (tid != h.tid) {
@@ -173,10 +306,15 @@ DWORD WINAPI maintain(void*) {
         }
         InterlockedExchange(&c->state, h.tid ? LONG(fgmouse::kObserverWatching) : state);
         c->heartbeat_qpc = qpc();
+        capture_pass(judge, capture_log_state, registration, flags);
         if (WaitForSingleObject(g_stop, kMaintainMs) == WAIT_OBJECT_0) break;
     }
     unhook(h);
     InterlockedExchange(&g_channel->state, fgmouse::kObserverStopped);
+    if (g_capture) {  // (no more judgements: the presenter's cursor decides again - it would also find this one stale)
+        InterlockedExchange(&g_capture->capture, gameinput::kCaptureUnknown);
+        InterlockedExchange(&g_capture->why, gameinput::kWhyNone);
+    }
     return 0;
 }
 
@@ -203,6 +341,48 @@ const char* make_channel() {
     return nullptr;
 }
 
+// E030: the published verdict (shared/game_input.hpp), made beside the channel and kept likewise. Without it nothing is claimed.
+void make_capture_state() {
+    if (g_capture) return;
+    const DWORD pid = GetCurrentProcessId();
+    HANDLE map = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(gameinput::State), gameinput::map_name(pid).c_str());
+    if (!map) return;
+    const bool existed = GetLastError() == ERROR_ALREADY_EXISTS;
+    auto* st = static_cast<gameinput::State*>(MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(gameinput::State)));
+    if (!st) { CloseHandle(map); return; }
+    if (!existed || st->magic != gameinput::kMagic || st->version != gameinput::kVersion) {
+        std::memset(st, 0, sizeof(gameinput::State));
+        st->version = gameinput::kVersion;
+        MemoryBarrier();
+        st->magic = gameinput::kMagic;
+    }
+    g_capture = st;  // (the mapping's handle is kept open for the process's life)
+}
+
+// E030: the switch and the hook on the engine's mouse reads, from the add-on's ReShade side (xray_input.cpp) - once; absent (the
+// tests' builds), the reads are not observed and nothing is claimed.
+void bind_capture() {
+    static bool bound = false;
+    if (bound) return;
+    bound = true;
+    const xray_capture::Binding* b = xray_capture::g_binding.load(std::memory_order_acquire);
+    g_capture_enabled = !b || !b->enabled || b->enabled();
+    if (!b || !b->install_reads) g_capture_hook = "not available in this build";
+    else if (g_capture_enabled) g_capture_hook = b->install_reads();
+    else g_capture_hook = "switched off";
+    char text[240];
+    if (!g_capture_enabled)
+        std::snprintf(text, sizeof text, "FrameWarp: X-Ray input capture - switched off (XRayInputCapture=0): the Windows cursor alone "
+                      "decides the mouse gate");
+    else if (g_capture_hook)
+        std::snprintf(text, sizeof text, "FrameWarp: X-Ray input capture - the engine's mouse reads not observed (%s): nothing claimed, "
+                      "the Windows cursor decides", g_capture_hook);
+    else
+        std::snprintf(text, sizeof text, "FrameWarp: X-Ray input capture - the engine's mouse reads observed (passed on unchanged), "
+                      "judged every %u ms with the foreground and the game's raw mouse", kMaintainMs);
+    capture_log(text, g_capture_enabled && g_capture_hook != nullptr);
+}
+
 }  // namespace
 
 const char* install() {
@@ -210,6 +390,8 @@ const char* install() {
     if (g_thread && WaitForSingleObject(g_thread, 0) == WAIT_OBJECT_0) { CloseHandle(g_thread); g_thread = nullptr; }  // (a removal that timed out)
     if (g_thread) return g_result;
     if (const char* error = make_channel()) return g_result = error;
+    make_capture_state();
+    bind_capture();
     if (!g_stop) g_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!g_stop) return g_result = "no stop event";
     ResetEvent(g_stop);
@@ -232,6 +414,8 @@ void remove() {
 }
 
 const fgmouse::Channel* channel() { return g_channel; }
+
+const gameinput::State* capture_state() { return g_capture; }
 
 void set_accept_background_for_tests(bool accept) { g_accept_sink.store(accept, std::memory_order_relaxed); }
 

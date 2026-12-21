@@ -6,6 +6,8 @@
 #include <dinput.h>
 
 #include "addon/adapters/xray_input.hpp"
+#include "addon/adapters/xray_input_capture.hpp"
+#include "addon/diag.hpp"
 #include "addon/input_feed.hpp"
 
 #include <atomic>
@@ -34,13 +36,16 @@ std::mutex g_reads_mutex;
 Reads g_reads;
 Microsoft::WRL::ComPtr<IUnknown> g_read_device;
 
-void note_read(void* self, DWORD cb, const DIDEVICEOBJECTDATA* od, DWORD count, bool overflow) {
-    long dx = 0, dy = 0;
+void sum_read(DWORD cb, const DIDEVICEOBJECTDATA* od, DWORD count, long& dx, long& dy) {
+    dx = dy = 0;
     for (DWORD i = 0; i < count; ++i) {
         const auto* r = reinterpret_cast<const DIDEVICEOBJECTDATA*>(reinterpret_cast<const std::uint8_t*>(od) + std::size_t(i) * cb);
         if (r->dwOfs == DIMOFS_X) dx += LONG(r->dwData);
         else if (r->dwOfs == DIMOFS_Y) dy += LONG(r->dwData);
     }
+}
+
+void note_read(void* self, DWORD cb, long dx, long dy, bool overflow) {
     g_reads.invalid |= overflow || cb != sizeof(DIDEVICEOBJECTDATA) || (g_read_device && g_read_device.Get() != self);
     g_reads.dx += dx; g_reads.dy += dy;
     g_reads.qpc = qpc();
@@ -85,8 +90,15 @@ HRESULT STDMETHODCALLTYPE get_device_data(void* self, DWORD cb, DIDEVICEOBJECTDA
         game_cost::Scope game(game_cost::kGameOriginal);
         hr = t->data(self, cb, od, inout, flags);
     }
-    if (hr != DI_OK && hr != DI_BUFFEROVERFLOW) { g_reads.invalid = true; return hr; }
-    if (input_feed::observe_reads()) note_read(self, cb, od, *inout, hr == DI_BUFFEROVERFLOW);
+    if (hr != DI_OK && hr != DI_BUFFEROVERFLOW) {
+        g_reads.invalid = true;
+        xray_capture::note_engine_read(qpc(), hr, 0, 0);  // (E030: the engine's mouse not acquired, or lost)
+        return hr;
+    }
+    long dx = 0, dy = 0;
+    sum_read(cb, od, *inout, dx, dy);
+    xray_capture::note_engine_read(qpc(), hr, dx, dy);  // (E030: the engine received its mouse - xray_input_capture.hpp)
+    if (input_feed::observe_reads()) note_read(self, cb, dx, dy, hr == DI_BUFFEROVERFLOW);
     else { g_read_device.Reset(); g_reads = {}; }
     return hr;
 }
@@ -107,7 +119,10 @@ void take_table(void** table) {
     g_tables[n].table = table;
     g_tables[n].data = reinterpret_cast<GetDeviceDataFn>(table[kSlotData]);
     g_table_count.store(n + 1, std::memory_order_release);  // (known before the hooks can be reached)
-    if (patch(table, kSlotData, reinterpret_cast<void*>(&get_device_data))) g_result = nullptr;
+    if (patch(table, kSlotData, reinterpret_cast<void*>(&get_device_data))) {
+        g_result = nullptr;
+        xray_capture::g_engine.hooked.store(true, std::memory_order_relaxed);
+    }
 }
 
 void do_install() {
@@ -135,6 +150,18 @@ void do_install() {
     }
     if (g_result) g_result = g_table_count.load() == 0 ? "no DirectInput mouse device could be made" : "buffered mouse hook failed";
 }
+
+// E030: what the foreground mouse observer's judge of the engine's mouse (xray_input_capture.hpp, judged in xray_mouse.cpp, which
+// is built without ReShade for its own tests) takes from here: the switch, this hook on the engine's reads, and the log.
+bool capture_enabled() {
+    char value[8] = {};
+    size_t size = sizeof(value);
+    return !(reshade::get_config_value(nullptr, "FrameWarp", "XRayInputCapture", value, &size) && value[0] == '0');
+}
+void capture_log(bool warning, const char* text) { diag_log(warning ? reshade::log::level::warning : reshade::log::level::info, text); }
+const xray_capture::Binding g_capture_binding{&capture_enabled, &install, &capture_log};
+// (bound as the add-on loads: the observer is started only later, at a present)
+[[maybe_unused]] const bool g_capture_bound = (xray_capture::g_binding.store(&g_capture_binding, std::memory_order_release), true);
 
 }  // namespace
 

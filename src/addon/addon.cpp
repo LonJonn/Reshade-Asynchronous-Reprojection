@@ -25,6 +25,7 @@
 #include "addon/input_feed.hpp"
 #include "addon/direct_camera.hpp"
 #include "shared/dev_keys.hpp"
+#include "shared/game_input.hpp"
 #include "shared/input_feed.hpp"
 #include <d3d12.h>
 #include <d3dcompiler.h>
@@ -1581,6 +1582,17 @@ void draw_overlay(effect_runtime*) {
                                     fg->forced_switches, fg->suppressed_counts, fg->caught_up_counts, fg->discarded_counts);
         } else if (adapter.offered & fw::adapters::kCapForegroundMouse) {
             ImGui::TextDisabled("Mouse source: background (foreground observer %s)", adapter.fg_mouse_error ? adapter.fg_mouse_error : "off");
+        }
+        // (E030: the game adapter's evidence that its engine holds the mouse, which the presenter's mouse gate takes in place of a
+        // visible Windows cursor - shared/game_input.hpp)
+        static fw::gameinput::Reader game_input;
+        if (const fw::gameinput::State* gi = game_input.get(GetCurrentProcessId())) {
+            const fw::gameinput::Verdict v = fw::gameinput::verdict(gi, fw::qpc_now(), sh.qpc_frequency);
+            const char* const menu = sh.overlay_open ? " (this menu has the mouse while it is open)" : "";
+            if (v.captured)
+                ImGui::TextDisabled("Mouse owner: the game's engine - a visible Windows cursor does not stop the mouse%s", menu);
+            else
+                ImGui::TextDisabled("Mouse owner: the Windows cursor decides - %s%s", !v.fresh ? "not judged lately" : fw::gameinput::why_text(v.why), menu);
         }
         if (!p.controller)
             ImGui::TextDisabled("Controller: none connected (XInput)");
