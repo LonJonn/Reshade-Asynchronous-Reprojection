@@ -1,6 +1,8 @@
 #include "addon/adapters/host.hpp"
 #include "addon/adapters/xray.hpp"
 #include "addon/adapters/xray_input.hpp"
+#include "addon/adapters/xray_mouse.hpp"
+#include "addon/adapters/xray_view.hpp"
 #include "addon/input_feed.hpp"
 #include "addon/diag.hpp"
 #include "addon/streamline_hooks.hpp"
@@ -20,7 +22,8 @@ using namespace reshade::api;
 // The adapters there are. An entry: {id, name, matches, create}.
 const std::vector<AdapterDescriptor>& table() {
     static const std::vector<AdapterDescriptor> adapters = {
-        {"xray", "X-Ray (S.T.A.L.K.E.R. Anomaly)", xray_matches, xray_create, xray_input::install},
+        {"xray", "X-Ray (S.T.A.L.K.E.R. Anomaly)", xray_matches, xray_create, xray_input::install, xray_view::install, xray_view::remove,
+         xray_mouse::install, xray_mouse::remove},
     };
     return adapters;
 }
@@ -30,10 +33,14 @@ std::mutex g_mutex;  // (events come from the game's threads; only ever taken wh
 std::atomic<std::uint64_t> g_immediate{0};  // Direct3D 11: the immediate context's command list (from the present)
 bool g_registered = false;
 HudSink g_hud_sink;  // (the producer's entry point for kCapHud - addon.cpp)
-ViewmodelWanted g_vm_wanted;  // (kCapFirstPerson: the panel's box, and the producer's entry point - addon.cpp)
+ViewmodelWanted g_vm_wanted;  // (kCapFirstPerson: reprojection on - automatic since E020 - and the producer's entry point - addon.cpp)
 ViewmodelSink g_vm_sink;
-FeedWanted g_feed_wanted;  // (kCapInputFeed: the panel's box - addon.cpp)
+FeedWanted g_feed_wanted;  // (kCapInputFeed: the panel's "Predictive view" - addon.cpp)
+const char* g_view_error = nullptr;  // (why the view turn's hooks are not in, if they were tried)
 bool g_feed_installed = false;  // (tried: the hook is installed once, the first time it is wanted)
+bool g_fg_mouse_tried = false;  // (kCapForegroundMouse: started once given; removed when no longer given and at shutdown)
+bool g_fg_mouse_running = false;
+const char* g_fg_mouse_error = "not started";
 Health::State g_logged_health = Health::kProbation;
 // The state the events are told with (under g_mutex): the swap chain's back buffers, each blend state's kind and whether it
 // writes colour, and per context the blend state and pixel shader bound.
@@ -82,7 +89,7 @@ void log_health() {
                      : now == Health::kDetached ? "contradicted by the game - let go for this run"
                                                 : "being checked again before use";
     char text[200];
-    std::snprintf(text, sizeof(text), "FrameWarp: game adapter %s %s", g_core.name() ? g_core.name() : "?", what);
+    std::snprintf(text, sizeof(text), "FrameWarp: game adapter %s HUD %s", g_core.name() ? g_core.name() : "?", what);
     diag_log(now == Health::kDetached ? reshade::log::level::warning : reshade::log::level::info, text);
 }
 
@@ -92,9 +99,11 @@ bool dispatch(const AdapterEvent& event) {
     Call call{&event, false};
     {
         std::lock_guard lock(g_mutex);
-        if (!g_core.active() || g_core.health() == Health::kDetached) return false;
+        if (!g_core.active() || g_core.faulted()) return false;
         if (!guarded(&call_core, &call)) {
             g_core.detach();
+            input_feed::set_allowed(false);
+            input_feed::set_view_allowed(false);
             char text[160];
             std::snprintf(text, sizeof(text), "FrameWarp: the game adapter %s faulted - let go for this run, FrameWarp carries on without it",
                           g_core.name() ? g_core.name() : "?");
@@ -233,7 +242,7 @@ void viewmodel_present(command_queue* queue, swapchain* chain) {
         if (!g_vm_wanted || !g_vm_wanted()) why_not = "off";
         else if (!(g_core.offered() & kCapFirstPerson)) why_not = "the game adapter does not tell first-person draws";
         else if (!(g_core.enabled() & kCapFirstPerson)) why_not = "switched off ([FrameWarp] AdapterFirstPerson=0)";
-        else if (g_core.health() == Health::kDetached) why_not = "the game adapter was let go for this run";
+        else if (g_core.first_health() == Health::kDetached) why_not = "first-person detection disabled for this run";
         else if (!g_core.first_person_depth(lo, hi)) why_not = "the game adapter is still being checked";
     }
     const std::uint64_t texture = viewmodel_cover::present(immediate->get_native(), bb.texture.width, bb.texture.height, why_not);
@@ -256,27 +265,65 @@ void viewmodel_present(command_queue* queue, swapchain* chain) {
         logged_at = now;
     }
 }
-// The predicted camera: the hook on the game's mouse reads installed the first time it is wanted (the capability offered and
-// switched on - not yet trusted: the hook only passes the reads on until it is), and whether to feed, each present.
+// The first explicit request installs the hooks. They verify the device
+// and rendering layout separately every time the respective path is used.
 void feed_present() {
     const char* (*install)() = nullptr;
-    bool given = false, offered = false;
+    const char* (*install_view)() = nullptr;
+    bool given = false, offered = false, view_given = false;
     {
         std::lock_guard lock(g_mutex);
         given = g_core.gives(kCapInputFeed);
-        offered = (g_core.enabled() & kCapInputFeed) && g_core.health() != Health::kDetached && g_core.descriptor() &&
+        offered = given && g_core.descriptor() &&
                   g_core.descriptor()->install_input_feed;
         if (offered) install = g_core.descriptor()->install_input_feed;
+        if (offered && (g_core.enabled() & kCapViewTurn)) install_view = g_core.descriptor()->install_view_turn;
+        view_given = g_core.gives(kCapViewTurn);
     }
     input_feed::set_allowed(given);
+    input_feed::set_view_allowed(view_given);
     if (g_feed_installed || !install || !g_feed_wanted || !g_feed_wanted()) return;
     g_feed_installed = true;
     const char* error = install();
     input_feed::set_install_error(error);
     char text[200];
-    std::snprintf(text, sizeof(text), "FrameWarp: predicted camera - the game's mouse reads %s%s", error ? "not hooked: " : "hooked",
+    std::snprintf(text, sizeof(text), "FrameWarp: predictive view - the game's mouse reads %s%s", error ? "not observed: " : "observed",
                   error ? error : "");
     diag_log(error ? reshade::log::level::warning : reshade::log::level::info, text);
+    if (error || !install_view) return;
+    const char* view_error = install_view();
+    g_view_error = view_error;
+    std::snprintf(text, sizeof(text), "FrameWarp: view turn - the engine's camera %s%s", view_error ? "not hooked: " : "hooked",
+                  view_error ? view_error : "");
+    diag_log(view_error ? reshade::log::level::warning : reshade::log::level::info, text);
+}
+
+// kCapForegroundMouse: the observer runs while the capability is given (the presenter decides whether to use what it sees); given
+// up - the adapter faulted, or switched off - it is removed. It does not depend on the predictive view: the pose uses it too.
+void foreground_mouse_present() {
+    const char* (*install)() = nullptr;
+    void (*remove)() = nullptr;
+    bool given = false;
+    {
+        std::lock_guard lock(g_mutex);
+        given = g_core.gives(kCapForegroundMouse);
+        if (const AdapterDescriptor* d = g_core.descriptor()) { install = d->install_foreground_mouse; remove = d->remove_foreground_mouse; }
+    }
+    if (given && !g_fg_mouse_tried && install) {
+        g_fg_mouse_tried = true;
+        g_fg_mouse_error = install();
+        g_fg_mouse_running = g_fg_mouse_error == nullptr;
+        char text[200];
+        std::snprintf(text, sizeof(text), "FrameWarp: foreground mouse - the game's raw mouse input %s%s",
+                      g_fg_mouse_error ? "not observed: " : "observed on its own thread (the presenter switches to it once proven)",
+                      g_fg_mouse_error ? g_fg_mouse_error : "");
+        diag_log(g_fg_mouse_error ? reshade::log::level::warning : reshade::log::level::info, text);
+    } else if (!given && g_fg_mouse_running && remove) {
+        remove();
+        g_fg_mouse_running = false;
+        g_fg_mouse_error = "given up with the game adapter";
+        diag_log(reshade::log::level::info, "FrameWarp: foreground mouse - observer removed (the game adapter no longer gives it)");
+    }
 }
 
 // (registered after the add-on's own present event, so it runs before the add-on's ReShade present: what the adapter
@@ -298,6 +345,7 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
     dispatch(e);
     viewmodel_present(queue, chain);
     feed_present();
+    foreground_mouse_present();
 }
 void on_destroy_resource(device*, resource res) {
     {
@@ -372,12 +420,19 @@ void init(HudSink hud_sink, ViewmodelWanted viewmodel_wanted, ViewmodelSink view
 
 void shutdown() {
     std::lock_guard lock(g_mutex);
+    if (g_core.descriptor() && g_core.descriptor()->remove_view_turn && g_feed_installed) g_core.descriptor()->remove_view_turn();
+    if (g_core.descriptor() && g_core.descriptor()->remove_foreground_mouse && g_fg_mouse_running) g_core.descriptor()->remove_foreground_mouse();
+    g_fg_mouse_running = g_fg_mouse_tried = false;
+    g_fg_mouse_error = "not started";
+    input_feed::set_view_allowed(false);
+    input_feed::end_view();
+    input_feed::set_shared(nullptr);
     g_core.shutdown();
     g_hud_sink = nullptr;
     g_vm_wanted = nullptr;
     g_vm_sink = nullptr;
     g_feed_wanted = nullptr;
-    input_feed::set_allowed(false);  // (the hook, if installed, stays: it passes the reads on, and the total is given back)
+    input_feed::set_allowed(false);  // (the hook, if installed, stays: it passes the reads on unchanged)
     viewmodel_cover::reset();
     g_back_buffers.clear();
     g_blend_states.clear();
@@ -387,6 +442,13 @@ void shutdown() {
 bool gives(Capability cap) {
     std::lock_guard lock(g_mutex);
     return g_core.gives(cap);
+}
+
+bool viewmodel_available() {
+    if (!g_registered) return false;  // (no adapter: no lock taken)
+    std::lock_guard lock(g_mutex);
+    return g_core.active() && !g_core.faulted() && (g_core.offered() & g_core.enabled() & kCapFirstPerson) &&
+           g_core.first_health() != Health::kDetached;
 }
 
 bool claims_back_buffer_hud(std::uint64_t resource) {
@@ -400,8 +462,12 @@ Status status() {
     Status s;
     s.name = g_core.name();
     s.health = g_core.health();
+    s.first_health = g_core.first_health();
     s.offered = g_core.offered();
     s.enabled = g_core.enabled();
+    s.view_error = g_view_error;
+    s.fg_mouse_error = g_fg_mouse_error;
+    s.fg_mouse = g_fg_mouse_running ? xray_mouse::channel() : nullptr;
     return s;
 }
 

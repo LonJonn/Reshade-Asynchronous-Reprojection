@@ -12,6 +12,7 @@ so it costs other games nothing.
 | `host.cpp` | The adapter table, the ReShade events turned into `AdapterEvent`, the hand-over to the producer |
 | `xray.cpp` | The X-Ray adapter: the worked example |
 | `xray_input.cpp` | Its mouse hook (DirectInput 8) |
+| `xray_view.cpp`, `xray_view_math.hpp`, `rtti.hpp` | Its view turn: hooks on engine virtual functions |
 
 ## Capabilities
 
@@ -19,26 +20,28 @@ so it costs other games nothing.
 |---|---|---|---|
 | `kCapHud` | where the game starts drawing its HUD | the HUD-less picture | Direct3D 11 |
 | `kCapFirstPerson` | which draws are the hands and weapon, and their depth range | [the viewmodel mask](viewmodel-mask-and-predicted-camera.md) | Direct3D 11 |
-| `kCapInputFeed` | where the game reads the mouse | [the predicted camera](viewmodel-mask-and-predicted-camera.md) | any API |
+| `kCapInputFeed` | where the game reads the mouse (observed, never changed) | [the predictive view](viewmodel-mask-and-predicted-camera.md) | any API |
+| `kCapViewTurn` | how to turn only the rendered camera (with the mouse reads) | the predictive view without moving the game's aim | X-Ray |
+| `kCapForegroundMouse` | the game's own raw mouse input, observed as it arrives (never changed) | every mouse report for the pose and the predictive feed while the game is in the foreground (E022) | X-Ray |
 | `kCapSceneBehind`, `kCapOverlays` | the G-buffer behind the hands, screen-fixed overlays | nothing yet | reserved |
 
-Each can be switched off in `[FrameWarp]`: `AdapterHud=0`, `AdapterFirstPerson=0`, `AdapterInputFeed=0`.
+Each can be switched off in `[FrameWarp]`: `AdapterHud=0`, `AdapterFirstPerson=0`, `AdapterInputFeed=0`, `AdapterViewTurn=0`,
+`AdapterForegroundMouse=0`.
 `Adapter=off` disables adapters; `Adapter=<id>` forces one on a game it does not match.
 
 ## Trust
 
-An adapter starts on probation: nothing it says is used. Each frame it returns a verdict from `end_frame()`:
+The host checks HUD and first-person evidence separately. The HUD uses
+`end_frame()`. First-person replay requires matching immediate draws and a
+valid depth interval. Each rule qualifies after 30 confirmed frames and
+detaches after 10 contradictions in its last 60 observations. Missing
+evidence leaves the rule unchanged. A swap-chain reset restarts probation
+for rules that have not detached.
 
-- `kConfirmed`: what it claims was seen and held. After 30 such frames it is trusted.
-- `kContradicted`: seen and broken. 10 of the last 60 verdicts, and it is let go for the run.
-- `kNotSeen`: menus, loading screens, no weapon out. Counts for nothing.
-
-A new swap chain or resolution puts it back on probation. A fault inside an adapter is caught and lets it go; the
-game and FrameWarp carry on.
-
-Trust is for the adapter as a whole. X-Ray's verdicts come from its HUD rule, so its other capabilities ride on that.
-**An adapter without a HUD rule must give verdicts from something else it can check**, such as first-person draws
-appearing where they should, or it is never trusted.
+The input hook checks for a relative mouse. The view hook also checks
+the camera layout, buffered reads, fitted sensitivity and presenter state.
+A failed view check cannot authorize changing input. A fault caught by
+the host disables all adapter output for the run.
 
 ## Writing one for another game
 
@@ -85,30 +88,56 @@ Rules:
 - Add `{"<id>", "<name for the panel>", my_matches, my_create}` to `table()` in `host.cpp`.
 - Add the `.cpp` to the add-on's and `adapter_tests`' sources in `CMakeLists.txt`.
 
-### 4. Mouse feed (optional)
+### 4. Mouse reads and view turn (optional)
 
 Only for a single-player game that reads the mouse **once a frame and applies it at once**, with no smoothing.
 
 Write an `install` function (the descriptor's `install_input_feed`; return `nullptr` on success, else why not) that
-hooks the game's mouse read. In the hook, after calling the original:
+hooks the game's mouse read to **observe** it: pass every read on unchanged, and note what the game read and when
+while `fw::input_feed::observe_reads()` says a turn can use it. The view turn (`install_view_turn`, `kCapViewTurn`)
+then asks `fw::input_feed::view_target` once per rendered image for the turn: the counts the game has not read yet
+plus the forecast. It turns only the rendered camera and restores it before the UI. Hook only the mouse, and only
+relative movement. See `xray_input.cpp` and `xray_view.cpp`.
 
-```cpp
-int dx = 0, dy = 0;
-fw::input_feed::change_at_read(dx, dy);   // what to add to this read
-if (dx || dy) {
-    // add it to what the game is about to read, then report what was really placed
-    fw::input_feed::placed(dx, dy, placed_x, placed_y);   // always call it; call missed() too if it did not all fit
-}
-```
+Never change what the game reads. FrameWarp used to add counts to the game's mouse reads ("legacy mouse input"). E020
+retired that path.
 
-`placed` matters: the presenter takes out of the shown camera exactly what reached the game. Hook only the mouse,
-and only relative movement. See `xray_input.cpp` for buffered and state reads.
+### 4b. Foreground mouse (optional)
+
+Windows merges raw mouse input for a background receiver - the presenter's own registration - into ~8 ms reports, while
+the foreground game gets every report (E021: 0.995 ms against 8 ms). An adapter whose game takes its mouse from raw input
+in its own process can offer `kCapForegroundMouse` (descriptor: `install_foreground_mouse`, `remove_foreground_mouse`). The
+X-Ray one (`xray_mouse.cpp`) finds the game's raw mouse registration (`GetRegisteredRawInputDevices`) and puts a
+thread-specific `WH_GETMESSAGE` hook on the thread its `WM_INPUT` reaches - in the game's process only, no global hook. It
+counts a `WM_INPUT` only as it is removed (`PM_REMOVE`), reads it with `GetRawInputData`, passes it on untouched, and
+writes foreground (`RIM_INPUT`) relative motion to its channel (`shared/foreground_mouse.hpp`). It never registers,
+re-registers or consumes anything. A maintenance thread follows the registration every 100 ms, because DirectInput drops
+and remakes it on focus and menus.
+
+The presenter decides which source to use (`presenter/mouse_arbiter.hpp`), and only it writes the pose's mouse and
+`PredictFeed::raw`. It takes the foreground source only at a rest, and only once that source's time-weighted interval
+beats the background's. That also catches a game that retrieves its input only once a frame. It gives the source up
+mid-movement when the game loses the focus, the observer re-hooks or goes silent, the reader overflows or reports arrive
+stale. Neither repeated nor stale counts reach the pose. Every other game, and every failure, keeps the background source.
+
+Once proven, the foreground source stays in use across rests, slow sparse movement and short hitches (E023). Only its
+delivery counts after that: the gap before reports that arrive together, never a gap with no movement in it. A
+game that keeps reading its input once a frame, for half a second of movement, loses the source at the next rest. A
+short background report the foreground has not matched within 12 ms is recovered once, at its own time. The
+foreground stays in use, with no back-off. If the foreground reports the same counts later, they are not passed on
+again. Only three unmatched background reports in a row, rests included, count as a silent observer. That forces the
+background source and starts the back-off. Background counts still owed when a movement ends are absorbed when
+they arrive.
+
+The panel's camera section shows the source in use, both rates and why the foreground one is not in use. The presenter
+log notes each change of source with its reason, each recovery (counts, delay, later matches) and each slow judgement. `tests/mouse_arbiter_tests.cpp` covers the rules; `tests/foreground_mouse_tests.cpp` runs the real
+observer on a real registration. Set FW_TEST_MOUSE_MOVES=1 to include injected relative moves that briefly move the cursor.
 
 ### 5. Test
 
 - `tests/adapter_tests.cpp`: feed synthetic events; check what is classified, and when trust is given and lost.
 - In game: the Debug section shows the adapter's name, state and capabilities. Use the outline views for first
-  person, and turn the camera for a minute before judging the predicted camera, so the mouse gain is learned.
+  person, and turn the camera for a minute before judging the predictive view, so the mouse gain is learned.
 
 ## What belongs in an adapter
 

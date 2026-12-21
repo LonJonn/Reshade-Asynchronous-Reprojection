@@ -1,6 +1,7 @@
 // FrameWarpPresenter: presents the game's latest frame at display rate, reprojected with NVIDIA
 // Latewarp to the camera predicted from raw mouse input and the game's own camera history.
 #include "presenter/pose.hpp"
+#include "presenter/camera_update.hpp"
 #include "presenter/camera_estimator.hpp"
 #include "presenter/motion_search.hpp"
 #include "presenter/frame_clock.hpp"
@@ -8,6 +9,8 @@
 #include "presenter/renderer.hpp"
 #include "presenter/output_effects.hpp"
 #include "presenter/memory_guard.hpp"
+#include "presenter/refresh_budget.hpp"
+#include "presenter/mouse_arbiter.hpp"
 #include "shared/camera_check.hpp"
 #include "shared/input_feed.hpp"
 #include "shared/test_bench.hpp"
@@ -535,7 +538,8 @@ void open_recordings() {
             return f;
         };
         g_app.csv_events = open_csv(L"events.csv", "qpc,kind,tid,frame,extra");
-        g_app.csv_mouse = open_csv(L"mouse.csv", "qpc,dx,dy,fed");  // (fed 1: counts the add-on fed the game - the predicted camera)
+        g_app.csv_mouse = open_csv(L"mouse.csv", "qpc,dx,dy,fed,source");  // (fed: always 0 since E020 - the retired legacy mouse input's rows were 1;
+                                                                             // source: 0 background, 1 foreground, 2 test bench - E022, mouse_arbiter.hpp)
         g_app.csv_stick = open_csv(L"stick.csv", "qpc,x,y");
         g_app.csv_upscaler = open_csv(L"upscaler.csv",
             "qpc,ngx_feature,ngx_create_flags,ngx_render_w,ngx_render_h,ngx_out_w,ngx_out_h,ngx_subrect_w,ngx_subrect_h,ngx_depth_w,ngx_depth_h,ngx_depth_format,"
@@ -551,7 +555,8 @@ void open_recordings() {
         g_app.csv_sources = open_csv(L"sources.csv",
             "frame,qpc_sim,qpc_constants,qpc_present,qpc_ingest,px,py,pz,fx,fy,fz,ux,uy,uz,rx,ry,rz,fov,aspect,reset,mouse_gate,has_depth,has_hudless,"
             "p00,p01,p02,p03,p10,p11,p12,p13,p20,p21,p22,p23,p30,p31,p32,p33,"
-            "c00,c01,c02,c03,c10,c11,c12,c13,c20,c21,c22,c23,c30,c31,c32,c33,fed_x,fed_y");
+            "c00,c01,c02,c03,c10,c11,c12,c13,c20,c21,c22,c23,c30,c31,c32,c33,fed_x,fed_y,"
+            "run_id,requested,active,reason,read_qpc,render_qpc,report_qpc,unread_x,unread_y,forecast_x,forecast_y,turn_yaw,turn_pitch,report_times,overscan_shown");
         {
             std::string header = "frame,mode,near_spots,measured,turn2,motion_dot_turn,w_turn2,w_motion_dot_turn,w_sum_x1000,share_sum_x250,"
                                  "motion_len_x10,turn_len_x10,info_sum,motion_over_2turn";
@@ -561,7 +566,7 @@ void open_recordings() {
         }
         g_app.csv_outputs = open_csv(L"outputs.csv",
             "qpc,source_frame,warped,yaw,pitch,horizon_ms,gpu_ms,mark,t_submit,t_gpu_start,t_gpu_end,last_present,present_count,present_refresh,"
-            "sync_refresh,sync_qpc,stats_hr,t_wake,cam_x,cam_y,cam_z,cam_fx,cam_fy,cam_fz,orbit_used,orbit_learned,orbit_consistent,orbit_side,orbit_lift,vm,fed_yaw,fed_pitch,pred_h");
+            "sync_refresh,sync_qpc,stats_hr,t_wake,cam_x,cam_y,cam_z,cam_fx,cam_fy,cam_fz,orbit_used,orbit_learned,orbit_consistent,orbit_side,orbit_lift,vm,fed_yaw,fed_pitch,pred_h,run_id,shown_frame,requested,active,reason,turn_yaw,turn_pitch,auto_mode,engine,overscan_on");
     }
     g_recording.store(true, std::memory_order_release);
 }
@@ -1088,7 +1093,6 @@ std::uint32_t hardware_scheduling(const LUID& adapter) {
     return caps.HwSchEnabled ? 2u : 1u;
 }
 
-void take_fed();  // (the predicted camera - below)
 void render_thread() {
     auto& sh = *g_app.shared;
     OutputEffects fx;  // (before the renderer: it outlives it - see Renderer::set_output_effects)
@@ -1229,9 +1233,11 @@ void render_thread() {
 
     struct Held { int slot; std::uint64_t release_value; };
     std::vector<Held> held;
-    IngestedSource source;
+    IngestedSource source{};
     Camera source_camera{};
     CameraBasis source_basis{};
+    CameraUpdate source_update{};
+    RenderHistory render_history;
     double source_time = 0;
     FrameClock frame_clock;
     std::uint64_t source_frame = 0;
@@ -1239,7 +1245,7 @@ void render_thread() {
     bool first_eval = false;
     // With split queues a frame taken in becomes the source the warp uses only once the GPU has finished
     // it (Renderer::show_intake): until then the warp keeps the previous one, textures and camera together.
-    struct Incoming { IngestedSource s; Camera cam{}; CameraBasis basis{}; bool masked = false; } incoming;
+    struct Incoming { IngestedSource s; Camera cam{}; CameraBasis basis{}; CameraUpdate update{}; bool masked = false; } incoming;
     std::uint32_t last_reset = sh.settings.reset_calibration;
     double stat_start = now_seconds(), last_profile_save = stat_start;
     std::uint32_t stat_frames = 0, stat_sources = 0;
@@ -1266,6 +1272,16 @@ void render_thread() {
     std::uint64_t as_is_frame = 0;
     std::uint32_t as_is_w = 0, as_is_h = 0;
     bool presented_last = true, paced_last = false;
+    // The warp's share of the GPU (E025, presenter/refresh_budget.hpp): an unchanged warp not drawn again, an expensive one drawn on
+    // part of the refreshes. FW_WARP_GPU_SHARE (development): the share, 0-1 (0: no thinning; default 0.5).
+    fw::RefreshBudget refresh_budget;
+    {
+        wchar_t v[32] = {};
+        if (GetEnvironmentVariableW(L"FW_WARP_GPU_SHARE", v, 32) > 0) refresh_budget.share = std::clamp(_wtof(v), 0.0, 1.0);
+        logf("warp GPU budget: %.0f%% of the GPU at most for the warp, an unchanged warp not drawn again", refresh_budget.share * 100.0);
+    }
+    float refresh_budget_seen_ms = -1.0f;
+    double refresh_budget_told = 0;
     double enabled_since = 0;
     bool generation_logged = false;
     CameraCheck camera_check;        // the game's own camera against its motion vectors
@@ -1417,8 +1433,8 @@ void render_thread() {
     std::uint64_t log_paced = 0;  // (presents whose turn even pacing made, since the last log line)
     // Auto latency "camera as of now": the time ahead of Auto's camera in use (s).
     double now_ahead = 0;
-    // The predicted camera (input_feed.hpp): the horizon fed, how far past its frame's input cutoff each refresh's camera is (the
-    // auto horizon); the log every 5 s.
+    // The predictive view (input_feed.hpp): the forecast's horizon, how far past its frame's input cutoff each refresh's camera is
+    // (the auto horizon); the log every 5 s.
     FeedHorizon feed_horizon;
     double feed_logged = 0;
     LONG feed_reason_was = -1;
@@ -1467,29 +1483,29 @@ void render_thread() {
         // (development, the panel's "Feature test" - Settings::dev_features_off: categories switched off over the settings, by
         // what they do in the picture; logged with the GPU time of the time before each change - see apply_feature_test)
         apply_feature_test(settings, renderer);
-        take_fed();
         {
             PredictFeed& fd = sh.feed;
             const double t = now_seconds();
-            // (fed only while the camera shown follows the mouse: the model's gate open, the camera following, a gain fitted)
+            // (forecast only while the camera shown follows the mouse: the model's gate open, the camera following, a gain fitted)
             LONG reason = kFeedOn;
-            if (!g_app.visible || !settings.enabled || settings.show_original || !g_app.has_frames) reason = kFeedNoPresenter;
+            if (!g_app.visible || !settings.enabled || settings.show_original || !g_app.has_frames || !source.has_depth) reason = kFeedNoPresenter;
             else if (!settings.use_mouse || !g_app.model.camera_follows_mouse() || !g_app.model.mouse_gate() ||
                      (g_app.model.gain(0) == 0.0 && g_app.model.gain(1) == 0.0)) reason = kFeedNotFollowing;
-            else if (!feed_horizon.known() || feed_horizon.horizon() <= 0.0) reason = kFeedNothing;
             fd.horizon_ms = float(feed_horizon.horizon() * 1000.0);
             InterlockedExchange(&fd.pitch_ok, std::fabs(g_app.model.source_pitch()) < kFeedPitchLimit ? 1 : 0);
             InterlockedExchange(&fd.reason, reason);
             InterlockedExchange(&fd.ok, reason == kFeedOn ? 1 : 0);
             InterlockedExchange64(&fd.published_qpc, qpc_now());
-            if (settings.predict_camera) {
-                if (reason != feed_reason_was) logf("predicted camera: %s", feed_reason_text(reason));
+            if (settings.predict_camera == kCameraPredict) {
+                if (reason != feed_reason_was) logf("predictive view input: %s", feed_status_text(reason));
                 if (t - feed_logged >= 5.0) {
-                    logf("predicted camera: horizon %.1f ms (auto; override %.1f), strength %.2f; add-on reads %ld, fed at %ld, "
-                         "missed %ld; fed total %ld, %ld; %s",
-                         feed_horizon.horizon() * 1000.0,
-                         double(settings.predict_horizon_ms), double(settings.predict_strength), long(fd.reads), long(fd.fed_reads),
-                         long(fd.missed), long(fd.fed_x), long(fd.fed_y), feed_reason_text(reason));
+                    logf("predictive view input: horizon %.1f ms (auto; override %.1f), strength %.2f, speed from report times; overscan margin %s; %s",
+                         feed_horizon.horizon() * 1000.0, double(settings.predict_horizon_ms), double(settings.predict_strength),
+                         forecast_margin_shown(sh.presenter.overscan_state, sh.presenter.overscan_shown) > 0.0f ? "used" : "none",
+                         feed_status_text(reason));
+                    if (shown_frame && source_update.requested == settings.predict_camera)
+                        logf("camera update: frame %llu requested %s, active %s (%s)", static_cast<unsigned long long>(shown_frame),
+                             camera_mode_name(source_update.requested), camera_mode_name(source_update.active), feed_reason_text(source_update.reason));
                     feed_logged = t;
                 }
                 feed_reason_was = reason;
@@ -1572,6 +1588,10 @@ void render_thread() {
         };
         auto commit_incoming = [&]() {
             source = incoming.s;
+            render_history.advance(source_basis, source_update, shown_frame, incoming.update, source_frame,
+                                   incoming.cam.reset || incoming.cam.position_epoch != source_camera.position_epoch);
+            source_update = incoming.update;
+            sh.presenter.update = source_update;
             source_camera = incoming.cam;
             source_basis = incoming.basis;
             source_masked = incoming.masked;
@@ -1932,6 +1952,7 @@ void render_thread() {
                 incoming.s = s;
                 incoming.cam = cam;
                 incoming.basis = to_basis(cam);
+                incoming.update = m.update;
                 // Frames that come without a simulation time and with an estimated camera (the ReShade path, its motion estimated or found;
                 // an upscaler's data alone): timed at the game's steady pace instead of when they were presented (see FrameClock).
                 const double presented = seconds(m.qpc_sim_start ? m.qpc_sim_start : m.qpc_constants);
@@ -1946,8 +1967,7 @@ void render_thread() {
                 if (!cam.estimated || camera_followed_now || camera_agrees_now) game_camera_t = now_seconds();  // (the game's camera: see measured_orbit)
                 camera_agrees_now = false;
                 if (!cam.estimated) sh.presenter.estimate_unreliable_pct = 0;
-                take_fed();
-                g_app.model.add_source(m.frame_id, source_time, seconds(qpc_now()), incoming.basis, cam.reset != 0, now_seconds(),
+                g_app.model.add_source(m.frame_id, source_time, seconds(qpc_now()), game_basis(incoming.basis, incoming.update), cam.reset != 0, now_seconds(),
                                        cam.position_epoch);
                 if (rec(g_app.csv_sources)) {
                     const auto& c = cam;
@@ -1960,7 +1980,12 @@ void render_thread() {
                     // Projection and the game's frame-to-frame reprojection (same line, appended).
                     for (float v : c.view_to_clip) wr(g_app.csv_sources, ",%.7g", v);
                     for (float v : c.clip_to_prev_clip) wr(g_app.csv_sources, ",%.7g", v);
-                    wr(g_app.csv_sources, ",%.0f,%.0f\n", g_app.model.source_fed(0), g_app.model.source_fed(1));
+                    const auto& u = incoming.update;
+                    // (fed_x, fed_y: the retired legacy mouse input's columns, kept for the recordings' layout - always 0 since E020)
+                    wr(g_app.csv_sources, ",0,0,%llu,%s,%s,%ld,%lld,%lld,%lld,%.0f,%.0f,%.0f,%.0f,%.8f,%.8f,%u,%.6f\n",
+                       static_cast<unsigned long long>(sh.session),
+                       camera_mode_name(u.requested), camera_mode_name(u.active), u.reason, u.read_qpc, u.render_qpc, u.report_qpc,
+                       u.unread[0], u.unread[1], u.forecast[0], u.forecast[1], u.applied[0], u.applied[1], u.report_times, u.overscan_shown);
                 }
                 game_has_hud_layers = s.has_hudless && s.has_ui && settings.use_ui_tags;
                 // Two independent parts of the no-warp mask: the HUD (only games without HUD layers) and
@@ -2321,6 +2346,7 @@ void render_thread() {
                     static_assert(sizeof(IngestedSource) <= sizeof(HandoffSet::source), "the frame fits the handoff set");
                     std::memcpy(hs.source, &source, sizeof(IngestedSource));
                     hs.camera = source_camera;
+                    hs.update = source_update;
                     hs.frame_id = source_frame;
                     hs.serial = ++handed;
                     hs.source_time = source_time;
@@ -2576,6 +2602,10 @@ void render_thread() {
                     IngestedSource s{};
                     std::memcpy(&s, hs.source, sizeof(IngestedSource));
                     source = s;
+                    render_history.advance(source_basis, source_update, shown_frame, hs.update, hs.frame_id,
+                                           hs.camera.reset || hs.position_epoch != source_camera.position_epoch);
+                    source_update = hs.update;
+                    sh.presenter.update = source_update;
                     source_camera = hs.camera;
                     source_basis = to_basis(hs.camera);
                     source_masked = renderer.no_warp_mask() != nullptr;
@@ -2587,8 +2617,7 @@ void render_thread() {
                     handed_mv_valid = (hs.flags & 32u) != 0;
                     handed_mv[0] = hs.mv_scale[0]; handed_mv[1] = hs.mv_scale[1];
                     g_app.model.set_camera_trusted((hs.flags & 2u) != 0);
-                    take_fed();
-                    g_app.model.add_source(hs.frame_id, hs.source_time, seconds(hs.taken_qpc), source_basis, hs.camera.reset != 0, now_seconds(),
+                    g_app.model.add_source(hs.frame_id, hs.source_time, seconds(hs.taken_qpc), game_basis(source_basis, hs.update), hs.camera.reset != 0, now_seconds(),
                                            hs.position_epoch);
                     first_eval = true;
                     if (shown_frame != source_frame) shown_since = now_seconds();
@@ -2762,6 +2791,7 @@ void render_thread() {
             source_frame = sh.latest_ready_frame;
             pacing_paused = true;
             as_is_frame = 0;  // (the window may have been hidden: drawn again when it comes back)
+            refresh_budget.presented_other();
             presented_last = true;
             Sleep(10);
             continue;
@@ -2780,6 +2810,14 @@ void render_thread() {
         // Without pacing, the frame is taken in right here, in the refresh (paced loops take frames in
         // between refreshes, above).
         auto* list = renderer.begin_frame();
+        // (the warp's GPU budget: this refresh's share, and the warp's latest measured time)
+        refresh_budget.refresh(vblank.valid() ? vblank.period * 1000.0 / double(g_qpc_frequency) : 0.0);
+        if (renderer.last_gpu_ms() != refresh_budget_seen_ms) {
+            refresh_budget_seen_ms = renderer.last_gpu_ms();
+            refresh_budget.measured(refresh_budget_seen_ms);
+        }
+        fw::PictureKey warp_key;  // (what this refresh's warp draws - own engine only)
+        bool warp_held = false;   // (the budget: not drawn - the picture on screen stays)
         if (!paced && !renderer.split()) {
             const int newest = find_newest();
             if (newest >= 0) take_in(newest);
@@ -2804,6 +2842,7 @@ void render_thread() {
         const bool overscan_on = own_engine && renderer.overscan_usable();
         {
             const std::uint32_t state = !renderer.overscan_wanted() ? 0u : overscan_on ? 1u : 2u;
+            sh.presenter.overscan_shown = overscan_on ? overscan_shown : 0;
             const char* note = state != 2 ? ""
                 : !own_engine ? "needs XPAR's own warp engine"
                 : !renderer.tether() ? "needs the continuous warp"
@@ -2816,9 +2855,10 @@ void render_thread() {
             std::snprintf(sh.presenter.overscan_note, sizeof(sh.presenter.overscan_note), "%s", note);
             sh.presenter.overscan_state = state;
         }
-        // The viewmodel mask (Settings::viewmodel_mask - our features, testing): the first-person models by their exact outline, from a
-        // game adapter's coverage and depth range (Renderer::set_viewmodel). Only the own engine's continuous warp can; otherwise, or
-        // for a frame without them, the warp as without it. The panel's line: the last 10 s.
+        // The viewmodel mask (Settings::viewmodel_mask - automatic since E020: the add-on sets it while the game adapter tells the
+        // first-person draws): the first-person models by their exact outline, from the adapter's coverage and depth range
+        // (Renderer::set_viewmodel). Only the own engine's continuous warp can; otherwise, or for a frame without them, the warp as
+        // without it. The panel's line: the last 10 s.
         renderer.set_viewmodel(own_engine && settings.viewmodel_mask != 0, int(std::min(settings.viewmodel_view, 2u)));
         {
             static std::uint32_t vm_refreshes = 0, vm_with = 0, vm_warps_at = 0;
@@ -2837,8 +2877,8 @@ void render_thread() {
             const std::uint32_t state = !wanted ? 0u : note[0] ? 2u : 1u;
             if (state != sh.presenter.viewmodel_state) {
                 if (state == 1) logf("viewmodel mask: in use");
-                else if (state == 2) logf("viewmodel mask: asked for but not in use: %s", note);
-                else logf("viewmodel mask: off");
+                else if (state == 2) logf("viewmodel mask: available but not in use: %s", note);
+                else logf("viewmodel mask: off (no game adapter tells the first-person draws)");
             }
             std::snprintf(sh.presenter.viewmodel_note, sizeof(sh.presenter.viewmodel_note), "%s", note);
             sh.presenter.viewmodel_state = state;
@@ -2861,7 +2901,12 @@ void render_thread() {
             if (settings.auto_prediction != 7) zero_offset_set = false;
             g_app.model.set_position_clock(t_camera);
             g_app.model.set_refresh_interval(vblank.period > 0 ? vblank.period / double(g_qpc_frequency) : 0.0);
-            Prediction p = g_app.model.predict(t_camera);
+            auto relative = [&](Prediction p) {
+                return view_mode(source_update.active) || (shown_frame != source_frame && view_mode(incoming.update.active))
+                    ? from_render(p, source_basis, g_app.model.world_up()) : p;
+            };
+            auto predict = [&](double t) { return relative(g_app.model.predict(t)); };
+            Prediction p = predict(t_camera);
             // Camera as of now (Auto latency 5): Auto's camera moved forward to this moment, the mouse up to now
             // through the learned model - as far as the uncovered edge allows: no more of the screen than
             // edge_limit_pct of its width beyond what Auto's own camera uncovers (bisection on the time; the
@@ -2881,16 +2926,16 @@ void render_thread() {
                 const double limit_x = edge_x(p) + extra, limit_y = edge_y(p) + extra;
                 auto within = [&](const Prediction& q) { return edge_x(q) <= limit_x && edge_y(q) <= limit_y; };
                 double allowed = ahead;
-                if (!settings.edge_unlimited && !within(g_app.model.predict(t_camera + ahead))) {
+                if (!settings.edge_unlimited && !within(predict(t_camera + ahead))) {
                     double lo = 0, hi = ahead;
                     for (int it = 0; it < 7; ++it) {
                         const double mid = 0.5 * (lo + hi);
-                        if (within(g_app.model.predict(t_camera + mid))) lo = mid; else hi = mid;
+                        if (within(predict(t_camera + mid))) lo = mid; else hi = mid;
                     }
                     allowed = lo;
                 }
                 now_ahead = std::clamp(now_ahead + std::clamp(allowed - now_ahead, -0.6e-3, 0.25e-3), 0.0, ahead);
-                if (now_ahead > 0) p = g_app.model.predict(t_camera + now_ahead);
+                if (now_ahead > 0) p = predict(t_camera + now_ahead);
             } else if (settings.auto_prediction == 6) {
                 // Lowest latency without edge fill: the latest camera time whose view stays between the game's last two
                 // frames' cameras (per axis) - everything the warp reveals then was rendered by one of them (the older
@@ -2899,7 +2944,9 @@ void render_thread() {
                 const double ahead = std::max(0.0, g_app.model.latency() - g_app.model.effective_prediction());
                 const double frame = g_app.model.frame_interval();
                 double previous[2] = {0, 0};
-                g_app.model.previous_source_delta(previous);
+                if (render_history.corrected || (shown_frame != source_frame && view_mode(incoming.update.active)))
+                    render_history.delta(source_basis, g_app.model.world_up(), previous);
+                else g_app.model.previous_source_delta(previous);
                 constexpr double kTolerance = 1e-3;  // radians (~0.06 degrees)
                 auto covered = [&](const Prediction& q) {
                     const double d[2] = {q.yaw, q.pitch};
@@ -2910,7 +2957,7 @@ void render_thread() {
                 // (predict(t) shows the camera as of t - ahead: the oldest allowed is one frame before the newest frame)
                 const double oldest = std::min(0.0, g_app.model.source_time() - (frame > 0 ? frame : 0.0) + ahead - t_camera);
                 double allowed = ahead;
-                const Prediction furthest = g_app.model.predict(t_camera + ahead);
+                const Prediction furthest = predict(t_camera + ahead);
                 // (forward only while the camera turns: standing still everything is covered, which says nothing - the time crept up to
                 // all of `ahead` in about a second, 0.25 ms a refresh, and the next turn started a whole game frame further on, with
                 // the room of none: a big smear across the screen every time, in every game, while a turn kept going never had it)
@@ -2920,7 +2967,7 @@ void render_thread() {
                     double lo = oldest, hi = ahead;
                     for (int it = 0; it < 8; ++it) {
                         const double mid = 0.5 * (lo + hi);
-                        if (covered(g_app.model.predict(t_camera + mid))) lo = mid; else hi = mid;
+                        if (covered(predict(t_camera + mid))) lo = mid; else hi = mid;
                     }
                     allowed = lo;
                 }
@@ -2938,7 +2985,7 @@ void render_thread() {
                     now_ahead = std::clamp(now_ahead + std::clamp(low - now_ahead, -0.1e-3, 0.1e-3), oldest, ahead);
                 } else
                     now_ahead = std::clamp(now_ahead + std::clamp(allowed - now_ahead, -1.5e-3, turning ? 0.25e-3 : 0.0), oldest, ahead);
-                if (now_ahead != 0) p = g_app.model.predict(t_camera + now_ahead);
+                if (now_ahead != 0) p = predict(t_camera + now_ahead);
             } else if (settings.auto_prediction == 7) {
                 // XPAR adds no latency: the turn shown as of the present less the game's own latency - the median the XPAR row
                 // under the frame counter counts against (LatencyRows), which then reads 0. Not ahead of the game's latency (5,
@@ -2956,7 +3003,7 @@ void render_thread() {
                 // (followed at most 0.1 ms a refresh: the median steps as frames come in - a jump would show as a hitch in a turn)
                 if (!zero_offset_set) { zero_offset = target; zero_offset_set = true; }
                 else zero_offset += std::clamp(target - zero_offset, -0.1e-3, 0.1e-3);
-                p = g_app.model.predict_camera_time(t_camera + zero_offset);
+                p = relative(g_app.model.predict_camera_time(t_camera + zero_offset));
                 now_ahead = zero_offset + g_app.model.latency();  // (the same time, as predict(t_camera + now_ahead) asks it)
             } else {
                 now_ahead = 0;
@@ -3086,9 +3133,26 @@ void render_thread() {
                 } else {
                     renderer.set_fill_cross(nullptr);
                 }
-                warped = unmoved || renderer.own_warp(source, settings.use_ui_tags != 0, inputs.no_warp_mask != nullptr, m.data(), inputs.depth_inverted,
-                                                     settings.background_memory != 0, generated,
-                                                     settings.edge_fill == 1, input_part ? m_input.data() : nullptr);
+                // (the warp's GPU budget - see presenter/refresh_budget.hpp: decided before anything is recorded; not with anything else
+                // drawn that changes - debug views, recording, the test bench, a frame counter change - nor a picture known to be gone)
+                if (!unmoved) {
+                    warp_key.valid = true;
+                    warp_key.shown = shown_frame; warp_key.taken = source_frame;
+                    std::memcpy(warp_key.m, m.data(), sizeof(warp_key.m));
+                    warp_key.input = input_part;
+                    if (input_part) std::memcpy(warp_key.m_input, m_input.data(), sizeof(warp_key.m_input));
+                    warp_key.generated = generated;
+                    warp_key.held_back = float(held_back); warp_key.held_between = held_between;
+                    warp_key.objects = objects_between ? int(std::min<std::uint32_t>(settings.object_interp, 2u)) : 0;
+                    warp_key.w = renderer.width(); warp_key.h = renderer.height();
+                    const bool may_hold = g_app.visible && g_app.has_frames && !settings.overlay_debug && !settings.show_mask && !g_rec.active &&
+                                          !g_rec.busy && !g_bench.on && !g_always_warp && !renderer.fps_counter_dirty();
+                    warp_held = refresh_budget.decide(warp_key, may_hold) != fw::RefreshBudget::kDraw;
+                }
+                warped = unmoved || (!warp_held &&
+                                     renderer.own_warp(source, settings.use_ui_tags != 0, inputs.no_warp_mask != nullptr, m.data(), inputs.depth_inverted,
+                                                       settings.background_memory != 0, generated,
+                                                       settings.edge_fill == 1, input_part ? m_input.data() : nullptr));
                 if (!unmoved && warped) { fill_cam = p.camera; fill_cam_ok = generated < 0; }
                 // Sequence recording: the first refresh drawn for each game frame shown, as drawn - and its warp's inputs, for
                 // seq_replay FW_MATCH to draw it again from the clip (see Renderer::record_output)
@@ -3153,7 +3217,8 @@ void render_thread() {
         }
         const bool as_is = !(warped && !unmoved) && !settings.overlay_debug && !settings.show_mask && g_app.has_frames && !g_rec.busy &&
                            !renderer.fps_counter_dirty();
-        const bool same_picture = as_is && shown_frame && as_is_frame == shown_frame && as_is_w == renderer.width() && as_is_h == renderer.height();
+        // (or the warp's GPU budget held the warp: the warp on screen stays - see presenter/refresh_budget.hpp)
+        const bool same_picture = warp_held || (as_is && shown_frame && as_is_frame == shown_frame && as_is_w == renderer.width() && as_is_h == renderer.height());
         // (development, TestBench: this refresh's picture copied for the test game's scorer - BenchDoor)
         const int bench_slot = g_bench.on && !same_picture ? g_bench.arm(g_app.pid, renderer) : -1;
         const std::int64_t bench_call = qpc_now();
@@ -3199,7 +3264,19 @@ void render_thread() {
             g_bench.publish(e);
         }
         presented_last = !same_picture;
-        as_is_frame = as_is ? shown_frame : 0;
+        as_is_frame = as_is && !warp_held ? shown_frame : 0;
+        if (!same_picture) {
+            if (warped && !unmoved && warp_key.valid) refresh_budget.presented(warp_key);
+            else refresh_budget.presented_other();
+        }
+        if (now_seconds() - refresh_budget_told >= 10.0) {
+            if (refresh_budget_told > 0 && (refresh_budget.repeated || refresh_budget.thinned))
+                logf("warp GPU budget: last 10 s %u warps drawn, %u unchanged not drawn again, %u held for the budget | warp %.2f ms, budget %.0f%% of %.2f ms",
+                     refresh_budget.drawn, refresh_budget.repeated, refresh_budget.thinned, refresh_budget.cost_ms, refresh_budget.share * 100.0,
+                     vblank.valid() ? vblank.period * 1000.0 / double(g_qpc_frequency) : 0.0);
+            refresh_budget.drawn = refresh_budget.repeated = refresh_budget.thinned = 0;
+            refresh_budget_told = now_seconds();
+        }
         as_is_w = renderer.width(); as_is_h = renderer.height();
         // Ctrl+Shift+M marks "it looks bad now" in the log. Both keys (this and Ctrl+Shift+D below) only with
         // "Record detailed diagnostics" ticked: pressed by accident, a capture freezes the game for a second.
@@ -3344,13 +3421,17 @@ void render_thread() {
             static std::uint32_t vm_csv_at = 0;
             const int vm = renderer.viewmodel_warps() != vm_csv_at ? 1 : 0;
             vm_csv_at = renderer.viewmodel_warps();
-            wr(g_app.csv_outputs, "%lld,%llu,%d,%.6f,%.6f,%.4f,%.3f,%d,%lld,%lld,%lld,%u,%u,%u,%u,%lld,%ld,%lld,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%.6f,%.6f,%.2f\n",
+            wr(g_app.csv_outputs, "%lld,%llu,%d,%.6f,%.6f,%.4f,%.3f,%d,%lld,%lld,%lld,%u,%u,%u,%u,%lld,%ld,%lld,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.4f,%.4f,%.4f,%.4f,%.4f,%d,0,0,%.2f,%llu,%llu,%s,%s,%ld,%.8f,%.8f,%d,%s,%d\n",
                          qpc_now(), static_cast<unsigned long long>(source_frame), same_picture ? 2 : int(warped), applied.yaw, applied.pitch,
                          applied.horizon * 1000.0, renderer.last_gpu_ms(), mark, tm.submit, tm.gpu_start, tm.gpu_end, pstats.last_present_count,
                          pstats.present_count, pstats.present_refresh, pstats.sync_refresh, pstats.sync_qpc, static_cast<long>(pstats.hr), wake_qpc,
                          dc.pos.x, dc.pos.y, dc.pos.z, dc.fwd.x, dc.fwd.y, dc.fwd.z, g_app.model.orbit(), g_app.model.learned_orbit(),
-                         g_app.model.consistent_orbit(), g_app.model.orbit_side(), g_app.model.orbit_lift(), vm,
-                         g_app.model.source_fed_angle(0), g_app.model.source_fed_angle(1), double(sh.feed.horizon_ms));
+                         g_app.model.consistent_orbit(), g_app.model.orbit_side(), g_app.model.orbit_lift(), vm,  // (fed_yaw, fed_pitch: 0 - retired)
+                         double(sh.feed.horizon_ms),
+                         static_cast<unsigned long long>(sh.session), static_cast<unsigned long long>(shown_frame),
+                         camera_mode_name(source_update.requested), camera_mode_name(source_update.active), source_update.reason,
+                         source_update.applied[0], source_update.applied[1], warped ? int(settings.auto_prediction) : -1,
+                         warped ? (own_engine ? "xpar" : "latewarp") : "none", int(warped && overscan_on));
         }
         record_timeline(sh, settings);
         renderer.set_log_stamps(diag());  // (timestamps read back for the log alone: none without diagnostics)
@@ -3753,7 +3834,8 @@ void follow_game_window() {
     }
 }
 
-void take_mouse(std::int64_t q, long dx, long dy);
+void take_mouse(std::int64_t q, long dx, long dy, int source);
+std::mutex g_mouse_mutex;  // (the one writer of the pose's mouse and PredictFeed::raw: the arbiter's emit and the test bench, under it)
 // (TestBench: the test game's scripted mouse moves, from the bench header - see shared/test_bench.hpp; not from Windows)
 void bench_input_thread() {
     const std::wstring base = L"Local\\XPAR_Bench_" + std::to_wstring(g_app.pid);
@@ -3778,7 +3860,7 @@ void bench_input_thread() {
         if (n - taken > bench::kMouseRing) taken = n - bench::kMouseRing;
         for (; taken < n; ++taken) {
             const auto& e = h->mouse[taken % bench::kMouseRing];
-            if (owned) take_mouse(e.qpc, e.dx, e.dy);
+            if (owned) { std::lock_guard lock(g_mouse_mutex); take_mouse(e.qpc, e.dx, e.dy, 2); }
         }
     }
     if (h) UnmapViewOfFile(h);
@@ -3786,7 +3868,8 @@ void bench_input_thread() {
     if (signal) CloseHandle(signal);
 }
 
-void take_mouse(std::int64_t q, long dx, long dy) {
+// (under g_mouse_mutex: from the arbiter - one source at a time, each movement once - or the test bench)
+void take_mouse(std::int64_t q, long dx, long dy, int source) {
     // (not while the ReShade menu has the mouse: the game's camera does not move then)
     if (!g_app.shared || !g_app.shared->overlay_open) g_app.model.mouse.add(seconds(q), dx, dy);
     // (the predicted camera: every event for the add-on, which takes the speed from them at each of the game's reads - PredictFeed;
@@ -3797,28 +3880,155 @@ void take_mouse(std::int64_t q, long dx, long dy) {
         f.raw[n % PredictFeed::kRing] = {q, std::int32_t(dx), std::int32_t(dy)};
         InterlockedExchange64(&f.raw_count, n + 1);
     }
-    if (rec(g_app.csv_mouse)) wr(g_app.csv_mouse, "%lld,%ld,%ld,0\n", q, dx, dy);
+    if (rec(g_app.csv_mouse)) wr(g_app.csv_mouse, "%lld,%ld,%ld,0,%d\n", q, dx, dy, source);
 }
 
-// The predicted camera: what the add-on fed the game since the last call, into the camera model (PoseModel::add_fed) - before
-// each frame is taken and every refresh. More than the ring behind (or the add-on started again): its totals taken as they are.
-void take_fed() {
-    static LONG64 taken = 0;
-    if (!g_app.shared) return;
-    const PredictFeed& f = g_app.shared->feed;
-    const LONG64 n = f.fed_count;
-    if (n < taken || n - taken > PredictFeed::kRing) {
-        g_app.model.add_fed(now_seconds(), long(f.fed_x - g_app.model.fed_total(0)), long(f.fed_y - g_app.model.fed_total(1)));
-        if (n != taken) logf("predicted camera: %lld fed changes not taken in (the add-on started again, or the presenter fell behind) - totals taken as they are",
-                             static_cast<long long>(n - taken));
-        taken = n;
-        return;
+// E022: the raw mouse's two sources, one in use at a time (presenter/mouse_arbiter.hpp). The background one is this presenter's own
+// registration (or its helper's, inside the game); the foreground one is the game's own WM_INPUT, observed by its adapter
+// (shared/foreground_mouse.hpp) and read here on a thread of its own, woken at each report - not at the game's frames.
+MouseArbiter g_arbiter{1};
+void background_mouse(std::int64_t q, long dx, long dy) {
+    if (g_bench_input_owned.load(std::memory_order_relaxed)) return;
+    std::lock_guard lock(g_mouse_mutex);
+    g_arbiter.background(q, dx, dy);
+}
+
+bool game_in_foreground() {
+    DWORD pid = 0;
+    const HWND w = GetForegroundWindow();
+    return w && GetWindowThreadProcessId(w, &pid) && pid == g_app.pid;
+}
+
+void foreground_mouse_thread() {
+    using namespace fgmouse;
+    HANDLE map = nullptr, signal = nullptr;
+    Channel* c = nullptr;
+    LONG64 read = 0;
+    ULONGLONG open_at = 0, published_at = 0, logged_at = 0;
+    LONG logged_source = -1, logged_fallback = -1;
+    std::int64_t logged_recoveries = 0, logged_demotions = 0;
+    static Event batch[kRing];
+    auto close_channel = [&]() {
+        if (c) { c->reader_alive = 0; UnmapViewOfFile(c); }
+        if (map) CloseHandle(map);
+        if (signal) CloseHandle(signal);
+        c = nullptr; map = signal = nullptr;
+    };
+    while (g_app.running) {
+        if (!c && GetTickCount64() >= open_at) {  // (the adapter starts its observer at a present: looked for until it is there)
+            open_at = GetTickCount64() + 500;
+            map = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, fgmouse::map_name(g_app.pid).c_str());
+            c = map ? static_cast<Channel*>(MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Channel))) : nullptr;
+            signal = c ? OpenEventW(SYNCHRONIZE, FALSE, fgmouse::signal_name(g_app.pid).c_str()) : nullptr;
+            if (c && signal && c->magic == fgmouse::kMagic && c->version == fgmouse::kVersion) {
+                read = InterlockedCompareExchange64(&c->written, 0, 0);  // (what came before is not this presenter's)
+                c->reader_alive = 1;
+                logf("foreground mouse: the game's observer found (%s) - the background source until the foreground one is proven",
+                     observer_state_text(c->state));
+            } else {
+                close_channel();
+            }
+        }
+        // (the reports since the last pass, copied out, then checked against being overwritten meanwhile)
+        bool overflowed = false;
+        LONG64 n = 0;
+        if (c) {
+            const LONG64 written = InterlockedCompareExchange64(&c->written, 0, 0);
+            if (written - read > kRing) { overflowed = true; read = written; }
+            n = written - read;
+            for (LONG64 i = 0; i < n; ++i) batch[i] = c->events[(read + i) % kRing];
+            if (InterlockedCompareExchange64(&c->written, 0, 0) - read > kRing) { overflowed = true; n = 0; }
+            read = written;
+        }
+        const std::int64_t now = qpc_now();
+        const bool bench = g_bench_input_owned.load(std::memory_order_relaxed);
+        Fallback why = kFallbackNone;
+        if (!c) why = kFallbackNoChannel;
+        else if (bench) why = kFallbackBench;
+        else if (c->state != kObserverWatching || now - c->heartbeat_qpc > g_qpc_frequency) why = kFallbackObserver;
+        else if (!game_in_foreground()) why = kFallbackNotForeground;
+        MouseArbiter::Stats st;
+        MouseArbiter::Switch sw;
+        MouseArbiter::Recovery rc;
+        LONG source, fallback;
+        double fg_med, bg_med, fg_wait, fg_delivery, bg_wait;
+        {
+            std::lock_guard lock(g_mouse_mutex);
+            g_arbiter.set_foreground(now, why == kFallbackNone, why, c ? c->epoch : 0);
+            if (overflowed && !bench) g_arbiter.overflow(now);
+            if (!bench)
+                for (LONG64 i = 0; i < n; ++i) g_arbiter.foreground(now, batch[i].qpc, batch[i].dx, batch[i].dy);
+            g_arbiter.tick(now);  // (after this pass's reports: a recovery only for what they did not match)
+            st = g_arbiter.stats();
+            sw = g_arbiter.last_switch();
+            rc = g_arbiter.last_recovery();
+            source = g_arbiter.active();
+            fallback = g_arbiter.fallback(now);
+            fg_med = g_arbiter.fg_median(); bg_med = g_arbiter.bg_median();
+            fg_wait = g_arbiter.fg_wait(); fg_delivery = g_arbiter.fg_delivery(); bg_wait = g_arbiter.bg_wait();
+        }
+        const auto ms_between = [](std::int64_t a, std::int64_t b) { return double(b - a) * 1000.0 / double(g_qpc_frequency); };
+        const ULONGLONG tick = GetTickCount64();
+        if (c && (tick - published_at >= 100 || source != c->active_source)) {  // (the add-on's panel)
+            published_at = tick;
+            c->active_source = source;
+            c->fallback = fallback;
+            c->fg_rate_hz = fg_med > 0 ? float(1.0 / fg_med) : 0.0f;
+            c->bg_rate_hz = bg_med > 0 ? float(1.0 / bg_med) : 0.0f;
+            c->fg_wait_ms = float((source == kSourceForeground ? fg_delivery : fg_wait) * 1000.0);  // (what the decision uses now)
+            c->bg_wait_ms = float(bg_wait * 1000.0);
+            c->fg_taken = st.taken[kSourceForeground];
+            c->bg_taken = st.taken[kSourceBackground];
+            c->switches = st.switches;
+            c->forced_switches = st.forced;
+            c->suppressed_counts = st.suppressed;
+            c->caught_up_counts = st.caught_up;
+            c->discarded_counts = st.discarded;
+            for (int i = 0; i < kFallbackCount; ++i) c->faults[i] = st.faults[i];
+            c->reader_qpc = now;
+            c->reader_alive = 1;
+        }
+        // (the log, for live verification: every recovery (E023: a short silence, no fault) and every change of source with its
+        // reason; a change of reason at most once a second)
+        if (st.recoveries != logged_recoveries) {
+            logf("foreground mouse: recovered %+ld,%+ld counts the observer had not matched - background report %.1f ms after the last "
+                 "foreground report, passed on %.1f ms after it arrived; recoveries %lld (%lld counts), later reported by the "
+                 "foreground %lld, never %lld, late background absorbed %lld",
+                 rc.dx, rc.dy, rc.fg_last ? ms_between(rc.fg_last, rc.bg_qpc) : -1.0, ms_between(rc.bg_qpc, rc.at), st.recoveries,
+                 st.recovered, st.matched, st.unmatched, st.late_absorbed);
+            logged_recoveries = st.recoveries;
+        }
+        if (st.slow_demotions != logged_demotions) {
+            logf("foreground mouse: delivery judged slow for %.1f s of movement (wait %.2f ms, background %.2f ms) - the background "
+                 "source from the next rest, until the foreground is proven again", MouseArbiter::kSlowSustain, fg_delivery * 1000.0,
+                 bg_wait * 1000.0);
+            logged_demotions = st.slow_demotions;
+        }
+        if (source != logged_source || (fallback != logged_fallback && tick - logged_at >= 1000)) {
+            char change[160] = "";
+            if (source != logged_source && logged_source >= 0)
+                std::snprintf(change, sizeof change, " (switched %s%s%s)", sw.forced ? "mid-movement" : "at a rest",
+                              sw.why != kFallbackNone ? ": " : "", sw.why != kFallbackNone ? fallback_text(sw.why) : "");
+            logf("foreground mouse: %s source in use%s%s%s - foreground %.0f Hz (wait %.2f ms, delivery %.2f ms%s), background %.0f Hz "
+                 "(wait %.2f ms); switches %lld (forced %lld), counts held back %lld, caught up %lld, dropped %lld, stale %lld; "
+                 "recoveries %lld (%lld counts, later reported %lld, never %lld), late background absorbed %lld, slow demotions %lld",
+                 source == kSourceForeground ? "foreground" : "background", change, fallback != kFallbackNone ? " - foreground: " : "",
+                 fallback != kFallbackNone ? fallback_text(fallback) : "", fg_med > 0 ? 1.0 / fg_med : 0.0, fg_wait * 1000.0,
+                 fg_delivery * 1000.0, g_arbiter.fg_proven() ? ", proven" : "", bg_med > 0 ? 1.0 / bg_med : 0.0, bg_wait * 1000.0,
+                 st.switches, st.forced, st.suppressed, st.caught_up, st.discarded, static_cast<long long>(g_arbiter.stale()),
+                 st.recoveries, st.recovered, st.matched, st.unmatched, st.late_absorbed, st.slow_demotions);
+            logged_source = source;
+            logged_fallback = fallback;
+            logged_at = tick;
+        }
+        if (c && signal) {
+            InterlockedExchange(&c->reader_waiting, 1);
+            if (InterlockedCompareExchange64(&c->written, 0, 0) == read) WaitForSingleObject(signal, 10);  // (10 ms: rests and focus)
+        } else {
+            Sleep(10);
+        }
     }
-    for (; taken < n; ++taken) {
-        const MouseEvent& e = f.fed[taken % PredictFeed::kRing];
-        g_app.model.add_fed(seconds(e.qpc) - 0.002, e.dx, e.dy);  // (at the read, 2 ms early: on the frame's side of its cutoff)
-        if (rec(g_app.csv_mouse)) wr(g_app.csv_mouse, "%lld,%ld,%ld,1\n", static_cast<long long>(e.qpc), long(e.dx), long(e.dy));
-    }
+    close_channel();
 }
 
 // (2.2 Phase 0, development: inside the game the raw mouse is read by a small process of its own -
@@ -3862,8 +4072,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             UINT size = sizeof(raw);
             if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lp), RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER)) != UINT(-1) &&
                 raw.header.dwType == RIM_TYPEMOUSE && !(raw.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) &&
-                (raw.data.mouse.lLastX || raw.data.mouse.lLastY) && !g_bench_input_owned.load(std::memory_order_relaxed))
-                take_mouse(qpc_now(), raw.data.mouse.lLastX, raw.data.mouse.lLastY);
+                (raw.data.mouse.lLastX || raw.data.mouse.lLastY))
+                background_mouse(qpc_now(), raw.data.mouse.lLastX, raw.data.mouse.lLastY);
             break;  // DefWindowProc must still run for WM_INPUT cleanup
         }
         case WM_TIMER:
@@ -3907,7 +4117,7 @@ std::thread start_mouse_from_helper() {
             if (written - read > LONG64(MouseRing::kSize)) read = written - MouseRing::kSize;
             for (; read < written; ++read) {
                 const MouseRing::Event e = ring->events[read % MouseRing::kSize];
-                take_mouse(e.qpc, e.dx, e.dy);
+                background_mouse(e.qpc, e.dx, e.dy);
             }
         }
     });
@@ -4065,12 +4275,17 @@ static int presenter_main(HINSTANCE instance, DWORD pid, const std::filesystem::
     SetLayeredWindowAttributes(g_app.overlay, 0, 255, LWA_ALPHA);
     // (not inside the game: raw input is one registration per process and usage - ours would take the game's mouse; there
     // a helper process reads it - see MouseRing)
+    // (E022: every raw mouse report passes the arbiter - set before any source can deliver one)
+    g_arbiter = MouseArbiter(g_qpc_frequency, [](const MouseArbiter::Out& o) { take_mouse(o.qpc, o.dx, o.dy, int(o.source)); });
     RAWINPUTDEVICE rid{0x01, 0x02, RIDEV_INPUTSINK, g_app.overlay};  // generic desktop / mouse
     std::thread mouse_reader;
     if (g_app.shadow) logf("shadow intake (development): Show original's intake beside FrameWarpPresenter.exe - no window, no claims");
     else if (g_app.game_intake) logf("the intake in the game: frames taken in on the game's own queue, handed to FrameWarpPresenter.exe - no window");
     else if (g_app.in_process) mouse_reader = start_mouse_from_helper();
     else if (!RegisterRawInputDevices(&rid, 1, sizeof(rid))) logf("raw input registration failed");
+    // (E022: the game's own raw mouse, where its adapter observes it - only where this presenter takes the mouse at all)
+    std::thread fg_mouse;
+    if (!g_app.shadow && !g_app.game_intake) fg_mouse = std::thread(foreground_mouse_thread);
     SetTimer(g_app.overlay, 1, 100, nullptr);
     follow_game_window();
     std::thread bench_input;
@@ -4091,6 +4306,7 @@ static int presenter_main(HINSTANCE instance, DWORD pid, const std::filesystem::
     renderer.join();
     controller.join();
     if (mouse_reader.joinable()) mouse_reader.join();
+    if (fg_mouse.joinable()) fg_mouse.join();
     if (bench_input.joinable()) bench_input.join();
     if (g_app.shared) g_app.shared->presenter.pid = 0;
     logf("exit");

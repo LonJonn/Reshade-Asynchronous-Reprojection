@@ -23,10 +23,10 @@ constexpr std::uint32_t kMaxDraws = 256;
 constexpr std::uint32_t kRetryFrames = 300;
 
 // GPU time: a pair of timestamps round each piece of the work (each draw again, the resolve), summed per frame, read back frames later.
-constexpr int kSets = 4, kStamps = 64;
+constexpr int kSets = 4, kStamps = 2 * (kMaxDraws + 1);
 struct GpuSet {
     ComPtr<ID3D11Query> disjoint, t[kStamps];
-    bool begun = false, ended = false;
+    bool begun = false, ended = false, complete = false;
     int stamps = 0;
 };
 
@@ -49,6 +49,7 @@ struct State {
     std::uint32_t failed_frames = 0;
     GpuSet gpu[kSets];
     int gpu_at = -1, gpu_next = 0;
+    std::uint32_t last_pairs = 0;
     std::vector<float> gpu_ms;
     // (the last frame's, for the panel)
     Reason last = kRNoSize;
@@ -97,7 +98,7 @@ bool ensure_device(ID3D11DeviceContext* ctx) {
 }
 
 bool ensure_shader() {
-    if (g.ps) return true;
+    if (g.ps && g.blend && g.ds) return true;
     if (g.shaders_failed) return false;
     g.shaders_failed = true;
     ComPtr<ID3DBlob> code, errors;
@@ -155,19 +156,22 @@ void gpu_begin(ID3D11DeviceContext* ctx) {
     if (!s.disjoint) {
         D3D11_QUERY_DESC d{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
         if (FAILED(g.device->CreateQuery(&d, &s.disjoint))) return;
-        d.Query = D3D11_QUERY_TIMESTAMP;
-        for (auto& t : s.t)
-            if (FAILED(g.device->CreateQuery(&d, &t))) { s = GpuSet{}; return; }
     }
+    s.complete = true;
     ctx->Begin(s.disjoint.Get());
     s.begun = true;
     s.stamps = 0;
     g.gpu_at = g.gpu_next;
     g.gpu_next = (g.gpu_next + 1) % kSets;
 }
-bool gpu_open(ID3D11DeviceContext* ctx) {  // (false: no room left, the piece not timed)
-    if (g.gpu_at < 0 || g.gpu[g.gpu_at].stamps + 2 > kStamps) return false;
+bool gpu_open(ID3D11DeviceContext* ctx) {
+    if (g.gpu_at < 0) return false;
     GpuSet& s = g.gpu[g.gpu_at];
+    if (!s.complete || s.stamps + 2 > kStamps) { s.complete = false; return false; }
+    // Allocate on demand. A partial sample must never reach the percentiles.
+    const D3D11_QUERY_DESC d{D3D11_QUERY_TIMESTAMP, 0};
+    for (int i = s.stamps; i < s.stamps + 2; ++i)
+        if (!s.t[i] && FAILED(g.device->CreateQuery(&d, &s.t[i]))) { s.complete = false; return false; }
     ctx->End(s.t[s.stamps++].Get());
     return true;
 }
@@ -185,7 +189,7 @@ void gpu_read(ID3D11DeviceContext* ctx) {
         if (!s.ended) continue;
         D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
         if (ctx->GetData(s.disjoint.Get(), &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) continue;
-        if (s.stamps < 2 || !dj.Frequency || dj.Disjoint) { s.begun = s.ended = false; continue; }
+        if (!s.complete || s.stamps < 2 || !dj.Frequency || dj.Disjoint) { s.begun = s.ended = false; continue; }
         UINT64 sum = 0;
         bool ready = true, sane = true;
         for (int i = 0; i + 1 < s.stamps && ready; i += 2) {
@@ -263,7 +267,7 @@ void draw_again(ID3D11DeviceContext* ctx, const Draw& a) {
     UINT ref = 0;
     ctx->OMGetDepthStencilState(&dss, &ref);
 
-    gpu_begin(ctx);
+    if (!g.draws) gpu_begin(ctx);
     const bool timed = gpu_open(ctx);
     if (!g.drawn) {
         const float zero[4] = {};
@@ -295,21 +299,34 @@ void before_draw(std::uint64_t ctx, const Draw& draw) {
     std::lock_guard lock(g_mutex);
     if (!g.want_w) return;
     auto* context = reinterpret_cast<ID3D11DeviceContext*>(ctx);
-    if (ensure_device(context)) draw_again(context, draw);
+    if (context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE && ensure_device(context)) draw_again(context, draw);
 }
 
 std::uint64_t present(std::uint64_t ctx, std::uint32_t width, std::uint32_t height, const char* why_not) {
     std::lock_guard lock(g_mutex);
     auto* context = reinterpret_cast<ID3D11DeviceContext*>(ctx);
-    const bool give = !why_not && g.drawn && !g.spoiled && g.cover && context;
+    ComPtr<ID3D11Device> device;
+    if (context && g.device) context->GetDevice(&device);
+    const bool same = device && device.Get() == g.device.Get() && context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE;
+    const bool give = !why_not && g.drawn && !g.spoiled && g.cover && same && width == g.w && height == g.h;
     if (give) {
         const bool timed = gpu_open(context);
         context->ResolveSubresource(g.cover.Get(), 0, g.msaa.Get(), 0, DXGI_FORMAT_R8_UNORM);
         gpu_close(context, timed);
     }
-    if (context && g.device) {
+    g.last_pairs = 0;
+    if (g.gpu_at >= 0) {
+        GpuSet& timing = g.gpu[g.gpu_at];
+        timing.complete &= give && timing.stamps == 2 * int(g.draws + 1);
+        if (timing.complete) g.last_pairs = g.draws + 1;
+    }
+    if (same) {
         gpu_end(context);
         gpu_read(context);
+    } else if (g.gpu_at >= 0) {
+        ComPtr<ID3D11DeviceContext> original;
+        g.device->GetImmediateContext(&original);
+        gpu_end(original.Get());
     }
     g.why_not = why_not ? why_not : "";
     g.last = give ? kRNone : why_not ? kRNotWanted : !g.want_w ? kRNoSize : g.spoiled ? g.frame : g.drawn ? kRTextures : g.frame;
@@ -337,6 +354,7 @@ Stats stats() {
     s.in_use = g.last == kRNone;
     s.reason = reason_text(g.last);
     s.draws = g.last_draws;
+    s.timing_pairs = g.last_pairs;
     s.skipped = g.last_skipped;
     s.width = g.w; s.height = g.h; s.samples = g.samples;
     s.handed = g.handed;

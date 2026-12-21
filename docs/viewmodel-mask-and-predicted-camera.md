@@ -1,17 +1,22 @@
 # Viewmodel mask and predicted camera
 
-Two features of this fork, both built for first-person games, both off by default. Each needs something only a
+Two features of this fork, both built for first-person games. Each needs something only a
 [game adapter](game-adapters.md) can tell. So far there is one adapter, X-Ray (S.T.A.L.K.E.R. Anomaly 1.5.3 with
-Screen Space Shaders, Direct3D 11, DLSS), and both features have been checked in game only there.
+Screen Space Shaders, Direct3D 11, DLSS), and the protocol 108 camera changes still need in-game validation.
 
-| | Viewmodel mask | Predicted camera |
+| | Viewmodel mask | Predictive view |
 |---|---|---|
 | Problem it solves | A rim of old background round the weapon on a quick turn | The warp has to cover a lot: uncovered screen edges, a displaced picture |
 | How | Keeps the weapon by its exact outline | Makes the game render closer to the camera that will be shown |
-| Panel | Warp > "Exact weapon/hands outline", under "Keep still" | Camera motion > "Predicted camera" |
-| `[FrameWarp]` keys | `ViewmodelMask` | `PredictCamera`, `PredictStrength`, `PredictHorizon` |
-| Needs from the adapter | `kCapFirstPerson` | `kCapInputFeed` |
-| Debug details | Debug section: outline views, draw counts, GPU time | Debug section: reads, fed, missed |
+| Default | Built in wherever the adapter supports it, with no setting | Off |
+| Panel | None. Debug > "Weapon outline view" shows it | Camera motion > "Predictive view", then strength and horizon |
+| `[FrameWarp]` keys | None. An old `ViewmodelMask` is ignored | `CameraUpdate`, `PredictStrength`, `PredictHorizon` |
+| Needs from the adapter | `kCapFirstPerson` | `kCapInputFeed` (observing the reads) and `kCapViewTurn` |
+| Debug details | Debug section: outline view, draw counts, GPU time | Debug section: last turn and forecast |
+
+E020 simplified both. The mask is no longer a choice, and the old `ViewmodelMask=0` no longer turns it off. The
+camera update keeps a single choice, Predictive view. Late view and legacy mouse input are gone. The speed always comes
+from report times, and active overscan is always used before forecasting.
 
 ## The viewmodel mask
 
@@ -32,48 +37,116 @@ them.
    - **character mask:** the same depth slice replaces "Keep still"'s estimate of the weapon from motion, so every
      pass that reads the mask gets the exact shape.
 
-It needs XPAR's own engine and the continuous warp, and works with the forward splat and with overscan. A frame whose
-coverage would be incomplete (more than 256 first-person draws, or stream output bound) hands nothing over, and the
-warp runs as without the mask.
+It needs XPAR's own engine and the continuous warp, and works with the forward splat and with overscan. The add-on
+turns it on while the adapter offers `kCapFirstPerson` (switched on, first-person detection not given up and the adapter
+not faulted). The replay runs only while reprojection is on with XPAR's own engine. In every other case it falls back
+gracefully: no adapter, the NVIDIA Latewarp engine, `AdapterFirstPerson=0`, an adapter still being checked, a menu or
+no weapon out. A frame whose coverage would be incomplete hands nothing over either, for example more than 256
+first-person draws or bound stream output. Such frames warp as they would without the mask. Debug shows why the mask
+is not in use.
+
+Being on by default costs GPU time in the game for each first-person draw replayed (see Debug, and the timing below).
+DLSS and Screen Space Shaders are unchanged: Anomaly with SSS draws the hands after DLSS at the screen's size, which is
+what the replay takes.
 
 The weapon is held as the game's frame has it. Its own sway and animation therefore step at the game's frame rate.
 
-## The predicted camera
+GPU timing includes each replay and the resolve. A full 256-draw frame
+uses 257 timestamp pairs. Incomplete and disjoint samples are excluded.
 
-A game frame is shown some time after the game read the mouse for it. Normally the warp covers that whole gap. Here
-the game is fed the movement the mouse is expected to make during the gap, so the frame is rendered near where it
-will be shown, and the warp covers only the prediction's error.
+## Predictive view
 
-1. **The prediction:** the raw mouse's speed over the last 16 ms × the horizon × the strength. Nothing is smoothed or
-   capped on purpose: a smoothed version turned more evenly by the numbers and looked choppier.
-2. **At each of the game's mouse reads** ([input_feed.cpp](../src/addon/input_feed.cpp),
-   [input_feed.hpp](../src/shared/input_feed.hpp)): the add-on changes the read so that the total the game is ahead by
-   matches the prediction. When the mouse stops, the next reads give it back.
-3. **In the presenter** ([pose.hpp](../src/presenter/pose.hpp)): what was fed goes into the camera model's mouse
-   history, so the model still learns the true gain, and is taken out of every camera shown. What you see follows
-   your mouse, not the game's lead.
-4. **The horizon (auto):** the median, over about 2 s, of how far past its frame's input cutoff the shown camera is.
-   It follows the latency mode. A mode that shows a camera between past frames has nothing to predict.
+`CameraUpdate` stores the panel's single choice. Its value does not reset on an update, and neither do
+`PredictStrength` and `PredictHorizon`.
 
-Nothing is fed while the camera does not follow the mouse (menus), before the mouse gain is learned, or while the
-presenter is silent; what was fed is given back. While the ReShade menu is open the reads are left untouched. Pitch is
-not fed beyond 75° up or down.
+| Saved value | Meaning since E020 |
+|---|---|
+| 0 | Off: the ordinary XPAR camera. The add-on installs no hooks on the game's input or camera |
+| 2 | Predictive view: the render uses the unread mouse counts plus a forecast up to the display time |
+| 1 (old Late view), 3 (old legacy mouse input), anything else | Off. The add-on writes 0 back on loading |
 
-**The trade:** the game's own camera really is ahead of your hand while you turn, so anything the game does with it
-(aim, hit tests) leads by the prediction until you stop.
+Strength and horizon appear only while the box is ticked. Old `PredictUseMargin` and `PredictReportTimes` keys are
+ignored, and old `PredictCamera` and `PredictViewOnly` values cannot select a mode.
 
-**Single-player only.** It changes the input the game reads. An anti-cheat can reasonably treat that as cheating.
+X-Ray peeks at the buffered mouse once per render. Missing, stale or overflowed reads skip the update. What the game
+reads is never changed: the DirectInput hook only notes the buffered reads and passes them on, including when hooks,
+layout discovery or sensitivity learning fail. Legacy mouse input changed the game's reads and repaid its balance
+later. It was retired with the `GetDeviceState` hook, the fed-count ring and the pose model's compensation for fed
+counts.
+
+Prediction adds speed times the remaining horizon times strength. `PredictHorizon` uses milliseconds, with zero
+selecting the presenter's median horizon. The speed always comes from the reports' own times. The fixed 16 ms window
+is used only when report times are out of order, which has not been seen. In the E008 replay, report times reduced
+mean forecast error from 9.85 to 9.59 counts. Reports older than 12 ms and axis reversals suppress forecasting.
+Predictive view also eases the forecast on each axis when the mouse slows or stops. It compares the last two spans
+of about 8 ms of reports. The forecast is unchanged at 85% or more of the earlier speed and gone at half. It also
+fades when the next report is overdue, from 3 ms or 1.25 report intervals, and is gone by two intervals or 12 ms.
+Steady or faster motion, rests and spans with too few counts keep the full forecast. Neither strength nor any margin
+reduces measured input.
+
+A predictive frame without a forecast still renders the unread counts. This is the internal late fallback, shown as
+`late` in the panel's counters and the recordings. It happens with nothing left of the horizon, no recent report,
+strength 0 or a forecast inside the overscan margin.
+
+**Overscan before forecasting** is automatic. While the presenter is showing an overscan crop
+(`overscan_state` 1: own engine, continuous warp, not the low-resolution path), the forecast is cut by the margin's
+angle. The game has already rendered a turn within the margin, and the warp shows it as rendered. Applying only the
+forecast beyond the margin leaves less lead to overshoot at a stop. Caveats:
+
+- The margin is used only while overscan is in use. When it is merely requested (state 2), the frame is shown whole
+  or overscan is 0%, the full forecast applies.
+- Margin used for the forecast is no longer slack for an under-predicted turn. A turn faster than forecast reaches the
+  rendered edge sooner than it would with the full forecast and the same overscan.
+- The margin's size comes from the user's overscan setting. If the game's field of view was not raised to match, the
+  crop is still real rendered pixels but the shown view is zoomed in.
+- This has not yet been measured live. The E008 replay used no overscan reduction.
+
+The adapter saves the original and rendered orientations with one frame
+token. A dry frame must show one unique producer token between Begin and
+End before turns are allowed. Missing or ambiguous tokens restart that
+check. It restores the camera before UI rendering and retains the rendered
+transform for motion history. [The presenter](../src/presenter/camera_update.hpp)
+uses their relative rotation to recover the game pose even in an estimated
+world coordinate system. It learns from that pose and warps from the image's
+rendered pose.
+
+For Anomaly, the adapter checks the world and HUD transforms, the saved
+camera and the inverse matrices before allowing a turn. X-Ray can store
+the projection inverse using its affine 4×3 calculation. The full world
+transform still needs a matching 4×4 inverse. A missing or ambiguous
+match leaves the camera untouched. ReShade.log reports the failing check
+and whether validation stopped for the session.
+
+To verify activation, tick Predictive view, close the menu, turn the camera
+and reopen the menu. The counters show how many source frames used a forecast
+and how many used only the unread input since selection. A ready input path
+alone does not confirm a turn.
+
+Enable detailed diagnostics for paired trials. Join `sources.csv` and
+`outputs.csv` by `run_id` and source `frame` to output `shown_frame`.
+The latest ingested frame can differ from the shown frame. Read `requested`,
+`active` and `reason` (FeedReason in [protocol.hpp](../src/shared/protocol.hpp))
+on each row. Turns are radians. Source rows include read, render and latest
+raw report QPC ticks, unread and forecast counts, timing choice (always 1, report times) and the
+overscan fraction used. Outputs also identify the warp engine, applied
+overscan and latency mode (-1 when no warp ran). A requested mode with no applied turn is inactive.
+The `fed_x`, `fed_y`, `fed_yaw`, `fed_pitch` and mouse `fed` columns stay for the recordings' layout and are always 0.
+Repeated unpaired frames require checking hook ordering before assessing
+quality. A run ID is the producer session, distinct from an offline test ID.
+
+**Single-player only.** It hooks the game's input reads and changes the game's camera in memory for the render. An
+anti-cheat can reasonably treat either as cheating.
 
 ## How they interact
 
-They are independent switches with separate data paths, and either works without the other.
+They have separate data paths, and either works without the other.
 
-- The predicted camera makes the warp smaller, so there is less background to uncover round the weapon and at the
+- A good forecast can make the warp smaller, so there is less background to uncover round the weapon and at the
   screen's edges.
 - The viewmodel mask cleans up the weapon's edge for whatever warp is left, including movement (walking, strafing),
-  which the predicted camera does not touch.
-- The predicted camera does nothing to the weapon itself: it is locked to the camera either way.
-- Both rely on the camera model and on the adapter being trusted (see [game adapters](game-adapters.md)).
+  which the predictive view does not touch.
+- The predictive view does nothing to the weapon itself: it is locked to the camera either way.
+- The host evaluates the two capabilities independently (see [game adapters](game-adapters.md)).
 
 **The camera glide** ([pose.hpp](../src/presenter/pose.hpp), `PoseModel::glide`) came with the predicted camera but
 applies to **every game, with both features off**. Past the newest game frame, the camera's own motion now comes from
@@ -83,7 +156,7 @@ also tries smoothing times of 5, 10 and 20 ms.
 ## Making them work in all games
 
 What is already game-independent: the whole presenter side (warp, character mask, camera model, horizon), the
-coverage replay (Direct3D 11), and the feed's decision at a read. What is game-specific is *finding out*: which draws
+coverage replay (Direct3D 11), and the forecast's decision at a render. What is game-specific is *finding out*: which draws
 are the weapon, and where the game reads the mouse. None of the ideas below has been built or tried.
 
 ### Viewmodel mask
@@ -101,16 +174,18 @@ are the weapon, and where the game reads the mouse. None of the ideas below has 
 3. **Direct3D 12 and Vulkan** need their own replay: recorded command lists and pipeline states make it much more
    work than on Direct3D 11.
 
-### Predicted camera
+### Predictive view
 
-1. **Input hooks as generic modules.** DirectInput 8, Raw Input (`GetRawInputData` / `GetRawInputBuffer`), XInput for
-   sticks. These are Windows APIs, not engine internals: only the DirectInput hook exists, inside the X-Ray adapter.
-2. **Decide eligibility automatically.** The feed is safe when the game reads the mouse once a frame and applies it
-   at once. A hook can count the reads per frame, and the camera model already fits the game's smoothing. A game that
-   smooths its camera would spread the fed counts over later frames; it should stay off there.
+1. **Input observers as generic modules.** DirectInput 8, Raw Input (`GetRawInputData` / `GetRawInputBuffer`), XInput
+   for sticks. These are Windows APIs, not engine internals: only the DirectInput observer exists, inside the X-Ray
+   adapter. A view turn still needs the engine's camera (`kCapViewTurn`).
+2. **Decide eligibility automatically.** The view turn is sound when the game reads the mouse once a frame and applies
+   it at once. A hook can count the reads per frame, and the camera model already fits the game's smoothing. It should
+   stay off in a game that smooths its camera.
 3. **Keep it opt-in** even then, because of the anti-cheat risk.
 
 ## Tests
 
 `pipeline_tests` (cut, hold, split, forward splat, overscan), `d3d11_tests` (the coverage replay), `adapter_tests`
-(the X-Ray rules and trust) and `pose_tests` (the feed against a simulated game, and the glide).
+(the X-Ray rules and trust, the saved `CameraUpdate` values, automatic overscan before forecasting) and `pose_tests`
+(the speed from report times and its fallback, the forecast's easing and braking, the glide).

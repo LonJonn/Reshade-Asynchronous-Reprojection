@@ -110,7 +110,8 @@ public:
             const std::string v = read ? read(key) : std::string();
             return v.empty() ? '\0' : v[0];
         });
-        health_ = Health();
+        health_ = first_ = Health();
+        faulted_ = saw_first_ = false;
         registrar_ = &registrar;
         registrar_->register_events();
     }
@@ -124,9 +125,19 @@ public:
     }
 
     void on_event(const AdapterEvent& event) {
-        if (!adapter_ || health_.state() == Health::kDetached) return;
+        if (!adapter_ || faulted_) return;
         adapter_->on_event(event, gate_);
-        if (event.kind == EventKind::kPresent) health_.add(adapter_->end_frame());
+        if (event.kind == EventKind::kDraw && !event.deferred && (enabled_ & kCapFirstPerson) && !saw_first_)
+            saw_first_ = adapter_->first_person_draw(event);
+        if (event.kind == EventKind::kPresent) {
+            health_.add(adapter_->end_frame());
+            if (saw_first_) {
+                float lo = 0, hi = 0;
+                first_.add(adapter_->first_person_depth(lo, hi) && lo >= 0 && hi <= 1 && hi > lo
+                               ? Verdict::kConfirmed : Verdict::kContradicted);
+            }
+            saw_first_ = false;
+        }
     }
     // What the adapter handed on since the last call, kept only where gives() allowed it (host.cpp passes it on to the
     // producer outside its lock).
@@ -140,21 +151,38 @@ public:
         return out;
     }
     void reset() {
-        if (adapter_) adapter_->reset();
+        if (adapter_ && !faulted_) adapter_->reset();
         health_.reset();
+        first_.reset();
+        saw_first_ = false;
     }
     // kCapFirstPerson, given now: whether the draw just passed to on_event is first-person, and their depth range.
-    bool first_person(const AdapterEvent& e) const { return gives(kCapFirstPerson) && adapter_->first_person_draw(e); }
+    bool first_person(const AdapterEvent& e) const { return !e.deferred && gives(kCapFirstPerson) && adapter_->first_person_draw(e); }
     bool first_person_depth(float& lo, float& hi) const {
-        return gives(kCapFirstPerson) && adapter_->first_person_depth(lo, hi) && hi > lo;
+        return gives(kCapFirstPerson) && adapter_->first_person_depth(lo, hi) && lo >= 0 && hi <= 1 && hi > lo;
     }
     // The adapter failed (a fault inside it): let go for the run.
-    void detach() { health_.detach(); }
+    void detach() {
+        faulted_ = true;
+        health_.detach();
+        first_.detach();
+        gate_.hud.clear();
+    }
+    bool faulted() const { return faulted_; }
+    Health::State first_health() const { return first_.state(); }
 
     bool active() const { return adapter_ != nullptr; }
     GameAdapter* adapter() const { return adapter_.get(); }
-    // A capability to be used now: offered, switched on, and the adapter trusted.
-    bool gives(Capability cap) const { return adapter_ && health_.state() == Health::kHealthy && (enabled_ & cap); }
+    // HUD evidence cannot qualify the other paths. Input and view still
+    // require their device, layout, gain and presenter checks in the hooks.
+    bool gives(Capability cap) const {
+        if (!adapter_ || faulted_ || !(enabled_ & cap)) return false;
+        if (cap == kCapFirstPerson) return first_.state() == Health::kHealthy;
+        if (cap == kCapInputFeed) return true;
+        if (cap == kCapForegroundMouse) return true;  // (the presenter proves it before use - mouse_arbiter.hpp)
+        if (cap == kCapViewTurn) return (enabled_ & kCapInputFeed) != 0;
+        return health_.state() == Health::kHealthy;
+    }
     const char* name() const { return descriptor_ ? descriptor_->name : nullptr; }
     const AdapterDescriptor* descriptor() const { return descriptor_; }
     std::uint32_t offered() const { return adapter_ ? adapter_->capabilities() : 0; }
@@ -174,7 +202,8 @@ private:
     std::unique_ptr<GameAdapter> adapter_;
     const AdapterDescriptor* descriptor_ = nullptr;
     std::uint32_t enabled_ = 0;
-    Health health_;
+    Health health_, first_;
+    bool faulted_ = false, saw_first_ = false;
     Registrar* registrar_ = nullptr;
     Gate gate_{this};
 };

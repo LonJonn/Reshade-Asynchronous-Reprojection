@@ -15,11 +15,14 @@
 // Verdict per frame: confirmed when the sequence held (a copy kept, or no HUD), contradicted when a copy had to be given
 // up, not seen otherwise (menus, loading screens).
 //
-// First person (kCapFirstPerson): X-Ray draws the hands and weapon squashed into the near end of the depth range (viewport 0's
-// MaxDepth 0.02, rmNear, plus rounding): a draw with such a viewport bound on its context, writing colour, before this frame's
-// HUD copy, is one of them; the depth they leave is in [0, kFirstPersonMaxDepth] (measured in Anomaly with SSS).
+// First person (kCapFirstPerson). X-Ray draws the hands and weapon into the near end of the depth range
+// (viewport 0 MaxDepth 0.02, rmNear, plus rounding). Track colour draws in that viewport before the HUD copy.
+// Exclude unblended draws of at most six vertices without a depth buffer, as GAMMA uses these for screen passes.
+// The models leave depth in [0, kFirstPersonMaxDepth] (measured in Anomaly with SSS).
 //
 // Input feed (kCapInputFeed): X-Ray reads its mouse through DirectInput 8 - xray_input.hpp.
+// View turn (kCapViewTurn): the rendered camera turned without the game's aim, by hooks on the engine - xray_view.hpp.
+// Foreground mouse (kCapForegroundMouse): the raw input DirectInput takes the mouse from, observed on its thread - xray_mouse.hpp.
 #include "addon/adapters/adapter.hpp"
 #include "addon/fourth_pattern.hpp"
 #include <unordered_map>
@@ -32,7 +35,7 @@ public:
 
     static constexpr float kFirstPersonMaxDepth = 0.0201f;
 
-    std::uint32_t capabilities() const override { return kCapHud | kCapFirstPerson | kCapInputFeed; }
+    std::uint32_t capabilities() const override { return kCapHud | kCapFirstPerson | kCapInputFeed | kCapViewTurn | kCapForegroundMouse; }
     void on_event(const AdapterEvent& event, Output& out) override;
     Verdict end_frame() override;
     void reset() override;
@@ -43,6 +46,7 @@ private:
     struct Bound {
         std::uint64_t target = 0;  // render target 0 (0: none)
         bool back_buffer = false;
+        bool depth = false;  // a depth-stencil bound
     };
     void drawn(const AdapterEvent& e, Output& out);
     void presented(Output& out);

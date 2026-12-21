@@ -38,6 +38,7 @@ void reset();  // (a new swap chain or device: everything made again)
 struct Stats {
     bool in_use = false;      // the last frame's coverage handed over
     const char* reason = "";  // why not, when not in use
+    std::uint32_t timing_pairs = 0;  // timestamp pairs issued for a complete frame, including resolve
     std::uint32_t draws = 0;    // the last frame's first-person draws drawn again
     std::uint32_t skipped = 0;  // ...first-person draws at another size (the rendered resolution's): not taken
     std::uint32_t width = 0, height = 0, samples = 0;

@@ -2,7 +2,13 @@
 // trusted and when let go, its switches, and that nothing is registered for a game without one. And the X-Ray adapter
 // (addon/adapters/xray.cpp) fed recorded-style frames as plain events.
 #include "addon/adapters/host_logic.hpp"
+#include "addon/adapters/rtti.hpp"
 #include "addon/adapters/xray.hpp"
+#include "addon/adapters/xray_view_layout.hpp"
+#include "addon/input_feed.hpp"
+#include "presenter/camera_update.hpp"
+#include "shared/input_feed.hpp"
+#include <cmath>
 #include <cstdio>
 #include <map>
 
@@ -17,7 +23,7 @@ namespace {
 struct FakeAdapter final : GameAdapter {
     static inline Verdict next = Verdict::kNotSeen;
     static inline int events = 0, resets = 0;
-    std::uint32_t capabilities() const override { return kCapHud | kCapFirstPerson; }
+    std::uint32_t capabilities() const override { return kCapHud | kCapFirstPerson | kCapInputFeed | kCapViewTurn; }
     void on_event(const AdapterEvent& e, Output& out) override {
         ++events;
         if (e.kind == EventKind::kDraw) out.hud_before_d3d11(e.context, 0xBB, HudBefore::kCopyNow);  // (each draw says something)
@@ -103,7 +109,7 @@ void test_health() {
     for (int i = 0; i < Health::kConfirmFrames - 1; ++i) present(host, Verdict::kConfirmed);
     EXPECT(host.health() == Health::kProbation, "not trusted before %d confirmed frames", Health::kConfirmFrames);
     present(host, Verdict::kConfirmed);
-    EXPECT(host.health() == Health::kHealthy && host.gives(kCapHud) && host.gives(kCapFirstPerson), "trusted after them");
+    EXPECT(host.health() == Health::kHealthy && host.gives(kCapHud) && !host.gives(kCapFirstPerson), "HUD alone trusted after HUD evidence");
     EXPECT(!host.gives(kCapSceneBehind), "a capability it does not offer is never given");
 
     // Occasional contradictions (a glitch) do not let it go.
@@ -120,7 +126,17 @@ void test_health() {
     EXPECT(host.health() == Health::kDetached && !host.gives(kCapHud), "let go after %d contradictions", Health::kContradictLimit);
     const int events = FakeAdapter::events;
     present(host, Verdict::kConfirmed);
-    EXPECT(FakeAdapter::events == events, "a let-go adapter gets no more events");
+    EXPECT(FakeAdapter::events > events && host.gives(kCapInputFeed) && host.gives(kCapViewTurn),
+           "HUD contradictions do not stop independent input and view checks");
+    AdapterEvent draw{};
+    draw.kind = EventKind::kDraw;
+    draw.deferred = true;
+    for (int i = 0; i < Health::kConfirmFrames; ++i) { host.on_event(draw); present(host, Verdict::kNotSeen); }
+    EXPECT(!host.gives(kCapFirstPerson), "deferred draws cannot qualify immediate replay");
+    draw.deferred = false;
+    for (int i = 0; i < Health::kConfirmFrames; ++i) { host.on_event(draw); present(host, Verdict::kNotSeen); }
+    EXPECT(host.gives(kCapFirstPerson) && !host.gives(kCapHud), "first-person detection independent of HUD");
+
     host.reset();
     EXPECT(host.health() == Health::kDetached, "a reset does not bring it back");
     host.shutdown();
@@ -128,7 +144,10 @@ void test_health() {
     // A fault inside the adapter (the host's guard calls detach).
     host.init(kTable, GameInfo{L"FakeGame.exe"}, settings({}), reg);
     host.detach();
-    EXPECT(host.health() == Health::kDetached, "detach lets it go");
+    const int before = FakeAdapter::events;
+    present(host, Verdict::kConfirmed);
+    EXPECT(host.faulted() && FakeAdapter::events == before && !host.gives(kCapInputFeed) && !host.gives(kCapViewTurn),
+           "an adapter fault stops all paths");
     host.shutdown();
 }
 
@@ -159,7 +178,7 @@ void test_output_gate() {
     EXPECT(host.take_outputs().empty(), "nothing handed on while on probation");
     float lo = 0, hi = 0;
     EXPECT(!host.first_person(draw) && !host.first_person_depth(lo, hi), "no first-person draws while on probation");
-    for (int i = 0; i < Health::kConfirmFrames; ++i) present(host, Verdict::kConfirmed);
+    for (int i = 0; i < Health::kConfirmFrames; ++i) { host.on_event(draw); present(host, Verdict::kConfirmed); }
     EXPECT(host.first_person(draw) && host.first_person_depth(lo, hi) && hi == 0.02f, "first-person draws and their depth range once trusted");
     host.on_event(draw);
     const auto out = host.take_outputs();
@@ -189,11 +208,11 @@ struct Recorder final : Output {
     void hud_before_d3d11(std::uint64_t context, std::uint64_t picture, HudBefore kind) override { said.push_back({context, picture, kind}); }
 };
 constexpr std::uint64_t kCtx = 0x10, kBackBuffer = 0xB0, kSceneTarget = 0x50, kPictureShader = 0x900, kHudShader = 0x901;
-void bind(XRayAdapter& a, Recorder& r, std::uint64_t target, bool back_buffer, bool depth = true) {
+void bind(XRayAdapter& a, Recorder& r, std::uint64_t target, bool back_buffer, bool depth = true, std::uint64_t context = kCtx) {
     AdapterEvent e;
     e.kind = EventKind::kBindTargets;
-    e.context = kCtx;
-    e.target_count = 1;
+    e.context = context;
+    e.target_count = target ? 1 : 0;
     e.targets[0].resource = target;
     e.targets[0].back_buffer = back_buffer;
     if (depth) e.depth.resource = 0xD0;
@@ -217,11 +236,12 @@ void viewport(XRayAdapter& a, Recorder& r, float max_depth, std::uint64_t contex
     a.on_event(e, r);
 }
 // A draw as draw() makes it, and whether the adapter calls it first-person.
-bool fp_draw(XRayAdapter& a, Recorder& r, Blend blend = Blend::kNone, std::uint64_t context = kCtx, bool writes_colour = true) {
+bool fp_draw(XRayAdapter& a, Recorder& r, std::uint32_t vertices = 3000, Blend blend = Blend::kNone,
+             std::uint64_t context = kCtx, bool writes_colour = true) {
     AdapterEvent e;
     e.kind = EventKind::kDraw;
     e.context = context;
-    e.vertices = 3000;
+    e.vertices = vertices;
     e.blend = blend;
     e.writes_colour = writes_colour;
     a.on_event(e, r);
@@ -289,18 +309,92 @@ void test_xray() {
         EXPECT(!fp_draw(a, r), "a draw with the full depth range: scenery");
         viewport(a, r, 0.02f);
         EXPECT(fp_draw(a, r), "a draw squashed into the near depth: first-person");
-        EXPECT(!fp_draw(a, r, Blend::kNone, kCtx, false), "...but not one writing no colour");
-        EXPECT(!fp_draw(a, r, Blend::kNone, 0x20), "another context (its own viewport, never squashed): not first-person");
+        EXPECT(!fp_draw(a, r, 3000, Blend::kNone, kCtx, false), "...but not one writing no colour");
+        EXPECT(!fp_draw(a, r, 3000, Blend::kNone, 0x20), "another context (its own viewport, never squashed): not first-person");
         viewport(a, r, 1.0f, 0x20);
         viewport(a, r, 0.02f);
         bind(a, r, kBackBuffer, true);
         draw(a, r, 6, Blend::kNone, kPictureShader);
         draw(a, r, 120, Blend::kAlpha, kHudShader);  // (the HUD copy)
-        EXPECT(!fp_draw(a, r, Blend::kAlpha), "after the frame's HUD copy: the HUD's, not first-person");
+        EXPECT(!fp_draw(a, r, 3000, Blend::kAlpha), "after the frame's HUD copy: the HUD's, not first-person");
         end(a, r);
         EXPECT(fp_draw(a, r), "the next frame: first-person again");
         a.reset();
         EXPECT(!fp_draw(a, r), "reset: the viewport forgotten");
+    }
+    {  // GAMMA (ui_probe_2): the weapon's nine draws with depth, then two screen passes still in the squashed viewport
+        XRayAdapter a;
+        Recorder r;
+        bind(a, r, 0, false, false);  // (targets: none)
+        viewport(a, r, 0.02f);
+        bind(a, r, 0x49, false);  // (T49 + depth)
+        int weapon = 0;
+        for (int i = 0; i < 9; ++i) weapon += fp_draw(a, r) ? 1 : 0;
+        EXPECT(weapon == 9, "the nine weapon draws with a depth buffer: first-person (%d)", weapon);
+        viewport(a, r, 1.0f);
+        viewport(a, r, 0.02f);
+        bind(a, r, 0, false, false);
+        bind(a, r, 0x50, false, false);  // (T50, no depth)
+        EXPECT(!fp_draw(a, r, 6), "the first screen pass (6 vertices, overwriting, no depth): not first-person");
+        bind(a, r, 0, false, false);
+        bind(a, r, 0x51, false, false);  // (T51, no depth)
+        EXPECT(!fp_draw(a, r, 6), "the second screen pass: not first-person");
+        viewport(a, r, 1.0f);
+        EXPECT(!fp_draw(a, r, 6), "the full depth range after: not first-person either");
+        end(a, r);
+    }
+    {  // the two screen passes alone (the earlier run): neither is first-person
+        XRayAdapter a;
+        Recorder r;
+        viewport(a, r, 0.02f);
+        bind(a, r, 0x50, false, false);
+        const bool first = fp_draw(a, r, 6);
+        bind(a, r, 0x51, false, false);
+        const bool second = fp_draw(a, r, 6);
+        EXPECT(!first && !second, "a depthless overwriting quad pair: no first-person coverage");
+        EXPECT(!fp_draw(a, r, 3), "fewer than 6 vertices the same way: left out too");
+    }
+    {  // what stays first-person in the squashed viewport
+        XRayAdapter a;
+        Recorder r;
+        viewport(a, r, 0.02f);
+        EXPECT(fp_draw(a, r, 6), "no targets known on the context yet: a small draw kept");
+        bind(a, r, kSceneTarget, false);  // (with depth)
+        EXPECT(fp_draw(a, r, 6) && fp_draw(a, r, 3), "small draws with a depth buffer bound: kept");
+        bind(a, r, kSceneTarget, false, false);  // (no depth)
+        EXPECT(fp_draw(a, r, XRayAdapter::kMaxPictureVertices + 1), "a depthless draw of more than a quad: kept");
+        EXPECT(fp_draw(a, r, 6, Blend::kAlpha), "a depthless alpha-blended quad: kept");
+        EXPECT(fp_draw(a, r, 6, Blend::kOther), "a depthless additively blended quad: kept");
+        EXPECT(!fp_draw(a, r, 6), "...but a depthless overwriting quad: left out");
+    }
+    {  // the depth buffer followed per context, bind by bind
+        XRayAdapter a;
+        Recorder r;
+        constexpr std::uint64_t kOther = 0x20;
+        viewport(a, r, 0.02f);
+        viewport(a, r, 0.02f, kOther);
+        bind(a, r, kSceneTarget, false, true);
+        EXPECT(fp_draw(a, r, 6), "depth bound: a quad kept");
+        bind(a, r, kSceneTarget, false, false);
+        EXPECT(!fp_draw(a, r, 6), "the depth buffer unbound: left out");
+        bind(a, r, kSceneTarget, false, true);
+        EXPECT(fp_draw(a, r, 6), "bound again: kept again");
+        bind(a, r, 0x51, false, false);
+        bind(a, r, kSceneTarget, false, true, kOther);
+        EXPECT(fp_draw(a, r, 6, Blend::kNone, kOther), "another context with its own depth buffer: kept");
+        EXPECT(!fp_draw(a, r, 6), "...while this one, without, is left out");
+        bind(a, r, 0x52, false, false, kOther);
+        EXPECT(!fp_draw(a, r, 6, Blend::kNone, kOther), "the other context without one: left out");
+        bind(a, r, kSceneTarget, false, true);
+        EXPECT(fp_draw(a, r, 6), "this one with one again: kept");
+        viewport(a, r, 1.0f);
+        bind(a, r, kSceneTarget, false, false);
+        EXPECT(!fp_draw(a, r, 3000), "the full depth range: scenery whatever is bound");
+        viewport(a, r, 0.02f);
+        EXPECT(fp_draw(a, r, 3000) && !fp_draw(a, r, 6), "squashed again: a mesh kept, a depthless quad not");
+        a.reset();
+        viewport(a, r, 0.02f);
+        EXPECT(fp_draw(a, r, 6), "reset: the bound targets forgotten (a small draw kept, as with none known)");
     }
     {  // before the HUD was ever seen drawn this way, a picture draw alone says nothing
         XRayAdapter a;
@@ -313,7 +407,333 @@ void test_xray() {
 
 }  // namespace
 
+// A class for find_vtable to find in this very program.
+class RttiProbe {
+public:
+    virtual ~RttiProbe() = default;
+    virtual int first() { return 1; }
+    virtual int second() { return 2; }
+};
+static void test_rtti() {
+    RttiProbe probe;
+    RttiProbe* volatile p = &probe;
+    EXPECT(p->first() + p->second() == 3, "the probe's functions");
+    const rtti::Vtable v = rtti::find_vtable(GetModuleHandleW(nullptr), ".?AVRttiProbe@@");
+    void** const actual = *reinterpret_cast<void***>(&probe);
+    EXPECT(v.table == actual, "the table found by name is the object's (%p, %p)", static_cast<void*>(v.table), static_cast<void*>(actual));
+    EXPECT(v.count == 3, "its three functions counted (%d)", v.count);
+    EXPECT(rtti::find_vtable(GetModuleHandleW(nullptr), ".?AVNoSuchClass@@").table == nullptr, "no such class: nothing");
+}
+
+static void test_view_math() {
+    using namespace fw::adapters::xray_view;
+    const Vec position{310.5, 4.25, -122.0};
+    const Matrix level = view_from({1, 0, 0}, {0, 1, 0}, {0, 0, 1}, position);
+    const Vec back = camera_position(level);
+    EXPECT(std::fabs(back.x - position.x) + std::fabs(back.y - position.y) + std::fabs(back.z - position.z) < 1e-3, "position from the view");
+    const Matrix t = turned(level, 0.3, 0.2);
+    const Vec f = column(t, 2), r = column(t, 0), u = column(t, 1), at = camera_position(t);
+    EXPECT(std::fabs(yaw_of(f) - 0.3) < 1e-6 && std::fabs(pitch_of(f) - 0.2) < 1e-6, "turned by yaw and pitch: %f, %f", yaw_of(f), pitch_of(f));
+    EXPECT(std::fabs(dot(f, r)) < 1e-6 && std::fabs(dot(f, u)) < 1e-6 && std::fabs(dot(r, r) - 1) < 1e-6 && std::fabs(r.y) < 1e-6,
+           "the basis stays square and level");
+    EXPECT(std::fabs(at.x - position.x) + std::fabs(at.y - position.y) + std::fabs(at.z - position.z) < 1e-3, "turned where it stands");
+    // (a full transform as the engine's: view, then a projection; its inverse)
+    Matrix projection{};
+    projection.m[0][0] = 0.6f; projection.m[1][1] = 1.4f; projection.m[2][2] = 1.0002f; projection.m[2][3] = 1.0f; projection.m[3][2] = -0.2f;
+    const Matrix full = multiply(t, projection);
+    Matrix inv, identity{};
+    for (int i = 0; i < 4; ++i) identity.m[i][i] = 1.0f;
+    EXPECT(inverse(full, inv) && close(multiply(full, inv), identity, 1e-2), "the full transform's inverse");
+
+    Gain g;
+    EXPECT(!g.following() && g.gain() == 0.0, "nothing measured yet");
+    for (int i = 0; i < 6; ++i) g.add(20 + i, (20 + i) * 0.0021);
+    g.add(1, 0.5);  // (too few counts to measure by)
+    EXPECT(g.following() && std::fabs(g.gain() - 0.0021) < 1e-9, "the gain from the game's turns: %f", g.gain());
+    g.add(30, 0.0);
+    EXPECT(g.following(), "one frame that did not turn");
+    g.add(30, 0.0);
+    EXPECT(!g.following(), "two: the game is not turning with the mouse (a cursor, a cutscene)");
+    g.add(25, 25 * 0.0021);
+    EXPECT(g.following(), "it turns again");
+    for (int i = 0; i < 3; ++i) g.add(40, 40 * 0.0007);  // (zoomed in: a third of the sensitivity)
+    EXPECT(std::fabs(g.gain() - 0.0007) < 1e-9 && g.following(), "the zoom's sensitivity taken up: %f", g.gain());
+}
+
+// The forecast a turn reports (xray_view's axis_turn after view_target): only what it adds beyond the measured counts that passed
+// view_target's gates. Steep pitch (pitch_ok 0) with unread pitch and measured yaw only is a late turn, not a forecast (the 14 rows
+// of the second E007 trial reported -unread pitch as forecast and were labelled predictive).
+static void test_forecast_report() {
+    using namespace fw;
+    namespace x = fw::adapters::xray_view;
+    static PredictFeed f{};
+    const std::int64_t freq = 10000000, ms = freq / 1000, now = 50 * freq;
+    for (int i = 0; i < 40; ++i) f.raw[i] = {now - 14 * ms - (39 - i) * ms, 4, 6};  // (newest 14 ms old: past the forecast's cutoff)
+    f.raw_count = 40;
+    f.ok = 1; f.pitch_ok = 0; f.reason = kFeedOn; f.horizon_ms = 30; f.published_qpc = now;
+    Settings s{};
+    s.enabled = 1; s.predict_camera = kCameraPredict; s.predict_strength = 1;
+    const double unread[2] = {37, -21};
+    const double gain = 0.0008;
+    auto turns = [&](CameraUpdate& u, x::AxisTurn t[2]) {
+        double target[2];
+        LONG reason = kFeedOff;
+        const bool ok = fw::view_target(f, s, false, true, now, now - 2 * ms, freq, unread, target, reason, &u) && reason == kFeedOn;
+        bool predicted = false;
+        for (int a = 0; a < 2; ++a) {
+            t[a] = x::axis_turn(target[a], u.forecast[a], gain, 1.0, 0.0);
+            predicted |= t[a].forecast != 0;
+        }
+        EXPECT(ok, "view target (reason %ld)", long(reason));
+        return predicted;
+    };
+    CameraUpdate u{};
+    x::AxisTurn t[2];
+    EXPECT(!turns(u, t) && t[0].counts == 37 && t[1].counts == 0 && t[0].forecast == 0 && t[1].forecast == 0,
+           "steep pitch, measured yaw only: late (yaw %ld %.0f, pitch %ld %.0f)", t[0].counts, t[0].forecast, t[1].counts, t[1].forecast);
+    for (int i = 0; i < 40; ++i) f.raw[i].qpc += 14 * ms;  // (fresh reports: a yaw forecast)
+    u = {};
+    EXPECT(turns(u, t) && t[0].forecast > 0 && t[0].counts == 37 + std::lround(t[0].forecast) && t[1].counts == 0 && t[1].forecast == 0,
+           "steep pitch with a yaw forecast: pitch still reports none (%.0f)", t[1].forecast);
+    s.predict_strength = 0;
+    f.pitch_ok = 1;
+    u = {};
+    EXPECT(!turns(u, t) && t[0].counts == 37 && t[1].counts == -21,
+           "no forecast to apply: the measured counts on both axes alone (the internal late fallback)");
+    s.predict_strength = 1;
+    // The cap and rounding: what the capped turn adds beyond the capped measured counts (limit 500 at 0.001).
+    EXPECT(x::axis_turn(700, 100, 0.001, 1, 0).forecast == 0 && x::axis_turn(700, 100, 0.001, 1, 0).counts == 500, "both capped");
+    EXPECT(x::axis_turn(550, 100, 0.001, 1, 0).forecast == 50 && x::axis_turn(-550, -100, 0.001, 1, 0).forecast == -50, "forecast capped");
+    const auto margin = x::axis_turn(550, 100, 0.001, 1, 0.9);  // (overscan absorbs 52.6 counts)
+    EXPECT(margin.counts == 497 && margin.forecast == 47 && std::fabs(margin.target - 497.4) < 0.1, "margin then rounding (%ld)", margin.counts);
+    // Overscan before forecasting, automatic (E020): only a crop the presenter shows now (state 1) with a real margin.
+    EXPECT(forecast_margin_shown(1, 0.9f) == 0.9f, "active overscan: its margin is taken before forecasting");
+    EXPECT(forecast_margin_shown(2, 0.9f) == 0.0f && forecast_margin_shown(0, 0.9f) == 0.0f, "asked for but not in use, or off: no margin");
+    EXPECT(forecast_margin_shown(1, 1.0f) == 0.0f && forecast_margin_shown(1, 0.0f) == 0.0f && forecast_margin_shown(1, -0.5f) == 0.0f &&
+           forecast_margin_shown(1, NAN) == 0.0f, "no margin from a whole frame or an invalid share");
+    // With the margin, measured input is never cut and a forecast inside the margin is not applied at all.
+    const auto inside = x::axis_turn(137, 100, 0.001, 1, forecast_margin_shown(1, 0.8f));  // (margin 110.7 counts)
+    EXPECT(inside.counts == 37 && inside.forecast == 0, "a forecast within the margin: the measured counts alone (%ld)", inside.counts);
+}
+
+// Saved CameraUpdate values (ReShade.ini) to the panel's choice: 2 stays the predictive view; Late view (1), the retired legacy
+// mouse input (3) and anything unknown, negative, fractional or not finite read as Off.
+static void test_camera_migration() {
+    using namespace fw;
+    EXPECT(camera_selection(2.0) == kCameraPredict, "CameraUpdate=2 stays the predictive view");
+    for (const double v : {0.0, 1.0, 3.0, 4.0, 255.0, -1.0, 2.5, 1e9, double(NAN), double(INFINITY)})
+        EXPECT(camera_selection(v) == kCameraOff, "CameraUpdate=%g reads as Off", v);
+    EXPECT(std::strcmp(camera_mode_name(3), "off") == 0, "the retired value has no mode name of its own");
+}
+
+static void test_view_layout() {
+    using namespace fw::adapters::xray_view;
+    // Same field spacing as SSS 24 RC6. Keep the expected affine projection
+    // independent of the solver: scale the three axes and undo translation.
+    std::uint8_t storage[48 + kInverseTo]{};
+    auto* device = storage + 48;
+    auto put = [&](int offset, const Matrix& value) { std::memcpy(device + offset, &value, sizeof value); };
+    constexpr int saved = 1196, inverses = 2204;
+    const float pos[]{71.06f, 21.6f, 1.28f};
+    const auto view = turned(view_from({1,0,0}, {0,1,0}, {0,0,1}, {pos[0],pos[1],pos[2]}), 1.4, -0.3);
+    const float dir[]{view.m[0][2], view.m[1][2], view.m[2][2]};
+    std::memcpy(device - 48, pos, sizeof pos);
+    std::memcpy(device - 36, dir, sizeof dir);
+    Matrix proj{};
+    proj.m[0][0] = 0.5455362f; proj.m[1][1] = 1.303225f; proj.m[2][2] = 1.0002f;
+    proj.m[2][3] = 1; proj.m[3][2] = -0.2f;
+    Matrix affine{};
+    for (int a = 0; a < 3; ++a) affine.m[a][a] = 1 / proj.m[a][a];
+    affine.m[3][2] = -proj.m[3][2] / proj.m[2][2];
+    affine.m[3][3] = 1;
+    const auto full = multiply(view, proj);
+    Matrix inv_view{}, inv_proj{}, inv_full{};
+    EXPECT(inverse(view, inv_view) && inverse(proj, inv_proj) && inverse(full, inv_full), "fixture inverses");
+    EXPECT(!close(affine, inv_proj, 1e-3), "the former 4x4-only probe rejects the engine's 4x3 projection inverse");
+    Matrix hud = proj;
+    hud.m[0][0] *= 1.5f; hud.m[1][1] *= 1.5f;
+    put(0, view); put(64, view); put(192, proj); put(256, hud);
+    put(384, full); put(448, multiply(view, hud));
+    put(saved, view); put(saved + 64, proj); put(saved + 128, full);
+    put(inverses, inv_view); put(inverses + 64, affine); put(inverses + 192, inv_full);
+    auto check = check_layout(device);
+    EXPECT(!check.failure && check.affine && check.layout.view_saved == saved && check.layout.full_saved() == saved + 128 &&
+           check.layout.inverse_view == inverses && check.layout.inverse_full() == inverses + 192, "SSS camera layout");
+    put(inverses + 64, inv_proj);
+    check = check_layout(device);
+    EXPECT(!check.failure && !check.affine, "a true projection inverse remains supported");
+    put(inverses + 64, {});
+    check = check_layout(device);
+    EXPECT(check.failure && check.views == 1 && !check.projections, "unrelated projection refused");
+    Matrix corrupt = affine;
+    corrupt.m[2][2] = NAN;
+    put(inverses + 64, corrupt);
+    EXPECT(check_layout(device).failure, "non-finite projection inverse refused");
+    put(inverses + 64, affine);
+    put(inverses + 192, affine);
+    check = check_layout(device);
+    EXPECT(check.failure && check.projections == 1 && !check.matches, "the full transform must have a real 4x4 inverse");
+    put(inverses + 192, inv_full);
+    std::memcpy(device + 2660, device + inverses, 256);
+    check = check_layout(device);
+    EXPECT(check.failure && check.matches == 2, "ambiguous inverse groups refused");
+    std::memset(device + 2660, 0, 256);
+    std::memcpy(device + 1600, device + saved, 192);
+    check = check_layout(device);
+    EXPECT(check.failure && check.saved == 2, "ambiguous saved camera refused");
+    std::memset(device + 1600, 0, 192);
+    put(saved + 64, hud);
+    EXPECT(check_layout(device).failure, "saved projection must be the world projection");
+    put(saved + 64, proj);
+    put(64, turned(view, 0.01, 0));
+    EXPECT(check_layout(device).failure, "mismatched HUD camera refused");
+    put(64, view);
+    EXPECT(!check_layout(device).failure, "a later valid frame can qualify");
+}
+
+static void test_camera_update() {
+    using namespace fw;
+    namespace x = fw::adapters::xray_view;
+    // The estimator uses Z up, the engine uses Y up. Include roll, zoom
+    // changes, two-axis turns and frames without a turn.
+    auto observed = [](const x::Matrix& view) {
+        auto axis = [&](int i) {
+            const auto v = x::column(view, i);
+            return Vec3{v.z, v.x, v.y};
+        };
+        return CameraBasis{{6, 3, -1}, axis(0), axis(1), axis(2)};
+    };
+    double worst = 0;
+    CameraUpdate u{};
+    u.active = u.requested = kCameraPredict;
+    const Vec3 up{0, 0, 1};
+    for (double roll : {-0.4, 0.0, 0.3}) {
+        const auto basis = x::view_from({std::cos(roll), std::sin(roll), 0}, {-std::sin(roll), std::cos(roll), 0},
+                                        {0, 0, 1}, {3, -1, 6});
+        for (double yaw : {-3.13, 0.0, 2.99}) for (double pitch : {-1.2, 0.0, 1.1}) for (double gain : {0.0005, 0.00025}) {
+            const auto raw = x::turned(basis, yaw, pitch);
+            const auto turned = x::turned(raw, 120 * gain, -35 * gain);
+            u.game = x::axes(raw);
+            u.render = x::axes(turned);
+            const auto render = observed(turned), game = observed(raw);
+            const auto recovered = game_basis(render, u);
+            worst = std::max({worst, length(recovered.fwd - game.fwd), length(recovered.right - game.right),
+                              length(recovered.up - game.up), length(recovered.pos - game.pos)});
+            Prediction p{game};
+            p.yaw = 0.15; p.input_yaw = 0.1;
+            const auto relative = from_render(p, render, up);
+            EXPECT(std::fabs(relative.yaw + 120 * gain) < 1e-6 && std::fabs(relative.pitch - 35 * gain) < 1e-6 &&
+                   std::fabs(relative.yaw - relative.input_yaw - 0.05) < 1e-9, "render-relative edge and follow share");
+            EXPECT(length(game_basis(render, {}).fwd - render.fwd) == 0, "unchanged on inactive frames");
+            RenderHistory history;
+            history.advance(game, {}, 4, u, 5, false);
+            double d[2];
+            history.delta(render, up, d);
+            EXPECT(history.corrected && std::fabs(d[0] - relative.yaw) < 1e-9, "Auto 6 uses previous shown image");
+            history.advance(game, u, 5, {}, 7, false);
+            history.delta(render, up, d);
+            EXPECT(history.corrected && !d[0] && !d[1], "no edge credit for dropped image");
+        }
+    }
+    std::printf("camera pair: 54 cases, max axis error %.9g\n", worst);
+    EXPECT(worst < 3e-7, "recover actual game orientation across sensitivity changes");
+    EXPECT(!x::valid_view({}), "degenerate camera rejected");
+    EXPECT(x::beyond_margin(10, 0.001, 1, 0.9) == 0 && x::beyond_margin(-120, 0.001, 1, 0.9) < -60 &&
+           x::beyond_margin(120, 0.001, 1, 0) == 120, "only active overscan can reduce forecast");
+    static Shared sh{};
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    sh.qpc_frequency = frequency.QuadPart;
+    auto& s = sh.settings;
+    s.enabled = 1;
+    s.predict_strength = 1;
+    s.predict_horizon_ms = 30;
+    auto& f = sh.feed;
+    f.ok = f.pitch_ok = 1;
+    f.published_qpc = qpc_now();
+    for (int i = 0; i < 32; ++i) f.raw[i] = {f.published_qpc - (31 - i) * sh.qpc_frequency / 1000, 4, 0};
+    f.raw_count = 32;
+    input_feed::set_shared(&sh);
+    input_feed::set_allowed(true);
+    input_feed::set_view_allowed(true);
+    for (const std::uint32_t mode : {1u, 3u, std::uint32_t(kCameraOff), std::uint32_t(kCameraPredict)}) {  // (Predict last: used below)
+        s.predict_camera = mode;
+        for (bool ready : {false, true}) {
+            input_feed::set_view_status(ready ? kFeedOn : kViewUnavailable);
+            const auto gate = input_feed::begin_view();
+            if (!ready && mode == kCameraPredict) EXPECT(gate.reason == kViewUnavailable, "missing hook is explicit");
+            if (mode != kCameraPredict) EXPECT(gate.reason == kFeedOff && !input_feed::observe_reads(), "selection %u: no view update", mode);
+            input_feed::end_view();
+        }
+    }
+    EXPECT(std::strcmp(feed_status_text(kFeedOn), "ready") == 0, "feed readiness does not claim a camera update");
+    input_feed::set_view_status(kViewFault);
+    EXPECT(!input_feed::observe_reads() && input_feed::capture(6, sh).reason == kViewFault, "adapter fault survives a missing scope");
+    input_feed::set_view_status(kViewLayoutFailed);
+    s.predict_camera = kCameraPredict;
+    EXPECT(!input_feed::observe_reads() && input_feed::begin_view().reason == kViewLayoutFailed &&
+           input_feed::capture(7, sh).reason == kViewLayoutFailed &&
+           input_feed::stats().view_status == kViewLayoutFailed && !f.fed_count, "layout failure persists, nothing is fed instead");
+    input_feed::set_view_status(kFeedOn);
+    const auto warmup = input_feed::begin_view();
+    EXPECT(warmup.reason == kViewUnpaired && !warmup.active, "no turn before confirming frame association");
+    input_feed::publish_view(warmup);
+    input_feed::capture(8, sh);
+    input_feed::end_view();
+    EXPECT(input_feed::begin_view().reason == kFeedOn, "a matched scope qualifies the next frame");
+    input_feed::publish_view(u);
+    EXPECT(input_feed::capture(10, sh).active == kCameraPredict && input_feed::capture(10, sh).active == kCameraPredict,
+           "same frame token gets the same pair");
+    EXPECT(input_feed::stats().predicted_frames == 1 && !input_feed::stats().late_frames, "count a paired turn just once");
+    EXPECT(input_feed::capture(11, sh).reason == kViewUnpaired, "second token cannot use first frame's turn");
+    input_feed::end_view();
+    EXPECT(input_feed::begin_view().reason == kViewUnpaired, "ambiguity disqualifies the next frame");
+    input_feed::publish_view(warmup);
+    input_feed::end_view();
+    EXPECT(input_feed::begin_view().reason == kViewUnpaired, "dropped frame cannot qualify a turn");
+    EXPECT(!input_feed::capture(12, sh).active && !f.fed_count, "no stale turn or fabricated mouse event");
+    input_feed::publish_view(warmup);
+    input_feed::capture(13, sh);
+    input_feed::end_view();
+    auto fallback = input_feed::begin_view();
+    fallback.active = kCameraLate;
+    fallback.reason = kViewNoForecast;
+    input_feed::publish_view(fallback);
+    input_feed::capture(14, sh);
+    input_feed::end_view();
+    EXPECT(input_feed::stats().late_frames == 1 && input_feed::stats().predicted_frames == 1,
+           "late-only turns stay separate from forecasts in predictive mode");
+    // Overscan before forecasting follows the presenter: its margin while a crop is shown, none otherwise.
+    {
+        CameraUpdate v{};
+        v.requested = kCameraPredict;
+        v.render_qpc = qpc_now();
+        v.read_qpc = v.render_qpc - sh.qpc_frequency / 500;
+        double target[2];
+        sh.presenter.overscan_state = 1; sh.presenter.overscan_shown = 0.9f;
+        input_feed::view_target(v, target);
+        EXPECT(v.overscan_shown == 0.9f && v.report_times == 1, "active overscan used automatically, report times always");
+        sh.presenter.overscan_state = 2;
+        input_feed::view_target(v, target);
+        EXPECT(v.overscan_shown == 0.0f, "overscan asked for but not in use: no margin");
+        sh.presenter.overscan_state = 0; sh.presenter.overscan_shown = 0;
+    }
+    // A value the panel can no longer choose (an unmigrated 3, the legacy mouse input) selects nothing and feeds nothing.
+    s.predict_camera = 3;
+    EXPECT(input_feed::begin_view().reason == kFeedOff, "a retired selection is off");
+    EXPECT(!input_feed::stats().predicted_frames && !input_feed::stats().late_frames, "clear last selection's counts");
+    const auto off = input_feed::capture(15, sh);
+    EXPECT(!off.active && off.reason == kFeedOff && !f.fed_count && !f.fed_x && !f.fed_y, "no turn and no mouse lead");
+    input_feed::set_shared(nullptr);
+}
+
 int main() {
+    test_view_layout();
+    test_camera_update();
+    test_forecast_report();
+    test_camera_migration();
+    test_rtti();
+    test_view_math();
     test_selection();
     test_registration();
     test_health();

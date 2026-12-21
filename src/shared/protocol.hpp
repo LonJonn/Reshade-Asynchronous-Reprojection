@@ -11,7 +11,7 @@ inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); re
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
 constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
-constexpr std::uint32_t kVersion = 105;  // (105: FeedReason without kFeedNoFreshFrame; 104: Settings::predict_smooth_ms, predict_cap_deg and PredictFeed::lead_cap gone; 103: Settings::predict_cap_deg, PredictFeed::lead_cap; 102: Settings::predict_smooth_ms for predict_window_ms and predict_accel; 101: Settings::predict_window_ms, predict_accel; 100: PredictFeed::kRing 1024; 99: Settings::predict_*, Shared::feed (the predicted camera); 98: Tex kViewmodel, SlotMeta::fp_depth, Settings::viewmodel_*, PresenterStatus::viewmodel_*; 97: Settings::movement_frames; 96: Settings::overscan_pct, PresenterStatus::overscan_*; 95: Shared::handoff, the intake in the game; 94: Settings::dev_features_off; 93: Settings::whole_pixels; 92: Settings::even_pacing; 90: a test build installed 2026-11-12, never committed)
+constexpr std::uint32_t kVersion = 108;  // (108: per-frame camera pair, CameraUpdate - E020 kept the layout: legacy mouse input, PredictUseMargin, PredictReportTimes and ViewmodelMask retired, their fields reserved; 107: Settings::predict_view_only, view_test_deg; 106: Settings::predict_report_times; 105: FeedReason without kFeedNoFreshFrame; 104: Settings::predict_smooth_ms, predict_cap_deg and PredictFeed::lead_cap gone; 103: Settings::predict_cap_deg, PredictFeed::lead_cap; 102: Settings::predict_smooth_ms for predict_window_ms and predict_accel; 101: Settings::predict_window_ms, predict_accel; 100: PredictFeed::kRing 1024; 99: Settings::predict_*, Shared::feed (the predicted camera); 98: Tex kViewmodel, SlotMeta::fp_depth, Settings::viewmodel_*, PresenterStatus::viewmodel_*; 97: Settings::movement_frames; 96: Settings::overscan_pct, PresenterStatus::overscan_*; 95: Shared::handoff, the intake in the game; 94: Settings::dev_features_off; 93: Settings::whole_pixels; 92: Settings::even_pacing; 90: a test build installed 2026-11-12, never committed)
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -65,6 +65,32 @@ struct Camera {
 struct MatrixCandidate { std::uint32_t key; std::uint32_t flags; float m[16]; };  // (flags: 1 a world to clip by its shape, 2 ...in columns,)
 constexpr std::uint32_t kMatrixCandidates = 2048;
 
+// A view update is an attribute of one rendered image. Both rotations use the same
+// adapter space. The position and projection are shared with the source camera.
+// Requested (Settings::predict_camera): Off or Predict only - the panel's "Predictive view". Late is an active state only: a
+// predictive frame with no forecast still renders the measured, unread counts. Value 3 was the legacy mouse input, retired in
+// E020 together with Late as a selection; a saved 1, 3 or anything else unknown reads as Off (camera_selection).
+enum CameraMode : std::uint32_t { kCameraOff, kCameraLate, kCameraPredict };
+inline bool view_mode(std::uint32_t mode) { return mode == kCameraLate || mode == kCameraPredict; }
+inline std::uint32_t camera_selection(double saved) { return saved == double(kCameraPredict) ? kCameraPredict : kCameraOff; }
+inline const char* camera_mode_name(std::uint32_t mode) {
+    switch (mode) {
+        case kCameraLate: return "late";
+        case kCameraPredict: return "predictive";
+        default: return "off";
+    }
+}
+struct ViewAxes { float right[3], up[3], fwd[3]; };
+struct CameraUpdate {
+    std::uint32_t requested, active;
+    LONG reason;
+    std::uint32_t report_times;
+    float overscan_shown;  // actual shown fraction used to reduce forecast (zero when unused)
+    std::int64_t read_qpc, render_qpc, report_qpc;
+    float unread[2], forecast[2], applied[2];  // counts, counts and radians
+    ViewAxes game, render;
+};
+
 struct SlotMeta {
     volatile LONG state;
     std::uint32_t pad0;
@@ -73,6 +99,7 @@ struct SlotMeta {
     std::int64_t qpc_sim_start;  // PCL simulation-start marker for frame_id (0 if unknown)
     std::int64_t qpc_constants;  // when slSetConstants arrived for frame_id
     std::int64_t qpc_present;    // when the game presented frame_id
+    CameraUpdate update;
     Camera camera;
     TexInfo tex[kTexCount];
     // Frame generation: images generated between the previous frame and this one, `per_frame` of them per frame
@@ -184,15 +211,18 @@ struct Settings {
     std::uint32_t movement_frames;     // default kMovementNoLimit: the most refreshes after a game frame over which walking and strafing are
                                        // interpolated; the camera's turns always are. 0: none - movement steps at the game's frame rate
                                        // (PoseSettings::movement_refreshes; saved per game)
-    std::uint32_t viewmodel_mask;      // default off (our features, testing): the first-person models kept still by their exact outline
-                                       // (Tex kViewmodel + SlotMeta::fp_depth): the warp's field cut at their edge, wholly covered pixels
-                                       // held, edge pixels taken apart against the scenery behind them (Renderer::set_viewmodel; saved)
+    std::uint32_t viewmodel_mask;      // automatic (E020, not saved; the old ViewmodelMask key is ignored): set by the add-on at each present
+                                       // to 1 while the game adapter offers its first-person draws (kCapFirstPerson, enabled, not detached).
+                                       // The first-person models kept still by their exact outline (Tex kViewmodel + SlotMeta::fp_depth):
+                                       // the warp's field cut at their edge, wholly covered pixels held, edge pixels taken apart against the
+                                       // scenery behind them (Renderer::set_viewmodel). A frame without coverage warps as without it
     std::uint32_t viewmodel_view;      // (debug, not saved) 0 off, 1 the coverage, 2 the scenery estimated behind the edge pixels
-    std::uint32_t predict_camera;      // default off (our features, testing): the game fed the mouse movement predicted for when its frame
-                                       // is shown (a game adapter's kCapInputFeed; Shared::feed, input_feed.hpp); the presenter takes what
-                                       // was fed out of the camera it shows (saved)
-    float predict_strength;            // 0..1.5, default 1: the share of the prediction fed (saved)
-    float predict_horizon_ms;          // the horizon fed, ms; 0: auto, the presenter's (PredictFeed::horizon_ms) (saved)
+    std::uint32_t predict_camera;      // kCameraOff or kCameraPredict ("Predictive view"), saved as CameraUpdate (camera_selection). Never
+                                       // changes what the game reads: only the rendered camera is turned.
+    float predict_strength;            // 0..1.5, default 1: the share of the forecast applied (saved)
+    float predict_horizon_ms;          // the forecast's horizon, ms; 0: auto, the presenter's (PredictFeed::horizon_ms) (saved)
+    std::uint32_t retired_use_margin;  // (reserved since E020: active overscan is always taken before forecasting - forecast_margin_shown)
+    std::uint32_t retired_report_times;  // (reserved since E020: the speed always comes from the reports' own times - mouse_speed)
 };
 // (Settings::dev_features_off: each bit one category, by what it does in the final picture)
 enum DevFeature : std::uint32_t {
@@ -234,6 +264,7 @@ inline bool hud_learn_on(const Settings& s) { return s.hud_learn != 0 && !dev_of
 
 // Presenter status, displayed by the add-on UI.
 struct PresenterStatus {
+    CameraUpdate update;  // latest frame actually taken in
     volatile LONG pid;
     std::uint32_t hardware_scheduling;  // Windows hardware-accelerated GPU scheduling on the game's GPU: 0 unknown, 1 off, 2 on
     std::int64_t heartbeat_qpc;
@@ -307,6 +338,7 @@ struct PresenterStatus {
     std::uint32_t bench_relearn;
     // Overscan (Settings::overscan_pct): 0 off, 1 in use, 2 asked for but not possible (overscan_note says why)
     std::uint32_t overscan_state;
+    float overscan_shown;
     char overscan_note[96];
     // The viewmodel mask (Settings::viewmodel_mask): 0 off, 1 in use, 2 asked for but not in use (viewmodel_note says why); the
     // refreshes of the last 10 s that used it, and the warp's
@@ -421,6 +453,7 @@ struct HandoffSet {
     HandoffTex tex[kHandoffTex];
     std::uint8_t meta[96], info[32];  // Renderer::FrameMeta, SetInfo
     std::uint8_t source[128];         // IngestedSource
+    CameraUpdate update;
     Camera camera;                    // the frame's camera, as taken in
     std::uint64_t frame_id, serial;
     std::uint64_t intake_fence;       // the game side's intake fence value after which the set is complete
@@ -445,18 +478,33 @@ struct Handoff {
     volatile LONG64 game_beat_qpc;    // the game side's last pass (QPC): older than half a second, the exe takes frames in again
 };
 
-// The predicted camera (Settings::predict_camera; shared/input_feed.hpp). One record of each side:
-// - the presenter's: each raw mouse event as it takes it (raw ring), how far ahead to feed (horizon_ms, from its pacing), and
-//   whether to (ok, with reason when not; pitch_ok) - published every refresh (published_qpc);
-// - the add-on's: each change it placed in the game's mouse data at a read (fed ring: the read's qpc and counts) and their
-//   running total (fed_x, fed_y), the counts the game's camera is ahead of the player's; and its counters.
+// The predicted camera (Settings::predict_camera; shared/input_feed.hpp), the presenter's record: each raw mouse event as it takes
+// it (raw ring), how far ahead to forecast (horizon_ms, from its pacing), and whether to (ok, with reason when not; pitch_ok) -
+// published every refresh (published_qpc). The add-on side's fed ring and totals belonged to the legacy mouse input, retired in
+// E020: kept for the layout, never written (always 0).
 struct MouseEvent { std::int64_t qpc; std::int32_t dx, dy; };
 enum FeedReason : LONG {
     kFeedOn = 0, kFeedOff, kFeedNoPresenter, kFeedNotFollowing, kFeedMenu, kFeedNothing, kFeedNotTrusted,
+    kViewUnavailable, kViewLayout, kViewNoRead, kViewPeek, kViewLearning, kViewStationary,
+    kViewInvalid, kViewUnpaired, kViewStale, kViewDraining, kViewNoForecast,
+    kViewLayoutFailed, kViewFault,
 };
 inline const char* feed_reason_text(LONG r) {
     switch (r) {
-        case kFeedOn: return "feeding";
+        case kFeedOn: return "applied";
+        case kViewUnavailable: return "view hook unavailable";
+        case kViewLayout: return "camera layout unverified";
+        case kViewLayoutFailed: return "camera layout check failed for this session";
+        case kViewFault: return "camera adapter faulted for this session";
+        case kViewNoRead: return "no buffered mouse read";
+        case kViewPeek: return "unread input unavailable";
+        case kViewLearning: return "learning sensitivity";
+        case kViewStationary: return "no turn";
+        case kViewInvalid: return "invalid camera transform";
+        case kViewUnpaired: return "no matching render scope";
+        case kViewStale: return "mouse read too old";
+        case kViewDraining: return "returning previous mouse lead";
+        case kViewNoForecast: return "late input only";
         case kFeedOff: return "off";
         case kFeedNoPresenter: return "the presenter is not publishing (not running, or reprojection off)";
         case kFeedNotFollowing: return "the camera does not follow the mouse (a menu, or the mouse model still learning)";
@@ -466,6 +514,11 @@ inline const char* feed_reason_text(LONG r) {
         default: return "?";
     }
 }
+// The presenter's input gate can be ready even when the adapter has
+// rejected the layout or the frame required no turn.
+inline const char* feed_status_text(LONG reason) {
+    return reason == kFeedOn ? "ready" : feed_reason_text(reason);
+}
 struct PredictFeed {
     static constexpr int kRing = 1024;  // (an 8 kHz mouse: 128 ms - the feed reads back 16 ms)
     volatile LONG64 raw_count;
@@ -473,7 +526,7 @@ struct PredictFeed {
     float horizon_ms;
     volatile LONG ok, pitch_ok, reason;
     volatile LONG64 published_qpc;
-    volatile LONG64 fed_count;
+    volatile LONG64 fed_count;  // (retired: the legacy mouse input's record, never written)
     MouseEvent fed[kRing];
     volatile LONG fed_x, fed_y;
     volatile LONG reads, fed_reads, missed;

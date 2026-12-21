@@ -96,4 +96,4 @@ Routine diagnostics and log-only measurements are opt-in. Log rotation occurs wh
 
 ## Game adapters and the features that need them
 
-What cannot be found generically in one engine comes from a [game adapter](game-adapters.md). Two optional features rely on one: the [viewmodel mask and the predicted camera](viewmodel-mask-and-predicted-camera.md).
+What cannot be found generically in one engine comes from a [game adapter](game-adapters.md). Two features rely on one: the [viewmodel mask (built in where supported) and the predictive view (optional)](viewmodel-mask-and-predicted-camera.md).

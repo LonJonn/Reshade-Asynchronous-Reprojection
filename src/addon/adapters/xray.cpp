@@ -9,6 +9,7 @@ void XRayAdapter::on_event(const AdapterEvent& e, Output& out) {
         Bound& b = bound_[e.context];
         b.target = e.target_count ? e.targets[0].resource : 0;
         b.back_buffer = e.target_count && e.targets[0].back_buffer;
+        b.depth = e.depth.resource != 0;
         break;
     }
     case EventKind::kDraw: drawn(e, out); break;
@@ -58,7 +59,12 @@ void XRayAdapter::presented(Output& out) {
 bool XRayAdapter::first_person_draw(const AdapterEvent& e) const {
     if (e.kind != EventKind::kDraw || !e.writes_colour || took_) return false;  // (after the HUD copy: the HUD's)
     const auto n = near_.find(e.context);
-    return n != near_.end() && n->second;
+    if (n == near_.end() || !n->second) return false;
+    // GAMMA leaves the near viewport active for two screen passes after the weapon.
+    // Replaying either quad into the coverage mask would hold the whole picture still.
+    if (e.blend != Blend::kNone || e.vertices > kMaxPictureVertices) return true;
+    const auto b = bound_.find(e.context);
+    return b == bound_.end() || b->second.depth;
 }
 
 Verdict XRayAdapter::end_frame() {
