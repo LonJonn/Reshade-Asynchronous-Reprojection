@@ -1592,9 +1592,11 @@ int main(int argc, char** argv) {
         }
         // (E030) The weapon's motion between frames made only for a frame whose warps read it (Renderer::set_gun_on_demand). With
         // split queues it waits for the frame's mask: the two frames blended along each pixel's own motion (set_objects_between 2)
-        // never read it - not made; the shift (1) does - made there, the same to the bit as made at the analysis. One queue: made
-        // at the analysis, as before. A warp whose mode changed after the intake never reads an older frame's motion.
+        // never read it - not made; the shift (1) does - made there, the same to the bit as made at the analysis. One queue, or
+        // FW_GUN_EAGER set in the environment (matching Renderer::gun_deferred): made at the analysis, as before. A warp whose
+        // mode changed after the intake never reads an older frame's motion.
         {
+            const bool gun_eager_env = std::getenv("FW_GUN_EAGER") != nullptr;  // (matches Renderer::gun_deferred)
             own_engine = true;
             const float weapon_before = weapon_mv;
             const LONG strip_before = strip_half;
@@ -1658,15 +1660,17 @@ int main(int argc, char** argv) {
             const Renderer::HeldStats demand_blend = renderer.take_held_stats();
             show(blend_src, yaw);
             const Renderer::HeldStats blend_warp = renderer.take_held_stats();
-            // ...and a warp switched to the shift before the next frame: that frame's motion was not made - not read, nor an older one.
+            // ...and a warp switched to the shift before the next frame: on demand that frame's motion was not made - not read, nor an
+            // older one; with FW_GUN_EAGER it was made at the analysis and the switched warp shifts the weapon by it.
             renderer.set_objects_between(1, 0.5f);
             show(blend_src, yaw);
             const Renderer::HeldStats switched_warp = renderer.take_held_stats();
             std::printf("weapon motion between frames: shift - made on %u / %u frames (at the analysis / on demand), %zu texels moving, "
                         "%zu values differ, warp shifted %u; blend - made on %u / %u frames (on demand not needed %u), warp shifted %u / %u; "
-                        "switched to the shift - shifted %u, without it %u\n", eager_shift.sums, demand_shift.sums, moving(gun_eager),
-                        gun_differ, shift_warp.shifted, eager_blend.sums, demand_blend.sums, demand_blend.skipped, eager_blend_warp.shifted,
-                        blend_warp.shifted, switched_warp.shifted, switched_warp.not_made);
+                        "switched to the shift - shifted %u, without it %u (FW_GUN_EAGER %s)\n", eager_shift.sums, demand_shift.sums,
+                        moving(gun_eager), gun_differ, shift_warp.shifted, eager_blend.sums, demand_blend.sums, demand_blend.skipped,
+                        eager_blend_warp.shifted, blend_warp.shifted, switched_warp.shifted, switched_warp.not_made,
+                        gun_eager_env ? "on" : "off");
             EXPECT(eager_shift.sums == 3 && demand_shift.sums == 3 && demand_shift.skipped == 0, "the shift: the weapon's motion made for every frame (%u, %u)",
                    eager_shift.sums, demand_shift.sums);
             EXPECT(!gun_eager.empty() && moving(gun_eager) > 0, "the weapon's motion has the weapon moving (%zu texels)", moving(gun_eager));
@@ -1676,11 +1680,23 @@ int main(int argc, char** argv) {
                    "the two frames blended: made at the analysis (%u), never read (%u of %u warps)", eager_blend.sums, eager_blend_warp.shifted,
                    eager_blend_warp.warps);
             EXPECT(blend_warp.shifted == 0, "...nor on demand (%u)", blend_warp.shifted);
-            EXPECT(demand_blend.sums == 0 && demand_blend.skipped == 3, "...on demand not made (%u made, %u not needed)", demand_blend.sums,
-                   demand_blend.skipped);
+            if (gun_eager_env) {
+                EXPECT(demand_blend.sums == 3 && demand_blend.skipped == 0, "...with FW_GUN_EAGER made at the analysis (%u made, %u not needed)",
+                       demand_blend.sums, demand_blend.skipped);
+            } else {
+                EXPECT(demand_blend.sums == 0 && demand_blend.skipped == 3, "...on demand not made (%u made, %u not needed)", demand_blend.sums,
+                       demand_blend.skipped);
+            }
             EXPECT(blend_warp.not_made == 0, "...and no warp wanted it (%u)", blend_warp.not_made);
-            EXPECT(switched_warp.shifted == 0 && switched_warp.not_made == 1, "a warp switched to the shift reads no motion not made for its frame (%u, %u)",
-                   switched_warp.shifted, switched_warp.not_made);
+            if (gun_eager_env) {
+                EXPECT(switched_warp.shifted == 1 && switched_warp.not_made == 0,
+                       "with FW_GUN_EAGER a warp switched to the shift moves the weapon by the motion made at the analysis (%u, %u)",
+                       switched_warp.shifted, switched_warp.not_made);
+            } else {
+                EXPECT(switched_warp.shifted == 0 && switched_warp.not_made == 1,
+                       "a warp switched to the shift reads no motion not made for its frame (%u, %u)",
+                       switched_warp.shifted, switched_warp.not_made);
+            }
             // One queue: made at the analysis whatever the mode, as before.
             const bool gun_one = renderer.set_split(false);
             EXPECT(gun_one && !renderer.split(), "back on one queue (weapon motion on demand)");
