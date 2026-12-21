@@ -1,4 +1,5 @@
 #include "addon/camera_search.hpp"
+#include "addon/game_cost.hpp"
 #include "common/inline_hook.hpp"
 #include <reshade.hpp>
 #include <windows.h>
@@ -1159,30 +1160,30 @@ void init() {
         for (int i = 0; i < 1000; ++i) { QueryPerformanceCounter(&a); QueryPerformanceCounter(&b); least = std::min<std::int64_t>(least, b.QuadPart - a.QuadPart); }
         g_clock_cost = least;
     }
-    reshade::register_event<reshade::addon_event::init_device>(vk::on_init_device);
-    reshade::register_event<reshade::addon_event::init_swapchain>(vk::on_init_swapchain);
-    reshade::register_event<reshade::addon_event::push_constants>(on_push_constants);
-    reshade::register_event<reshade::addon_event::push_descriptors>(on_push_descriptors);
-    reshade::register_event<reshade::addon_event::update_descriptor_tables>(on_update_tables);
-    reshade::register_event<reshade::addon_event::copy_descriptor_tables>(on_copy_tables);
-    reshade::register_event<reshade::addon_event::bind_descriptor_tables>(on_bind_tables);
-    reshade::register_event<reshade::addon_event::map_buffer_region>(on_map);
-    reshade::register_event<reshade::addon_event::unmap_buffer_region>(on_unmap);
-    reshade::register_event<reshade::addon_event::update_buffer_region>(on_update_buffer);
-    reshade::register_event<reshade::addon_event::destroy_resource>(on_destroy);
+    reshade::register_event<reshade::addon_event::init_device>(FW_TIMED(kOther, vk::on_init_device));
+    reshade::register_event<reshade::addon_event::init_swapchain>(FW_TIMED(kOther, vk::on_init_swapchain));
+    reshade::register_event<reshade::addon_event::push_constants>(FW_TIMED(kCameraSearchEvents, on_push_constants));
+    reshade::register_event<reshade::addon_event::push_descriptors>(FW_TIMED(kCameraSearchEvents, on_push_descriptors));
+    reshade::register_event<reshade::addon_event::update_descriptor_tables>(FW_TIMED(kCameraSearchEvents, on_update_tables));
+    reshade::register_event<reshade::addon_event::copy_descriptor_tables>(FW_TIMED(kCameraSearchEvents, on_copy_tables));
+    reshade::register_event<reshade::addon_event::bind_descriptor_tables>(FW_TIMED(kCameraSearchEvents, on_bind_tables));
+    reshade::register_event<reshade::addon_event::map_buffer_region>(FW_TIMED(kCameraSearchEvents, on_map));
+    reshade::register_event<reshade::addon_event::unmap_buffer_region>(FW_TIMED(kCameraSearchEvents, on_unmap));
+    reshade::register_event<reshade::addon_event::update_buffer_region>(FW_TIMED(kCameraSearchEvents, on_update_buffer));
+    reshade::register_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy));
 }
 void shutdown() {
     if (!g_on) return;
-    reshade::unregister_event<reshade::addon_event::destroy_resource>(on_destroy);
-    reshade::unregister_event<reshade::addon_event::update_buffer_region>(on_update_buffer);
-    reshade::unregister_event<reshade::addon_event::unmap_buffer_region>(on_unmap);
-    reshade::unregister_event<reshade::addon_event::map_buffer_region>(on_map);
-    reshade::unregister_event<reshade::addon_event::bind_descriptor_tables>(on_bind_tables);
-    reshade::unregister_event<reshade::addon_event::copy_descriptor_tables>(on_copy_tables);
-    reshade::unregister_event<reshade::addon_event::update_descriptor_tables>(on_update_tables);
-    reshade::unregister_event<reshade::addon_event::push_descriptors>(on_push_descriptors);
-    reshade::unregister_event<reshade::addon_event::push_constants>(on_push_constants);
-    reshade::unregister_event<reshade::addon_event::init_swapchain>(vk::on_init_swapchain);
-    reshade::unregister_event<reshade::addon_event::init_device>(vk::on_init_device);
+    reshade::unregister_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy));
+    reshade::unregister_event<reshade::addon_event::update_buffer_region>(FW_TIMED(kCameraSearchEvents, on_update_buffer));
+    reshade::unregister_event<reshade::addon_event::unmap_buffer_region>(FW_TIMED(kCameraSearchEvents, on_unmap));
+    reshade::unregister_event<reshade::addon_event::map_buffer_region>(FW_TIMED(kCameraSearchEvents, on_map));
+    reshade::unregister_event<reshade::addon_event::bind_descriptor_tables>(FW_TIMED(kCameraSearchEvents, on_bind_tables));
+    reshade::unregister_event<reshade::addon_event::copy_descriptor_tables>(FW_TIMED(kCameraSearchEvents, on_copy_tables));
+    reshade::unregister_event<reshade::addon_event::update_descriptor_tables>(FW_TIMED(kCameraSearchEvents, on_update_tables));
+    reshade::unregister_event<reshade::addon_event::push_descriptors>(FW_TIMED(kCameraSearchEvents, on_push_descriptors));
+    reshade::unregister_event<reshade::addon_event::push_constants>(FW_TIMED(kCameraSearchEvents, on_push_constants));
+    reshade::unregister_event<reshade::addon_event::init_swapchain>(FW_TIMED(kOther, vk::on_init_swapchain));
+    reshade::unregister_event<reshade::addon_event::init_device>(FW_TIMED(kOther, vk::on_init_device));
 }
 }  // namespace fw::camera_search

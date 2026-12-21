@@ -1,6 +1,7 @@
 // The X-Ray adapter's mouse feed: see xray_input.hpp.
 #define DIRECTINPUT_VERSION 0x0800
 #include <windows.h>
+#include "addon/game_cost.hpp"
 #include <initguid.h>
 #include <dinput.h>
 
@@ -70,13 +71,20 @@ bool is_mouse(void* self) {
 
 // The game's buffered read, passed on unchanged: only noted (what it read, when, from which device) while a view turn can use it.
 HRESULT STDMETHODCALLTYPE get_device_data(void* self, DWORD cb, DIDEVICEOBJECTDATA* od, DWORD* inout, DWORD flags) {
+    game_cost::Scope cost(game_cost::kCameraInput);  // (E028: ours; the game's read itself under game_original)
     const Table* t = table_of(self);
     if (!t || !t->data) return DIERR_GENERIC;
-    if (!od || !inout || (flags & DIGDD_PEEK) || cb < sizeof(DIDEVICEOBJECTDATA) || !is_mouse(self))
+    if (!od || !inout || (flags & DIGDD_PEEK) || cb < sizeof(DIDEVICEOBJECTDATA) || !is_mouse(self)) {
+        game_cost::Scope game(game_cost::kGameOriginal);
         return t->data(self, cb, od, inout, flags);
+    }
     // Serialize a consuming read with its accounting and the render-thread peek.
     std::lock_guard lock(g_reads_mutex);
-    const HRESULT hr = t->data(self, cb, od, inout, flags);
+    HRESULT hr;
+    {
+        game_cost::Scope game(game_cost::kGameOriginal);
+        hr = t->data(self, cb, od, inout, flags);
+    }
     if (hr != DI_OK && hr != DI_BUFFEROVERFLOW) { g_reads.invalid = true; return hr; }
     if (input_feed::observe_reads()) note_read(self, cb, od, *inout, hr == DI_BUFFEROVERFLOW);
     else { g_read_device.Reset(); g_reads = {}; }

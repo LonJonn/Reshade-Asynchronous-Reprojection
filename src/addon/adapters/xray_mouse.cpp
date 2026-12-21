@@ -1,5 +1,6 @@
 // The X-Ray adapter's foreground mouse: see xray_mouse.hpp.
 #include <windows.h>
+#include "addon/game_cost.hpp"
 
 #include "addon/adapters/xray_mouse.hpp"
 
@@ -76,6 +77,7 @@ LRESULT CALLBACK get_message_hook(int code, WPARAM wp, LPARAM lp) {
     if (code == HC_ACTION && wp == PM_REMOVE && lp) {
         const MSG* m = reinterpret_cast<const MSG*>(lp);
         if (m->message == WM_INPUT && GetCurrentThreadId() == g_writer.load(std::memory_order_acquire)) {
+            game_cost::Scope cost(game_cost::kCameraInput);  // (E028)
             g_in_hook.fetch_add(1, std::memory_order_acq_rel);
             if (GetCurrentThreadId() == g_writer.load(std::memory_order_acquire)) observe_guarded(m);
             g_in_hook.fetch_sub(1, std::memory_order_acq_rel);

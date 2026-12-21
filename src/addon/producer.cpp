@@ -1,4 +1,5 @@
 #include "addon/producer.hpp"
+#include "addon/game_cost.hpp"
 #include "addon/input_feed.hpp"
 #include "addon/vk_transport.hpp"
 #include <reshade_api.hpp>
@@ -1198,6 +1199,7 @@ RWTexture2D<unorm float> cover : register(u0);
 }
 )";
 void Producer::on_hud_before_d3d11(ID3D11Resource* picture, std::uint32_t kind, ID3D11DeviceContext* context) {
+    game_cost::Scope cost(game_cost::kHudIntake);  // (E028)
     std::lock_guard lock(mutex_);
     if (!ready() || !d11_ || !context) return;
     // (kinds 0-4 come from ui_layer; 3, 5 and 6 from a game adapter that knows its game draws the HUD straight onto the back
@@ -1334,6 +1336,7 @@ ID3D11Resource* Producer::d11_readable(ID3D11DeviceContext* context, ID3D11Resou
 
 // HUD learning, Direct3D 11: the copy at the candidate point (see hud_learn.hpp).
 void Producer::on_hud_probe_d3d11(ID3D11Resource* picture, ID3D11DeviceContext* context, std::uint32_t candidate, bool use) {
+    game_cost::Scope cost(game_cost::kHudIntake);  // (E028)
     std::lock_guard lock(mutex_);
     if (!ready() || !d11_ || !picture || !context || !candidate) return;
     ComPtr<ID3D11Texture2D> texture;
@@ -1362,6 +1365,7 @@ void Producer::on_hud_probe_d3d11(ID3D11Resource* picture, ID3D11DeviceContext* 
 }
 // ...at the present: where the picture now differs from that copy, into the frame's probe slot.
 void Producer::d3d11_probe(ID3D11DeviceContext* context, int slot) {
+    game_cost::Scope cost(game_cost::kHudIntake);  // (E028)
     if (!d11_probe_taken_) return;
     d11_probe_taken_ = false;
     ComPtr<ID3D11Resource> picture = std::move(d11_probe_picture_);
@@ -1426,6 +1430,7 @@ void Producer::d3d11_probe(ID3D11DeviceContext* context, int slot) {
 }
 // Direct3D 11: as d3d12_learned.
 void Producer::d3d11_learned(ID3D11DeviceContext* context, int slot) {
+    game_cost::Scope cost(game_cost::kHudIntake);  // (E028)
     auto& m = shared_->slots[slot];
     const bool used = d11_probe_used_, none = probe_none_ && !d11_probe_used_;
     d11_probe_used_ = probe_none_ = false;
@@ -1469,6 +1474,7 @@ void Producer::d3d11_learned(ID3D11DeviceContext* context, int slot) {
 // slot - as it is: RGBA, its colour premultiplied as the game blends it on and its coverage, as a Direct3D 12 layer is handed
 // over (kUiAlphaShader copies those as they are too). Ahead of the third pattern and of HUD learning.
 void Producer::d3d11_layer(ID3D11DeviceContext* context, int slot) {
+    game_cost::Scope cost(game_cost::kHudIntake);  // (E028)
     if (!d11_layer_taken_) return;
     d11_layer_taken_ = false;
     auto& m = shared_->slots[slot];
@@ -1489,6 +1495,7 @@ void Producer::d3d11_layer(ID3D11DeviceContext* context, int slot) {
 }
 
 void Producer::on_viewmodel_d3d11(ID3D11Texture2D* cover, float lo, float hi) {
+    game_cost::Scope cost(game_cost::kWeaponIntake);  // (E028)
     std::lock_guard lock(mutex_);
     if (!ready() || !d11_ || !cover || !(hi > lo)) return;
     d11_vm_ = cover;
@@ -1497,6 +1504,7 @@ void Producer::on_viewmodel_d3d11(ID3D11Texture2D* cover, float lo, float hi) {
 
 // The viewmodel mask's coverage into the presented frame (only at the back buffer's size), with the depth range.
 void Producer::d3d11_viewmodel(ID3D11DeviceContext* context, int slot) {
+    game_cost::Scope cost(game_cost::kWeaponIntake);  // (E028)
     const Microsoft::WRL::ComPtr<ID3D11Texture2D> cover = std::move(d11_vm_);
     if (!cover) return;
     auto& m = shared_->slots[slot];
@@ -1517,6 +1525,7 @@ void Producer::d3d11_viewmodel(ID3D11DeviceContext* context, int slot) {
 }
 
 void Producer::d3d11_cover(ID3D11DeviceContext* context, int slot, ID3D11Resource* backbuffer) {
+    game_cost::Scope cost(game_cost::kHudIntake);  // (E028)
     // (under the lock; the game's compute stage is restored after)
     const bool none = d11_none_ && !d11_before_taken_;
     const bool confirmed = d11_confirmed_;
@@ -2242,6 +2251,7 @@ void Producer::detach_d3d11() {
 }
 
 void Producer::copy_d3d11(ID3D11DeviceContext* context, ID3D11Resource* source, ID3D11Texture2D* target) {
+    game_cost::Scope cost(game_cost::kDriverCopy);  // (E028)
     ComPtr<ID3D11Texture2D> texture;
     D3D11_TEXTURE2D_DESC desc{};
     if (SUCCEEDED(source->QueryInterface(IID_PPV_ARGS(&texture)))) texture->GetDesc(&desc);
@@ -2306,6 +2316,7 @@ bool Producer::d11_shrink_motion(ID3D11DeviceContext* context, ID3D11Resource* s
 // Direct3D 11 reads nothing from a texture bound as one. The game's compute shader and the views the pass uses are put back too.
 bool Producer::d11_pass(ID3D11DeviceContext* context, ID3D11ComputeShader* cs, ID3D11Resource* source, DXGI_FORMAT view_format, ID3D11Texture2D* into,
                         std::uint32_t width, std::uint32_t height) {
+    game_cost::Scope cost(game_cost::kDriverPass);  // (E028: the views, the game's state saved and put back, the dispatch)
     ComPtr<ID3D11Device> device;
     context->GetDevice(&device);
     if (!device || !cs || !into) return false;
@@ -2407,6 +2418,7 @@ bool Producer::d11_depth_to_r32(ID3D11DeviceContext* context, ID3D11Resource* so
 // The game clears the target it drew into this frame before its present (EDF6: its whole G-buffer, after the HUD): made small now, handed over at the
 // present - else the search and the warp got the clear value everywhere, and the target was ruled out without a word.
 void Producer::on_motion_cleared_d3d11(ID3D11Resource* source, ID3D11DeviceContext* context) {
+    game_cost::Scope cost(game_cost::kIntakeTags);  // (E028)
     std::lock_guard lock(mutex_);
     if (!ready() || !d11_ || !source || !context || !d11_motion_small_) return;
     D3D11_TEXTURE2D_DESC cd{};
@@ -2419,6 +2431,7 @@ void Producer::on_motion_cleared_d3d11(ID3D11Resource* source, ID3D11DeviceConte
     }
 }
 bool Producer::on_motion_d3d11(std::uint64_t frame, Tex kind, ID3D11Resource* source, std::uint32_t width, std::uint32_t height, ID3D11DeviceContext* context) {
+    game_cost::Scope cost(game_cost::kIntakeTags);  // (E028)
     std::lock_guard lock(mutex_);
     const ID3D11Resource* held = d11_motion_held_;
     d11_motion_held_ = nullptr;
@@ -2448,6 +2461,7 @@ bool Producer::on_motion_d3d11(std::uint64_t frame, Tex kind, ID3D11Resource* so
 
 void Producer::on_tag_d3d11(std::uint64_t frame, Tex kind, ID3D11Resource* source, std::uint32_t ext_x, std::uint32_t ext_y,
                             std::uint32_t ext_w, std::uint32_t ext_h, ID3D11DeviceContext* context) {
+    game_cost::Scope cost(game_cost::kIntakeTags);  // (E028)
     std::lock_guard lock(mutex_);
     if (!ready() || !d11_ || !source || !context) return;
     ComPtr<ID3D11Texture2D> texture;
@@ -2535,7 +2549,10 @@ void Producer::finish_present_d3d11(ID3D11DeviceContext* context, std::uint64_t 
     const int slot = slot_for_frame(frame, false);
     if (slot < 0) return;
     ComPtr<ID3D11DeviceContext4> context4;
-    if (FAILED(context->QueryInterface(IID_PPV_ARGS(&context4))) || FAILED(context4->Signal(d11_fence_.Get(), ++fence_value_))) return;
+    {
+        game_cost::Scope cost(game_cost::kDriverSignal);  // (E028)
+        if (FAILED(context->QueryInterface(IID_PPV_ARGS(&context4))) || FAILED(context4->Signal(d11_fence_.Get(), ++fence_value_))) return;
+    }
     auto& m = shared_->slots[slot];
     m.fence_value = fence_value_;
     InterlockedExchange(&m.state, kReady);

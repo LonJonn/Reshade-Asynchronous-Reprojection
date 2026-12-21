@@ -1,5 +1,6 @@
 // The X-Ray adapter's view turn: see xray_view.hpp.
 #include "addon/adapters/xray_view.hpp"
+#include "addon/game_cost.hpp"
 #include "addon/adapters/rtti.hpp"
 #include "addon/adapters/xray_input.hpp"
 #include "addon/adapters/xray_view_layout.hpp"
@@ -211,27 +212,40 @@ void guarded(void (*fn)(void*), void* self) {
 }
 
 void hook_cache_xform(void* self, Matrix& view, Matrix& projection) {
+    game_cost::Scope cost(game_cost::kCameraView);
     // (Device's own matrices are passed by the frame's set-up; other callers pass copies of their own)
     if (reinterpret_cast<std::uint8_t*>(&projection) - reinterpret_cast<std::uint8_t*>(&view) == kProjection &&
         !g_turned && g_device != reinterpret_cast<std::uint8_t*>(&view)) {
         g_device = reinterpret_cast<std::uint8_t*>(&view);
         g_layout = {}; g_layout_tries = 0; g_have_aim = false; g_yaw = {}; g_pitch = {};
     }
+    game_cost::Scope game(game_cost::kGameOriginal);  // (E028: the engine's own, not ours)
     g_original.cache_xform(self, view, projection);
 }
+// (E028: each hook's own work under camera_view, the engine function it passes on to under game_original)
 void hook_begin(void* self) {
+    game_cost::Scope cost(game_cost::kCameraView);
     g_render_device = self;
     guarded(&restore, self);  // (a frame left turned: put back first)
-    g_original.begin(self);
+    {
+        game_cost::Scope game(game_cost::kGameOriginal);
+        g_original.begin(self);
+    }
     guarded(&turn_frame, self);
 }
 void hook_end(void* self) {
+    game_cost::Scope cost(game_cost::kCameraView);
     guarded(&restore, self);
-    g_original.end(self);
+    {
+        game_cost::Scope game(game_cost::kGameOriginal);
+        g_original.end(self);
+    }
     input_feed::end_view();
 }
 void hook_render_ui(void* self) {
+    game_cost::Scope cost(game_cost::kCameraView);
     if (g_render_device) guarded(&restore, g_render_device);
+    game_cost::Scope game(game_cost::kGameOriginal);
     g_original.render_ui(self);
 }
 

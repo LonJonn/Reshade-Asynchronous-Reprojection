@@ -1,4 +1,5 @@
 #include "addon/reshade_feed.hpp"
+#include "addon/game_cost.hpp"
 #include "addon/depth_choice.hpp"
 #include "addon/ngx_hooks.hpp"
 #include "addon/mv_probe.hpp"
@@ -137,14 +138,14 @@ void on_stencil_present(command_queue*, swapchain*, const rect*, const rect*, ui
 namespace { bool g_stencil_events = false; }
 void register_stencil_dump_events() {
     if (g_stencil_events || (!GetEnvironmentVariableW(L"FW_STENCIL_DUMP", nullptr, 0) && !GetEnvironmentVariableW(L"FW_STENCIL_MASK", nullptr, 0))) return;
-    reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(on_stencil_bind);
-    reshade::register_event<reshade::addon_event::present>(on_stencil_present);
+    reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kDiagStencil, on_stencil_bind));
+    reshade::register_event<reshade::addon_event::present>(FW_TIMED(kDiagStencil, on_stencil_present));
     g_stencil_events = true;
 }
 void unregister_stencil_dump_events() {
     if (!g_stencil_events) return;
-    reshade::unregister_event<reshade::addon_event::present>(on_stencil_present);
-    reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(on_stencil_bind);
+    reshade::unregister_event<reshade::addon_event::present>(FW_TIMED(kDiagStencil, on_stencil_present));
+    reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kDiagStencil, on_stencil_bind));
     g_stencil_events = false;
 }
 const char* reshade_feed_status() { return g.status; }

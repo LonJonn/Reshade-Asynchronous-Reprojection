@@ -1,4 +1,5 @@
 #include "frame_cap.hpp"
+#include "addon/game_cost.hpp"
 
 #include <d3d11_4.h>
 #include <d3d12.h>
@@ -226,6 +227,7 @@ bool ensure_fence(command_queue* queue) {
 }
 
 void sleep_until(std::int64_t target) {
+    game_cost::Scope cost(game_cost::kWaitSleep);  // (E028)
     const double f = qpc_frequency();
     for (;;) {
         const std::int64_t left = target - qpc();
@@ -377,6 +379,7 @@ void frame_cap_after_present(command_queue* queue, bool enabled, bool generation
     if (g.queue12) {
         g.queue12->Signal(g.waiter->fence12.Get(), v);
     } else {
+        game_cost::Scope cost(game_cost::kDriverSignal);  // (E028: a signal and a flush of the game's context, every present)
         g.context11->Signal(g.waiter->fence11.Get(), v);
         g.context11->Flush();
     }
@@ -415,7 +418,10 @@ void frame_cap_after_present(command_queue* queue, bool enabled, bool generation
         if (!done && g.limit_event) {
             const HRESULT hr = g.waiter->fence12 ? g.waiter->fence12->SetEventOnCompletion(before, g.limit_event)
                                                  : g.waiter->fence11->SetEventOnCompletion(before, g.limit_event);
-            if (SUCCEEDED(hr)) WaitForSingleObject(g.limit_event, 100);  // (never longer: a lost GPU must not hang the game)
+            if (SUCCEEDED(hr)) {
+                game_cost::Scope cost(game_cost::kWaitGpuQueue);  // (E028)
+                WaitForSingleObject(g.limit_event, 100);  // (never longer: a lost GPU must not hang the game)
+            }
             release = qpc();
             ++g.limit_held;
         }

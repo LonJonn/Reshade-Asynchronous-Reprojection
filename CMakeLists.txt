@@ -30,7 +30,7 @@ target_include_directories(fw_options INTERFACE src)
 
 # In-game ReShade add-on (static CRT so it has no runtime dependency inside the game).
 add_library(FrameWarpAddon SHARED src/addon/addon.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/streamline_hooks.cpp
-            src/addon/ngx_hooks.cpp src/addon/ffx_hooks.cpp src/addon/reshade_feed.cpp src/addon/output_effects.cpp src/addon/depth_choice.cpp src/addon/ui_probe.cpp src/addon/mv_probe.cpp src/addon/camera_search.cpp src/addon/ui_layer.cpp src/addon/shader_scan.cpp src/addon/hud_learn.cpp src/addon/game_probe.cpp src/addon/frame_cap.cpp src/addon/fault_log.cpp src/addon/adapters/host.cpp src/addon/adapters/xray.cpp src/addon/adapters/xray_input.cpp src/addon/adapters/xray_mouse.cpp src/addon/adapters/xray_view.cpp src/addon/input_feed.cpp src/addon/viewmodel_cover.cpp src/common/inline_hook.cpp)
+            src/addon/ngx_hooks.cpp src/addon/ffx_hooks.cpp src/addon/reshade_feed.cpp src/addon/output_effects.cpp src/addon/depth_choice.cpp src/addon/ui_probe.cpp src/addon/mv_probe.cpp src/addon/camera_search.cpp src/addon/ui_layer.cpp src/addon/shader_scan.cpp src/addon/hud_learn.cpp src/addon/game_probe.cpp src/addon/frame_cap.cpp src/addon/fault_log.cpp src/addon/adapters/host.cpp src/addon/adapters/xray.cpp src/addon/adapters/xray_input.cpp src/addon/adapters/xray_mouse.cpp src/addon/adapters/xray_view.cpp src/addon/input_feed.cpp src/addon/viewmodel_cover.cpp src/addon/game_cost.cpp src/common/inline_hook.cpp)
 target_link_libraries(FrameWarpAddon PRIVATE fw_options d3d12 dxgi d3dcompiler ole32 oleaut32 advapi32)
 # Symbols (FrameWarp.pdb, kept in the build folder): the fault log's offsets resolve to functions and lines (fault_log.cpp)
 target_compile_options(FrameWarpAddon PRIVATE /Zi)
@@ -139,18 +139,22 @@ if(BUILD_TESTING)
   target_link_libraries(adapter_tests PRIVATE fw_options)
   target_include_directories(adapter_tests PRIVATE src)
   add_test(NAME adapter_host COMMAND adapter_tests)
+  # (E028: the game-thread cost recorder - exclusive accounting, threads, windows, the files' rows, no allocation while timing)
+  add_executable(game_cost_tests tests/game_cost_tests.cpp src/addon/game_cost.cpp)
+  target_link_libraries(game_cost_tests PRIVATE fw_options)
+  add_test(NAME game_cost COMMAND game_cost_tests)
   add_executable(mouse_arbiter_tests tests/mouse_arbiter_tests.cpp)
   target_link_libraries(mouse_arbiter_tests PRIVATE fw_options)
   add_test(NAME mouse_arbiter COMMAND mouse_arbiter_tests)
   # (E022: the real observer on a real raw input registration in the test's own process; injects a few balanced relative moves
   # through SendInput - FW_TEST_MOUSE_MOVES=1 opts into those checks)
-  add_executable(foreground_mouse_tests tests/foreground_mouse_tests.cpp src/addon/adapters/xray_mouse.cpp)
+  add_executable(foreground_mouse_tests tests/foreground_mouse_tests.cpp src/addon/adapters/xray_mouse.cpp src/addon/game_cost.cpp)
   target_link_libraries(foreground_mouse_tests PRIVATE fw_options user32)
   add_test(NAME foreground_mouse COMMAND foreground_mouse_tests)
   set_tests_properties(foreground_mouse PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
 
   # End-to-end on the real GPU: producer on one device, presenter renderer + Latewarp on another.
-  add_executable(pipeline_tests tests/pipeline_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
+  add_executable(pipeline_tests tests/pipeline_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
   add_dependencies(pipeline_tests shader_pack)  # (the built-in shaders, as the presenter has them - checked below)
   target_link_libraries(pipeline_tests PRIVATE fw_presenter_core user32 dxgi)
   target_include_directories(pipeline_tests SYSTEM PRIVATE third_party/reshade/include third_party/vulkan/include)

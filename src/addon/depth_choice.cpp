@@ -1,4 +1,5 @@
 #include "addon/depth_choice.hpp"
+#include "addon/game_cost.hpp"
 #include "addon/frame_cap.hpp"
 #include "addon/reshade_feed.hpp"
 #include <reshade.hpp>
@@ -521,20 +522,20 @@ void on_begin_effects(effect_runtime*, command_list* cmd_list, resource_view, re
 void on_destroy_runtime(effect_runtime* runtime) { if (runtime == g_runtime) { drop_twin(runtime); g_runtime = nullptr; } }
 
 void register_depth_choice_events() {
-    reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(on_bind);
-    reshade::register_event<reshade::addon_event::begin_render_pass>(on_begin_pass);
-    reshade::register_event<reshade::addon_event::destroy_resource>(on_destroy);
-    reshade::register_event<reshade::addon_event::present>(on_present);
-    reshade::register_event<reshade::addon_event::destroy_effect_runtime>(on_destroy_runtime);
-    reshade::register_event<reshade::addon_event::reshade_begin_effects>(on_begin_effects);
+    reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kDepthChoiceEvents, on_bind));
+    reshade::register_event<reshade::addon_event::begin_render_pass>(FW_TIMED(kDepthChoiceEvents, on_begin_pass));
+    reshade::register_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy));
+    reshade::register_event<reshade::addon_event::present>(FW_TIMED(kPresentDepthChoice, on_present));
+    reshade::register_event<reshade::addon_event::destroy_effect_runtime>(FW_TIMED(kOther, on_destroy_runtime));
+    reshade::register_event<reshade::addon_event::reshade_begin_effects>(FW_TIMED(kFeedEffects, on_begin_effects));
 }
 void unregister_depth_choice_events() {
-    reshade::unregister_event<reshade::addon_event::reshade_begin_effects>(on_begin_effects);
-    reshade::unregister_event<reshade::addon_event::destroy_effect_runtime>(on_destroy_runtime);
-    reshade::unregister_event<reshade::addon_event::present>(on_present);
-    reshade::unregister_event<reshade::addon_event::destroy_resource>(on_destroy);
-    reshade::unregister_event<reshade::addon_event::begin_render_pass>(on_begin_pass);
-    reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(on_bind);
+    reshade::unregister_event<reshade::addon_event::reshade_begin_effects>(FW_TIMED(kFeedEffects, on_begin_effects));
+    reshade::unregister_event<reshade::addon_event::destroy_effect_runtime>(FW_TIMED(kOther, on_destroy_runtime));
+    reshade::unregister_event<reshade::addon_event::present>(FW_TIMED(kPresentDepthChoice, on_present));
+    reshade::unregister_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy));
+    reshade::unregister_event<reshade::addon_event::begin_render_pass>(FW_TIMED(kDepthChoiceEvents, on_begin_pass));
+    reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kDepthChoiceEvents, on_bind));
     c.reader.reset();
     g_orient.reader.reset();
 }

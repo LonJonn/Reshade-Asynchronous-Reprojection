@@ -1,4 +1,5 @@
 #include "addon/ui_layer.hpp"
+#include "addon/game_cost.hpp"
 #include "addon/fourth_pattern.hpp"
 #include <reshade.hpp>
 #include <algorithm>
@@ -804,20 +805,20 @@ void init(std::function<void(std::uint64_t, std::uint32_t, std::uint64_t, bool)>
     g_take_hudless = std::move(take_hudless);
     g_take_vk = std::move(take_vk);
     g_take_before = std::move(take_before);
-    reshade::register_event<reshade::addon_event::destroy_resource>(on_destroy_resource);
-    reshade::register_event<reshade::addon_event::init_pipeline>(on_init_pipeline);
-    reshade::register_event<reshade::addon_event::destroy_pipeline>(on_destroy_pipeline);
-    reshade::register_event<reshade::addon_event::bind_pipeline>(on_bind_pipeline);
-    reshade::register_event<reshade::addon_event::draw>(on_draw);
-    reshade::register_event<reshade::addon_event::draw_indexed>(on_draw_indexed);
-    reshade::register_event<reshade::addon_event::copy_resource>(on_copy_resource);
-    reshade::register_event<reshade::addon_event::copy_texture_region>(on_copy_region);
-    reshade::register_event<reshade::addon_event::clear_render_target_view>(on_clear);
-    reshade::register_event<reshade::addon_event::barrier>(on_barrier);
-    reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(on_bind);
-    reshade::register_event<reshade::addon_event::begin_render_pass>(on_begin_pass);
-    reshade::register_event<reshade::addon_event::end_render_pass>(on_end_pass);
-    reshade::register_event<reshade::addon_event::reset_command_list>(on_reset);
+    reshade::register_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy_resource));
+    reshade::register_event<reshade::addon_event::init_pipeline>(FW_TIMED(kResourceEvents, on_init_pipeline));
+    reshade::register_event<reshade::addon_event::destroy_pipeline>(FW_TIMED(kResourceEvents, on_destroy_pipeline));
+    reshade::register_event<reshade::addon_event::bind_pipeline>(FW_TIMED(kHudLayerEvents, on_bind_pipeline));
+    reshade::register_event<reshade::addon_event::draw>(FW_TIMED(kHudLayerEvents, on_draw));
+    reshade::register_event<reshade::addon_event::draw_indexed>(FW_TIMED(kHudLayerEvents, on_draw_indexed));
+    reshade::register_event<reshade::addon_event::copy_resource>(FW_TIMED(kHudLayerEvents, on_copy_resource));
+    reshade::register_event<reshade::addon_event::copy_texture_region>(FW_TIMED(kHudLayerEvents, on_copy_region));
+    reshade::register_event<reshade::addon_event::clear_render_target_view>(FW_TIMED(kHudLayerEvents, on_clear));
+    reshade::register_event<reshade::addon_event::barrier>(FW_TIMED(kHudLayerEvents, on_barrier));
+    reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kHudLayerEvents, on_bind));
+    reshade::register_event<reshade::addon_event::begin_render_pass>(FW_TIMED(kHudLayerEvents, on_begin_pass));
+    reshade::register_event<reshade::addon_event::end_render_pass>(FW_TIMED(kHudLayerEvents, on_end_pass));
+    reshade::register_event<reshade::addon_event::reset_command_list>(FW_TIMED(kHudLayerEvents, on_reset));
 }
 void forget() {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -831,20 +832,20 @@ void forget() {
 }
 
 void shutdown() {
-    reshade::unregister_event<reshade::addon_event::reset_command_list>(on_reset);
-    reshade::unregister_event<reshade::addon_event::destroy_resource>(on_destroy_resource);
-    reshade::unregister_event<reshade::addon_event::begin_render_pass>(on_begin_pass);
-    reshade::unregister_event<reshade::addon_event::end_render_pass>(on_end_pass);
-    reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(on_bind);
-    reshade::unregister_event<reshade::addon_event::barrier>(on_barrier);
-    reshade::unregister_event<reshade::addon_event::clear_render_target_view>(on_clear);
-    reshade::unregister_event<reshade::addon_event::copy_texture_region>(on_copy_region);
-    reshade::unregister_event<reshade::addon_event::copy_resource>(on_copy_resource);
-    reshade::unregister_event<reshade::addon_event::draw_indexed>(on_draw_indexed);
-    reshade::unregister_event<reshade::addon_event::draw>(on_draw);
-    reshade::unregister_event<reshade::addon_event::bind_pipeline>(on_bind_pipeline);
-    reshade::unregister_event<reshade::addon_event::destroy_pipeline>(on_destroy_pipeline);
-    reshade::unregister_event<reshade::addon_event::init_pipeline>(on_init_pipeline);
+    reshade::unregister_event<reshade::addon_event::reset_command_list>(FW_TIMED(kHudLayerEvents, on_reset));
+    reshade::unregister_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy_resource));
+    reshade::unregister_event<reshade::addon_event::begin_render_pass>(FW_TIMED(kHudLayerEvents, on_begin_pass));
+    reshade::unregister_event<reshade::addon_event::end_render_pass>(FW_TIMED(kHudLayerEvents, on_end_pass));
+    reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kHudLayerEvents, on_bind));
+    reshade::unregister_event<reshade::addon_event::barrier>(FW_TIMED(kHudLayerEvents, on_barrier));
+    reshade::unregister_event<reshade::addon_event::clear_render_target_view>(FW_TIMED(kHudLayerEvents, on_clear));
+    reshade::unregister_event<reshade::addon_event::copy_texture_region>(FW_TIMED(kHudLayerEvents, on_copy_region));
+    reshade::unregister_event<reshade::addon_event::copy_resource>(FW_TIMED(kHudLayerEvents, on_copy_resource));
+    reshade::unregister_event<reshade::addon_event::draw_indexed>(FW_TIMED(kHudLayerEvents, on_draw_indexed));
+    reshade::unregister_event<reshade::addon_event::draw>(FW_TIMED(kHudLayerEvents, on_draw));
+    reshade::unregister_event<reshade::addon_event::bind_pipeline>(FW_TIMED(kHudLayerEvents, on_bind_pipeline));
+    reshade::unregister_event<reshade::addon_event::destroy_pipeline>(FW_TIMED(kResourceEvents, on_destroy_pipeline));
+    reshade::unregister_event<reshade::addon_event::init_pipeline>(FW_TIMED(kResourceEvents, on_init_pipeline));
     g_take = nullptr;
     g_take_hudless = nullptr;
     g_take_vk = nullptr;

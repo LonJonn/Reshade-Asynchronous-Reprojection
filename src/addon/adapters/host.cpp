@@ -1,4 +1,5 @@
 #include "addon/adapters/host.hpp"
+#include "addon/game_cost.hpp"
 #include "addon/adapters/xray.hpp"
 #include "addon/adapters/xray_input.hpp"
 #include "addon/adapters/xray_mouse.hpp"
@@ -216,8 +217,10 @@ void draw_event(command_list* cmd, const viewmodel_cover::Draw& draw) {
     }
     // (a first-person draw on the immediate context, the mask wanted: drawn again into the coverage first - on Direct3D 11 only,
     // the only context kind the replay knows; the replay takes only those at the back buffer's size)
-    if (dispatch(e) && !e.deferred && cmd->get_device()->get_api() == device_api::d3d11 && g_vm_wanted && g_vm_wanted())
+    if (dispatch(e) && !e.deferred && cmd->get_device()->get_api() == device_api::d3d11 && g_vm_wanted && g_vm_wanted()) {
+        game_cost::Scope cost(game_cost::kWeaponReplay);  // (E028)
         viewmodel_cover::before_draw(e.context, draw);
+    }
 }
 bool on_draw(command_list* cmd, uint32_t vertices, uint32_t instances, uint32_t first_vertex, uint32_t first_instance) {
     draw_event(cmd, {false, vertices, instances, first_vertex, first_instance, 0});
@@ -343,7 +346,11 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
     e.kind = EventKind::kPresent;
     e.streamline_frame = streamline_current_frame();
     dispatch(e);
-    viewmodel_present(queue, chain);
+    {
+        game_cost::Scope cost(game_cost::kWeaponPresent);  // (E028)
+        viewmodel_present(queue, chain);
+    }
+    game_cost::Scope cost(game_cost::kCameraFeed);  // (E028)
     feed_present();
     foreground_mouse_present();
 }
@@ -368,30 +375,30 @@ void on_init_swapchain(swapchain* chain, bool) {
 class ReShadeRegistrar final : public Registrar {
 public:
     void register_events() override {
-        reshade::register_event<reshade::addon_event::init_pipeline>(on_init_pipeline);
-        reshade::register_event<reshade::addon_event::destroy_pipeline>(on_destroy_pipeline);
-        reshade::register_event<reshade::addon_event::bind_pipeline>(on_bind_pipeline);
-        reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(on_bind_targets);
-        reshade::register_event<reshade::addon_event::bind_viewports>(on_viewports);
-        reshade::register_event<reshade::addon_event::draw>(on_draw);
-        reshade::register_event<reshade::addon_event::draw_indexed>(on_draw_indexed);
-        reshade::register_event<reshade::addon_event::present>(on_present);
-        reshade::register_event<reshade::addon_event::destroy_resource>(on_destroy_resource);
-        reshade::register_event<reshade::addon_event::init_swapchain>(on_init_swapchain);
+        reshade::register_event<reshade::addon_event::init_pipeline>(FW_TIMED(kResourceEvents, on_init_pipeline));
+        reshade::register_event<reshade::addon_event::destroy_pipeline>(FW_TIMED(kResourceEvents, on_destroy_pipeline));
+        reshade::register_event<reshade::addon_event::bind_pipeline>(FW_TIMED(kAdapterEvents, on_bind_pipeline));
+        reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kAdapterEvents, on_bind_targets));
+        reshade::register_event<reshade::addon_event::bind_viewports>(FW_TIMED(kAdapterEvents, on_viewports));
+        reshade::register_event<reshade::addon_event::draw>(FW_TIMED(kAdapterEvents, on_draw));
+        reshade::register_event<reshade::addon_event::draw_indexed>(FW_TIMED(kAdapterEvents, on_draw_indexed));
+        reshade::register_event<reshade::addon_event::present>(FW_TIMED(kPresentAdapter, on_present));
+        reshade::register_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy_resource));
+        reshade::register_event<reshade::addon_event::init_swapchain>(FW_TIMED(kOther, on_init_swapchain));
         g_registered = true;
     }
     void unregister_events() override {
         if (!g_registered) return;
-        reshade::unregister_event<reshade::addon_event::init_swapchain>(on_init_swapchain);
-        reshade::unregister_event<reshade::addon_event::destroy_resource>(on_destroy_resource);
-        reshade::unregister_event<reshade::addon_event::present>(on_present);
-        reshade::unregister_event<reshade::addon_event::draw_indexed>(on_draw_indexed);
-        reshade::unregister_event<reshade::addon_event::draw>(on_draw);
-        reshade::unregister_event<reshade::addon_event::bind_viewports>(on_viewports);
-        reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(on_bind_targets);
-        reshade::unregister_event<reshade::addon_event::bind_pipeline>(on_bind_pipeline);
-        reshade::unregister_event<reshade::addon_event::destroy_pipeline>(on_destroy_pipeline);
-        reshade::unregister_event<reshade::addon_event::init_pipeline>(on_init_pipeline);
+        reshade::unregister_event<reshade::addon_event::init_swapchain>(FW_TIMED(kOther, on_init_swapchain));
+        reshade::unregister_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy_resource));
+        reshade::unregister_event<reshade::addon_event::present>(FW_TIMED(kPresentAdapter, on_present));
+        reshade::unregister_event<reshade::addon_event::draw_indexed>(FW_TIMED(kAdapterEvents, on_draw_indexed));
+        reshade::unregister_event<reshade::addon_event::draw>(FW_TIMED(kAdapterEvents, on_draw));
+        reshade::unregister_event<reshade::addon_event::bind_viewports>(FW_TIMED(kAdapterEvents, on_viewports));
+        reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kAdapterEvents, on_bind_targets));
+        reshade::unregister_event<reshade::addon_event::bind_pipeline>(FW_TIMED(kAdapterEvents, on_bind_pipeline));
+        reshade::unregister_event<reshade::addon_event::destroy_pipeline>(FW_TIMED(kResourceEvents, on_destroy_pipeline));
+        reshade::unregister_event<reshade::addon_event::init_pipeline>(FW_TIMED(kResourceEvents, on_init_pipeline));
         g_registered = false;
     }
 };

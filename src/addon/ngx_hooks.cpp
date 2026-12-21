@@ -1,4 +1,5 @@
 #include "addon/ngx_hooks.hpp"
+#include "addon/game_cost.hpp"
 #include "addon/streamline_hooks.hpp"
 #include "addon/ui_probe.hpp"
 #include "common/inline_hook.hpp"
@@ -317,6 +318,7 @@ NVSDK_NGX_Result NVSDK_CONV hk_evaluate(ID3D12GraphicsCommandList* list, const N
 // generation: DLSS's needs Direct3D 12.
 NVSDK_NGX_Result NVSDK_CONV hk_d3d11_evaluate(ID3D11DeviceContext* context, const NVSDK_NGX_Handle* handle, const NVSDK_NGX_Parameter* params,
                                               PFN_NVSDK_NGX_ProgressCallback callback) {
+    game_cost::Scope cost(game_cost::kUpscalerHook);  // (E028: ours; DLSS's evaluation itself under game_original)
     DlssOutput<ID3D11Resource> out;
     const bool immediate = context && context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE;
     if (auto* s = stats(); s && immediate) {
@@ -325,7 +327,11 @@ NVSDK_NGX_Result NVSDK_CONV hk_d3d11_evaluate(ID3D11DeviceContext* context, cons
         });
     }
     fw::ui_probe::mark(reinterpret_cast<std::uint64_t>(context), "upscaler: NGX evaluate (DLSS, D3D11)");
-    const NVSDK_NGX_Result result = reinterpret_cast<EvaluateD3D11Fn>(g_d3d11_evaluate_hook.original())(context, handle, params, callback);
+    NVSDK_NGX_Result result;
+    {
+        game_cost::Scope game(game_cost::kGameOriginal);
+        result = reinterpret_cast<EvaluateD3D11Fn>(g_d3d11_evaluate_hook.original())(context, handle, params, callback);
+    }
     if (out.frame && out.resource && result == NVSDK_NGX_Result_Success)
         g_producer->on_tag_d3d11(out.frame, kScene, out.resource, 0, 0, out.w, out.h, context);
     return result;
