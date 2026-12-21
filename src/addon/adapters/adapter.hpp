@@ -110,6 +110,14 @@ public:
     // drawn before this frame's HUD; and the depth range, as the depth buffer holds it, they are drawn into (false: none known).
     virtual bool first_person_draw(const AdapterEvent&) const { return false; }
     virtual bool first_person_depth(float& lo, float& hi) const { (void)lo; (void)hi; return false; }
+    // (E030, the host's draw filter) Whether a kDraw on `context` could change anything the adapter says - its HUD steps, its
+    // verdict, first_person_draw - given what it was told of that context so far. Asked after each kBindTargets and kViewport
+    // of the context; false lets the host leave that context's draws out until the next one. Say false only where on_event
+    // would leave the adapter as it is and first_person_draw would be false for any draw. Default: every draw goes in.
+    virtual bool draws_matter(std::uint64_t context) const { (void)context; return true; }
+    // (E030) Whether kBindTargets needs every target's size, format and samples, and targets 1-7. false: only
+    // targets[0].resource and .back_buffer and depth.resource are filled (fewer device queries at each bind).
+    virtual bool needs_target_details() const { return true; }
 };
 
 struct AdapterDescriptor {

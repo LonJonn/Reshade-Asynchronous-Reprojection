@@ -51,11 +51,38 @@ struct BlendInfo {
     bool writes_colour = true;
 };
 std::unordered_map<std::uint64_t, BlendInfo> g_blend_states;
+// (E030) Per context, kept by the thread recording on it (a Direct3D 11 context is used by one thread at a time): the blend
+// state's and pixel shader's handles as bound - the blend state looked up only at a draw passed on - and whether its draws
+// can matter to the adapter now (GameAdapter::draws_matter, asked at its binds and viewports). Entries are made under g_mutex
+// and never removed before shutdown: a node stays put, so each thread keeps a pointer to the last one it used.
 struct ContextState {
-    BlendInfo blend;
+    std::uint64_t blend_state = 0;
     std::uint64_t pixel_shader = 0;
+    std::atomic<bool> matters{true};  // (true until the adapter says otherwise - and again after a reset)
 };
 std::unordered_map<std::uint64_t, ContextState> g_contexts;
+std::atomic<std::uint32_t> g_contexts_gen{1};  // (bumped when g_contexts is cleared: every thread's pointer below dropped)
+thread_local std::uint64_t tl_context = 0;
+thread_local ContextState* tl_state = nullptr;
+thread_local std::uint32_t tl_gen = 0;
+// (E030 switches, [FrameWarp] in ReShade.ini, read at init: AdapterFastEvents=0 passes every draw on with every target's
+// details, as before E030)
+bool g_fast_events = true;
+bool g_target_details = true;  // (the adapter's needs_target_details, or AdapterFastEvents=0 - set at init)
+// (E030 diagnostics, a frame: draws seen, passed on. Counted without a lock - lost counts between threads do not matter)
+std::atomic<std::uint32_t> g_draws_seen{0}, g_draws_passed{0};
+void bump(std::atomic<std::uint32_t>& n) { n.store(n.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
+
+ContextState& context_state(std::uint64_t native) {
+    const std::uint32_t gen = g_contexts_gen.load(std::memory_order_relaxed);
+    if (tl_state && tl_context == native && tl_gen == gen) return *tl_state;
+    std::lock_guard lock(g_mutex);
+    ContextState& c = g_contexts[native];
+    tl_context = native;
+    tl_state = &c;
+    tl_gen = gen;
+    return c;
+}
 
 std::string config(const std::string& key) {
     char value[64]{};
@@ -66,11 +93,14 @@ std::string config(const std::string& key) {
 
 // An adapter's code runs under a structured exception guard: a fault inside one lets that adapter go for the run, the
 // game carries on (fault_log's handler still notes the first-chance fault). No C++ objects in here (C2712).
-struct Call { const AdapterEvent* event; bool first_person; };
+struct Call { const AdapterEvent* event; bool first_person; ContextState* context; };
 void call_core(void* arg) {
     Call& c = *static_cast<Call*>(arg);
     g_core.on_event(*c.event);
     c.first_person = c.event->kind == EventKind::kDraw && g_core.first_person(*c.event);
+    // (E030: whether the context's draws can matter now - asked where that can change)
+    if (c.context && (c.event->kind == EventKind::kBindTargets || c.event->kind == EventKind::kViewport))
+        c.context->matters.store(!g_fast_events || g_core.draws_matter(c.event->context), std::memory_order_relaxed);
 }
 bool guarded(void (*fn)(void*), void* arg) {
     __try {
@@ -94,13 +124,24 @@ void log_health() {
     diag_log(now == Health::kDetached ? reshade::log::level::warning : reshade::log::level::info, text);
 }
 
-// Returns whether the event was one of the adapter's first-person draws (kCapFirstPerson given).
-bool dispatch(const AdapterEvent& event) {
+// Returns whether the event was one of the adapter's first-person draws (kCapFirstPerson given). Under the lock, before the
+// adapter sees it: a draw's blend state looked up (context: its state), each target's back-buffer bit.
+bool dispatch(AdapterEvent& event, ContextState* context = nullptr) {
     std::vector<HostCore::HudOut> hud;
-    Call call{&event, false};
+    Call call{&event, false, context};
     {
         std::lock_guard lock(g_mutex);
         if (!g_core.active() || g_core.faulted()) return false;
+        if (event.kind == EventKind::kDraw && context) {
+            const auto it = g_blend_states.find(context->blend_state);
+            const BlendInfo b = it != g_blend_states.end() ? it->second : BlendInfo{};
+            event.blend = b.blend;
+            event.writes_colour = b.writes_colour;
+        } else if (event.kind == EventKind::kBindTargets) {
+            for (std::uint32_t i = 0; i < event.target_count; ++i)
+                event.targets[i].back_buffer = event.targets[i].resource && g_back_buffers.count(event.targets[i].resource) != 0;
+            event.depth.back_buffer = event.depth.resource && g_back_buffers.count(event.depth.resource) != 0;
+        }
         if (!guarded(&call_core, &call)) {
             g_core.detach();
             input_feed::set_allowed(false);
@@ -130,19 +171,19 @@ AdapterEvent event_for(command_list* cmd, EventKind kind) {
     return e;
 }
 
-TargetInfo target_of(device* dev, resource_view view) {
+// (the back-buffer bit is set in dispatch, under its lock; details: the size, format and samples too)
+TargetInfo target_of(device* dev, resource_view view, bool details) {
     TargetInfo t;
     if (!view.handle) return t;
     const resource res = dev->get_resource_from_view(view);
     if (!res.handle) return t;
-    const resource_desc desc = dev->get_resource_desc(res);
     t.resource = res.handle;
+    if (!details) return t;
+    const resource_desc desc = dev->get_resource_desc(res);
     t.width = desc.texture.width;
     t.height = desc.texture.height;
     t.format = static_cast<std::uint32_t>(desc.texture.format);
     t.samples = desc.texture.samples;
-    std::lock_guard lock(g_mutex);
-    t.back_buffer = g_back_buffers.count(res.handle) != 0;
     return t;
 }
 
@@ -177,47 +218,46 @@ void on_bind_pipeline(command_list* cmd, pipeline_stage stages, pipeline p) {
     const auto has = [stages](pipeline_stage s) { return (static_cast<uint32_t>(stages) & static_cast<uint32_t>(s)) != 0; };
     const bool om = has(pipeline_stage::output_merger), ps = has(pipeline_stage::pixel_shader);
     if (!om && !ps) return;
-    std::lock_guard lock(g_mutex);
-    ContextState& c = g_contexts[cmd->get_native()];
-    if (om) {
-        const auto it = g_blend_states.find(p.handle);
-        c.blend = it != g_blend_states.end() ? it->second : BlendInfo{};
-    }
+    ContextState& c = context_state(cmd->get_native());  // (no lock: the handles only - looked up at a draw passed on)
+    if (om) c.blend_state = p.handle;
     if (ps) c.pixel_shader = p.handle;
 }
 
 // Deferred contexts are passed on with e.deferred set: what they record reaches the GPU when the immediate context
 // executes it, in an order the events do not show - each adapter decides whether that matters to what it looks for.
 void on_bind_targets(command_list* cmd, uint32_t count, const resource_view* rtvs, resource_view dsv) {
+    if (!cmd) return;
     AdapterEvent e = event_for(cmd, EventKind::kBindTargets);
     device* dev = cmd->get_device();
+    // (E030: an adapter that reads only render target 0 and whether a depth buffer is bound - X-Ray - is spared the rest)
+    const bool details = g_target_details;
     e.target_count = count < 8 ? count : 8;
-    for (uint32_t i = 0; i < e.target_count; ++i) e.targets[i] = target_of(dev, rtvs[i]);
-    e.depth = target_of(dev, dsv);
-    dispatch(e);
+    const uint32_t looked = details ? e.target_count : (e.target_count ? 1u : 0u);
+    for (uint32_t i = 0; i < looked; ++i) e.targets[i] = target_of(dev, rtvs[i], details);
+    e.depth = target_of(dev, dsv, details);
+    dispatch(e, &context_state(e.context));
 }
 void on_viewports(command_list* cmd, uint32_t first, uint32_t count, const viewport* viewports) {
-    if (first != 0 || count == 0) return;
+    if (first != 0 || count == 0 || !cmd) return;
     AdapterEvent e = event_for(cmd, EventKind::kViewport);
     e.min_depth = viewports[0].min_depth;
     e.max_depth = viewports[0].max_depth;
-    dispatch(e);
+    dispatch(e, &context_state(e.context));
 }
 void draw_event(command_list* cmd, const viewmodel_cover::Draw& draw) {
+    if (!cmd) return;
+    ContextState& c = context_state(cmd->get_native());
+    bump(g_draws_seen);
+    // (E030: a draw on a context the adapter has no use for now - the 3D scene, shadows, post-processing - goes no further:
+    // no lock, no event. GameAdapter::draws_matter, asked at the context's last bind or viewport)
+    if (!c.matters.load(std::memory_order_relaxed)) return;
+    bump(g_draws_passed);
     AdapterEvent e = event_for(cmd, EventKind::kDraw);
     e.vertices = draw.count;
-    {
-        std::lock_guard lock(g_mutex);
-        const auto c = g_contexts.find(e.context);
-        if (c != g_contexts.end()) {
-            e.blend = c->second.blend.blend;
-            e.writes_colour = c->second.blend.writes_colour;
-            e.pixel_shader = c->second.pixel_shader;
-        }
-    }
+    e.pixel_shader = c.pixel_shader;
     // (a first-person draw on the immediate context, the mask wanted: drawn again into the coverage first - on Direct3D 11 only,
     // the only context kind the replay knows; the replay takes only those at the back buffer's size)
-    if (dispatch(e) && !e.deferred && cmd->get_device()->get_api() == device_api::d3d11 && g_vm_wanted && g_vm_wanted()) {
+    if (dispatch(e, &c) && !e.deferred && cmd->get_device()->get_api() == device_api::d3d11 && g_vm_wanted && g_vm_wanted()) {
         game_cost::Scope cost(game_cost::kWeaponReplay);  // (E028)
         viewmodel_cover::before_draw(e.context, draw);
     }
@@ -268,6 +308,22 @@ void viewmodel_present(command_queue* queue, swapchain* chain) {
         logged_at = now;
     }
 }
+// (E030) Every 600 presents, with diagnostics: how many of the game's draws reached the adapter.
+void draw_filter_present() {
+    static std::uint32_t presents = 0;
+    static std::uint64_t seen = 0, passed = 0;
+    seen += g_draws_seen.exchange(0, std::memory_order_relaxed);
+    passed += g_draws_passed.exchange(0, std::memory_order_relaxed);
+    if (++presents < 600) return;
+    char text[220];
+    std::snprintf(text, sizeof(text), "FrameWarp: game adapter draws over %u presents: %.0f a frame, %.0f passed on to it (%s)", presents,
+                  static_cast<double>(seen) / presents, static_cast<double>(passed) / presents,
+                  g_fast_events ? "the rest on contexts it has no use for - AdapterFastEvents=0 passes every one" : "every one: AdapterFastEvents=0");
+    diag_log(reshade::log::level::info, text);
+    presents = 0;
+    seen = passed = 0;
+}
+
 // The first explicit request installs the hooks. They verify the device
 // and rendering layout separately every time the respective path is used.
 void feed_present() {
@@ -346,6 +402,7 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
     e.kind = EventKind::kPresent;
     e.streamline_frame = streamline_current_frame();
     dispatch(e);
+    draw_filter_present();
     {
         game_cost::Scope cost(game_cost::kWeaponPresent);  // (E028)
         viewmodel_present(queue, chain);
@@ -370,6 +427,8 @@ void on_init_swapchain(swapchain* chain, bool) {
     viewmodel_cover::reset();
     std::lock_guard lock(g_mutex);
     g_core.reset();
+    // (what the adapter knew of each context is gone with it: every draw passed on again until the next bind or viewport)
+    for (auto& [native, c] : g_contexts) c.matters.store(true, std::memory_order_relaxed);
 }
 
 class ReShadeRegistrar final : public Registrar {
@@ -415,11 +474,13 @@ void init(HudSink hud_sink, ViewmodelWanted viewmodel_wanted, ViewmodelSink view
     g_vm_sink = std::move(viewmodel_sink);
     g_feed_wanted = std::move(feed_wanted);
     g_logged_health = Health::kProbation;
+    g_fast_events = config("AdapterFastEvents") != "0";
     g_core.init(table(), GameInfo{exe}, config, g_registrar);
+    g_target_details = !g_fast_events || g_core.needs_target_details();
     char text[200];
     if (g_core.active())
-        std::snprintf(text, sizeof(text), "FrameWarp: game adapter %s (capabilities 0x%x, switched on 0x%x) - checking it before use",
-                      g_core.name(), g_core.offered(), g_core.enabled());
+        std::snprintf(text, sizeof(text), "FrameWarp: game adapter %s (capabilities 0x%x, switched on 0x%x; fast events %s) - checking it before use",
+                      g_core.name(), g_core.offered(), g_core.enabled(), g_fast_events ? "on" : "off (AdapterFastEvents=0)");
     else
         std::snprintf(text, sizeof(text), "FrameWarp: no game adapter for this game - nothing registered for one");
     diag_log(reshade::log::level::info, text);
@@ -444,6 +505,7 @@ void shutdown() {
     g_back_buffers.clear();
     g_blend_states.clear();
     g_contexts.clear();
+    g_contexts_gen.fetch_add(1);
 }
 
 bool gives(Capability cap) {
