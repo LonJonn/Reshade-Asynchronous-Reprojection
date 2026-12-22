@@ -75,6 +75,7 @@ inline constexpr DevKey kDevKeys[] = {
     {"TestBench", "FW_TESTBENCH", L"FW_TESTBENCH", '1', false},
     // E033 opt-in NVIDIA 310.7 hybrid (single-digit flags only: survives launch_through_explorer with no arbitrary strings).
     {"NvidiaHybrid", "FW_NVIDIA_HYBRID", L"FW_NVIDIA_HYBRID", '1', false},
+    {"EdgeBloom", "FW_EDGE_BLOOM", L"FW_EDGE_BLOOM", '1', true},
     {"NvidiaHybridUiPremul", "FW_NVIDIA_HYBRID_UI_PREMUL", L"FW_NVIDIA_HYBRID_UI_PREMUL", '1', true},
     {"ContinuousWarp", "FW_TETHER", L"FW_TETHER", '1', true},  // (on by default since 2026-11-07: ContinuousWarp=0 brings back the old holding - Renderer::set_tether)  // (the character from the game's stencil - Renderer::stencil_character)  // (the depth's stencil, every 60th frame - see Producer::stencil_dump)
 };
