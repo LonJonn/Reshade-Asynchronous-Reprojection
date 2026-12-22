@@ -186,6 +186,16 @@ if(BUILD_TESTING)
   target_include_directories(latewarp_mask_tests SYSTEM PRIVATE third_party/reshade/include third_party/vulkan/include)
   set_target_properties(latewarp_mask_tests PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
 
+  # E035B: dedicated GPU test for XPAR-only resource/PSO deferral, loss/recovery, and split-queue transitions.
+  add_executable(renderer_defer_tests tests/renderer_defer_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
+  add_dependencies(renderer_defer_tests shader_pack)
+  target_link_libraries(renderer_defer_tests PRIVATE fw_presenter_core user32 dxgi)
+  target_include_directories(renderer_defer_tests SYSTEM PRIVATE third_party/reshade/include third_party/vulkan/include)
+  set_target_properties(renderer_defer_tests PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL"
+                        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/FrameWarp")
+  add_test(NAME renderer_defer COMMAND renderer_defer_tests WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/FrameWarp")
+  set_tests_properties(renderer_defer PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+
   # End-to-end on the real GPU: producer on one device, presenter renderer + Latewarp on another.
   add_executable(pipeline_tests tests/pipeline_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
   add_dependencies(pipeline_tests shader_pack)  # (the built-in shaders, as the presenter has them - checked below)

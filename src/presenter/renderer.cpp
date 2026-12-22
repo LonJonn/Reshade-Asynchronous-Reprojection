@@ -8013,9 +8013,33 @@ bool Renderer::create_pipelines(std::string& error) {
         if (FAILED(device_->CreateComputePipelineState(&xd, IID_PPV_ARGS(x.pso->ReleaseAndGetAddressOf())))) { error = std::string(x.entry) + " pso"; return false; }
         g_profile.name(x.pso->Get(), x.entry);
     }
-    // E035B: root_w_ and the 67 XPAR-only ws[] compute PSOs are deferred to ensure_warp_pipelines() on first XPAR demand.
-    warp_pipelines_ready_ = false;
-    warp_pipelines_failed_ = false;
+    // The XPAR warp and the moving objects: the same 32 constants (b0), 20 more (b1), 14 SRVs, 2 UAVs.
+    D3D12_DESCRIPTOR_RANGE wsrv{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kWSrvCount, 0, 0, 0};
+    D3D12_ROOT_PARAMETER wp[4]{};
+    wp[0] = xp[0];
+    wp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; wp[1].Constants = {1, 0, kWConstants};
+    wp[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; wp[2].DescriptorTable = {1, &wsrv};
+    wp[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; wp[3].DescriptorTable = {1, &xuav};
+    D3D12_ROOT_SIGNATURE_DESC wrs{4, wp, 1, &linear, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    blob.Reset(); err.Reset();
+    if (FAILED(D3D12SerializeRootSignature(&wrs, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) ||
+        FAILED(device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_w_)))) {
+        error = "warp root signature"; return false;
+    }
+    struct { const char* entry; ComPtr<ID3D12PipelineState>* pso; } ws[] = {
+        {"cs_own_warp", &cs_own_warp_}, {"cs_own_warp_reset", &cs_own_warp_reset_}, {"cs_own_warp_lean", &cs_own_warp_lean_}, {"cs_own_warp_seek", &cs_own_warp_seek_}, {"cs_own_warp_args", &cs_own_warp_args_}, {"cs_own_warp_rest", &cs_own_warp_rest_}, {"cs_warp_claims_clear", &cs_warp_claims_clear_}, {"cs_warp_claim", &cs_warp_claim_}, {"cs_warp_beside", &cs_warp_beside_}, {"cs_warp_held", &cs_warp_held_}, {"cs_own_warp_up", &cs_own_warp_up_}, {"cs_gen_depth", &cs_gen_depth_}, {"cs_gen_unui", &cs_gen_unui_}, {"cs_obj_join_init", &cs_obj_join_init_}, {"cs_obj_join", &cs_obj_join_}, {"cs_obj_join_final", &cs_obj_join_final_}, {"cs_still", &cs_still_}, {"cs_hold_fill", &cs_hold_fill_}, {"cs_grow_init", &cs_grow_init_}, {"cs_grow_clear", &cs_grow_clear_}, {"cs_grow", &cs_grow_}, {"cs_grow_final", &cs_grow_final_}, {"cs_share_measure", &cs_share_measure_}, {"cs_share_blur", &cs_share_blur_}, {"cs_share_bins", &cs_share_bins_}, {"cs_share_final", &cs_share_final_}, {"cs_share_up", &cs_share_up_}, {"cs_share_seam", &cs_share_seam_}, {"cs_att_hist", &cs_att_hist_}, {"cs_share_resid", &cs_share_resid_}, {"cs_resid_blur", &cs_resid_blur_}, {"cs_own_up", &cs_own_up_}, {"cs_own_halo_h", &cs_own_halo_h_}, {"cs_own_halo_v", &cs_own_halo_v_}, {"cs_to_prev", &cs_to_prev_}, {"cs_fit_sums", &cs_fit_sums_}, {"cs_fit_total", &cs_fit_total_}, {"cs_tether_init", &cs_tether_init_}, {"cs_tether_step", &cs_tether_step_}, {"cs_tether_fine", &cs_tether_fine_}, {"cs_tether_final", &cs_tether_final_}, {"cs_tether_pick", &cs_tether_pick_}, {"cs_tether_reach0", &cs_tether_reach0_}, {"cs_tether_reach", &cs_tether_reach_}, {"cs_tether_need", &cs_tether_need_}, {"cs_tether_span", &cs_tether_span_}, {"cs_pp_init", &cs_pp_init_}, {"cs_pp_down", &cs_pp_down_}, {"cs_pp_up", &cs_pp_up_},
+        {"cs_copy4", &cs_copy4_},
+        {"cs_sten_clear", &cs_sten_clear_}, {"cs_sten_hist", &cs_sten_hist_}, {"cs_sten_cells", &cs_sten_cells_}, {"cs_sten_flood", &cs_sten_flood_},
+        {"cs_sten_apply", &cs_sten_apply_}, {"cs_sten_count", &cs_sten_count_}, {"cs_sten_grow_init", &cs_sten_grow_init_}, {"cs_sten_grow", &cs_sten_grow_}, {"cs_sten_age", &cs_sten_age_}, {"cs_sten_close", &cs_sten_close_}, {"cs_sten_comp_clear", &cs_sten_comp_clear_}, {"cs_sten_comp_count", &cs_sten_comp_count_}, {"cs_sten_comp_max", &cs_sten_comp_max_}, {"cs_sten_prune", &cs_sten_prune_}, {"cs_sten_luma", &cs_sten_luma_}, {"cs_sten_elig", &cs_sten_elig_}, {"cs_sten_fringe", &cs_sten_fringe_}, {"cs_sten_fringe_apply", &cs_sten_fringe_apply_}};
+    for (auto& x : ws) {
+        auto code = compile(x.entry, "cs_5_0", error, kShadersX);
+        if (!code) return false;
+        D3D12_COMPUTE_PIPELINE_STATE_DESC xd{};
+        xd.pRootSignature = root_w_.Get();
+        xd.CS = {code->GetBufferPointer(), code->GetBufferSize()};
+        if (FAILED(device_->CreateComputePipelineState(&xd, IID_PPV_ARGS(x.pso->ReleaseAndGetAddressOf())))) { error = std::string(x.entry) + " pso"; return false; }
+        g_profile.name(x.pso->Get(), x.entry);
+    }
     D3D12_HEAP_PROPERTIES def{}; def.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 2 * 16; bd.Height = 1;
     bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -8100,57 +8124,6 @@ bool Renderer::create_pipelines(std::string& error) {
     if (FAILED(device_->CreateCommittedResource(&rbh, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&share_readback_)))) {
         error = "follow share diagnostics readback"; return false;
     }
-    return true;
-}
-
-bool Renderer::ensure_warp_pipelines() {
-    if (warp_pipelines_ready_) return true;
-    if (warp_pipelines_failed_ || !device_) return false;
-    std::string error;
-    D3D12_DESCRIPTOR_RANGE wsrv{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kWSrvCount, 0, 0, 0};
-    D3D12_DESCRIPTOR_RANGE xuav{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2, 0, 0, 0};
-    D3D12_ROOT_PARAMETER wp[4]{};
-    wp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; wp[0].Constants = {0, 0, 32};
-    wp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; wp[1].Constants = {1, 0, kWConstants};
-    wp[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; wp[2].DescriptorTable = {1, &wsrv};
-    wp[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; wp[3].DescriptorTable = {1, &xuav};
-    D3D12_STATIC_SAMPLER_DESC linear{};
-    linear.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
-    linear.AddressU = linear.AddressV = linear.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    linear.MaxLOD = D3D12_FLOAT32_MAX;
-    linear.ShaderRegister = 0;
-    linear.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    D3D12_ROOT_SIGNATURE_DESC wrs{4, wp, 1, &linear, D3D12_ROOT_SIGNATURE_FLAG_NONE};
-    ComPtr<ID3DBlob> blob, err;
-    if (FAILED(D3D12SerializeRootSignature(&wrs, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) ||
-        FAILED(device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_w_)))) {
-        notes_.push_back("warp pipelines: failed to create warp root signature");
-        warp_pipelines_failed_ = true;
-        return false;
-    }
-    struct { const char* entry; ComPtr<ID3D12PipelineState>* pso; } ws[] = {
-        {"cs_own_warp", &cs_own_warp_}, {"cs_own_warp_reset", &cs_own_warp_reset_}, {"cs_own_warp_lean", &cs_own_warp_lean_}, {"cs_own_warp_seek", &cs_own_warp_seek_}, {"cs_own_warp_args", &cs_own_warp_args_}, {"cs_own_warp_rest", &cs_own_warp_rest_}, {"cs_warp_claims_clear", &cs_warp_claims_clear_}, {"cs_warp_claim", &cs_warp_claim_}, {"cs_warp_beside", &cs_warp_beside_}, {"cs_warp_held", &cs_warp_held_}, {"cs_own_warp_up", &cs_own_warp_up_}, {"cs_gen_depth", &cs_gen_depth_}, {"cs_gen_unui", &cs_gen_unui_}, {"cs_obj_join_init", &cs_obj_join_init_}, {"cs_obj_join", &cs_obj_join_}, {"cs_obj_join_final", &cs_obj_join_final_}, {"cs_still", &cs_still_}, {"cs_hold_fill", &cs_hold_fill_}, {"cs_grow_init", &cs_grow_init_}, {"cs_grow_clear", &cs_grow_clear_}, {"cs_grow", &cs_grow_}, {"cs_grow_final", &cs_grow_final_}, {"cs_share_measure", &cs_share_measure_}, {"cs_share_blur", &cs_share_blur_}, {"cs_share_bins", &cs_share_bins_}, {"cs_share_final", &cs_share_final_}, {"cs_share_up", &cs_share_up_}, {"cs_share_seam", &cs_share_seam_}, {"cs_att_hist", &cs_att_hist_}, {"cs_share_resid", &cs_share_resid_}, {"cs_resid_blur", &cs_resid_blur_}, {"cs_own_up", &cs_own_up_}, {"cs_own_halo_h", &cs_own_halo_h_}, {"cs_own_halo_v", &cs_own_halo_v_}, {"cs_to_prev", &cs_to_prev_}, {"cs_fit_sums", &cs_fit_sums_}, {"cs_fit_total", &cs_fit_total_}, {"cs_tether_init", &cs_tether_init_}, {"cs_tether_step", &cs_tether_step_}, {"cs_tether_fine", &cs_tether_fine_}, {"cs_tether_final", &cs_tether_final_}, {"cs_tether_pick", &cs_tether_pick_}, {"cs_tether_reach0", &cs_tether_reach0_}, {"cs_tether_reach", &cs_tether_reach_}, {"cs_tether_need", &cs_tether_need_}, {"cs_tether_span", &cs_tether_span_}, {"cs_pp_init", &cs_pp_init_}, {"cs_pp_down", &cs_pp_down_}, {"cs_pp_up", &cs_pp_up_},
-        {"cs_copy4", &cs_copy4_},
-        {"cs_sten_clear", &cs_sten_clear_}, {"cs_sten_hist", &cs_sten_hist_}, {"cs_sten_cells", &cs_sten_cells_}, {"cs_sten_flood", &cs_sten_flood_},
-        {"cs_sten_apply", &cs_sten_apply_}, {"cs_sten_count", &cs_sten_count_}, {"cs_sten_grow_init", &cs_sten_grow_init_}, {"cs_sten_grow", &cs_sten_grow_}, {"cs_sten_age", &cs_sten_age_}, {"cs_sten_close", &cs_sten_close_}, {"cs_sten_comp_clear", &cs_sten_comp_clear_}, {"cs_sten_comp_count", &cs_sten_comp_count_}, {"cs_sten_comp_max", &cs_sten_comp_max_}, {"cs_sten_prune", &cs_sten_prune_}, {"cs_sten_luma", &cs_sten_luma_}, {"cs_sten_elig", &cs_sten_elig_}, {"cs_sten_fringe", &cs_sten_fringe_}, {"cs_sten_fringe_apply", &cs_sten_fringe_apply_}};
-    for (auto& x : ws) {
-        auto code = compile(x.entry, "cs_5_0", error, kShadersX);
-        if (!code) {
-            notes_.push_back("warp pipelines: " + error);
-            warp_pipelines_failed_ = true;
-            return false;
-        }
-        D3D12_COMPUTE_PIPELINE_STATE_DESC xd{};
-        xd.pRootSignature = root_w_.Get();
-        xd.CS = {code->GetBufferPointer(), code->GetBufferSize()};
-        if (FAILED(device_->CreateComputePipelineState(&xd, IID_PPV_ARGS(x.pso->ReleaseAndGetAddressOf())))) {
-            notes_.push_back(std::string("warp pipelines: ") + x.entry + " pso failed");
-            warp_pipelines_failed_ = true;
-            return false;
-        }
-        g_profile.name(x.pso->Get(), x.entry);
-    }
-    warp_pipelines_ready_ = true;
     return true;
 }
 
@@ -8371,6 +8344,10 @@ void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_pre
     static const bool depth_vec_off = std::getenv("FW_DEPTH_VEC_OFF") != nullptr;
     if (motion_ref_ && scale_valid && !depth_vec_off && ensure_private(kPDepthVA, w, h, DXGI_FORMAT_R32_FLOAT) &&
         ensure_private(kPDepthVB, w, h, DXGI_FORMAT_R32_FLOAT)) {
+        // E035B: set_motion_reference(true) can be called after ingest() (e.g. frame 0 in main.cpp);
+        // materialize deferred kPViewmodel before cs_depth_vec mutates kPDepth in place.
+        if (!split_ && vm_side_pending_ && vm_side_serial_ != shown_serial_ && private_[kPVmCover].texture)
+            ensure_viewmodel_side(private_[kPVmCover].width, private_[kPVmCover].height);
         const PrivateId chain[6] = {kPDepth, kPDepthVA, kPDepthVB, kPDepthVA, kPDepthVB, kPDepth};
         XConstants v = c;
         for (UINT pass = 0; pass < 5; ++pass) {
@@ -8599,7 +8576,6 @@ void Renderer::stencil_character(const IngestedSource& src, const float view_to_
     const auto& object = private_[kPObject];
     if (!object.texture || !private_[kPStencil].texture || object.width != private_[kPStencil].width || object.height != private_[kPStencil].height ||
         object.width != private_[kPDepth].width || object.height != private_[kPDepth].height) { sten_found_ = false; return; }
-    if (!ensure_warp_pipelines()) { sten_found_ = false; return; }
     const UINT w = object.width, h = object.height, cw = (w + 7) / 8, ch = (h + 7) / 8;
     if (!sten_hist_) {
         D3D12_HEAP_PROPERTIES def{}; def.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -8836,7 +8812,6 @@ void Renderer::release_generated() {
 void Renderer::prepare_generated(const IngestedSource& src, float scale_x, float scale_y, bool scale_valid, bool use_ui_tags,
                                  bool depth_inverted) {
     if (!src.generated || !src.has_depth || !private_[kPDepth].texture) return;
-    if (!ensure_warp_pipelines()) return;
     const auto& depth = private_[kPDepth];
     const UINT w = depth.width, h = depth.height;
     const bool motion = src.has_motion && !src.motion_estimated && private_[kPMotion].texture;
@@ -8879,7 +8854,6 @@ void Renderer::hold_characters(const IngestedSource& src, const float clip_to_pr
     make_gun_motion();  // (E030: the weapon's motion from the analysis as it was - this rewrites kPObject; see resolve_gun_motion)
     const auto& depth = private_[kPDepth];
     if (!src.has_depth || !src.has_motion || !private_[kPObject].texture || !depth.texture) return;
-    if (!ensure_warp_pipelines()) return;
     const UINT w = depth.width, h = depth.height;
     if (private_[kPObject].width != w || private_[kPObject].height != h) return;
     const bool fresh = !private_[kPStill].texture || private_[kPStill].width != w || private_[kPStill].height != h;
@@ -9020,7 +8994,6 @@ void Renderer::follow_share(const IngestedSource& src, const float clip_to_prev_
     share_built_ = false;
     const auto& depth = private_[kPDepth];
     if (!src.has_depth || !src.has_motion || !private_[kPObject].texture || !depth.texture) return;
-    if (!ensure_warp_pipelines()) return;
     const UINT w = depth.width, h = depth.height;
     if (private_[kPObject].width != w || private_[kPObject].height != h) return;
     float wc[kWConstants] = {};
@@ -9979,7 +9952,6 @@ bool Renderer::detect_hud_from_scene(const XConstants& base, bool fill, PrivateI
 
 bool Renderer::own_warp(const IngestedSource& src, bool use_ui_tags, bool use_mask, const float source_to_target[16], bool depth_inverted,
                         bool memory, int generated, bool soft_edge, const float* input_to_target) {
-    if (!ensure_warp_pipelines()) return false;
     // (a capture pending - set_paths_capture: the same warp first with its paths, kept in kPPaths; the same textures bound
     // both times, so the descriptors the first one's dispatches read are the second's too)
     if (paths_capture_ && !in_paths_ && private_[kPOutput].texture) {
@@ -10119,8 +10091,8 @@ bool Renderer::own_warp(const IngestedSource& src, bool use_ui_tags, bool use_ma
         for (UINT i = 6; i < 14; ++i) set_x_srv(t + i, kPDepth, true);
         // (t10: the HUD layer's tiles, when the layer is laid over - see ow_ui_at)
         if (!ui_tiles_off_ && (c.flags & 1u) && shown(kPUi).texture && shown(kPUi).width == ow) {
-            if (!split_) ensure_ui_tiles(ow, oh);
-            if (shown(kPUiTiles).texture && shown(kPUiTiles).width == (ow + 7) / 8 && shown(kPUiTiles).height == (oh + 7) / 8) {
+            const bool ui_tiles_ok = split_ || ensure_ui_tiles(ow, oh);
+            if (ui_tiles_ok && shown(kPUiTiles).texture && shown(kPUiTiles).width == (ow + 7) / 8 && shown(kPUiTiles).height == (oh + 7) / 8) {
                 set_x_srv(t + 10, kPUiTiles, true);
                 c.threshold = float(static_cast<std::uint32_t>(c.threshold + 0.5f) | 16u);
             }
@@ -10130,8 +10102,8 @@ bool Renderer::own_warp(const IngestedSource& src, bool use_ui_tags, bool use_ma
     // splat's claims bind it themselves) - and wh2.x its debug view (claims are reused only without the continuous warp, which the
     // mask needs: wh2.x is free). Only for a frame that has it, at the output's size.
     if (viewmodel_usable() && src.has_viewmodel && !no_depth && !gen) {
-        if (!split_) ensure_viewmodel_side(ow, oh);
-        if (shown(kPViewmodel).texture && shown(kPViewmodel).width == ow && shown(kPViewmodel).height == oh) {
+        const bool vm_ok = split_ || ensure_viewmodel_side(ow, oh);
+        if (vm_ok && shown(kPViewmodel).texture && shown(kPViewmodel).width == ow && shown(kPViewmodel).height == oh) {
             set_x_srv(t + 6, kPViewmodel, true);
             c.flags |= 512u;
             wc[28] = float(viewmodel_view_);
@@ -10929,14 +10901,22 @@ bool Renderer::set_split(bool on) {
     if (!wait_idle()) return false;
     if (on) {
         // E035B: any deferred single-queue XPAR-only texture not built for the current frame is stale; retire before swapping into front_.
-        if (vm_side_pending_ && vm_side_serial_ != shown_serial_ && private_[kPViewmodel].texture) retire(kPViewmodel);
-        if (ui_tiles_pending_ && ui_tiles_serial_ != shown_serial_ && private_[kPUiTiles].texture) retire(kPUiTiles);
+        if (private_[kPViewmodel].texture && !(vm_side_serial_ == shown_serial_ && vm_side_ok_)) retire(kPViewmodel);
+        if (private_[kPUiTiles].texture && !(ui_tiles_serial_ == shown_serial_ && ui_tiles_ok_)) retire(kPUiTiles);
     }
     // Turning on: what was taken in so far becomes the shown set. Turning off: the shown set goes back to
     // where the single queue reads everything.
     swap_shown();
-    vm_side_pending_ = false; vm_side_serial_ = ~0ull;
-    ui_tiles_pending_ = false; ui_tiles_serial_ = ~0ull;
+    if (!on) {
+        // E035B: preserve already-built valid shown resources swapped back from front_ into private_ for single-queue reuse.
+        vm_side_pending_ = vm_side_ok_ = (private_[kPViewmodel].texture != nullptr);
+        vm_side_serial_ = vm_side_ok_ ? shown_serial_ : ~0ull;
+        ui_tiles_pending_ = ui_tiles_ok_ = (private_[kPUiTiles].texture != nullptr);
+        ui_tiles_serial_ = ui_tiles_ok_ ? shown_serial_ : ~0ull;
+    } else {
+        vm_side_pending_ = vm_side_ok_ = false; vm_side_serial_ = ~0ull;
+        ui_tiles_pending_ = ui_tiles_ok_ = false; ui_tiles_serial_ = ~0ull;
+    }
     for (auto& b : back_) b = Private{};  // (the GPU is idle - see wait_idle above)
     info_b_ = SetInfo{};
     if (on) {
@@ -11161,7 +11141,6 @@ void Renderer::copy_shown_to_output() {
     // plain copy: through the warp shader with the identity, this cost as much as a warp.
     const auto& bb = shown(kPBackbuffer);
     if (!bb.texture || !private_[kPOutput].texture || bb.width != private_[kPOutput].width || bb.height != private_[kPOutput].height) return;
-    if (!ensure_warp_pipelines()) return;
     XConstants c{};
     c.grid[0] = bb.width; c.grid[1] = bb.height;
     const float wc[kWConstants] = {};
@@ -11400,8 +11379,8 @@ void Renderer::drop_sets() {
     info_p_ = info_f_ = info_prev_ = info_b_ = SetInfo{}; back_valid_ = warp_read_back_ = false;
     mem_last_ = shown_.mem = mem_pending_ = -1;
     mem_front_valid_ = false;
-    vm_side_pending_ = false; vm_side_serial_ = ~0ull;
-    ui_tiles_pending_ = false; ui_tiles_serial_ = ~0ull;
+    vm_side_pending_ = vm_side_ok_ = false; vm_side_serial_ = ~0ull;
+    ui_tiles_pending_ = ui_tiles_ok_ = false; ui_tiles_serial_ = ~0ull;
 }
 
 std::string Renderer::handoff_report() const {
@@ -11452,8 +11431,8 @@ bool Renderer::open_session(DWORD pid, std::uint64_t session, std::string& error
     pending_show_ = 0; release_wait_ = 0; shown_.mask = shown_.fill = shown_.layer = false;
     info_p_ = info_f_ = info_prev_ = info_b_ = SetInfo{}; back_valid_ = warp_read_back_ = false;
     mem_last_ = shown_.mem = mem_pending_ = -1;
-    vm_side_pending_ = false; vm_side_serial_ = ~0ull;
-    ui_tiles_pending_ = false; ui_tiles_serial_ = ~0ull;
+    vm_side_pending_ = vm_side_ok_ = false; vm_side_serial_ = ~0ull;
+    ui_tiles_pending_ = ui_tiles_ok_ = false; ui_tiles_serial_ = ~0ull;
     fence_game_.Reset();
     for (auto& slot : shared_) for (auto& t : slot) t = SharedTex{};
     std::fill(std::begin(srv_resource_), std::end(srv_resource_), nullptr);
@@ -11865,7 +11844,7 @@ ID3D12GraphicsCommandList* Renderer::begin(int context) {
 // frame's first-person depth range (SlotMeta::fp_depth) into kPViewmodel - r the coverage, g the first-person side - for the warp
 // (ow_vm). Only while asked for, with both, at the picture's size; false otherwise: the frame warps as without it.
 bool Renderer::take_viewmodel(const SlotMeta& m, ID3D12Resource* source, int slot, const Rect2& depth_rect, std::uint32_t w, std::uint32_t h) {
-    vm_side_pending_ = false;
+    vm_side_pending_ = vm_side_ok_ = false;
     vm_side_serial_ = ~0ull;
     const auto& t = m.tex[kViewmodel];
     // (the depth range from shared memory: a real one within [0, 1] - else, with the whole picture on their side, nothing would warp)
@@ -11884,13 +11863,16 @@ bool Renderer::take_viewmodel(const SlotMeta& m, ID3D12Resource* source, int slo
 }
 
 bool Renderer::ensure_viewmodel_side(std::uint32_t w, std::uint32_t h) {
+    if (!split_ && vm_side_serial_ == shown_serial_)
+        return vm_side_ok_ && private_[kPViewmodel].texture && private_[kPViewmodel].width == w && private_[kPViewmodel].height == h;
     if (!vm_side_pending_) return false;
-    if (!split_ && vm_side_serial_ == shown_serial_ && private_[kPViewmodel].texture &&
-        private_[kPViewmodel].width == w && private_[kPViewmodel].height == h) return true;
     if (!private_[kPVmCover].texture || private_[kPVmCover].width != w || private_[kPVmCover].height != h ||
-        !private_[kPDepth].texture || !vm_depth_rect_.w || !vm_depth_rect_.h) return false;
+        !private_[kPDepth].texture || !vm_depth_rect_.w || !vm_depth_rect_.h) {
+        if (!split_) { vm_side_serial_ = shown_serial_; vm_side_ok_ = false; }
+        return false;
+    }
     if (!ensure_private(kPViewmodel, w, h, DXGI_FORMAT_R8G8_UNORM)) {
-        if (!split_) vm_side_serial_ = shown_serial_;
+        if (!split_) { vm_side_serial_ = shown_serial_; vm_side_ok_ = false; }
         return false;
     }
     XConstants c{};
@@ -11909,19 +11891,22 @@ bool Renderer::ensure_viewmodel_side(std::uint32_t w, std::uint32_t h) {
     transition(private_[kPViewmodel], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     x_dispatch(cs_vm_side_.Get(), &c, kXVmSrv, kXVmUav, (w + 7) / 8, (h + 7) / 8);
     transition(private_[kPViewmodel], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    if (!split_) vm_side_serial_ = shown_serial_;
+    if (!split_) { vm_side_serial_ = shown_serial_; vm_side_ok_ = true; }
     return true;
 }
 
 bool Renderer::ensure_ui_tiles(std::uint32_t w, std::uint32_t h) {
-    if (!ui_tiles_pending_) return false;
     const UINT tw = (w + 7) / 8, th = (h + 7) / 8;
-    if (!split_ && ui_tiles_serial_ == shown_serial_ && private_[kPUiTiles].texture &&
-        private_[kPUiTiles].width == tw && private_[kPUiTiles].height == th) return true;
-    if (!private_[kPUi].texture || private_[kPUi].width != w || private_[kPUi].height != h) return false;
+    if (!split_ && ui_tiles_serial_ == shown_serial_)
+        return ui_tiles_ok_ && private_[kPUiTiles].texture && private_[kPUiTiles].width == tw && private_[kPUiTiles].height == th;
+    if (!ui_tiles_pending_) return false;
+    if (!private_[kPUi].texture || private_[kPUi].width != w || private_[kPUi].height != h) {
+        if (!split_) { ui_tiles_serial_ = shown_serial_; ui_tiles_ok_ = false; }
+        return false;
+    }
     if (!ensure_private(kPUiTiles, tw, th, DXGI_FORMAT_R8_UINT)) {
         if (private_[kPUiTiles].texture) retire(kPUiTiles);
-        if (!split_) ui_tiles_serial_ = shown_serial_;
+        if (!split_) { ui_tiles_serial_ = shown_serial_; ui_tiles_ok_ = false; }
         return false;
     }
     XConstants u{};
@@ -11932,7 +11917,7 @@ bool Renderer::ensure_ui_tiles(std::uint32_t w, std::uint32_t h) {
     transition(private_[kPUiTiles], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     x_dispatch(cs_ui_tiles_.Get(), &u, kXUiTilesSrv, kXUiTilesUav, tw, th);
     transition(private_[kPUiTiles], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    if (!split_) ui_tiles_serial_ = shown_serial_;
+    if (!split_) { ui_tiles_serial_ = shown_serial_; ui_tiles_ok_ = true; }
     return true;
 }
 
@@ -12343,8 +12328,8 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
     // counts it: counted here too, each refresh before the swap rebuilt the continuous warp's picks and reaches - eight passes -
     // from the same depth)
     if (!split_) ++shown_serial_;
-    vm_side_pending_ = false; vm_side_serial_ = ~0ull;
-    ui_tiles_pending_ = false; ui_tiles_serial_ = ~0ull;
+    vm_side_pending_ = vm_side_ok_ = false; vm_side_serial_ = ~0ull;
+    ui_tiles_pending_ = ui_tiles_ok_ = false; ui_tiles_serial_ = ~0ull;
     ++intake_seq_;  // (a game frame: its probe and its HUD detection paired by this - see drain_probes)
     if (!(split_ && three_sets_)) back_valid_ = false;  // (three_sets_: the frame before is in back_, which the intake does not write)  // (the set written from here on no longer holds the frame before whole - see own_warp)
     IngestedSource out;

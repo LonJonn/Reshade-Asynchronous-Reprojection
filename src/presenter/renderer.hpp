@@ -665,8 +665,7 @@ public:
         if (private_[kPVmCover].width != src.color_w || private_[kPVmCover].height != src.color_h) return nullptr;
         return private_[kPVmCover].texture.Get();
     }
-    // E035B: read-only inspection helpers for XPAR-only deferred allocations and pipelines.
-    bool warp_pipelines_created() const { return warp_pipelines_ready_; }
+    // E035B: read-only inspection helpers for XPAR-only deferred allocations.
     bool viewmodel_side_allocated() const { return private_[kPViewmodel].texture != nullptr || front_[kPViewmodel].texture != nullptr; }
     bool ui_tiles_allocated() const { return private_[kPUiTiles].texture != nullptr || front_[kPUiTiles].texture != nullptr; }
     void reset_hud_detection() { reset_hud_ = true; hud_full_left_ = 16; mask_ready_ = false; shown_.mask = false; mem_last_ = -1; flow_previous_ = false; }
@@ -783,7 +782,6 @@ private:
     bool seam_clobber_ = false;
 
     bool create_pipelines(std::string& error);
-    bool ensure_warp_pipelines();
     bool ensure_viewmodel_side(std::uint32_t w, std::uint32_t h);
     bool ensure_ui_tiles(std::uint32_t w, std::uint32_t h);
     std::string shader_report_;
@@ -943,11 +941,11 @@ private:
     float vm_range_[2] = {0, 0};  // (the first-person depth range of the frame last taken in - take_viewmodel)
     Rect2 vm_depth_rect_{};       // (depth_rect of the frame last taken in - deferred cs_vm_side)
     bool vm_side_pending_ = false;
+    bool vm_side_ok_ = false;
     std::uint64_t vm_side_serial_ = ~0ull;
     bool ui_tiles_pending_ = false;
+    bool ui_tiles_ok_ = false;
     std::uint64_t ui_tiles_serial_ = ~0ull;
-    bool warp_pipelines_ready_ = false;
-    bool warp_pipelines_failed_ = false;
     bool vm_character_ = false;   // (the last analysis took the viewmodel mask as the character - viewmodel_character)
     bool rig_check_ = false;   // set_rig_check
     bool still_reset_ = false; // hold_characters: the score starts over
