@@ -273,31 +273,65 @@ inline bool view_target(const PredictFeed& f, const Settings& s, bool overlay_op
 }
 
 // The presenter's auto horizon: how far past its frame's input cutoff the camera shown is - each refresh's displayed
-// camera time less the newest frame's time and the learned delay, the median of the last 480 refreshes (~2 s at 240 Hz), taken anew
-// every 60; 0 or less: nothing to feed (a latency mode that shows a camera between past frames).
+// camera time less the newest frame's time and the learned delay, the median of the last 240 refreshes (~1 s at 240 Hz), taken anew
+// every 30 (with fast snap on sustained shifts confirmed over 2 consecutive 30-refresh blocks); 0 or less: nothing to feed
+// (a latency mode that shows a camera between past frames).
 class FeedHorizon {
 public:
-    static constexpr std::size_t kKeep = 480, kEvery = 60;
+    static constexpr std::size_t kKeep = 240, kEvery = 30, kMinKnown = 60;
+    static constexpr double kFastShiftSec = 0.006;
+    static constexpr int kFastConfirmBlocks = 2;
     void add(double seconds) {
         if (v_.size() < kKeep) v_.push_back(seconds);
         else v_[next_ % kKeep] = seconds;
         ++next_;
-        if (next_ % kEvery == 0 && v_.size() >= kEvery) {
-            std::vector<double> w = v_;
-            std::nth_element(w.begin(), w.begin() + w.size() / 2, w.end());
-            horizon_ = std::clamp(w[w.size() / 2], 0.0, kFeedMaxHorizon);
+        if (next_ % kEvery == 0 && v_.size() >= kMinKnown) {
+            std::vector<double> rec(kEvery);
+            const std::size_t total = v_.size();
+            for (std::size_t i = 0; i < kEvery; ++i) {
+                const std::size_t idx = total < kKeep ? (total - kEvery + i) : ((next_ - kEvery + i) % kKeep);
+                rec[i] = v_[idx];
+            }
+            std::vector<double> rec_sorted = rec;
+            std::nth_element(rec_sorted.begin(), rec_sorted.begin() + rec_sorted.size() / 2, rec_sorted.end());
+            const double rec_med = rec_sorted[rec_sorted.size() / 2];
+
+            bool snapped = false;
+            if (known_ && std::fabs(rec_med - horizon_) > kFastShiftSec) {
+                const int dir = rec_med > horizon_ ? 1 : -1;
+                if (dir == shift_dir_) ++shift_streak_;
+                else { shift_dir_ = dir; shift_streak_ = 1; }
+                if (shift_streak_ >= kFastConfirmBlocks) {
+                    horizon_ = std::clamp(rec_med, 0.0, kFeedMaxHorizon);
+                    v_ = std::move(rec);
+                    next_ = v_.size();
+                    shift_streak_ = 0;
+                    shift_dir_ = 0;
+                    snapped = true;
+                }
+            } else {
+                shift_streak_ = 0;
+                shift_dir_ = 0;
+            }
+            if (!snapped) {
+                std::vector<double> w = v_;
+                std::nth_element(w.begin(), w.begin() + w.size() / 2, w.end());
+                horizon_ = std::clamp(w[w.size() / 2], 0.0, kFeedMaxHorizon);
+            }
             known_ = true;
         }
     }
     bool known() const { return known_; }
     double horizon() const { return known_ ? horizon_ : 0.0; }
-    void reset() { v_.clear(); next_ = 0; horizon_ = 0; known_ = false; }
+    void reset() { v_.clear(); next_ = 0; horizon_ = 0; known_ = false; shift_streak_ = 0; shift_dir_ = 0; }
 
 private:
     std::vector<double> v_;
     std::size_t next_ = 0;
     double horizon_ = 0;
     bool known_ = false;
+    int shift_streak_ = 0;
+    int shift_dir_ = 0;
 };
 
 }  // namespace fw

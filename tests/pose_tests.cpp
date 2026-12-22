@@ -1310,6 +1310,33 @@ static void feed_horizon_rules() {
     EXPECT(std::fabs(h.horizon() - kFeedMaxHorizon) < 1e-9, "capped at 100 ms (%.4f)", h.horizon());
     for (int i = 0; i < 480; ++i) h.add(-0.01);
     EXPECT(h.horizon() == 0.0, "a camera between past frames: nothing (%.4f)", h.horizon());
+
+    // Sustained +20 ms step shift snaps within 60 refreshes (2 blocks of 30) instead of waiting 240.
+    h.reset();
+    for (int i = 0; i < 240; ++i) h.add(0.020);
+    EXPECT(std::fabs(h.horizon() - 0.020) < 1e-9, "baseline 20 ms (%.4f)", h.horizon());
+    for (int i = 0; i < 30; ++i) h.add(0.040);
+    EXPECT(std::fabs(h.horizon() - 0.020) < 1e-9, "single shifted block does not snap yet (%.4f)", h.horizon());
+    for (int i = 0; i < 30; ++i) h.add(0.040);
+    EXPECT(std::fabs(h.horizon() - 0.040) < 1e-9, "sustained +20 ms shift snaps within 60 refreshes (%.4f)", h.horizon());
+
+    // Single-block (30 refresh) transient +30 ms spike followed by return to baseline does NOT snap.
+    h.reset();
+    for (int i = 0; i < 240; ++i) h.add(0.020);
+    for (int i = 0; i < 30; ++i) h.add(0.050);
+    EXPECT(std::fabs(h.horizon() - 0.020) < 1e-9, "transient +30 ms block does not snap (%.4f)", h.horizon());
+    for (int i = 0; i < 30; ++i) h.add(0.020);
+    EXPECT(std::fabs(h.horizon() - 0.020) < 1e-9, "return to baseline stays at 20 ms (%.4f)", h.horizon());
+
+    // Opposite-sign alternating shifts (+15 ms then -15 ms) reset shift_streak and do NOT snap.
+    h.reset();
+    for (int i = 0; i < 240; ++i) h.add(0.030);
+    for (int i = 0; i < 30; ++i) h.add(0.045);
+    EXPECT(std::fabs(h.horizon() - 0.030) < 1e-9, "+15 ms block alone does not snap (%.4f)", h.horizon());
+    for (int i = 0; i < 30; ++i) h.add(0.015);
+    EXPECT(std::fabs(h.horizon() - 0.030) < 1e-9, "opposite -15 ms block resets streak and does not snap (%.4f)", h.horizon());
+    for (int i = 0; i < 30; ++i) h.add(0.045);
+    EXPECT(std::fabs(h.horizon() - 0.030) < 1e-9, "alternating +15 ms block resets streak and does not snap (%.4f)", h.horizon());
 }
 
 // Compare the two glide terms on identical poses, smoothing, gain and

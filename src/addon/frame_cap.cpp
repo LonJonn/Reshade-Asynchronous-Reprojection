@@ -1,4 +1,5 @@
 #include "frame_cap.hpp"
+#include "addon/frame_cap_control.hpp"
 #include "addon/game_cost.hpp"
 
 #include <d3d11_4.h>
@@ -147,28 +148,16 @@ struct Cap {
     std::int64_t reflex_checked = 0;
     std::int64_t reflex_off_since = 0;  // (0: Reflex seen on, or not checked yet)
 
-    // The cap: the time between two frame starts (s, 0: not set). Started 5% above the uncapped interval; every
-    // 60 frames it backs off 3% when frames wait in the GPU's queue, and otherwise moves faster (see control).
-    double interval = 0;
-    // Standing aside: the game is held to the GPU's rate and frames queue anyway - the GPU is the limit, and holding the
-    // game only took frames away (Elden Ring: ~35 fps capped, ~45 uncapped). Windows in a row of each kind (see control).
-    bool aside = false;
-    int bound_windows = 0, free_windows = 0;
-    // ...and tried again now and then: with the cap off a GPU-bound game always queues, so "no queue" alone never brought
-    // it back (RE4: aside all session, 15-61% of frames queued - 2-3 frames of latency). A trial caps it again for a few
-    // windows and keeps the cap if the game loses little to it (the frame interval at most 8% longer than uncapped); stands
-    // aside again otherwise, the next trial twice as late (20 s, up to 5 min).
-    double uncapped_ms = 0;          // the frame interval while aside (median of the latest window)
-    std::int64_t next_trial = 0;     // (qpc)
-    double trial_wait_s = 20.0;
-    int trial_windows = 0;           // > 0: on trial, windows so far
+    FrameCapController ctrl;
     std::int64_t last_release = 0;
     int frames = 0;
-    double wait_ms_sum = 0;
-    // Standing aside is not doing nothing: one frame queued at most (QueueLimit, on unless [FrameWarp] QueueLimit=0). After a
-    // present the game goes on once its frame before has finished on the GPU - the GPU still has this one to work on while the
-    // game makes the next, so a GPU-bound game keeps its rate, but no more of its work piles up in the GPU's queue: Metro 2033
-    // Redux kept 30-47 ms queued, and the presenter's work waited behind it or cut ahead of all of it (2026-11-07).
+    double cap_wait_ms_sum = 0;
+    double queue_wait_ms_sum = 0;
+    int queue_held_window = 0;
+    // One frame queued at most (QueueLimit, on unless [FrameWarp] QueueLimit=0). After a present the game goes on once
+    // its frame before has finished on the GPU - the GPU still has this one to work on while the game makes the next, so
+    // a GPU-bound game keeps its rate, and no more of its work piles up in the GPU's queue: Metro 2033 Redux kept 30-47 ms
+    // queued, and the presenter's work waited behind it or cut ahead of all of it (2026-11-07).
     HANDLE limit_event = nullptr;
     int limit_frames = 0, limit_held = 0;
     double limit_ms = 0, limit_after_present_ms = 0;
@@ -181,9 +170,9 @@ void release_queue() {
     if (g.waiter) { g.waiter->stop = true; SetEvent(g.waiter->wake); g.waiter.reset(); }
     g.queue12.Reset(); g.context11.Reset();
     g.native = nullptr; g.device = nullptr; g.failed = false;
-    g.interval = 0; g.last_release = 0; g.frames = 0; g.wait_ms_sum = 0;
-    g.aside = false; g.bound_windows = 0; g.free_windows = 0;
-    g.uncapped_ms = 0; g.next_trial = 0; g.trial_wait_s = 20.0; g.trial_windows = 0;
+    g.ctrl.reset();
+    g.last_release = 0; g.frames = 0;
+    g.cap_wait_ms_sum = 0; g.queue_wait_ms_sum = 0; g.queue_held_window = 0;
     g.reflex = false; g.reflex_checked = 0; g.reflex_off_since = 0;
     g.limit_frames = g.limit_held = 0; g.limit_ms = g.limit_after_present_ms = 0;
     std::lock_guard<std::mutex> lock(g.status_mutex);
@@ -256,15 +245,6 @@ void log_trial(const char* what, double capped_ms, double uncapped_ms, double ne
     fw::diag_log(reshade::log::level::info, text);
 }
 
-// Stands aside (the GPU is the limit); the next trial after the current wait.
-void stand_aside() {
-    g.aside = true;
-    g.bound_windows = g.free_windows = 0;
-    g.interval = 0;
-    g.trial_windows = 0;
-    g.next_trial = qpc() + static_cast<std::int64_t>(g.trial_wait_s * qpc_frequency());
-}
-
 // Once 60 frames: the window's numbers (frames old enough for their GPU work to be done), then the cap.
 void control(bool capping) {
     const double ms = 1000.0 / qpc_frequency();
@@ -291,79 +271,32 @@ void control(bool capping) {
     const double l = median(after_present), frame = median(intervals);
     const double e = after_start.empty() ? 0.0 : median(after_start);
     const double queued_share = pairs ? double(queued) / pairs : 0.0;
-    const double held_ms = g.wait_ms_sum / std::max(g.frames, 1);
-    if (capping && g.aside) {
-        g.uncapped_ms = frame;
-        // Back once the GPU has room: three windows in a row without a queue (a lighter scene, a menu) - or on trial.
-        g.free_windows = queued_share < 0.05 ? g.free_windows + 1 : 0;
-        if (g.free_windows >= 3) {
-            g.aside = false;
-            g.free_windows = g.bound_windows = 0;
-            g.interval = frame * 1.05e-3;
-            g.trial_wait_s = 20.0;
-        } else if (qpc() >= g.next_trial) {
-            g.aside = false;
-            g.free_windows = g.bound_windows = 0;
-            g.interval = frame * 1.05e-3;
-            g.trial_windows = 1;
-        }
-    } else if (capping) {
-        // GPU-bound: frames keep queueing (over a quarter of them) although the cap holds the game back (a tenth of the cap
-        // or more), three windows out of the last ones without a queue-free one in between - stand aside.
-        if (queued_share > 0.25 && held_ms >= 0.1 * g.interval * 1e3) ++g.bound_windows;
-        else if (queued_share < 0.05) g.bound_windows = 0;
-        if (g.trial_windows > 0 && (g.bound_windows >= 3 || ++g.trial_windows > 4)) {
-            // (the trial's verdict, after three windows capped: kept where the game keeps its rate within 8%)
-            if (g.bound_windows < 3 && frame <= 1.08 * g.uncapped_ms) {
-                g.trial_windows = 0;
-                g.trial_wait_s = 20.0;
-                log_trial("capped again - it costs the game little", frame, g.uncapped_ms, 0);
-            } else {
-                g.trial_wait_s = std::min(g.trial_wait_s * 2.0, 300.0);
-                log_trial("tried capping, standing aside again - it costs the game too much", frame, g.uncapped_ms, g.trial_wait_s);
-                stand_aside();
-            }
-        } else if (g.bound_windows >= 3) {
-            stand_aside();
-        }
+
+    FrameCapWindow w{};
+    w.capping = capping;
+    w.now_s = double(qpc()) / qpc_frequency();
+    w.frame_ms = frame;
+    w.start_to_done_ms = e;
+    w.queued_share = queued_share;
+    w.cap_wait_ms = g.cap_wait_ms_sum / std::max(g.frames, 1);
+    w.queue_held_share = double(g.queue_held_window) / std::max(g.frames, 1);
+
+    const FrameCapDecision dec = g.ctrl.update(w);
+    if (dec.trial_event == FrameCapTrialEvent::Kept) {
+        log_trial("capped again - it costs the game little", dec.trial_capped_ms, dec.trial_uncapped_ms, 0);
+    } else if (dec.trial_event == FrameCapTrialEvent::StoodAside) {
+        log_trial("tried capping, standing aside again - it costs the game too much", dec.trial_capped_ms, dec.trial_uncapped_ms, dec.trial_next_wait_s);
     }
-    if (capping && !g.aside) {
-        if (g.interval <= 0) {
-            g.interval = frame * 1.05e-3;  // (5% under the uncapped rate: the queue it had drains within a second)
-        } else if (queued_share >= 0.05 && g.interval * 1.2 < frame * 1e-3) {
-            // Frames queue while the cap is far above the rate the game reaches - 20% or more: it holds nothing back (RE4:
-            // cap 110 fps, game 43-70, 10-20% queued, the GPU 2-3 frames behind, most frames overwritten before the
-            // presenter could take them): 5% under the game's own rate at once, as at the start. Not near the game's rate:
-            // a cap catching up that ran a little ahead was knocked down to the rate of the moment again and again
-            // (Elden Ring, GPU-bound: 35-45 fps instead of a steady ~45).
-            g.interval = frame * 1.05e-3;
-        } else if (queued_share > 0.25) {
-            g.interval *= 1.03;  // frames wait in the GPU's queue: slower
-        } else if (queued_share < 0.05) {
-            // No queue. A frame done well before the next one is due (its start to its GPU work done, under 3/4 of
-            // the cap): the GPU idles part of every frame - much faster at once (loading screens leave the cap low).
-            // Held for a tenth of the cap or more with no queue: the cap is what slows the game - 3% faster (Elden Ring:
-            // a stutter's queue took it to 34 fps, held 17.7 ms per frame; its frame start to GPU done spans more than a
-            // frame - a game heavy on the CPU - so the idle-GPU rule never applied, and 0.5% a second took minutes back
-            // to its own 60). Otherwise creep 0.5% faster, until a queue forms.
-            if (e > 0 && e < 0.75 * frame) g.interval = std::max(g.interval * 0.85, e * 1.1e-3);
-            else if (held_ms >= 0.1 * g.interval * 1e3) g.interval *= 0.97;  // (3% a second: no overshoot into a queue)
-            else g.interval *= 0.995;
-        }
-        g.interval = std::clamp(g.interval, 1.0 / 500.0, 0.05);  // (never below 20 fps)
-    } else if (!capping) {
-        g.interval = 0;
-        g.aside = false; g.bound_windows = g.free_windows = 0;
-    }
+
     std::lock_guard<std::mutex> lock(g.status_mutex);
-    g.status.active = capping && g.interval > 0;
-    g.status.gpu_bound = capping && g.aside;
-    g.status.cap_fps = g.interval > 0 ? float(1.0 / g.interval) : 0.0f;
+    g.status.active = capping && g.ctrl.interval() > 0.0;
+    g.status.gpu_bound = capping && g.ctrl.aside();
+    g.status.cap_fps = g.ctrl.interval() > 0.0 ? float(1.0 / g.ctrl.interval()) : 0.0f;
     g.status.game_fps = frame > 0 ? float(1000.0 / frame) : 0.0f;
     g.status.present_to_done_ms = float(l);
     g.status.start_to_done_ms = float(e);
-    g.status.wait_ms = float(g.wait_ms_sum / std::max(g.frames, 1));
-    g.status.queued_pct = float(queued_share * 100.0);
+    g.status.wait_ms = float((g.cap_wait_ms_sum + g.queue_wait_ms_sum) / std::max(g.frames, 1));
+    g.status.queued_pct = float(std::max(queued_share, w.queue_held_share) * 100.0);
 }
 
 }  // namespace
@@ -400,22 +333,30 @@ void frame_cap_after_present(command_queue* queue, bool enabled, bool generation
     const bool reflex_off = g.reflex_off_since && now - g.reflex_off_since > static_cast<std::int64_t>(5.0 * qpc_frequency());
     const bool capping = enabled && !generation && reflex_off;
     std::int64_t release = now;
-    if (capping && g.interval > 0 && g.last_release) {
-        const std::int64_t target = g.last_release + static_cast<std::int64_t>(g.interval * qpc_frequency());
+    double cap_wait_ms = 0.0;
+    if (capping && g.ctrl.interval() > 0.0 && g.last_release) {
+        const std::int64_t target = g.last_release + static_cast<std::int64_t>(g.ctrl.interval() * qpc_frequency());
         // (more than a whole interval late: no wait, and no debt carried into the next frames)
-        if (target > now) { sleep_until(target); release = qpc(); }
+        if (target > now) {
+            sleep_until(target);
+            release = qpc();
+            cap_wait_ms = double(release - now) * 1000.0 / qpc_frequency();
+        }
     }
-    // (GPU-bound, the cap aside: one frame queued at most - see Cap::limit_event)
+    // (one frame queued at most - unconditional when capping and QueueLimit != 0 - see Cap::limit_event)
     static const bool queue_limit = [] {
         char value[8] = {};
         size_t size = sizeof(value);
         return !(reshade::get_config_value(nullptr, "FrameWarp", "QueueLimit", value, &size) && value[0] == '0');
     }();
-    if (capping && g.aside && queue_limit && v >= g.waiter->first + 1) {
+    double queue_wait_ms = 0.0;
+    if (capping && queue_limit && v >= g.waiter->first + 1) {
         if (!g.limit_event) g.limit_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         const std::uint64_t before = v - 1;
         const bool done = g.waiter->fence12 ? g.waiter->fence12->GetCompletedValue() >= before : g.waiter->fence11->GetCompletedValue() >= before;
+        bool waited = false;
         if (!done && g.limit_event) {
+            const std::int64_t q0 = release;
             const HRESULT hr = g.waiter->fence12 ? g.waiter->fence12->SetEventOnCompletion(before, g.limit_event)
                                                  : g.waiter->fence11->SetEventOnCompletion(before, g.limit_event);
             if (SUCCEEDED(hr)) {
@@ -423,27 +364,35 @@ void frame_cap_after_present(command_queue* queue, bool enabled, bool generation
                 WaitForSingleObject(g.limit_event, 100);  // (never longer: a lost GPU must not hang the game)
             }
             release = qpc();
-            ++g.limit_held;
+            queue_wait_ms = double(release - q0) * 1000.0 / qpc_frequency();
+            ++g.queue_held_window;
+            waited = true;
         }
-        const Entry& prev = g_ring[before % kRing];
-        if (prev.value.load() == before && prev.done.load() > prev.present.load())
-            g.limit_after_present_ms += double(prev.done.load() - prev.present.load()) * 1000.0 / qpc_frequency();
-        g.limit_ms += double(release - now) * 1000.0 / qpc_frequency();
-        if (++g.limit_frames >= 600) {
-            char text[220];
-            std::snprintf(text, sizeof(text), "XPAR frame cap: the GPU is the limit - one frame queued at most: %d of %d frames held, %.2f ms each on average, the GPU done %.1f ms after a present",
-                          g.limit_held, g.limit_frames, g.limit_ms / g.limit_frames, g.limit_after_present_ms / g.limit_frames);
-            fw::diag_log(reshade::log::level::info, text);
-            g.limit_frames = g.limit_held = 0; g.limit_ms = g.limit_after_present_ms = 0;
+        if (g.ctrl.aside()) {
+            if (waited) ++g.limit_held;
+            const Entry& prev = g_ring[before % kRing];
+            if (prev.value.load() == before && prev.done.load() > prev.present.load())
+                g.limit_after_present_ms += double(prev.done.load() - prev.present.load()) * 1000.0 / qpc_frequency();
+            g.limit_ms += queue_wait_ms;
+            if (++g.limit_frames >= 600) {
+                char text[220];
+                std::snprintf(text, sizeof(text), "XPAR frame cap: the GPU is the limit - one frame queued at most: %d of %d frames held, %.2f ms each on average, the GPU done %.1f ms after a present",
+                              g.limit_held, g.limit_frames, g.limit_ms / g.limit_frames, g.limit_after_present_ms / g.limit_frames);
+                fw::diag_log(reshade::log::level::info, text);
+                g.limit_frames = g.limit_held = 0; g.limit_ms = g.limit_after_present_ms = 0;
+            }
         }
     }
     e.release = release;
-    g.wait_ms_sum += double(release - now) * 1000.0 / qpc_frequency();
+    g.cap_wait_ms_sum += cap_wait_ms;
+    g.queue_wait_ms_sum += queue_wait_ms;
     g.last_release = release;
     if (++g.frames >= 60) {
         control(capping);
         g.frames = 0;
-        g.wait_ms_sum = 0;
+        g.cap_wait_ms_sum = 0;
+        g.queue_wait_ms_sum = 0;
+        g.queue_held_window = 0;
     }
 }
 
