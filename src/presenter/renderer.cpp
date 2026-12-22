@@ -8141,15 +8141,6 @@ bool Renderer::create_pipelines(std::string& error) {
         if (FAILED(device_->CreateComputePipelineState(&xd, IID_PPV_ARGS(x.pso->ReleaseAndGetAddressOf())))) { error = std::string(x.entry) + " pso"; return false; }
         g_profile.name(x.pso->Get(), x.entry);
     }
-    {
-        auto code = compile("cs_edge_bloom", "cs_5_0", error, kShaderEdgeBloom);
-        if (!code) return false;
-        D3D12_COMPUTE_PIPELINE_STATE_DESC xd{};
-        xd.pRootSignature = root_x_.Get();
-        xd.CS = {code->GetBufferPointer(), code->GetBufferSize()};
-        if (FAILED(device_->CreateComputePipelineState(&xd, IID_PPV_ARGS(cs_edge_bloom_.ReleaseAndGetAddressOf())))) { error = "cs_edge_bloom pso"; return false; }
-        g_profile.name(cs_edge_bloom_.Get(), "cs_edge_bloom");
-    }
     // The XPAR warp and the moving objects: the same 32 constants (b0), 20 more (b1), 14 SRVs, 2 UAVs.
     D3D12_DESCRIPTOR_RANGE wsrv{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kWSrvCount, 0, 0, 0};
     D3D12_ROOT_PARAMETER wp[4]{};
@@ -8177,15 +8168,7 @@ bool Renderer::create_pipelines(std::string& error) {
         if (FAILED(device_->CreateComputePipelineState(&xd, IID_PPV_ARGS(x.pso->ReleaseAndGetAddressOf())))) { error = std::string(x.entry) + " pso"; return false; }
         g_profile.name(x.pso->Get(), x.entry);
     }
-    {
-        auto code = compile("cs_edge_bloom", "cs_5_0", error, kShaderEdgeBloom);
-        if (!code) return false;
-        D3D12_COMPUTE_PIPELINE_STATE_DESC xd{};
-        xd.pRootSignature = root_x_.Get();
-        xd.CS = {code->GetBufferPointer(), code->GetBufferSize()};
-        if (FAILED(device_->CreateComputePipelineState(&xd, IID_PPV_ARGS(cs_edge_bloom_.ReleaseAndGetAddressOf())))) { error = "cs_edge_bloom pso"; return false; }
-        g_profile.name(cs_edge_bloom_.Get(), "cs_edge_bloom");
-    }
+    if (edge_bloom_) ensure_edge_bloom_pipeline();
     D3D12_HEAP_PROPERTIES def{}; def.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 2 * 16; bd.Height = 1;
     bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -10816,6 +10799,34 @@ void Renderer::tint_mask() {
     D3D12_RESOURCE_BARRIER written{}; written.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; written.UAV.pResource = private_[kPOutput].texture.Get();
     list_->ResourceBarrier(1, &written);  // after Latewarp's writes
     x_dispatch(cs_tint_.Get(), &c, kXTintSrv, kXTintUav, (ow + 7) / 8, (oh + 7) / 8);
+}
+
+bool Renderer::ensure_edge_bloom_pipeline() {
+    if (cs_edge_bloom_) return true;
+    if (edge_bloom_failed_ || !device_ || !root_x_) return false;
+    std::string err;
+    auto code = compile("cs_edge_bloom", "cs_5_0", err, kShaderEdgeBloom);
+    if (!code) {
+        edge_bloom_failed_ = true;
+        edge_bloom_error_ = err.empty() ? "cs_edge_bloom compile failed" : err;
+        return false;
+    }
+    D3D12_COMPUTE_PIPELINE_STATE_DESC xd{};
+    xd.pRootSignature = root_x_.Get();
+    xd.CS = {code->GetBufferPointer(), code->GetBufferSize()};
+    if (FAILED(device_->CreateComputePipelineState(&xd, IID_PPV_ARGS(cs_edge_bloom_.ReleaseAndGetAddressOf())))) {
+        edge_bloom_failed_ = true;
+        edge_bloom_error_ = "cs_edge_bloom pso";
+        return false;
+    }
+    g_profile.name(cs_edge_bloom_.Get(), "cs_edge_bloom");
+    edge_bloom_error_.clear();
+    return true;
+}
+
+void Renderer::set_edge_bloom(bool on) {
+    edge_bloom_ = on;
+    if (on && device_ && root_x_ && !cs_edge_bloom_ && !edge_bloom_failed_) ensure_edge_bloom_pipeline();
 }
 
 bool Renderer::apply_edge_bloom(const IngestedSource& src, const LatewarpInputs& in, const float target_view[16],

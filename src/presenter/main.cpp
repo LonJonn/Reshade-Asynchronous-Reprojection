@@ -1116,12 +1116,26 @@ void render_thread() {
         explicit PresentRenderer(Renderer* r) : r(r) { if (g_app.game_intake) { std::lock_guard<std::mutex> l(g_app.present_mutex); g_app.present_renderer = r; } }
         ~PresentRenderer() { std::lock_guard<std::mutex> l(g_app.present_mutex); if (g_app.present_renderer == r) g_app.present_renderer = nullptr; }
     } present_renderer(&renderer);
+    // E039 (development, default OFF): opt-in screen-edge lighting continuation for NVIDIA Latewarp borders.
+    // Set before renderer.init() so the optional pipeline is created once up front (never on first warp).
+    bool edge_bloom_opt_in = false;
+    bool edge_bloom_active_logged = false;
+    {
+        wchar_t v[32] = {};
+        if (GetEnvironmentVariableW(L"FW_EDGE_BLOOM", v, 32) > 0) edge_bloom_opt_in = _wtoi(v) != 0;
+        renderer.set_edge_bloom(edge_bloom_opt_in);
+    }
     if (!renderer.init(sh.adapter, g_app.overlay, w, h, static_cast<DXGI_FORMAT>(sh.backbuffer_format), sh.color_space, error)) {
         set_status("Renderer init failed: %s", error.c_str()); logf("renderer init failed: %s", error.c_str());
         g_app.start_failed = true;
         g_app.running = false; PostMessageW(g_app.overlay, WM_CLOSE, 0, 0); return;
     }
     logf("renderer ready %ux%u, queue priority %s; %s", w, h, renderer.queue_priority(), renderer.shader_report().c_str());
+    if (edge_bloom_opt_in) {
+        if (renderer.edge_bloom_ready()) logf("E039 edge bloom continuation: requested (FW_EDGE_BLOOM=1), pipeline ready");
+        else logf("E039 edge bloom continuation: requested (FW_EDGE_BLOOM=1), unavailable (%s); continuing without pass",
+                  renderer.edge_bloom_error().c_str());
+    }
     // The game's ReShade effects on the picture (Settings::reshade_on_output, output_effects.hpp) - as the setting is at the start; not
     // inside the game (its own ReShade is there).
     std::uint32_t fx_state = 0;
@@ -1376,14 +1390,6 @@ void render_thread() {
         wchar_t v[32] = {};
         if (GetEnvironmentVariableW(L"FW_WARP_GPU_SHARE", v, 32) > 0) refresh_budget.share = std::clamp(_wtof(v), 0.0, 1.0);
         logf("warp GPU budget: %.0f%% of the GPU at most for the warp, an unchanged warp not drawn again", refresh_budget.share * 100.0);
-    }
-    // E039 (development, default OFF): opt-in screen-edge lighting continuation for NVIDIA Latewarp borders.
-    bool edge_bloom_opt_in = false;
-    {
-        wchar_t v[32] = {};
-        if (GetEnvironmentVariableW(L"FW_EDGE_BLOOM", v, 32) > 0) edge_bloom_opt_in = _wtoi(v) != 0;
-        renderer.set_edge_bloom(edge_bloom_opt_in);
-        if (edge_bloom_opt_in) logf("E039 edge bloom continuation: enabled (FW_EDGE_BLOOM=1)");
     }
     float refresh_budget_seen_ms = -1.0f;
     double refresh_budget_told = 0;
@@ -3478,8 +3484,11 @@ void render_thread() {
                         &g_app.base_dir,
                     });
                 warped = sub.warped;
-                if (warped && edge_bloom_opt_in) {
-                    renderer.apply_edge_bloom(source, inputs, tv.data(), sv.data(), projection.data());
+                if (warped && edge_bloom_opt_in &&
+                    renderer.apply_edge_bloom(source, inputs, tv.data(), sv.data(), projection.data()) &&
+                    !edge_bloom_active_logged) {
+                    edge_bloom_active_logged = true;
+                    logf("E039 edge bloom continuation: active (first dispatch succeeded)");
                 }
                 hybrid_module_logged = sub.module_logged;
                 if (sub.module_inspected) {

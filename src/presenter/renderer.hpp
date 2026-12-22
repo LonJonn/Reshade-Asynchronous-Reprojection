@@ -248,8 +248,10 @@ public:
     // E039 (development, opt-in via FW_EDGE_BLOOM=1, default OFF): gated screen-edge low-frequency lighting
     // continuation for newly revealed border pixels outside the known rotation-projected source support.
     // Skips unsupported formats, rects, modes, HUD alpha/rgb, exact masks, and identity frames.
-    void set_edge_bloom(bool on) { edge_bloom_ = on; }
+    void set_edge_bloom(bool on);
     bool edge_bloom() const { return edge_bloom_; }
+    bool edge_bloom_ready() const { return cs_edge_bloom_ != nullptr; }
+    const std::string& edge_bloom_error() const { return edge_bloom_error_; }
     bool apply_edge_bloom(const IngestedSource& src, const LatewarpInputs& in, const float target_view[16],
                           const float source_view[16], const float projection[16]);
     // FrameWarp's own warp engine (experimental): writes the warped output like Latewarp would.
@@ -799,6 +801,7 @@ private:
     bool seam_clobber_ = false;
 
     bool create_pipelines(std::string& error);
+    bool ensure_edge_bloom_pipeline();
     bool ensure_viewmodel_side(std::uint32_t w, std::uint32_t h);
     bool ensure_ui_tiles(std::uint32_t w, std::uint32_t h);
     std::string shader_report_;
@@ -1076,7 +1079,8 @@ private:
     std::uint32_t detection_idle_ = 0;  // game frames since the HUD was last detected (build_no_warp_mask)
     std::uint32_t scene_idle_ = 0;      // game frames since the upscaler's output last came (ingest)
     ComPtr<ID3D12PipelineState> cs_attached_, cs_ref_pick_, cs_ref_frac_, cs_depth_vec_, cs_mem_mask_, cs_share_weights_, cs_ref_raw_, cs_share_rows_, cs_share_cols_, cs_analyze_, cs_reduce_, cs_hud_, cs_hud_world_, cs_mask_, cs_clear_score_, cs_hud_count_, cs_clear_counts_, cs_hud_apply_, cs_hud_gate_, cs_sample_, cs_tint_, cs_edge_bloom_, cs_hud_tiles_, cs_hud_spread_, cs_scene_clear_, cs_scene_accum_, cs_scene_finish_, cs_scene_tiles_, cs_scene_hud_, cs_scene_fill_, cs_scene_grey_, cs_scene_grey_finish_, cs_scene_wash_, cs_scene_wash_finish_, cs_own_warp_, cs_own_warp_reset_, cs_own_warp_lean_, cs_own_warp_seek_, cs_own_warp_args_, cs_own_warp_rest_, cs_warp_claims_clear_, cs_warp_claim_, cs_warp_beside_, cs_warp_held_, cs_own_warp_up_, cs_mask_smooth_, cs_memory_, cs_mem_ratio_, cs_mem_relight_, cs_gun_motion_, cs_gun_check_, cs_mem_vis_, cs_hudless_ui_, cs_hudless_keep_, cs_ui_tiles_, cs_layer_unblend_, cs_layer_seam_clear_, cs_ramp_rows_, cs_ramp_, cs_flow_luma_, cs_flow_feat_, cs_flow_search_, cs_flow_search_par_, cs_flow_lk_, cs_flow_median_, cs_flow_motion_, cs_flow_fill_, cs_camera_fill_, cs_probe_tiles_, cs_probe_clear_, cs_probe_score_, cs_share_measure_, cs_share_blur_, cs_share_bins_, cs_share_final_, cs_share_up_, cs_share_seam_, cs_att_hist_, cs_rec_down_, cs_share_resid_, cs_resid_blur_, cs_own_up_, cs_own_halo_h_, cs_own_halo_v_, cs_to_prev_, cs_fit_sums_, cs_fit_total_, cs_tether_init_, cs_tether_step_, cs_tether_fine_, cs_tether_final_, cs_tether_pick_, cs_tether_reach0_, cs_tether_reach_, cs_tether_need_, cs_tether_span_, cs_pp_init_, cs_pp_down_, cs_pp_up_, cs_vm_side_, cs_vm_character_;
-    bool edge_bloom_ = false;
+    bool edge_bloom_ = false, edge_bloom_failed_ = false;
+    std::string edge_bloom_error_;
     ComPtr<ID3D12PipelineState> cs_sten_clear_, cs_sten_hist_, cs_sten_cells_, cs_sten_flood_, cs_sten_apply_, cs_sten_count_, cs_sten_grow_init_, cs_sten_grow_, cs_sten_age_, cs_sten_close_, cs_sten_comp_clear_, cs_sten_comp_count_, cs_sten_comp_max_, cs_sten_prune_, cs_sten_luma_, cs_sten_elig_, cs_sten_fringe_, cs_sten_fringe_apply_;
     // Sight reticles (option): the passes, which history texture holds the latest layer, and whether the layer was
     // built for the frame taken in last / the shown one (see cs_ret_layer).

@@ -1243,11 +1243,11 @@ int main(int argc, char** argv) {
         const int slot_on = publish_frame(202, on_bb, on_hudless, 3);
         EXPECT(slot_off >= 0 && slot_on >= 0, "Phase 9 slots published (off=%d on=%d)", slot_off, slot_on);
 
+        EXPECT(!renderer.edge_bloom_ready(), "edge_bloom pipeline not created while disabled by default");
         auto eval_ingested = [&](int s_idx, double yaw_deg, bool edge_bloom_on, std::vector<std::uint16_t>& out_px) {
             auto* l = renderer.begin_frame();
             renderer.set_viewmodel(true, 0);
             renderer.set_ui_from_hudless(true);
-            renderer.set_edge_bloom(edge_bloom_on);
             const IngestedSource src = renderer.ingest(sh, s_idx);
             EXPECT(src.valid && src.has_hudless && src.has_ui && src.ui_from_hudless && src.has_viewmodel,
                    "Phase 9 ingest valid=%d hudless=%d ui=%d from_hl=%d vm=%d",
@@ -1264,7 +1264,8 @@ int main(int argc, char** argv) {
             const bool ok = latewarp.evaluate(l, in, true, tv, sv, projection);
             EXPECT(ok, "Phase 9 latewarp.evaluate failed: %s", latewarp.status().c_str());
             if (ok && edge_bloom_on) {
-                renderer.apply_edge_bloom(src, in, tv.data(), sv.data(), projection.data());
+                const bool applied = renderer.apply_edge_bloom(src, in, tv.data(), sv.data(), projection.data());
+                EXPECT(applied == (std::fabs(yaw_deg) > 1e-3), "Phase 9 apply_edge_bloom yaw=%.1f applied=%d", yaw_deg, int(applied));
             }
             renderer.finish_frame(ok, 0);
             std::uint32_t rw = 0, rh = 0;
@@ -1277,6 +1278,11 @@ int main(int argc, char** argv) {
             {"yaw_-6", -6.0},
         };
         for (const bool eb_on : {false, true}) {
+            if (eb_on) {
+                renderer.set_edge_bloom(true);
+                EXPECT(renderer.edge_bloom_ready(), "edge_bloom pipeline created on explicit opt-in (%s)",
+                       renderer.edge_bloom_error().c_str());
+            }
             std::printf("  --- edge_bloom=%s ---\n", eb_on ? "ON" : "OFF (E037 control)");
             for (const auto& bp : bloom_poses) {
                 std::vector<std::uint16_t> px_off, px_on;
