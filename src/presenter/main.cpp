@@ -1124,7 +1124,10 @@ void render_thread() {
         wchar_t v[32] = {};
         if (GetEnvironmentVariableW(L"FW_EDGE_BLOOM", v, 32) > 0) edge_bloom_opt_in = _wtoi(v) != 0;
         renderer.set_edge_bloom(edge_bloom_opt_in);
+        // E040 (development, default OFF): the weapon's uncovered strip softened, in the same pass.
+        if (GetEnvironmentVariableW(L"FW_FILL_SOFTEN", v, 32) > 0) renderer.set_fill_soften(_wtoi(v));
     }
+    const bool infill_pass = edge_bloom_opt_in || renderer.fill_soften() > 0;
     if (!renderer.init(sh.adapter, g_app.overlay, w, h, static_cast<DXGI_FORMAT>(sh.backbuffer_format), sh.color_space, error)) {
         set_status("Renderer init failed: %s", error.c_str()); logf("renderer init failed: %s", error.c_str());
         g_app.start_failed = true;
@@ -1136,6 +1139,9 @@ void render_thread() {
         else logf("E039 edge bloom continuation: requested (FW_EDGE_BLOOM=1), unavailable (%s); continuing without pass",
                   renderer.edge_bloom_error().c_str());
     }
+    if (renderer.fill_soften() > 0)
+        logf("E040 weapon fill softening: requested (FW_FILL_SOFTEN=%d), %s", renderer.fill_soften(),
+             renderer.edge_bloom_ready() ? "pipeline ready" : renderer.edge_bloom_error().c_str());
     // The game's ReShade effects on the picture (Settings::reshade_on_output, output_effects.hpp) - as the setting is at the start; not
     // inside the game (its own ReShade is there).
     std::uint32_t fx_state = 0;
@@ -3484,11 +3490,12 @@ void render_thread() {
                         &g_app.base_dir,
                     });
                 warped = sub.warped;
-                if (warped && edge_bloom_opt_in &&
+                if (warped && infill_pass &&
                     renderer.apply_edge_bloom(source, inputs, tv.data(), sv.data(), projection.data()) &&
                     !edge_bloom_active_logged) {
                     edge_bloom_active_logged = true;
-                    logf("E039 edge bloom continuation: active (first dispatch succeeded)");
+                    logf("NVIDIA infill pass: active (first dispatch succeeded; edge bloom %d, weapon fill softening %d)", int(edge_bloom_opt_in),
+                         renderer.fill_soften());
                 }
                 hybrid_module_logged = sub.module_logged;
                 if (sub.module_inspected) {

@@ -7299,7 +7299,25 @@ Texture2D<float4> eb_ui_t : register(t2);
 Texture2D<unorm float> eb_mask_t : register(t3);
 RWTexture2D<float4> eb_dst_u : register(u0);
 
-[numthreads(8, 8, 1)] void cs_edge_bloom(uint3 id : SV_DispatchThreadID) {
+groupshared uint eb_weapon_near;
+
+[numthreads(8, 8, 1)] void cs_edge_bloom(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
+    // Is a held weapon anywhere near this 8x8 block's place in the frame (as far as the softening below looks)? One look per pixel
+    // of the block, spread over that reach, shared by all of them: most of the picture stops here.
+    if (gi == 0) eb_weapon_near = 0;
+    GroupMemoryBarrierWithGroupSync();
+    if (flags & 4u) {
+        const float2 guv = (float2(gid.xy) * 8.0 + 4.0) / float2(out_size);
+        const float4 gc = mul(float4(2.0 * guv.x - 1.0, 1.0 - 2.0 * guv.y, 0.5, 1.0), clip_to_prev);
+        if (gc.w > 1e-5) {
+            const float2 gs = float2(0.5 * gc.x / gc.w + 0.5, 0.5 - 0.5 * gc.y / gc.w);
+            const float reach = min(1.5 * length((gs - guv) * float2(out_size)), 128.0) + 6.0;
+            const float2 cell = (float2(gi & 7u, gi >> 3u) + 0.5) / 4.0 - 1.0;
+            const int2 at = clamp(int2(gs * float2(out_size) + cell * reach), int2(0, 0), int2(out_size) - 1);
+            if (eb_mask_t.Load(int3(at, 0)) > 0.0) { uint was; InterlockedOr(eb_weapon_near, 1u, was); }
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
     if (any(id.xy >= out_size)) return;
 
     const float2 sz = float2(out_size);
@@ -7310,8 +7328,9 @@ RWTexture2D<float4> eb_dst_u : register(u0);
     const float2 src_ndc = sc.xy / sc.w;
     const float2 src_uv = float2(0.5 * src_ndc.x + 0.5, 0.5 - 0.5 * src_ndc.y);
 
-    // Strictly affect only newly revealed pixels outside the known rotation-projected source support [0, 1]^2.
-    if (src_uv.x >= 0.0 && src_uv.x <= 1.0 && src_uv.y >= 0.0 && src_uv.y <= 1.0) return;
+    const bool supported = src_uv.x >= 0.0 && src_uv.x <= 1.0 && src_uv.y >= 0.0 && src_uv.y <= 1.0;
+    // flags: 1 HUD layer, 2 no-warp mask, 4 soften the fill beside the held weapon (E040), 8 edge bloom (E039).
+    if (supported ? (flags & 6u) != 6u || eb_weapon_near == 0u : (flags & 8u) == 0u) return;
 
     // Exclude HUD alpha/rgb and exact no-warp mask at the output pixel.
     if (flags & 1u) {
@@ -7320,6 +7339,63 @@ RWTexture2D<float4> eb_dst_u : register(u0);
     }
     if (flags & 2u) {
         if (eb_mask_t.Load(int3(id.xy, 0)) > 0.0) return;
+    }
+
+    if (supported) {
+        // E040: beside a held weapon the turn uncovers scenery the frame never had. Latewarp clones the strip next to it: a hard
+        // seam, and on faster turns loose pixels scattered along it - it reads as over-sharpened. Soften the uncovered strip and
+        // a band around its seam, both as wide as the turn made them; weapon and HUD pixels are neither touched nor read.
+        const float shift = length((src_uv - uv) * sz);
+        const float amount = smoothstep(1.0, 5.0, shift);
+        if (amount <= 0.0) return;
+        const float2 sp = src_uv * sz - 0.5;
+        const int2 last = int2(out_size) - 1;
+        const float band = min(0.5 * shift, 32.0);
+        const float2 ring[8] = { float2(1, 0), float2(0.7071, 0.7071), float2(0, 1), float2(-0.7071, 0.7071),
+                                 float2(-1, 0), float2(-0.7071, -0.7071), float2(0, -1), float2(0.7071, -0.7071) };
+        float near_hole = eb_mask_t.Load(int3(clamp(int2(round(sp)), int2(0, 0), last), 0)) > 0.0 ? 8.0 : 0.0;
+        [unroll] for (int a = 0; a < 8; ++a) {
+            near_hole += eb_mask_t.Load(int3(clamp(int2(round(sp + ring[a] * band)), int2(0, 0), last), 0)) > 0.0 ? 1.0 : 0.0;
+            near_hole += eb_mask_t.Load(int3(clamp(int2(round(sp + ring[a] * band * 0.5)), int2(0, 0), last), 0)) > 0.0 ? 1.0 : 0.0;
+        }
+        const float w_fill = saturate(near_hole / 5.0) * amount;
+        const float4 cur = eb_out_t.Load(int3(id.xy, 0));
+        float4 here = cur;
+        // Farther out the frame has the scenery, but Latewarp still scatters loose pixels from elsewhere into it: held to the
+        // range the frame has around that point (5x5, room for a little parallax), which leaves a pixel that belongs as it is.
+        if (near_hole < 8.0) {
+            const float outer = min(1.5 * shift, 128.0);
+            bool scattered = near_hole > 0.0;
+            [unroll] for (int e = 0; e < 8; ++e) {
+                scattered = scattered || eb_mask_t.Load(int3(clamp(int2(round(sp + ring[e] * outer)), int2(0, 0), last), 0)) > 0.0
+                                      || eb_mask_t.Load(int3(clamp(int2(round(sp + ring[e] * outer * 0.6)), int2(0, 0), last), 0)) > 0.0;
+            }
+            if (!scattered) return;
+            float3 lo = 1e9, hi = -1e9;
+            [unroll] for (int n = 0; n < 9; ++n) {
+                const int2 q = clamp(int2(round(sp)) + int2(n % 3 - 1, n / 3 - 1) * 2, int2(0, 0), last);
+                if (eb_mask_t.Load(int3(q, 0)) > 0.0) continue;
+                const float3 v = eb_src_t.Load(int3(q, 0)).rgb;
+                lo = min(lo, v); hi = max(hi, v);
+            }
+            if (lo.x <= hi.x) here.rgb = lerp(cur.rgb, clamp(cur.rgb, lo - 0.02, hi + 0.02), amount);
+        }
+        float3 sum = here.rgb;
+        float total = 1.0;
+        [unroll] for (int b = 0; b < 16; ++b) {
+            const float r = b < 8 ? 1.0 : 2.0;
+            const int2 q = clamp(int2(id.xy) + int2(round(ring[b & 7] * r * alpha)), int2(0, 0), last);
+            if (eb_mask_t.Load(int3(q, 0)) > 0.0) continue;
+            if (flags & 1u) {
+                const float4 qui = eb_ui_t.Load(int3(q, 0));
+                if (qui.a > 1e-4 || any(qui.rgb > 1e-4)) continue;
+            }
+            const float w = b < 8 ? 0.61 : 0.135;
+            sum += eb_out_t.Load(int3(q, 0)).rgb * w;
+            total += w;
+        }
+        eb_dst_u[id.xy] = float4(lerp(here.rgb, sum / total, w_fill), cur.a);
+        return;
     }
 
     const float2 seam_uv = saturate(src_uv);
@@ -8168,7 +8244,7 @@ bool Renderer::create_pipelines(std::string& error) {
         if (FAILED(device_->CreateComputePipelineState(&xd, IID_PPV_ARGS(x.pso->ReleaseAndGetAddressOf())))) { error = std::string(x.entry) + " pso"; return false; }
         g_profile.name(x.pso->Get(), x.entry);
     }
-    if (edge_bloom_) ensure_edge_bloom_pipeline();
+    if (edge_bloom_ || fill_soften_) ensure_edge_bloom_pipeline();
     D3D12_HEAP_PROPERTIES def{}; def.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 2 * 16; bd.Height = 1;
     bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -10829,9 +10905,14 @@ void Renderer::set_edge_bloom(bool on) {
     if (on && device_ && root_x_ && !cs_edge_bloom_ && !edge_bloom_failed_) ensure_edge_bloom_pipeline();
 }
 
+void Renderer::set_fill_soften(int level) {
+    fill_soften_ = std::clamp(level, 0, 3);
+    if (fill_soften_ && device_ && root_x_ && !cs_edge_bloom_ && !edge_bloom_failed_) ensure_edge_bloom_pipeline();
+}
+
 bool Renderer::apply_edge_bloom(const IngestedSource& src, const LatewarpInputs& in, const float target_view[16],
                                 const float source_view[16], const float projection[16]) {
-    if (!edge_bloom_ || !cs_edge_bloom_ || split_ || !src.valid || !private_[kPOutput].texture ||
+    if ((!edge_bloom_ && !fill_soften_) || !cs_edge_bloom_ || split_ || !src.valid || !private_[kPOutput].texture ||
         !target_view || !source_view || !projection) {
         return false;
     }
@@ -10914,7 +10995,9 @@ bool Renderer::apply_edge_bloom(const IngestedSource& src, const LatewarpInputs&
     XConstants c{};
     std::memcpy(c.clip_to_prev, rot.data(), sizeof(c.clip_to_prev));
     c.out_size[0] = ow; c.out_size[1] = oh;
-    c.flags = (has_ui ? 1u : 0u) | (has_mask ? 2u : 0u);
+    // (the weapon's fill only with the exact mask: the standard one also holds what is not a held weapon)
+    c.flags = (has_ui ? 1u : 0u) | (has_mask ? 2u : 0u) | (fill_soften_ && mask_id == kPVmCover ? 4u : 0u) | (edge_bloom_ ? 8u : 0u);
+    c.alpha = fill_soften_ == 1 ? 1.0f : fill_soften_ == 2 ? 2.0f : 3.0f;  // (the blur's step in pixels)
     set_x_srv(kXEdgeBloomSrv + 0, kPEdgeSrc);
     set_x_srv(kXEdgeBloomSrv + 1, src_id);
     set_x_srv(kXEdgeBloomSrv + 2, has_ui ? kPUi : src_id);

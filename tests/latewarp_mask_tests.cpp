@@ -563,6 +563,7 @@ int main(int argc, char** argv) {
     std::uint32_t W = 1280, H = 720;
     double depth_scale = 0.75;
     fs::path json_out;
+    fs::path probe_dir;
 
     if (const char* env_dir = std::getenv("FW_LATEWARP_DIR")) {
         if (*env_dir) latewarp_dir = fs::path(env_dir);
@@ -584,6 +585,7 @@ int main(int argc, char** argv) {
         else if (arg == "--height") H = static_cast<std::uint32_t>(std::atoi(need_val("--height")));
         else if (arg == "--depth-scale") depth_scale = std::atof(need_val("--depth-scale"));
         else if (arg == "--json") json_out = fs::path(need_val("--json"));
+        else if (arg == "--probe") probe_dir = fs::path(need_val("--probe"));
         else if (arg == "--help" || arg == "-h") {
             std::printf("Usage: latewarp_mask_tests --latewarp-dir <dir> [--expect-sha256 <hex|none>] [--allow-any-version]\n"
                         "                           [--width W] [--height H] [--depth-scale F] [--json <file>]\n");
@@ -836,6 +838,97 @@ int main(int argc, char** argv) {
         const bool rb = renderer.read_back(1, out_px, rw, rh);
         EXPECT(rb && rw == W && rh == H, "read_back succeeded (%ux%u)", rw, rh);
     };
+
+    // === E040 offline probe: recorded pictures through Latewarp, no pass/fail. --probe <dir> holds plan.txt, one evaluation a line:
+    //   <colour rgba8> <depth r32> <mask r8 | -> <source yaw> <source pitch> <target yaw> <target pitch> <rendered 0|1> <output | -> [weapon fill softening 0-3] (degrees)
+    // An output named "time" times the pass instead.
+    // and projection.txt (16 floats). The depth is not inverted. Outputs are raw RGBA16F, WxH.
+    if (!probe_dir.empty()) {
+        auto raw = [&](const std::string& name, std::size_t size) {
+            std::ifstream f(probe_dir / name, std::ios::binary);
+            std::vector<std::uint8_t> v((std::istreambuf_iterator<char>(f)), {});
+            if (v.size() != size) { std::printf("FAIL: probe input %s: %zu bytes, not %zu\n", name.c_str(), v.size(), size); std::exit(1); }
+            return v;
+        };
+        Mat4 probe_proj{};
+        { std::ifstream f(probe_dir / "projection.txt"); for (auto& v : probe_proj) f >> v; }
+        std::ifstream plan(probe_dir / "plan.txt");
+        std::string line;
+        std::vector<ComPtr<ID3D12Resource>> hold;
+        while (std::getline(plan, line)) {
+            std::istringstream is(line);
+            std::string c, d, m, o; double sy, sp, ty, tp; int rendered;
+            if (!(is >> c >> d >> m >> sy >> sp >> ty >> tp >> rendered >> o)) continue;
+            int soften = 0;
+            is >> soften;
+            const auto cb = raw(c, std::size_t(W) * H * 4), db = raw(d, std::size_t(DW) * DH * 4);
+            const auto mb = m == "-" ? std::vector<std::uint8_t>(std::size_t(W) * H, 0) : raw(m, std::size_t(W) * H);
+            ComPtr<ID3D12Resource> tc, td, tm;
+            auto* l = renderer.begin_frame();
+            const auto st = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            if (!upload_texture_2d(renderer.device(), l, hold, W, H, kColour, 4, cb.data(), st, tc) ||
+                !upload_texture_2d(renderer.device(), l, hold, DW, DH, DXGI_FORMAT_R32_FLOAT, 4, db.data(), st, td) ||
+                !upload_texture_2d(renderer.device(), l, hold, W, H, DXGI_FORMAT_R8_UNORM, 1, mb.data(), st, tm)) return 1;
+            LatewarpInputs in = renderer.latewarp_inputs(base_src, false, true);
+            in.backbuffer = tc.Get(); in.hudless = tc.Get(); in.ui = t_ui_zero.Get(); in.depth = td.Get(); in.motion = t_motion.Get();
+            in.no_warp_mask = m == "-" ? nullptr : tm.Get();
+            in.color_rect = {0, 0, W, H}; in.depth_rect = {0, 0, DW, DH}; in.mask_rect = in.no_warp_mask ? Rect2{0, 0, W, H} : Rect2{};
+            in.depth_inverted = false; in.ui_premultiplied = true;
+            if (soften != 0) {  // (the pass reads the renderer's own textures: the pictures copied into them)
+                in = renderer.latewarp_inputs(base_src, true, true);
+                in.no_warp_mask = renderer.viewmodel_cover_mask(base_src);
+                in.motion = t_motion.Get();
+                in.mask_rect = {0, 0, W, H}; in.depth_rect = {0, 0, DW, DH};
+                in.depth_inverted = false; in.ui_premultiplied = true;
+                auto put = [&](ID3D12Resource* to, ID3D12Resource* from) {
+                    D3D12_RESOURCE_BARRIER b[2]{};
+                    b[0].Type = b[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                    b[0].Transition = {to, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, st, D3D12_RESOURCE_STATE_COPY_DEST};
+                    b[1].Transition = {from, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, st, D3D12_RESOURCE_STATE_COPY_SOURCE};
+                    l->ResourceBarrier(2, b);
+                    l->CopyResource(to, from);
+                    for (auto& x : b) std::swap(x.Transition.StateBefore, x.Transition.StateAfter);
+                    l->ResourceBarrier(2, b);
+                };
+                put(in.hudless, tc.Get()); put(in.backbuffer, tc.Get()); put(in.ui, t_ui_zero.Get()); put(in.no_warp_mask, tm.Get());
+                in.depth = td.Get();
+            }
+            renderer.set_fill_soften(soften);
+            const auto sb = apply_rotation(source_basis, {0, 0, 1}, sy * kDeg, sp * kDeg, source_basis.pos);
+            const auto tb = apply_rotation(source_basis, {0, 0, 1}, ty * kDeg, tp * kDeg, source_basis.pos);
+            const bool ok = latewarp.evaluate(l, in, rendered != 0, view_matrix(tb, {}), view_matrix(sb, {}), probe_proj);
+            if (ok && soften > 0 && !renderer.apply_edge_bloom(base_src, in, view_matrix(tb, {}).data(), view_matrix(sb, {}).data(), probe_proj.data()))
+                std::printf("PROBE: softening not applied (%s)\n", line.c_str());
+            renderer.finish_frame(ok, 0);
+            std::vector<std::uint16_t> px; std::uint32_t rw = 0, rh = 0;
+            if (!ok || !renderer.read_back(1, px, rw, rh)) { std::printf("FAIL: probe evaluate: %s\n", latewarp.status().c_str()); return 1; }
+            renderer.wait_idle();
+            if (soften != 0 && o == "time") {  // (the warp alone, then with the pass: no uploads or copies in it)
+                double med[2]{};
+                for (int with = 0; with < 2; ++with) {
+                    std::vector<double> ms;
+                    for (int k = 0; k < 120; ++k) {
+                        auto* tl = renderer.begin_frame();
+                        if (k >= 20) ms.push_back(renderer.last_gpu_ms());
+                        latewarp.evaluate(tl, in, false, view_matrix(tb, {}), view_matrix(sb, {}), probe_proj);
+                        if (with) renderer.apply_edge_bloom(base_src, in, view_matrix(tb, {}).data(), view_matrix(sb, {}).data(), probe_proj.data());
+                        renderer.finish_frame(true, 0);
+                    }
+                    renderer.wait_idle();
+                    std::nth_element(ms.begin(), ms.begin() + ms.size() / 2, ms.end());
+                    med[with] = ms[ms.size() / 2];
+                }
+                std::printf("PROBE time: turn %.1f, warp %.3f ms, with the pass %.3f ms (median of 100)\n", ty - sy, med[0], med[1]);
+            }
+            hold.clear();
+            hold.push_back(tc); hold.push_back(td); hold.push_back(tm);  // (the last ones kept: Latewarp may still read them)
+            if (o != "-" && o != "time") std::ofstream(probe_dir / o, std::ios::binary).write(reinterpret_cast<const char*>(px.data()), std::streamsize(px.size() * 2));
+        }
+        const auto info = Latewarp12::inspect_loaded_module();
+        std::printf("PROBE done, runtime %s\n", info.version_string.c_str());
+        latewarp.shutdown();
+        return verify_latewarp_module(info, mod_expect, true).ok ? 0 : 1;
+    }
 
     // === PHASE 1: Identity + Strict Loaded Module Verification ===
     std::vector<std::uint16_t> px_id;
