@@ -1121,6 +1121,302 @@ int main(int argc, char** argv) {
         EXPECT(pm_e2e.weapon_ghost_pct_of_sil <= 2.0, "Phase 8 displaced weapon ghosts <= 2%% (%.2f%%)", pm_e2e.weapon_ghost_pct_of_sil);
     }
 
+    // === PHASE 9: E039 Paired Soft Bloom Halo Edge Continuation (Glow ON vs OFF, real Renderer::ingest) ===
+    // Measures whether NVIDIA 310.7 border infill retains bright soft screen-edge bloom/SSS halo energy
+    // on pure +/- yaw, separating newly revealed border deficit from supported interior retention and HUD extraction.
+    struct BloomPoseMetrics {
+        std::string name;
+        bool edge_bloom = false;
+        double yaw_deg = 0;
+        std::uint64_t border_px = 0, interior_px = 0, dark_border_px = 0, hud_px = 0, wp_px = 0;
+        double border_target_mean = 0, border_actual_mean = 0, border_deficit_mean = 0, border_mae = 0, border_retention = 0;
+        double interior_target_mean = 0, interior_actual_mean = 0, interior_mae = 0, interior_retention = 0;
+        double dark_border_abs_diff = 0;
+        double hud_opaque_abs_diff = 0;
+        double wp_retained_frac = 0;
+        double hud_opaque_retained_frac = 0;
+        std::uint64_t hud_ghost_px = 0;
+    };
+    std::vector<BloomPoseMetrics> bloom_results;
+    std::printf("\n=== PHASE 9: Paired Soft Bloom Halo Edge Test (Glow ON vs OFF, real Renderer::ingest) ===\n");
+    {
+        auto analytic_halo = [](double nx, double ny) -> Rgb {
+            // Three warm soft Gaussian halos in source NDC space (sx=0.085, sy=0.22):
+            //   left edge (-0.96, 0.00), right edge (+0.96, -0.05), supported interior (-0.30, 0.00).
+            constexpr double kSx = 0.085, kSy = 0.22;
+            auto g = [&](double cx, double cy) {
+                const double dx = (nx - cx) / kSx;
+                const double dy = (ny - cy) / kSy;
+                return std::exp(-0.5 * (dx * dx + dy * dy));
+            };
+            const double w_tot = std::min(1.0, g(-0.96, 0.0) + g(0.96, -0.05) + g(-0.30, 0.0));
+            return {static_cast<float>(0.58 * w_tot), static_cast<float>(0.36 * w_tot), static_cast<float>(0.14 * w_tot)};
+        };
+
+        const std::size_t npix = static_cast<std::size_t>(W) * H;
+        std::vector<std::uint8_t> off_hudless(npix * 4u, 0), off_bb(npix * 4u, 0);
+        std::vector<std::uint8_t> on_hudless(npix * 4u, 0), on_bb(npix * 4u, 0);
+        const Rgb weapon_rgb_b{0.08f, 0.96f, 0.14f};
+        const Rgb hud_rgb_b{0.98f, 0.36f, 0.04f};
+        const std::uint32_t cx_b = W / 2u, cy_b = H / 2u;
+
+        for (std::uint32_t y = 0; y < H; ++y) {
+            const double ny = 1.0 - 2.0 * (static_cast<double>(y) + 0.5) / static_cast<double>(H);
+            for (std::uint32_t x = 0; x < W; ++x) {
+                const double nx = 2.0 * (static_cast<double>(x) + 0.5) / static_cast<double>(W) - 1.0;
+                const bool sx = ((x / 16u) & 1u) != 0;
+                const bool sy = ((y / 48u) & 1u) != 0;
+                // Dark structured world (<= 0.18) so adding halo (<= 0.58) never saturates 8-bit channels.
+                Rgb world_off = sx ? Rgb{0.09f, 0.12f, 0.16f} : Rgb{0.05f, 0.06f, 0.08f};
+                if (sy) { world_off.r += 0.015f; world_off.b += 0.02f; }
+                const Rgb halo = analytic_halo(nx, ny);
+                const Rgb world_on{world_off.r + halo.r, world_off.g + halo.g, world_off.b + halo.b};
+
+                const std::size_t p = static_cast<std::size_t>(y) * W + x;
+                const float alpha_vm = sc.mask_weapon_r8[p] / 255.0f;
+                auto comp_vm = [&](const Rgb& wcol) -> Rgb {
+                    return {alpha_vm * weapon_rgb_b.r + (1.0f - alpha_vm) * wcol.r,
+                            alpha_vm * weapon_rgb_b.g + (1.0f - alpha_vm) * wcol.g,
+                            alpha_vm * weapon_rgb_b.b + (1.0f - alpha_vm) * wcol.b};
+                };
+                const Rgb h_off = comp_vm(world_off);
+                const Rgb h_on = comp_vm(world_on);
+
+                float hud_a = 0.0f;
+                const bool ch =
+                    ((y >= cy_b - 1u && y <= cy_b + 1u && ((x >= cx_b - 18u && x <= cx_b - 6u) || (x >= cx_b + 6u && x <= cx_b + 18u))) ||
+                     (x >= cx_b - 1u && x <= cx_b + 1u && ((y >= cy_b - 18u && y <= cy_b - 6u) || (y >= cy_b + 6u && y <= cy_b + 18u))));
+                if (sc.hud_opaque_tl.contains(x, y) || sc.hud_opaque_bl.contains(x, y) || ch) hud_a = 1.0f;
+                else if (sc.hud_trans_tr.contains(x, y)) hud_a = 0.5f;
+                auto comp_hud = [&](const Rgb& hcol) -> Rgb {
+                    return {hud_a * hud_rgb_b.r + (1.0f - hud_a) * hcol.r,
+                            hud_a * hud_rgb_b.g + (1.0f - hud_a) * hcol.g,
+                            hud_a * hud_rgb_b.b + (1.0f - hud_a) * hcol.b};
+                };
+                const Rgb b_off = comp_hud(h_off);
+                const Rgb b_on = comp_hud(h_on);
+
+                const std::size_t p4 = p * 4u;
+                off_hudless[p4 + 0] = to_u8(h_off.r); off_hudless[p4 + 1] = to_u8(h_off.g); off_hudless[p4 + 2] = to_u8(h_off.b); off_hudless[p4 + 3] = 255;
+                off_bb[p4 + 0] = to_u8(b_off.r);      off_bb[p4 + 1] = to_u8(b_off.g);      off_bb[p4 + 2] = to_u8(b_off.b);      off_bb[p4 + 3] = 255;
+                on_hudless[p4 + 0] = to_u8(h_on.r);   on_hudless[p4 + 1] = to_u8(h_on.g);   on_hudless[p4 + 2] = to_u8(h_on.b);   on_hudless[p4 + 3] = 255;
+                on_bb[p4 + 0] = to_u8(b_on.r);        on_bb[p4 + 1] = to_u8(b_on.g);        on_bb[p4 + 2] = to_u8(b_on.b);        on_bb[p4 + 3] = 255;
+            }
+        }
+
+        // Publish both glow_off and glow_on through the real Producer so Renderer::ingest + cs_hudless_ui run on each.
+        auto publish_frame = [&](std::uint64_t fid, const std::vector<std::uint8_t>& bb_bytes,
+                                 const std::vector<std::uint8_t>& hl_bytes, UINT64 fence_val) -> int {
+            alloc->Reset();
+            list->Reset(alloc.Get(), nullptr);
+            std::vector<ComPtr<ID3D12Resource>> ups;
+            ComPtr<ID3D12Resource> r_bb, r_hl;
+            const bool ok_up =
+                upload_texture_2d(game.Get(), list.Get(), ups, W, H, kColour, 4, bb_bytes.data(), D3D12_RESOURCE_STATE_PRESENT, r_bb) &&
+                upload_texture_2d(game.Get(), list.Get(), ups, W, H, kColour, 4, hl_bytes.data(), D3D12_RESOURCE_STATE_COMMON, r_hl);
+            EXPECT(ok_up, "Phase 9 producer texture upload succeeded");
+            producer.on_constants(fid, cam);
+            producer.on_tag(fid, kDepth, g_depth.Get(), D3D12_RESOURCE_STATE_COMMON, 0, 0, DW, DH, list.Get());
+            producer.on_tag(fid, kMotion, g_motion.Get(), D3D12_RESOURCE_STATE_COMMON, 0, 0, DW, DH, list.Get());
+            producer.on_tag(fid, kHudless, r_hl.Get(), D3D12_RESOURCE_STATE_COMMON, 0, 0, W, H, list.Get());
+            producer.on_tag(fid, kViewmodel, g_cover.Get(), D3D12_RESOURCE_STATE_COMMON, 0, 0, W, H, list.Get());
+            const auto tok = producer.begin_present(r_bb.Get(), list.Get());
+            EXPECT(tok != 0, "Phase 9 producer begin_present succeeded");
+            list->Close();
+            ID3D12CommandList* gl[] = {list.Get()};
+            queue->ExecuteCommandLists(1, gl);
+            producer.finish_present(queue.Get(), tok);
+            queue->Signal(gf.Get(), fence_val);
+            while (gf->GetCompletedValue() < fence_val) Sleep(1);
+            int s_idx = -1;
+            for (int i = 0; i < kSlots; ++i) {
+                if (sh.slots[i].state == kReady && sh.slots[i].frame_id == fid) s_idx = i;
+            }
+            if (s_idx >= 0) {
+                const_cast<SlotMeta&>(sh.slots[s_idx]).fp_depth[0] = 0.4f;
+                const_cast<SlotMeta&>(sh.slots[s_idx]).fp_depth[1] = 0.6f;
+            }
+            return s_idx;
+        };
+
+        const int slot_off = publish_frame(201, off_bb, off_hudless, 2);
+        const int slot_on = publish_frame(202, on_bb, on_hudless, 3);
+        EXPECT(slot_off >= 0 && slot_on >= 0, "Phase 9 slots published (off=%d on=%d)", slot_off, slot_on);
+
+        auto eval_ingested = [&](int s_idx, double yaw_deg, bool edge_bloom_on, std::vector<std::uint16_t>& out_px) {
+            auto* l = renderer.begin_frame();
+            renderer.set_viewmodel(true, 0);
+            renderer.set_ui_from_hudless(true);
+            renderer.set_edge_bloom(edge_bloom_on);
+            const IngestedSource src = renderer.ingest(sh, s_idx);
+            EXPECT(src.valid && src.has_hudless && src.has_ui && src.ui_from_hudless && src.has_viewmodel,
+                   "Phase 9 ingest valid=%d hudless=%d ui=%d from_hl=%d vm=%d",
+                   int(src.valid), int(src.has_hudless), int(src.has_ui), int(src.ui_from_hudless), int(src.has_viewmodel));
+            ID3D12Resource* vm_mask = renderer.viewmodel_cover_mask(src);
+            LatewarpInputs in = renderer.latewarp_inputs(src, true, true);
+            in.depth_inverted = true;
+            in.no_warp_mask = vm_mask;
+            in.mask_rect = src.color_rect;
+            in.ui_premultiplied = src.ui_from_hudless;
+            const CameraBasis target = apply_rotation(source_basis, {0, 0, 1}, yaw_deg * kDeg, 0.0, source_basis.pos);
+            const Mat4 tv = view_matrix(target, {});
+            const Mat4 sv = view_matrix(source_basis, {});
+            const bool ok = latewarp.evaluate(l, in, true, tv, sv, projection);
+            EXPECT(ok, "Phase 9 latewarp.evaluate failed: %s", latewarp.status().c_str());
+            if (ok && edge_bloom_on) {
+                renderer.apply_edge_bloom(src, in, tv.data(), sv.data(), projection.data());
+            }
+            renderer.finish_frame(ok, 0);
+            std::uint32_t rw = 0, rh = 0;
+            EXPECT(renderer.read_back(1, out_px, rw, rh) && rw == W && rh == H, "Phase 9 read_back succeeded");
+        };
+
+        const struct { const char* name; double yaw; } bloom_poses[] = {
+            {"identity", 0.0},
+            {"yaw_+6", 6.0},
+            {"yaw_-6", -6.0},
+        };
+        for (const bool eb_on : {false, true}) {
+            std::printf("  --- edge_bloom=%s ---\n", eb_on ? "ON" : "OFF (E037 control)");
+            for (const auto& bp : bloom_poses) {
+                std::vector<std::uint16_t> px_off, px_on;
+                eval_ingested(slot_off, bp.yaw, eb_on, px_off);
+                eval_ingested(slot_on, bp.yaw, eb_on, px_on);
+
+                const CameraBasis target = apply_rotation(source_basis, {0, 0, 1}, bp.yaw * kDeg, 0.0, source_basis.pos);
+                const Mat4 rot_t2s = clip_to_source_rotation(projection, view_matrix(target, {}), view_matrix(source_basis, {}));
+
+                BloomPoseMetrics bm{};
+                bm.name = std::string(bp.name) + (eb_on ? "_eb_on" : "_eb_off");
+                bm.edge_bloom = eb_on;
+                bm.yaw_deg = bp.yaw;
+                double b_t_sum = 0, b_a_sum = 0, b_def_sum = 0, b_mae_sum = 0;
+                double i_t_sum = 0, i_a_sum = 0, i_mae_sum = 0;
+                double dk_sum = 0, hud_diff_sum = 0;
+                std::uint64_t wp_ret = 0, hud_ret = 0, hud_ghost = 0;
+
+                for (std::uint32_t y = 0; y < H; ++y) {
+                    const double t_ny = 1.0 - 2.0 * (static_cast<double>(y) + 0.5) / static_cast<double>(H);
+                    for (std::uint32_t x = 0; x < W; ++x) {
+                        const double t_nx = 2.0 * (static_cast<double>(x) + 0.5) / static_cast<double>(W) - 1.0;
+                        const double sx = t_nx * rot_t2s[0] + t_ny * rot_t2s[4] + 0.5 * rot_t2s[8] + rot_t2s[12];
+                        const double sy = t_nx * rot_t2s[1] + t_ny * rot_t2s[5] + 0.5 * rot_t2s[9] + rot_t2s[13];
+                        const double sw = t_nx * rot_t2s[3] + t_ny * rot_t2s[7] + 0.5 * rot_t2s[11] + rot_t2s[15];
+                        const double src_nx = sw > 1e-6 ? sx / sw : 0.0;
+                        const double src_ny = sw > 1e-6 ? sy / sw : 0.0;
+                        const double src_u = 0.5 * src_nx + 0.5;
+                        const double src_v = 0.5 - 0.5 * src_ny;
+
+                        const Rgb c_off = sample_half4(px_off, W, x, y);
+                        const Rgb c_on = sample_half4(px_on, W, x, y);
+                        const Rgb diff{c_on.r - c_off.r, c_on.g - c_off.g, c_on.b - c_off.b};
+                        const Rgb tgt = analytic_halo(src_nx, src_ny);
+                        const double tgt_m = (tgt.r + tgt.g + tgt.b) / 3.0;
+                        const double act_m = (diff.r + diff.g + diff.b) / 3.0;
+
+                        const std::size_t idx = static_cast<std::size_t>(y) * W + x;
+                        const std::uint8_t sil = sc.mask_weapon_r8[idx];
+                        const bool in_opaque_hud = sc.hud_opaque_tl.contains(x, y) || sc.hud_opaque_bl.contains(x, y);
+                        const bool in_any_hud = in_opaque_hud || sc.hud_trans_tr.contains(x, y) ||
+                                                (x >= W / 2u - 22u && x <= W / 2u + 22u && y >= H / 2u - 22u && y <= H / 2u + 22u);
+
+                        if (sil == 255u) {
+                            ++bm.wp_px;
+                            const Rgb src_on_c = sample_u8_4(on_bb, W, x, y);
+                            if (rgb_l1(c_on, src_on_c) < 0.05f && weapon_chroma(c_on) > 0.35f) ++wp_ret;
+                            continue;
+                        }
+                        if (in_opaque_hud) {
+                            ++bm.hud_px;
+                            hud_diff_sum += (std::fabs(diff.r) + std::fabs(diff.g) + std::fabs(diff.b)) / 3.0;
+                            const Rgb src_on_c = sample_u8_4(on_bb, W, x, y);
+                            if (rgb_l1(c_on, src_on_c) < 0.05f && hud_chroma(c_on) > 0.35f) ++hud_ret;
+                            continue;
+                        }
+                        if (in_any_hud || sc.weapon_near_exclusion[idx] != 0u) continue;
+                        auto pad_in = [](const RectI& r, std::uint32_t px_, std::uint32_t py_) {
+                            return px_ + 3u >= r.x0 && px_ < r.x1 + 3u && py_ + 3u >= r.y0 && py_ < r.y1 + 3u;
+                        };
+                        if (!pad_in(sc.hud_opaque_tl, x, y) && !pad_in(sc.hud_opaque_bl, x, y) && !pad_in(sc.hud_trans_tr, x, y)) {
+                            if (hud_chroma(c_on) > 0.35f) ++hud_ghost;
+                        }
+
+                        const bool revealed_border = (src_u < 0.0 || src_u > 1.0) && (src_v >= 0.02 && src_v <= 0.98);
+                        const bool supported_interior = (src_u >= 0.05 && src_u <= 0.95 && src_v >= 0.05 && src_v <= 0.95);
+                        if (revealed_border && tgt_m > 0.04) {
+                            ++bm.border_px;
+                            b_t_sum += tgt_m;
+                            b_a_sum += act_m;
+                            b_def_sum += (tgt_m - act_m);
+                            b_mae_sum += rgb_l1(diff, tgt);
+                        } else if (revealed_border && tgt_m < 0.005) {
+                            ++bm.dark_border_px;
+                            dk_sum += (std::fabs(diff.r) + std::fabs(diff.g) + std::fabs(diff.b)) / 3.0;
+                        } else if (supported_interior && tgt_m > 0.04) {
+                            ++bm.interior_px;
+                            i_t_sum += tgt_m;
+                            i_a_sum += act_m;
+                            i_mae_sum += rgb_l1(diff, tgt);
+                        }
+                    }
+                }
+                if (bm.border_px) {
+                    bm.border_target_mean = b_t_sum / static_cast<double>(bm.border_px);
+                    bm.border_actual_mean = b_a_sum / static_cast<double>(bm.border_px);
+                    bm.border_deficit_mean = b_def_sum / static_cast<double>(bm.border_px);
+                    bm.border_mae = b_mae_sum / static_cast<double>(bm.border_px);
+                    bm.border_retention = bm.border_target_mean > 1e-6 ? bm.border_actual_mean / bm.border_target_mean : 0.0;
+                }
+                if (bm.interior_px) {
+                    bm.interior_target_mean = i_t_sum / static_cast<double>(bm.interior_px);
+                    bm.interior_actual_mean = i_a_sum / static_cast<double>(bm.interior_px);
+                    bm.interior_mae = i_mae_sum / static_cast<double>(bm.interior_px);
+                    bm.interior_retention = bm.interior_target_mean > 1e-6 ? bm.interior_actual_mean / bm.interior_target_mean : 0.0;
+                }
+                if (bm.dark_border_px) bm.dark_border_abs_diff = dk_sum / static_cast<double>(bm.dark_border_px);
+                if (bm.hud_px) {
+                    bm.hud_opaque_abs_diff = hud_diff_sum / static_cast<double>(bm.hud_px);
+                    bm.hud_opaque_retained_frac = static_cast<double>(hud_ret) / static_cast<double>(bm.hud_px);
+                }
+                if (bm.wp_px) bm.wp_retained_frac = static_cast<double>(wp_ret) / static_cast<double>(bm.wp_px);
+                bm.hud_ghost_px = hud_ghost;
+                bloom_results.push_back(bm);
+
+                std::printf("  %-16s | border(n=%6llu): tgt=%.4f act=%.4f def=%+.4f mae=%.4f ret=%5.1f%% | "
+                            "interior(n=%6llu): tgt=%.4f act=%.4f mae=%.4f ret=%5.1f%% | "
+                            "dark_b=%.4f hud_d=%.4f wp_ret=%5.1f%% hud_ret=%5.1f%% hud_g=%llu\n",
+                            bm.name.c_str(), static_cast<unsigned long long>(bm.border_px),
+                            bm.border_target_mean, bm.border_actual_mean, bm.border_deficit_mean, bm.border_mae, bm.border_retention * 100.0,
+                            static_cast<unsigned long long>(bm.interior_px),
+                            bm.interior_target_mean, bm.interior_actual_mean, bm.interior_mae, bm.interior_retention * 100.0,
+                            bm.dark_border_abs_diff, bm.hud_opaque_abs_diff,
+                            bm.wp_retained_frac * 100.0, bm.hud_opaque_retained_frac * 100.0,
+                            static_cast<unsigned long long>(bm.hud_ghost_px));
+                EXPECT(bm.interior_mae < 0.03, "Phase 9 %s interior halo matches analytic target (mae=%.4f)", bm.name.c_str(), bm.interior_mae);
+                EXPECT(bm.wp_retained_frac >= 0.90, "Phase 9 %s exact weapon retained (%.1f%%)", bm.name.c_str(), bm.wp_retained_frac * 100.0);
+                EXPECT(bm.hud_opaque_retained_frac >= 0.95, "Phase 9 %s opaque HUD retained (%.1f%%)", bm.name.c_str(), bm.hud_opaque_retained_frac * 100.0);
+                EXPECT(bm.hud_opaque_abs_diff < 0.02, "Phase 9 %s opaque HUD unaffected by bloom (diff=%.4f)", bm.name.c_str(), bm.hud_opaque_abs_diff);
+                EXPECT(bm.hud_ghost_px == 0, "Phase 9 %s zero HUD ghosts (got %llu)", bm.name.c_str(), static_cast<unsigned long long>(bm.hud_ghost_px));
+            }
+        }
+        renderer.set_edge_bloom(false);
+        // Compare ON vs OFF on yaw_+6 (idx 4 vs 1) and yaw_-6 (idx 5 vs 2):
+        if (bloom_results.size() == 6) {
+            for (const std::size_t off_i : {1u, 2u}) {
+                const auto& off_m = bloom_results[off_i];
+                const auto& on_m = bloom_results[off_i + 3u];
+                EXPECT(on_m.border_mae < off_m.border_mae - 0.02,
+                       "Phase 9 %s edge_bloom reduces border MAE (%.4f -> %.4f)", on_m.name.c_str(), off_m.border_mae, on_m.border_mae);
+                EXPECT(on_m.border_retention > off_m.border_retention + 0.15,
+                       "Phase 9 %s edge_bloom improves border retention (%.1f%% -> %.1f%%)",
+                       on_m.name.c_str(), off_m.border_retention * 100.0, on_m.border_retention * 100.0);
+                EXPECT(on_m.dark_border_abs_diff <= off_m.dark_border_abs_diff + 0.01,
+                       "Phase 9 %s edge_bloom does not inflate dark border diff (%.4f -> %.4f)",
+                       on_m.name.c_str(), off_m.dark_border_abs_diff, on_m.dark_border_abs_diff);
+            }
+        }
+    }
+
     // Final GPU health, D3D12 debug check, and module re-verification before shutdown.
     renderer.wait_idle();
     EXPECT(renderer.device_removed_reason() == S_OK, "presenter device survived all phases");
@@ -1165,6 +1461,30 @@ int main(int argc, char** argv) {
                    << ", \"reveal_green_frac\": " << p.reveal_band_green_frac << ", \"optic_diff\": " << p.optic_window_diff_vs_source
                    << ", \"hud_retained_frac\": " << p.hud_opaque_retained_frac << ", \"hud_ghost_px\": " << p.hud_ghost_px << "}"
                    << (i + 1 < masked_results.size() ? "," : "") << "\n";
+            }
+            jf << "  ],\n";
+            jf << "  \"bloom_edge\": [\n";
+            for (std::size_t i = 0; i < bloom_results.size(); ++i) {
+                const auto& b = bloom_results[i];
+                jf << "    {\"name\": \"" << b.name << "\", \"edge_bloom\": " << (b.edge_bloom ? "true" : "false")
+                   << ", \"yaw_deg\": " << b.yaw_deg
+                   << ", \"border_px\": " << b.border_px
+                   << ", \"border_target_mean\": " << b.border_target_mean
+                   << ", \"border_actual_mean\": " << b.border_actual_mean
+                   << ", \"border_deficit_mean\": " << b.border_deficit_mean
+                   << ", \"border_mae\": " << b.border_mae
+                   << ", \"border_retention\": " << b.border_retention
+                   << ", \"interior_px\": " << b.interior_px
+                   << ", \"interior_target_mean\": " << b.interior_target_mean
+                   << ", \"interior_actual_mean\": " << b.interior_actual_mean
+                   << ", \"interior_mae\": " << b.interior_mae
+                   << ", \"interior_retention\": " << b.interior_retention
+                   << ", \"dark_border_abs_diff\": " << b.dark_border_abs_diff
+                   << ", \"hud_opaque_abs_diff\": " << b.hud_opaque_abs_diff
+                   << ", \"wp_retained_frac\": " << b.wp_retained_frac
+                   << ", \"hud_opaque_retained_frac\": " << b.hud_opaque_retained_frac
+                   << ", \"hud_ghost_px\": " << b.hud_ghost_px << "}"
+                   << (i + 1 < bloom_results.size() ? "," : "") << "\n";
             }
             jf << "  ],\n";
             jf << "  \"failures\": " << g_failures << "\n";

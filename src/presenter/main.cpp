@@ -1377,6 +1377,14 @@ void render_thread() {
         if (GetEnvironmentVariableW(L"FW_WARP_GPU_SHARE", v, 32) > 0) refresh_budget.share = std::clamp(_wtof(v), 0.0, 1.0);
         logf("warp GPU budget: %.0f%% of the GPU at most for the warp, an unchanged warp not drawn again", refresh_budget.share * 100.0);
     }
+    // E039 (development, default OFF): opt-in screen-edge lighting continuation for NVIDIA Latewarp borders.
+    bool edge_bloom_opt_in = false;
+    {
+        wchar_t v[32] = {};
+        if (GetEnvironmentVariableW(L"FW_EDGE_BLOOM", v, 32) > 0) edge_bloom_opt_in = _wtoi(v) != 0;
+        renderer.set_edge_bloom(edge_bloom_opt_in);
+        if (edge_bloom_opt_in) logf("E039 edge bloom continuation: enabled (FW_EDGE_BLOOM=1)");
+    }
     float refresh_budget_seen_ms = -1.0f;
     double refresh_budget_told = 0;
     double enabled_since = 0;
@@ -3453,14 +3461,16 @@ void render_thread() {
                 if (prep.state_changed) {
                     logf("E033 NVIDIA hybrid state: active=%d, mode=%s", int(hybrid_decision.active), hybrid_decision.reason);
                 }
+                const Mat4 tv = view_matrix(p.camera, origin, z_sign);
+                const Mat4 sv = view_matrix(source_basis, origin, z_sign);
                 const NvidiaSubmitResult sub = submit_nvidia_frame(
                     latewarp,
                     NvidiaSubmitInput{
                         list,
                         &inputs,
                         first_eval,
-                        view_matrix(p.camera, origin, z_sign),
-                        view_matrix(source_basis, origin, z_sign),
+                        tv,
+                        sv,
                         projection,
                         hybrid_verify_module,
                         hybrid_module_logged,
@@ -3468,6 +3478,9 @@ void render_thread() {
                         &g_app.base_dir,
                     });
                 warped = sub.warped;
+                if (warped && edge_bloom_opt_in) {
+                    renderer.apply_edge_bloom(source, inputs, tv.data(), sv.data(), projection.data());
+                }
                 hybrid_module_logged = sub.module_logged;
                 if (sub.module_inspected) {
                     const auto& mi = sub.module_info;
