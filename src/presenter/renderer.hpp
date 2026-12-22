@@ -668,6 +668,13 @@ public:
     // E035B: read-only inspection helpers for XPAR-only deferred allocations.
     bool viewmodel_side_allocated() const { return private_[kPViewmodel].texture != nullptr || front_[kPViewmodel].texture != nullptr; }
     bool ui_tiles_allocated() const { return private_[kPUiTiles].texture != nullptr || front_[kPUiTiles].texture != nullptr; }
+    // E036A: read-only inspection helpers for single-queue previous-colour history rotation.
+    bool previous_colour_allocated() const { return private_[kPPrevious].texture != nullptr; }
+    bool previous_colour_valid() const { return previous_valid_; }
+    bool previous_colour_from_hudless() const { return previous_from_hudless_; }
+    std::uint32_t previous_colour_copies() const { return previous_colour_copies_; }
+    std::uint32_t previous_colour_rotations() const { return previous_colour_rotations_; }
+    bool read_back_previous(std::vector<std::uint16_t>& pixels, std::uint32_t& w, std::uint32_t& h);
     void reset_hud_detection() { reset_hud_ = true; hud_full_left_ = 16; mask_ready_ = false; shown_.mask = false; mem_last_ = -1; flow_previous_ = false; }
 
     // Test/diagnostic helper: synchronously reads back the warped output (RGBA16F) or private backbuffer.
@@ -790,6 +797,8 @@ private:
     // cannot load/store that format in shaders. Half the memory traffic of half-float at the same values.
     DXGI_FORMAT colour_format(DXGI_FORMAT source);
     bool ensure_private(PrivateId id, std::uint32_t w, std::uint32_t h, DXGI_FORMAT format);
+    void bind_private_descriptors(PrivateId id);
+    bool rotate_previous_colour(PrivateId from);
     // The textures the warp reads, kept twice with split queues (front_: the shown set).
     static bool shown_id(PrivateId id) {
         return id == kPBackbuffer || id == kPHudless || id == kPUi || id == kPDepth || id == kPMask || id == kPFill || id == kPWarpMask || id == kPShare || id == kPOwnMove || id == kPToPrev ||
@@ -1184,6 +1193,7 @@ private:
     std::uint64_t fit_frame_[kRing] = {};
     bool fit_ready_ = false;
     bool keep_previous_ = false, previous_valid_ = false, previous_from_hudless_ = false, ingested_ = false, last_had_hudless_ = false;
+    std::uint32_t previous_colour_copies_ = 0, previous_colour_rotations_ = 0;
     MotionFit fit_latest_;
     ComPtr<ID3D12PipelineState> cs_color_, cs_depth_, blit_;
     ComPtr<ID3DBlob> blit_vs_, blit_ps_;  // (the final pass, rebuilt for another output format)
