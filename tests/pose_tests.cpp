@@ -1008,6 +1008,295 @@ static void forecast_braking() {
     }
 }
 
+// E034 adaptive flick refinement (Newest mode, auto_prediction == 5, !fixed_window, rest >= 16 ms, k > 0):
+// braking cap across time, onset boost (with 1.3x cap and no increase on eased leads), constant pans unchanged,
+// history/gap/order/future guards, opposing/latest/measured vetoes, strength zero, and other modes unchanged.
+static void flick_forecast_rules() {
+    constexpr std::int64_t freq = 10000000, ms = freq / 1000, start = 20 * freq;
+    static PredictFeed f{};
+    f.ok = f.pitch_ok = 1;
+    f.horizon_ms = 30.0f;
+    Settings s{};
+    s.enabled = 1;
+    s.predict_camera = kCameraPredict;
+    s.predict_strength = 1.0f;
+    s.auto_prediction = 5;
+
+    auto add = [&](int at_ms, int x, int y) {
+        const auto n = f.raw_count;
+        f.raw[n % PredictFeed::kRing] = {start + at_ms * ms, x, y};
+        f.raw_count = n + 1;
+    };
+    auto eval = [&](std::int64_t now, std::int64_t read, const double unread[2], Settings st,
+                    double out[2], CameraUpdate* u = nullptr, bool fixed = false) {
+        f.published_qpc = now;
+        LONG reason = kFeedOff;
+        EXPECT(view_target(f, st, false, true, now, read, freq, unread, out, reason, u, fixed) && reason == kFeedOn,
+               "view_target active (reason %ld)", long(reason));
+    };
+
+    for (const int sign : {-1, 1}) {
+        // 1) Braking across time: D=24, C=24, B=16, A=8 (1 ms cadence, report at t=0 covers 32 ms).
+        //    O=20, decel=11/96 counts/ms^2.
+        f.raw_count = 0;
+        add(0, sign * 3, 0);
+        for (int t = 1; t <= 16; ++t) add(t, sign * 3, 0);
+        for (int t = 17; t <= 24; ++t) add(t, sign * 2, 0);
+        for (int t = 25; t <= 32; ++t) add(t, sign * 1, 0);
+        const double unread_b[2] = {sign * 2.0, 0.0};
+        const double decel = 11.0 / 96.0;
+        double prev_lead = 1e9;
+        for (const double age : {0.0, 2.0, 3.0}) {
+            const auto now = start + std::int64_t((32.0 + age) * double(ms));
+            double t5[2], t0[2];
+            CameraUpdate u{};
+            eval(now, now - 2 * ms, unread_b, s, t5, &u);
+            Settings s0 = s; s0.auto_prediction = 0;
+            eval(now, now - 2 * ms, unread_b, s0, t0);
+            const double sp = std::max(0.0, 9.0 / 8.0 - decel * (4.0 + age));
+            const double expected = (sp * sp) / (2.0 * decel);
+            const double lead5 = sign * (t5[0] - unread_b[0]);
+            const double lead0 = sign * (t0[0] - unread_b[0]);
+            EXPECT(std::fabs(lead5 - expected) < 1e-6 && lead5 < lead0 && lead5 <= prev_lead &&
+                   std::fabs(u.forecast[0] - sign * expected) < 1e-5,
+                   "braking sign %d age %.1f: got %.4f want %.4f (E033 %.4f)", sign, age, lead5, expected, lead0);
+            prev_lead = lead5;
+        }
+        // Strength scaling and zero strength on braking.
+        {
+            const auto now = start + 32 * ms;
+            double t_half[2], t_zero[2], t_full[2];
+            Settings sh = s; sh.predict_strength = 0.5f;
+            Settings sz = s; sz.predict_strength = 0.0f;
+            eval(now, now - 2 * ms, unread_b, s, t_full);
+            eval(now, now - 2 * ms, unread_b, sh, t_half);
+            eval(now, now - 2 * ms, unread_b, sz, t_zero);
+            EXPECT(std::fabs((t_half[0] - unread_b[0]) - 0.5 * (t_full[0] - unread_b[0])) < 1e-6,
+                   "braking half strength scales refined forecast");
+            EXPECT(t_zero[0] == unread_b[0] && t_zero[1] == unread_b[1], "strength zero keeps measured only");
+        }
+        // Age > 3 ms, other auto_prediction, fixed_window, and rest < 16 ms leave E033 unchanged.
+        {
+            const auto now_old = start + 35 * ms + ms / 2;  // age 3.5 ms
+            double t5[2], t0[2];
+            Settings s0 = s; s0.auto_prediction = 3;
+            eval(now_old, now_old - 2 * ms, unread_b, s, t5);
+            eval(now_old, now_old - 2 * ms, unread_b, s0, t0);
+            EXPECT(std::fabs(t5[0] - t0[0]) < 1e-9, "age > 3 ms leaves E033");
+
+            const auto now = start + 32 * ms;
+            eval(now, now - 2 * ms, unread_b, s, t5, nullptr, true);
+            eval(now, now - 2 * ms, unread_b, s0, t0, nullptr, true);
+            EXPECT(std::fabs(t5[0] - t0[0]) < 1e-9, "fixed_window leaves E033");
+
+            // rest = 30 - 15 = 15 ms < 16 ms
+            eval(now, now - 15 * ms, unread_b, s, t5);
+            eval(now, now - 15 * ms, unread_b, s0, t0);
+            EXPECT(std::fabs(t5[0] - t0[0]) < 1e-9, "rest < 16 ms leaves E033");
+        }
+
+        // 2) Flick-end rebound case where E033 has ease == 1 (A=12, B=16, C=32 -> O=24).
+        f.raw_count = 0;
+        add(0, sign * 4, 0);
+        for (int t = 1; t <= 16; ++t) add(t, sign * 4, 0);
+        for (int t = 17; t <= 24; ++t) add(t, sign * 2, 0);
+        for (int t = 25; t <= 32; ++t) add(t, sign * ((t % 2) ? 1 : 2), 0);
+        {
+            const auto now = start + 32 * ms;
+            double t5[2], t0[2];
+            Settings s0 = s; s0.auto_prediction = 0;
+            eval(now, now - 2 * ms, unread_b, s, t5);
+            eval(now, now - 2 * ms, unread_b, s0, t0);
+            const double decel_r = (24.0 - 12.0 - 1.0) / 96.0;
+            const double sp_r = 13.0 / 8.0 - decel_r * 4.0;
+            const double cap_r = (sp_r * sp_r) / (2.0 * decel_r);
+            EXPECT(std::fabs(sign * (t5[0] - unread_b[0]) - cap_r) < 1e-6 &&
+                   std::fabs(t5[0] - unread_b[0]) < std::fabs(t0[0] - unread_b[0]) * 0.2,
+                   "rebound capped at %.4f vs E033 %.4f", sign * (t5[0] - unread_b[0]), sign * (t0[0] - unread_b[0]));
+        }
+
+        // 3) Onset capped at 1.3x: D=0, C=2, B=8, A=24 -> base=56, A*28/8=84 -> 1.3*56=72.8.
+        f.raw_count = 0;
+        add(0, 0, 0);
+        for (int t = 1; t <= 14; ++t) add(t, 0, 0);
+        add(15, sign * 1, 0); add(16, sign * 1, 0);
+        for (int t = 17; t <= 24; ++t) add(t, sign * 1, 0);
+        for (int t = 25; t <= 32; ++t) add(t, sign * 3, 0);
+        {
+            const auto now = start + 32 * ms;
+            const double unread_o[2] = {sign * 5.0, 0.0};
+            double t5[2], t0[2];
+            Settings s0 = s; s0.auto_prediction = 0;
+            eval(now, now - 2 * ms, unread_o, s, t5);
+            eval(now, now - 2 * ms, unread_o, s0, t0);
+            const double base0 = sign * (t0[0] - unread_o[0]);
+            const double lead5 = sign * (t5[0] - unread_o[0]);
+            EXPECT(std::fabs(base0 - 56.0) < 1e-6 && std::fabs(lead5 - 1.3 * 56.0) < 1e-6,
+                   "onset 1.3x cap sign %d: got %.4f (base %.4f)", sign, lead5, base0);
+        }
+
+        // 4) Onset uncapped (< 1.3x): D=0, C=2, B=8, A=12 -> base=35, A*28/8=42 < 45.5.
+        f.raw_count = 0;
+        add(0, 0, 0);
+        for (int t = 1; t <= 14; ++t) add(t, 0, 0);
+        add(15, sign * 1, 0); add(16, sign * 1, 0);
+        for (int t = 17; t <= 24; ++t) add(t, sign * 1, 0);
+        for (int t = 25; t <= 32; ++t) add(t, sign * ((t % 2) ? 1 : 2), 0);
+        {
+            const auto now = start + 32 * ms;
+            const double unread_o[2] = {sign * 3.0, 0.0};
+            double t5[2], t0[2];
+            Settings s0 = s; s0.auto_prediction = 0;
+            eval(now, now - 2 * ms, unread_o, s, t5);
+            eval(now, now - 2 * ms, unread_o, s0, t0);
+            EXPECT(std::fabs(sign * (t5[0] - unread_o[0]) - 42.0) < 1e-6 &&
+                   std::fabs(sign * (t0[0] - unread_o[0]) - 35.0) < 1e-6,
+                   "onset uncapped sign %d: got %.4f (base %.4f)", sign,
+                   sign * (t5[0] - unread_o[0]), sign * (t0[0] - unread_o[0]));
+        }
+
+        // 5) Constant pan: unchanged.
+        f.raw_count = 0;
+        for (int t = 0; t <= 32; ++t) add(t, sign * 2, sign * 1);
+        {
+            const auto now = start + 32 * ms;
+            const double unread_c[2] = {sign * 4.0, sign * 2.0};
+            double t5[2], t0[2];
+            Settings s0 = s; s0.auto_prediction = 0;
+            eval(now, now - 2 * ms, unread_c, s, t5);
+            eval(now, now - 2 * ms, unread_c, s0, t0);
+            EXPECT(std::fabs(t5[0] - t0[0]) < 1e-9 && std::fabs(t5[1] - t0[1]) < 1e-9,
+                   "constant pan sign %d unchanged", sign);
+        }
+    }
+
+    // 6) Never increase an eased lead: A=24, B=8, C=0, D=0, but A spikes early then drops so 0 < forecast_ease < 1.
+    f.raw_count = 0;
+    add(0, 0, 0);
+    for (int t = 1; t <= 16; ++t) add(t, 0, 0);
+    for (int t = 17; t <= 24; ++t) add(t, 1, 0);
+    add(25, 6, 0); add(26, 6, 0);
+    for (int t = 27; t <= 32; ++t) add(t, 2, 0);
+    {
+        const auto now = start + 32 * ms;
+        const double unread[2] = {2.0, 0.0};
+        double t5[2], t0[2];
+        Settings s0 = s; s0.auto_prediction = 0;
+        eval(now, now - 2 * ms, unread, s, t5);
+        eval(now, now - 2 * ms, unread, s0, t0);
+        EXPECT(t0[0] > unread[0] && t5[0] <= t0[0] + 1e-9, "eased lead never increased (%.4f vs %.4f)", t5[0], t0[0]);
+    }
+
+    // 7) History guards: <32 ms coverage, <2 reports in a bin, >4 ms gap in latest 24 ms, out-of-order, future report.
+    const double unread1[2] = {2.0, 0.0};
+    Settings s0 = s; s0.auto_prediction = 0;
+    // Missing 32 ms coverage (starts at t=1 instead of t=0):
+    f.raw_count = 0;
+    for (int t = 1; t <= 16; ++t) add(t, 3, 0);
+    for (int t = 17; t <= 24; ++t) add(t, 2, 0);
+    for (int t = 25; t <= 32; ++t) add(t, 1, 0);
+    {
+        const auto now = start + 32 * ms;
+        double t5[2], t0[2];
+        eval(now, now - 2 * ms, unread1, s, t5);
+        eval(now, now - 2 * ms, unread1, s0, t0);
+        EXPECT(std::fabs(t5[0] - t0[0]) < 1e-9, "short history (<32 ms) leaves E033");
+    }
+    // Gap > 4 ms in latest 24 ms (missing t=18..21 -> 5 ms gap between 17 and 22):
+    f.raw_count = 0;
+    for (int t = 0; t <= 17; ++t) add(t, 3, 0);
+    for (int t = 22; t <= 24; ++t) add(t, 4, 0);
+    for (int t = 25; t <= 32; ++t) add(t, 1, 0);
+    {
+        const auto now = start + 32 * ms;
+        double t5[2], t0[2];
+        eval(now, now - 2 * ms, unread1, s, t5);
+        eval(now, now - 2 * ms, unread1, s0, t0);
+        EXPECT(std::fabs(t5[0] - t0[0]) < 1e-9, "gap > 4 ms in latest 24 ms leaves E033");
+    }
+    // Out-of-order timestamps:
+    f.raw_count = 0;
+    for (int t = 0; t <= 16; ++t) add(t, 3, 0);
+    for (int t = 17; t <= 24; ++t) add(t, 2, 0);
+    for (int t = 25; t <= 32; ++t) add(t, 1, 0);
+    f.raw[20].qpc = f.raw[22].qpc;  // break monotonicity inside B
+    {
+        const auto now = start + 32 * ms;
+        double t5[2], t0[2];
+        eval(now, now - 2 * ms, unread1, s, t5);
+        eval(now, now - 2 * ms, unread1, s0, t0);
+        EXPECT(std::fabs(t5[0] - t0[0]) < 1e-9, "out-of-order history leaves E033");
+    }
+    // Future report must never be read by flick_forecast:
+    f.raw_count = 0;
+    for (int t = 0; t <= 16; ++t) add(t, 3, 0);
+    for (int t = 17; t <= 24; ++t) add(t, 2, 0);
+    for (int t = 25; t <= 32; ++t) add(t, 1, 0);
+    add(40, -50, 0);  // future relative to t=32
+    {
+        const double ease[2] = {1.0, 1.0};
+        double base[2] = {42.0, 0.0};
+        flick_forecast(f, start + 32 * ms, freq, 0.028, ease, base);
+        const double sp = 9.0 / 8.0 - (11.0 / 96.0) * 4.0;
+        const double expected = (sp * sp) / (2.0 * 11.0 / 96.0);
+        EXPECT(std::fabs(base[0] - expected) < 1e-6, "future report ignored by flick_forecast");
+    }
+
+    // 8) Vetoes: opposing motion in A/B/C, latest report veto, measured unread veto.
+    // Opposing report in B (dx=-1 among positive reports):
+    f.raw_count = 0;
+    for (int t = 0; t <= 16; ++t) add(t, 3, 0);
+    for (int t = 17; t <= 24; ++t) add(t, t == 20 ? -1 : 3, 0);
+    for (int t = 25; t <= 32; ++t) add(t, 1, 0);
+    {
+        const auto now = start + 32 * ms;
+        double t5[2], t0[2];
+        eval(now, now - 2 * ms, unread1, s, t5);
+        eval(now, now - 2 * ms, unread1, s0, t0);
+        EXPECT(std::fabs(t5[0] - t0[0]) < 1e-9, "opposing motion in A/B/C vetoes refinement");
+    }
+    // Latest report and measured unread vetoes:
+    f.raw_count = 0;
+    add(0, 0, 0);
+    for (int t = 1; t <= 14; ++t) add(t, 0, 0);
+    add(15, 1, 0); add(16, 1, 0);
+    for (int t = 17; t <= 24; ++t) add(t, 1, 0);
+    for (int t = 25; t <= 32; ++t) add(t, 3, 0);
+    {
+        const auto now = start + 32 * ms;
+        const double opp_unread[2] = {-5.0, 0.0};
+        double t5[2];
+        eval(now, now - 2 * ms, opp_unread, s, t5);
+        EXPECT(t5[0] == -5.0, "measured unread veto zeroes forecast");
+
+        f.raw[32].dx = -1;  // latest opposes v[0] > 0
+        eval(now, now - 2 * ms, unread1, s, t5);
+        EXPECT(t5[0] == unread1[0], "latest report veto zeroes forecast");
+    }
+
+    // 9) Pitch limit and kCameraOff preserved.
+    f.raw_count = 0;
+    add(0, 0, 0);
+    for (int t = 1; t <= 14; ++t) add(t, 0, 0);
+    add(15, 1, 1); add(16, 1, 1);
+    for (int t = 17; t <= 24; ++t) add(t, 1, 1);
+    for (int t = 25; t <= 32; ++t) add(t, 3, 3);
+    {
+        const auto now = start + 32 * ms;
+        const double unread_p[2] = {5.0, 5.0};
+        double t5[2];
+        f.pitch_ok = 0;
+        eval(now, now - 2 * ms, unread_p, s, t5);
+        EXPECT(t5[1] == 0.0 && std::fabs(t5[0] - 5.0 - 1.3 * 56.0) < 1e-6, "pitch_ok=0 keeps pitch zero while yaw refines");
+        f.pitch_ok = 1;
+
+        Settings soff = s; soff.predict_camera = kCameraOff;
+        LONG reason = kFeedOn;
+        EXPECT(view_target(f, soff, false, true, now, now - 2 * ms, freq, unread_p, t5, reason) &&
+               reason == kFeedOff && t5[0] == 0.0 && t5[1] == 0.0, "kCameraOff unchanged");
+    }
+}
+
 static void feed_horizon_rules() {
     FeedHorizon h;
     EXPECT(!h.known() && h.horizon() == 0.0, "nothing known: no horizon");
@@ -1062,6 +1351,7 @@ int main() {
     view_target_rules();
     forecast_ease_rules();
     forecast_braking();
+    flick_forecast_rules();
     feed_horizon_rules();
     movement_limit_windows();
     position_across_skipped_frames();

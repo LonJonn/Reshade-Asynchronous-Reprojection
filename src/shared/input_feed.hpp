@@ -154,9 +154,83 @@ inline void forecast_ease(const PredictFeed& f, std::int64_t now, std::int64_t f
     }
 }
 
+// Newest-mode (auto_prediction == 5) flick refinement on the unscaled forecast v[a]*rest*ease[a] before strength:
+// one bounded allocation-free backward scan of PredictFeed::raw shared between axes, forming four right-inclusive 8 ms bins
+// ending at the newest report (A newest, then B, C, D). Leaves E033 unchanged unless newest age <= 3 ms, timestamps are
+// monotone, there are no gaps > 4 ms in the latest 24 ms, history covers 32 ms, and A/B/C each have >= 2 reports.
+// Never reads future reports. Braking caps lead at stopping distance across time; onset (mutually exclusive, ease == 1 only)
+// boosts an accelerating start up to 1.3x without ever increasing an eased lead.
+inline void flick_forecast(const PredictFeed& f, std::int64_t now, std::int64_t freq, double rest,
+                           const double ease[2], double base[2]) {
+    if (freq <= 0 || rest < 0.016) return;
+    const LONG64 n = f.raw_count, lowest = std::max<LONG64>(0, n - PredictFeed::kRing);
+    LONG64 last = n - 1;
+    while (last >= lowest && f.raw[last % PredictFeed::kRing].qpc > now) --last;
+    if (last < lowest) return;
+    const std::int64_t newest = f.raw[last % PredictFeed::kRing].qpc;
+    if (newest <= 0) return;
+    const double age_ms = double(now - newest) * 1000.0 / double(freq);
+    if (age_ms > 3.0) return;
+
+    double bin[4][2] = {};
+    int count[3] = {};
+    bool pos[3][2] = {}, neg[3][2] = {};
+    bool covers_32ms = false;
+    std::int64_t later = newest;
+    for (LONG64 i = last; i >= lowest; --i) {
+        const MouseEvent& e = f.raw[i % PredictFeed::kRing];
+        if (e.qpc > later) return;
+        const double later_dt_ms = double(newest - later) * 1000.0 / double(freq);
+        const double gap_ms = double(later - e.qpc) * 1000.0 / double(freq);
+        if (later_dt_ms < 24.0 && gap_ms > 4.0) return;
+        const double dt_ms = double(newest - e.qpc) * 1000.0 / double(freq);
+        if (dt_ms >= 32.0) { covers_32ms = true; break; }
+        const int b = dt_ms < 8.0 ? 0 : dt_ms < 16.0 ? 1 : dt_ms < 24.0 ? 2 : 3;
+        bin[b][0] += double(e.dx);
+        bin[b][1] += double(e.dy);
+        if (b < 3) {
+            ++count[b];
+            pos[b][0] |= e.dx > 0;
+            neg[b][0] |= e.dx < 0;
+            pos[b][1] |= e.dy > 0;
+            neg[b][1] |= e.dy < 0;
+        }
+        later = e.qpc;
+    }
+    if (!covers_32ms || count[0] < 2 || count[1] < 2 || count[2] < 2) return;
+
+    const double rest_ms = rest * 1000.0;
+    for (int a = 0; a < 2; ++a) {
+        if (base[a] == 0.0) continue;
+        const double sign = base[a] > 0.0 ? 1.0 : -1.0;
+        const bool opposed = sign > 0.0
+            ? (neg[0][a] || neg[1][a] || neg[2][a])
+            : (pos[0][a] || pos[1][a] || pos[2][a]);
+        if (opposed) continue;
+        const double A = sign * bin[0][a];
+        const double B = sign * bin[1][a];
+        const double C = sign * bin[2][a];
+        const double D = sign * bin[3][a];
+        const double abs_base = std::fabs(base[a]);
+        const double O = 0.5 * (B + C);
+        if (O >= 8.0 && B > 0.0 && C > 0.0 && A >= 0.0 && A + 1.0 < O && B <= C + 2.0 && A + 2.0 <= B) {
+            const double decel = (O - A - 1.0) / (8.0 * 12.0);
+            const double speed = std::max(0.0, (A + 1.0) / 8.0 - decel * (4.0 + age_ms));
+            const double cap = (speed * speed) / (2.0 * decel);
+            if (cap < abs_base) base[a] = sign * cap;
+        } else if (ease[a] == 1.0 && A >= 8.0 && B >= 3.0 && C >= 0.0 && C <= B - 2.0 &&
+                   A >= 1.4 * B && std::fabs(D) <= 3.0 && abs_base >= 0.85 * (A + B) * rest_ms / 16.0) {
+            const double mag = std::max(abs_base, std::min(1.3 * abs_base, A * rest_ms / 8.0));
+            base[a] = sign * mag;
+        }
+    }
+}
+
 // Strength and remaining time scale only the forecast. A stale report or
 // reversal cannot add lead to the measured DirectInput movement, and
-// forecast_ease takes it back as the reports slow or stop.
+// forecast_ease takes it back as the reports slow or stop; in Newest mode
+// (auto_prediction == 5), flick_forecast refines the unscaled forecast before
+// strength when rest >= 16 ms.
 inline bool view_target(const PredictFeed& f, const Settings& s, bool overlay_open, bool allowed, std::int64_t now, std::int64_t read,
                         std::int64_t freq, const double unread[2], double target[2], LONG& reason, CameraUpdate* info = nullptr,
                         bool fixed_window = false) {
@@ -179,10 +253,19 @@ inline bool view_target(const PredictFeed& f, const Settings& s, bool overlay_op
         forecast_ease(f, now, freq, v, rest, ease);
     }
     if (info) info->report_qpc = last.qpc;
+    double base[2] = {};
     for (int a = 0; a < 2; ++a) {
         if (a == 1 && !f.pitch_ok) continue;
         const double measured = std::clamp(unread[a], -3000.0, 3000.0);
-        const double ahead = v[a] * latest[a] < 0 || v[a] * measured < 0 ? 0 : k * v[a] * rest * ease[a];
+        if (!(v[a] * latest[a] < 0 || v[a] * measured < 0)) base[a] = v[a] * rest * ease[a];
+    }
+    if (s.auto_prediction == 5 && !fixed_window && rest >= 0.016 && k > 0.0 && (base[0] != 0.0 || base[1] != 0.0)) {
+        flick_forecast(f, now, freq, rest, ease, base);
+    }
+    for (int a = 0; a < 2; ++a) {
+        if (a == 1 && !f.pitch_ok) continue;
+        const double measured = std::clamp(unread[a], -3000.0, 3000.0);
+        const double ahead = k * base[a];
         target[a] = std::clamp(measured + ahead, -3000.0, 3000.0);
         if (info) info->forecast[a] = float(target[a] - measured);
     }
