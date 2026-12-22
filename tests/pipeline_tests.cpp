@@ -2124,9 +2124,10 @@ int main(int argc, char** argv) {
     // (5) lost and recovered eligibility (full -> fit-only -> return to full) keeps kPObject allocated (no churn),
     //     blocks stale kPObject reads while fit-only, and cleanly restores generic mask/read_back on return to full.
     {
+        HWND fit_window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"FrameWarp fit test", WS_POPUP, 0, 0, W, H, nullptr, nullptr, wc.hInstance, nullptr);
         Renderer fit_r;
         std::string fit_err;
-        EXPECT(fit_r.init(sh.adapter, window, W, H, kColour, 0, fit_err), "E036B fit_r init: %s", fit_err.c_str());
+        EXPECT(fit_r.init(sh.adapter, fit_window, W, H, kColour, 0, fit_err), "E036B fit_r init: %s", fit_err.c_str());
         fit_r.set_rig_check(true);
         EXPECT(fit_r.open_session(sh.producer_pid, sh.session, fit_err), "E036B fit_r open_session: %s", fit_err.c_str());
         EXPECT(!fit_r.object_allocated() && !fit_r.object_valid(), "E036B: kPObject unallocated at init");
@@ -2296,8 +2297,8 @@ int main(int argc, char** argv) {
             const IngestedSource src_back = fit_r.ingest(sh, s_with_vm);
             fit_r.analyze_motion(src_back, fit_cam.clip_to_prev_clip, 1.0f, 1.0f, true, true, true, false, 3106, 0.0f, false);
             EXPECT(fit_r.object_allocated() && fit_r.object_valid(), "E036B: return to full re-validates kPObject");
-            EXPECT(fit_r.build_no_warp_mask(src_back, fit_cam.clip_to_prev_clip, false, true, true) != nullptr,
-                   "E036B: return to full restores generic build_no_warp_mask");
+            EXPECT(fit_r.build_no_warp_mask(src_back, fit_cam.clip_to_prev_clip, true, true, true) != nullptr,
+                   "E036B: return to full restores generic HUD + attached build_no_warp_mask");
             fit_r.finish_frame(false, 0);
             fit_r.wait_idle();
             EXPECT(fit_r.read_back(5, obj_px, obj_w, obj_h) && obj_w == DW && obj_h == DH, "E036B: read_back(kPObject) succeeds after return to full");
@@ -2310,6 +2311,7 @@ int main(int argc, char** argv) {
             const_cast<Shared&>(sh).slots[s_with_vm].state = kFree;
         }
         fit_r.wait_idle();
+        if (fit_window) DestroyWindow(fit_window);
     }
 
     // Timing: GPU time of a whole presenter frame (Latewarp + blit), steady state.
