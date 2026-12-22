@@ -304,7 +304,7 @@ public:
     void fill_from_camera(const float clip_to_prev_clip[16], float scale_x, float scale_y);
     void analyze_motion(const IngestedSource& src, const float clip_to_prev_clip[16], float scale_x, float scale_y, bool scale_valid,
                         bool depth_inverted = true, bool near_rule = true, bool turn_rule = false, std::uint64_t frame = 0,
-                        float floor_pivot_depth = 0.0f);
+                        float floor_pivot_depth = 0.0f, bool fit_only = false);
     // StencilMask=1 (development, plan_character_coordinates.md option 2): the player's character from the game's depth-stencil, after
     // analyze_motion. The stencil values that mark characters are learned from the analysis (the share of each value's pixels it finds
     // attached to the camera); their pixels outline the characters, and the player's is the one the analysis finds attached while the camera
@@ -668,6 +668,9 @@ public:
     // E035B: read-only inspection helpers for XPAR-only deferred allocations.
     bool viewmodel_side_allocated() const { return private_[kPViewmodel].texture != nullptr || front_[kPViewmodel].texture != nullptr; }
     bool ui_tiles_allocated() const { return private_[kPUiTiles].texture != nullptr || front_[kPUiTiles].texture != nullptr; }
+    // E036B: read-only inspection helpers for motion-analysis kPObject allocation and freshness.
+    bool object_allocated() const { return private_[kPObject].texture != nullptr; }
+    bool object_valid() const { return object_valid_ && private_[kPObject].texture != nullptr; }
     void reset_hud_detection() { reset_hud_ = true; hud_full_left_ = 16; mask_ready_ = false; shown_.mask = false; mem_last_ = -1; flow_previous_ = false; }
 
     // Test/diagnostic helper: synchronously reads back the warped output (RGBA16F) or private backbuffer.
@@ -947,6 +950,7 @@ private:
     bool ui_tiles_ok_ = false;
     std::uint64_t ui_tiles_serial_ = ~0ull;
     bool vm_character_ = false;   // (the last analysis took the viewmodel mask as the character - viewmodel_character)
+    bool object_valid_ = false;   // (E036B: kPObject was written by the last analyze_motion; false on fit-only)
     bool rig_check_ = false;   // set_rig_check
     bool still_reset_ = false; // hold_characters: the score starts over
     // hold_characters' growing along depth: the held area's size on the half grid (read back), its buffers

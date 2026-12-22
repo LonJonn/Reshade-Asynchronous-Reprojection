@@ -214,6 +214,7 @@ bool floor_at(int2 p, int k) {
 [numthreads(8, 8, 1)] void cs_analyze(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex, uint3 gid : SV_GroupID) {
     float4 a = 0, b = 0;
     if (all(id.xy < grid)) {
+        const bool fit_only = (flags & 16384u) != 0;
         float4 o = 0;
         if (all(id.xy >= rect.xy) && all(id.xy < rect.xy + rect.zw)) {
             const float2 uv = (float2(id.xy - rect.xy) + 0.5) / float2(rect.zw);
@@ -230,8 +231,10 @@ bool floor_at(int2 p, int k) {
             // only for what is very close: the back of a first-person gun): no point of the scene can be seen now
             // and have been behind the camera then, so it moves with the camera - attached. (It had no camera motion
             // at all to compare with and was left unclassified: warped with the scenery, DOOM Eternal walking back.)
-            if (prev.w <= 0 && all(abs(g) < 1e4))
-                o = float4(0, 0, n, ((flags & 1) && n > 1.0 / 4096.0) ? 2 : 0);
+            [branch] if (!fit_only) {
+                if (prev.w <= 0 && all(abs(g) < 1e4))
+                    o = float4(0, 0, n, ((flags & 1) && n > 1.0 / 4096.0) ? 2 : 0);
+            }
             if (prev.w > 0 && all(abs(g) < 1e4)) {
                 const float2 own = (g * mv_scale - cam) * float2(rect.zw);
                 const float2 cam_px = cam * float2(rect.zw);
@@ -243,71 +246,73 @@ bool floor_at(int2 p, int k) {
                 bool trusted = true;
                 if (flags & 2) trusted = analyze_flow_t.Load(int3(min(uint2((float2(id.xy) + 0.5) * float2(out_size) / float2(grid)), out_size - 1), 0)).z > 0.5;
                 const bool moving = (flags & 1) && trusted && dot(own, own) > limit * limit;
-                // Attached to the camera (first-person weapon, hands): close to the camera and moving in a way the
-                // camera motion does not explain - stuck to the screen while the world moves under it, or mid
-                // animation (aiming in/out while walking). Nearby walls move exactly as the camera predicts.
-                // Only near the camera (reversed-Z: d = near / distance, so d > 1/64 means closer than 64x the
-                // near plane): the sky and distant scenery often have motion vectors that ignore the camera too.
-                // Near the camera the same threshold as "moving": with a separate, higher one, the band of a
-                // weapon whose motion vectors differ from the camera model by between the two (DOOM Eternal:
-                // an oval over the gun) was neither kept still nor warped as scenery.
-                // Further out (up to 4096x the near plane: a third-person character a few metres away) only what
-                // is stuck to the screen while the camera clearly moves - objects moving on their own (cars,
-                // people) do not do that, and they must keep warping. The near rule can be switched off (flag
-                // 64): with an estimated camera the nearby floor can miss the camera model while strafing.
-                const float2 screen_px = g * mv_scale * float2(rect.zw);
-                // The camera's turn alone here (its motion at infinite distance).
-                const float4 far = mul(float4(uv.x * 2 - 1, 1 - uv.y * 2, (flags & 16) ? 0.0 : 1.0, 1), clip_to_prev);  // (infinitely far)
-                const float2 turn_px = far.w > 0 ? (float2(far.x / far.w * 0.5 + 0.5, 0.5 - far.y / far.w * 0.5) - uv) * float2(rect.zw)
-                                                 : float2(0, 0);
-                // Part of the camera rig (flag 2048): what stays on screen because it moves with the camera, not because
-                // the player keeps it there (a car or a person followed by turning the camera stays on screen too, and
-                // must warp - held, it split from the scenery, worse still with XPAR frame generation). Two ways of being
-                // carried by the camera: where the camera's motion at this spot comes mostly from its moving, not its
-                // turning (walking with a third-person character: the scenery shifts by its distance), or where the turn
-                // is cancelled at this distance (the centre an orbiting camera turns around: the character). A followed
-                // object far from both stays on screen against a turn that is not cancelled there.
-                const float cam_len = length(cam_px), turn_len = length(turn_px);
-                const bool carried = !(flags & 2048) || length(cam_px - turn_px) >= 0.5 * cam_len;
-                // (XPAR's own motion, flag 2: a camera estimated without any movement of its own here - the estimate found none,
-                // with only distant scenery to measure it on - can not tell an orbit's centre from a followed object: what stays
-                // on the screen while it turns is taken as the orbit's centre. Dark Souls: its character moved 3-32 px against a
-                // turn of 40-426 and was never held - warped with the turn, it snapped back every frame)
-                const bool unmoved = (flags & 2) && length(cam_px - turn_px) < 0.05 * turn_len;
-                const bool orbit_centre = !(flags & 2048) || cam_len < 0.5 * turn_len || unmoved;
-                // Still compared with the turn alone (flag 128, on by default): a camera orbiting a third-person
-                // character keeps it nearly still on screen. The camera model includes the orbit, so the
-                // character follows it and the rule above does not hold it - but the warp turns the view
-                // around the camera and would swing it away until the next frame snaps it back. Hold what
-                // moves under 20% of what the turn alone (the camera motion at infinite distance) moves.
-                bool turn_still = false;
-                if (flags & 128) {
-                    turn_still = trusted && n > 1.0 / 4096.0 && turn_len >= 2.0 && length(screen_px) < 0.2 * turn_len && orbit_centre;
-                    // Floor release (flag 512, debug test; alpha: the depth value of the orbit pivot, only set while turns
-                    // are predicted around a measured pivot): the ground around the orbited character barely moves on
-                    // screen either, but the warp moves it right now - not held when it is floor (two of three spots
-                    // across agree) within half the pivot's distance.
-                    if (turn_still && (flags & 512) && (flags & 16) && alpha > 0 && abs(1.0 / d - 1.0 / alpha) < 0.5 / alpha) {
-                        const int k = max(2, int(round(float(rect.w) / 190.0)));
-                        const int2 p = int2(id.xy);
-                        const int votes = (floor_at(p, k) ? 1 : 0) + (floor_at(p - int2(k, 0), k) ? 1 : 0) + (floor_at(p + int2(k, 0), k) ? 1 : 0);
-                        if (votes >= 2) turn_still = false;
+                [branch] if (!fit_only) {
+                    // Attached to the camera (first-person weapon, hands): close to the camera and moving in a way the
+                    // camera motion does not explain - stuck to the screen while the world moves under it, or mid
+                    // animation (aiming in/out while walking). Nearby walls move exactly as the camera predicts.
+                    // Only near the camera (reversed-Z: d = near / distance, so d > 1/64 means closer than 64x the
+                    // near plane): the sky and distant scenery often have motion vectors that ignore the camera too.
+                    // Near the camera the same threshold as "moving": with a separate, higher one, the band of a
+                    // weapon whose motion vectors differ from the camera model by between the two (DOOM Eternal:
+                    // an oval over the gun) was neither kept still nor warped as scenery.
+                    // Further out (up to 4096x the near plane: a third-person character a few metres away) only what
+                    // is stuck to the screen while the camera clearly moves - objects moving on their own (cars,
+                    // people) do not do that, and they must keep warping. The near rule can be switched off (flag
+                    // 64): with an estimated camera the nearby floor can miss the camera model while strafing.
+                    const float2 screen_px = g * mv_scale * float2(rect.zw);
+                    // The camera's turn alone here (its motion at infinite distance).
+                    const float4 far = mul(float4(uv.x * 2 - 1, 1 - uv.y * 2, (flags & 16) ? 0.0 : 1.0, 1), clip_to_prev);  // (infinitely far)
+                    const float2 turn_px = far.w > 0 ? (float2(far.x / far.w * 0.5 + 0.5, 0.5 - far.y / far.w * 0.5) - uv) * float2(rect.zw)
+                                                     : float2(0, 0);
+                    // Part of the camera rig (flag 2048): what stays on screen because it moves with the camera, not because
+                    // the player keeps it there (a car or a person followed by turning the camera stays on screen too, and
+                    // must warp - held, it split from the scenery, worse still with XPAR frame generation). Two ways of being
+                    // carried by the camera: where the camera's motion at this spot comes mostly from its moving, not its
+                    // turning (walking with a third-person character: the scenery shifts by its distance), or where the turn
+                    // is cancelled at this distance (the centre an orbiting camera turns around: the character). A followed
+                    // object far from both stays on screen against a turn that is not cancelled there.
+                    const float cam_len = length(cam_px), turn_len = length(turn_px);
+                    const bool carried = !(flags & 2048) || length(cam_px - turn_px) >= 0.5 * cam_len;
+                    // (XPAR's own motion, flag 2: a camera estimated without any movement of its own here - the estimate found none,
+                    // with only distant scenery to measure it on - can not tell an orbit's centre from a followed object: what stays
+                    // on the screen while it turns is taken as the orbit's centre. Dark Souls: its character moved 3-32 px against a
+                    // turn of 40-426 and was never held - warped with the turn, it snapped back every frame)
+                    const bool unmoved = (flags & 2) && length(cam_px - turn_px) < 0.05 * turn_len;
+                    const bool orbit_centre = !(flags & 2048) || cam_len < 0.5 * turn_len || unmoved;
+                    // Still compared with the turn alone (flag 128, on by default): a camera orbiting a third-person
+                    // character keeps it nearly still on screen. The camera model includes the orbit, so the
+                    // character follows it and the rule above does not hold it - but the warp turns the view
+                    // around the camera and would swing it away until the next frame snaps it back. Hold what
+                    // moves under 20% of what the turn alone (the camera motion at infinite distance) moves.
+                    bool turn_still = false;
+                    if (flags & 128) {
+                        turn_still = trusted && n > 1.0 / 4096.0 && turn_len >= 2.0 && length(screen_px) < 0.2 * turn_len && orbit_centre;
+                        // Floor release (flag 512, debug test; alpha: the depth value of the orbit pivot, only set while turns
+                        // are predicted around a measured pivot): the ground around the orbited character barely moves on
+                        // screen either, but the warp moves it right now - not held when it is floor (two of three spots
+                        // across agree) within half the pivot's distance.
+                        if (turn_still && (flags & 512) && (flags & 16) && alpha > 0 && abs(1.0 / d - 1.0 / alpha) < 0.5 / alpha) {
+                            const int k = max(2, int(round(float(rect.w) / 190.0)));
+                            const int2 p = int2(id.xy);
+                            const int votes = (floor_at(p, k) ? 1 : 0) + (floor_at(p - int2(k, 0), k) ? 1 : 0) + (floor_at(p + int2(k, 0), k) ? 1 : 0);
+                            if (votes >= 2) turn_still = false;
+                        }
                     }
+                    // (near the camera - the first-person weapon and hands - the rig needs no proof. Stuck to the screen only
+                    // where the motion is known: XPAR's own estimate, filled in where the picture has no detail, can come out
+                    // near zero there - a dark floor or a flat wall was held, up to 29% of the screen in RE2)
+                    const bool attached = (flags & 1) &&
+                                          ((!(flags & 64) && n > 1.0 / 64.0 && moving) ||
+                                           (trusted && n > 1.0 / 4096.0 && cam_len >= 2.0 && length(screen_px) < 0.2 * cam_len &&
+                                            (n > 1.0 / 64.0 || carried)) ||
+                                           turn_still);
+                    o = float4(own, n, attached ? 2 : (moving ? 1 : 0));
+                    // (flag 4096 - set_mem_static, development: attached, and yet the camera's own motion here explains it - its own
+                    // motion within the limit, as "moving": 2.25, still attached for everything else. Under an orbit what is near
+                    // its centre - the orbited character standing, a beacon beside her - barely moves on screen and is held, yet
+                    // it stands still in the world: the background memory may take it in - see mem_static_held)
+                    if ((flags & 4096) && attached && dot(own, own) <= limit * limit) o.w = 2.25;
                 }
-                // (near the camera - the first-person weapon and hands - the rig needs no proof. Stuck to the screen only
-                // where the motion is known: XPAR's own estimate, filled in where the picture has no detail, can come out
-                // near zero there - a dark floor or a flat wall was held, up to 29% of the screen in RE2)
-                const bool attached = (flags & 1) &&
-                                      ((!(flags & 64) && n > 1.0 / 64.0 && moving) ||
-                                       (trusted && n > 1.0 / 4096.0 && cam_len >= 2.0 && length(screen_px) < 0.2 * cam_len &&
-                                        (n > 1.0 / 64.0 || carried)) ||
-                                       turn_still);
-                o = float4(own, n, attached ? 2 : (moving ? 1 : 0));
-                // (flag 4096 - set_mem_static, development: attached, and yet the camera's own motion here explains it - its own
-                // motion within the limit, as "moving": 2.25, still attached for everything else. Under an orbit what is near
-                // its centre - the orbited character standing, a beacon beside her - barely moves on screen and is held, yet
-                // it stands still in the world: the background memory may take it in - see mem_static_held)
-                if ((flags & 4096) && attached && dot(own, own) <= limit * limit) o.w = 2.25;
                 // The scale fit only uses pixels whose motion vector points along the camera motion (either
                 // sign per axis); attached or independently moving pixels would bias it.
                 const float lg = length(g), lc = length(cam);
@@ -319,7 +324,7 @@ bool floor_at(int2 p, int k) {
                 }
             }
         }
-        object_u[id.xy] = o;
+        [branch] if (!fit_only) object_u[id.xy] = o;
     }
     gs_a[gi] = a; gs_b[gi] = b;
     GroupMemoryBarrierWithGroupSync();
@@ -8288,17 +8293,24 @@ void Renderer::fill_from_camera(const float clip_to_prev_clip[16], float scale_x
 }
 
 void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_prev_clip[16], float scale_x, float scale_y, bool scale_valid,
-                              bool depth_inverted, bool near_rule, bool turn_rule, std::uint64_t frame, float floor_pivot_depth) {
+                              bool depth_inverted, bool near_rule, bool turn_rule, std::uint64_t frame, float floor_pivot_depth,
+                              bool fit_only) {
     game_vectors_ = src.has_motion && !src.motion_estimated && scale_valid;  // (the game's own motion vectors this frame - see infill_memory_)
     // (whether the follow share measured the frame taken in before this one - set again by this frame's: see cs_gun_motion's check)
     const bool share_before = share_measured_;
     share_measured_ = false;
     // (E030: this frame's weapon motion not recorded yet, its own motion not made yet - see set_gun_on_demand)
     gun_pending_ = gun_skipped_ = own_built_ = false;
+    object_valid_ = false;
+    vm_character_ = false;
+    gun_built_ = false;
+    ref_built_ = ref_frac_built_ = false;
     if (!src.has_depth || !src.has_motion) return;
+    // E036B: fit-only mode skips kPObject allocation and RGBA16F writes only in single-queue non-motion-reference frames.
+    const bool skip_object = fit_only && !split_ && !motion_ref_;
     const auto& depth = private_[kPDepth];
     const UINT w = depth.width, h = depth.height, gx = (w + 7) / 8, gy = (h + 7) / 8;
-    if (!ensure_private(kPObject, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT)) return;
+    if (!skip_object && !ensure_private(kPObject, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT)) return;
     if (partial_groups_ < gx * gy) {
         wait_idle();
         partials_.Reset();
@@ -8314,7 +8326,14 @@ void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_pre
     set_x_srv(kXAnalyzeSrv + 1, kPMotion);
     set_x_srv(kXAnalyzeSrv + 2, own_motion_ ? kPFlowB : kPDepth);  // (XPAR's own motion: which of it is trusted)
     for (UINT i = 3; i < kXSrvCount; ++i) set_x_srv(kXAnalyzeSrv + i, kPDepth);
-    set_x_uav(kXAnalyzeUav + 0, kPObject);
+    if (skip_object) {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC null_uav{};
+        null_uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+        null_uav.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        device_->CreateUnorderedAccessView(nullptr, nullptr, &null_uav, cpu(note_desc(kXAnalyzeUav + 0, nullptr)));
+    } else {
+        set_x_uav(kXAnalyzeUav + 0, kPObject);
+    }
     auto buffer_uav = [&](UINT index, ID3D12Resource* r, UINT elements) {
         D3D12_UNORDERED_ACCESS_VIEW_DESC d{};
         d.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; d.Format = DXGI_FORMAT_UNKNOWN;
@@ -8336,7 +8355,8 @@ void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_pre
     c.threshold = 1.0f;
     c.groups_x = gx;
     c.flags = (scale_valid ? 1u : 0u) | (depth_inverted ? 16u : 0u) | (near_rule ? 0u : 64u) | (turn_rule ? 128u : 0u) |
-              (floor_pivot_depth > 0 ? 512u : 0u) | (rig_check_ ? 2048u : 0u) | (mem_static_ ? 4096u : 0u);
+              (floor_pivot_depth > 0 ? 512u : 0u) | (rig_check_ ? 2048u : 0u) | (mem_static_ ? 4096u : 0u) |
+              (skip_object ? 16384u : 0u);
     c.alpha = floor_pivot_depth;  // (the floor release's pivot depth; alpha is unused by this pass otherwise)
     if (own_motion_) { c.flags |= 2u; c.out_size[0] = std::max(1u, w / 2); c.out_size[1] = std::max(1u, h / 2); }  // (level 0 of the displacements)
     // (set_motion_reference: the depth the game's vectors explain, before anything reads it - cs_depth_vec, in place of the game's
@@ -8362,7 +8382,7 @@ void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_pre
         }
         transition(private_[kPDepth], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
-    transition(private_[kPObject], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    if (!skip_object) transition(private_[kPObject], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     x_dispatch(cs_analyze_.Get(), &c, kXAnalyzeSrv, kXAnalyzeUav, gx, gy);
     D3D12_RESOURCE_BARRIER uav{}; uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; uav.UAV.pResource = partials_.Get();
     list_->ResourceBarrier(1, &uav);
@@ -8373,13 +8393,12 @@ void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_pre
     list_->CopyBufferRegion(fit_readback_.Get(), UINT64(frame_index_) * 32, sums_.Get(), 0, 32);
     std::swap(to_copy.Transition.StateBefore, to_copy.Transition.StateAfter);
     list_->ResourceBarrier(1, &to_copy);
-    // (the viewmodel mask as the character source - before anything reads the analysis: see viewmodel_character)
-    vm_character_ = false;
-    if (viewmodel_ && src.has_viewmodel) viewmodel_character(c);
-    transition(private_[kPObject], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    // (set_held_between: the attached pixels' mean motion - see cs_gun_sum)
-    gun_built_ = false;
-    ref_built_ = ref_frac_built_ = false;
+    if (!skip_object) {
+        object_valid_ = true;
+        // (the viewmodel mask as the character source - before anything reads the analysis: see viewmodel_character)
+        if (viewmodel_ && src.has_viewmodel) viewmodel_character(c);
+        transition(private_[kPObject], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
     // (set_motion_reference: the attached mask and the motion between game frames both from the game's vectors - cs_ref_pick -
     // in place of cs_gun_motion here and cs_attached in build_no_warp_mask)
     if (motion_ref_ && ensure_private(kPGunMove, w, h, DXGI_FORMAT_R16G16_FLOAT) && ensure_private(kPAttached, w, h, DXGI_FORMAT_R8_UNORM)) {
@@ -8444,7 +8463,7 @@ void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_pre
         }
         c.flags = flags0;
         ++held_stats_.sums;
-    } else if (held_between_ && ensure_private(kPGunMove, w, h, DXGI_FORMAT_R16G16_FLOAT)) {
+    } else if (!skip_object && held_between_ && ensure_private(kPGunMove, w, h, DXGI_FORMAT_R16G16_FLOAT)) {
         // (E030: recorded - this frame's constants, and the follow share's sums of the frame before if it measured the frame taken
         // in before this one, at this size - then made: now, or once the frame's mask says a warp reads it - see set_gun_on_demand)
         static_assert(sizeof(gun_constants_) == sizeof(XConstants), "the weapon motion's constants kept whole");
@@ -8482,7 +8501,7 @@ void Renderer::make_gun_motion() {
     std::memcpy(&c, gun_constants_, sizeof(XConstants));
     const UINT w = c.grid[0], h = c.grid[1], gx = (w + 7) / 8, gy = (h + 7) / 8;
     if (!private_[kPGunMove].texture || private_[kPGunMove].width != w || private_[kPGunMove].height != h ||
-        !private_[kPObject].texture || private_[kPObject].width != w || private_[kPObject].height != h) return;
+        !object_valid_ || !private_[kPObject].texture || private_[kPObject].width != w || private_[kPObject].height != h) return;
     transition(private_[kPObject], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXGunSrv + i, kPDepth);
     set_x_srv(kXGunSrv + 0, kPObject);
@@ -8574,7 +8593,7 @@ void Renderer::stencil_character(const IngestedSource& src, const float view_to_
     sten_prev_ = false;
     if (!src.has_stencil || !src.has_depth || !src.has_motion) { sten_found_ = false; return; }
     const auto& object = private_[kPObject];
-    if (!object.texture || !private_[kPStencil].texture || object.width != private_[kPStencil].width || object.height != private_[kPStencil].height ||
+    if (!object_valid_ || !object.texture || !private_[kPStencil].texture || object.width != private_[kPStencil].width || object.height != private_[kPStencil].height ||
         object.width != private_[kPDepth].width || object.height != private_[kPDepth].height) { sten_found_ = false; return; }
     const UINT w = object.width, h = object.height, cw = (w + 7) / 8, ch = (h + 7) / 8;
     if (!sten_hist_) {
@@ -8853,7 +8872,7 @@ void Renderer::hold_characters(const IngestedSource& src, const float clip_to_pr
                                 bool depth_inverted) {
     make_gun_motion();  // (E030: the weapon's motion from the analysis as it was - this rewrites kPObject; see resolve_gun_motion)
     const auto& depth = private_[kPDepth];
-    if (!src.has_depth || !src.has_motion || !private_[kPObject].texture || !depth.texture) return;
+    if (!src.has_depth || !src.has_motion || !object_valid_ || !private_[kPObject].texture || !depth.texture) return;
     const UINT w = depth.width, h = depth.height;
     if (private_[kPObject].width != w || private_[kPObject].height != h) return;
     const bool fresh = !private_[kPStill].texture || private_[kPStill].width != w || private_[kPStill].height != h;
@@ -8993,7 +9012,7 @@ void Renderer::follow_share(const IngestedSource& src, const float clip_to_prev_
                             bool whole_motion, int share_mode) {
     share_built_ = false;
     const auto& depth = private_[kPDepth];
-    if (!src.has_depth || !src.has_motion || !private_[kPObject].texture || !depth.texture) return;
+    if (!src.has_depth || !src.has_motion || !object_valid_ || !private_[kPObject].texture || !depth.texture) return;
     const UINT w = depth.width, h = depth.height;
     if (private_[kPObject].width != w || private_[kPObject].height != h) return;
     float wc[kWConstants] = {};
@@ -9275,7 +9294,7 @@ static bool hud_edges_first() { static const bool on = std::getenv("FW_HUD_EDGES
 ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const float clip_to_prev_clip[16], bool hud, bool attached,
                                              bool keep_attached, bool depth_inverted, bool combined, bool fill, int stretch, bool reticles,
                                              bool share) {
-    if (!src.has_depth || !private_[kPObject].texture) return nullptr;
+    if (!src.has_depth || !object_valid_ || !private_[kPObject].texture) return nullptr;
     const UINT ow = private_[kPBackbuffer].width, oh = private_[kPBackbuffer].height;
     const bool new_score = !private_[kPHudScore].texture || private_[kPHudScore].width != ow || private_[kPHudScore].height != oh;
     if (!ensure_private(kPHudScore, ow, oh, DXGI_FORMAT_R32_FLOAT) || !ensure_private(kPMask, ow, oh, DXGI_FORMAT_R8_UNORM)) return nullptr;
@@ -11016,12 +11035,12 @@ bool Renderer::update_memory(const IngestedSource& src, const float clip_to_prev
     const Rect2 dr = src.depth_rect.w ? src.depth_rect : Rect2{0, 0, dw, dh};
     c.rect[0] = dr.x; c.rect[1] = dr.y; c.rect[2] = std::min(dr.w, dw - dr.x); c.rect[3] = std::min(dr.h, dh - dr.y);
     // (this frame's analysis: it runs only with motion)
-    const bool objects = memory_scenery_ && src.has_motion && private_[kPObject].texture && private_[kPObject].width == private_[kPDepth].width &&
+    const bool objects = memory_scenery_ && src.has_motion && object_valid_ && private_[kPObject].texture && private_[kPObject].width == private_[kPDepth].width &&
                          private_[kPObject].height == private_[kPDepth].height;
     c.flags = (prev ? 1u : 0u) | (depth_inverted ? 16u : 0u) | (memory_margin_ ? 2u : 0u) | (objects ? 4u : 0u) | (mem_age_old_ ? 8u : 0u) | (mem_fringe_ ? 32u : 0u) |
               (mem_pos_ ? 512u : mem_nearest_ ? 0u : 1024u) | (mem_front_ ? 8192u : 0u);
     // (set_mem_static: held but still in the world remembered - see mem_static_held; needs this frame's analysis)
-    const bool mem_static = mem_static_ && src.has_motion && private_[kPObject].texture && private_[kPObject].width == private_[kPDepth].width &&
+    const bool mem_static = mem_static_ && src.has_motion && object_valid_ && private_[kPObject].texture && private_[kPObject].width == private_[kPDepth].width &&
                             private_[kPObject].height == private_[kPDepth].height;
     // (the HUD-less picture when the game sends one: the memory is scenery)
     const PrivateId frame = (src.has_hudless || src.scene_derived) && private_[kPHudless].texture ? kPHudless : kPBackbuffer;
@@ -12990,6 +13009,7 @@ bool Renderer::read_back(int which, std::vector<std::uint16_t>& pixels, std::uin
     // (the background memory: the one written last)
     auto& p = kWhich[which] == kPRetLayer ? private_[ret_latest_] : kWhich[which] == kPMem0 ? private_[kPMem0 + std::max(shown_.mem, 0)]
             : split_ && shown_id(kWhich[which]) ? front_[kWhich[which]] : private_[kWhich[which]];
+    if (kWhich[which] == kPObject && !object_valid_) return false;
     if (!p.texture) return false;
     wait_idle();
     context_ = 0; list_ = lists_[0]; frame_index_ = static_cast<std::uint32_t>(ring_pos_[0]);
@@ -13155,6 +13175,7 @@ bool Renderer::write_back(int which, const std::vector<std::uint16_t>& pixels, s
     D3D12_TEXTURE_COPY_LOCATION dst{p.texture.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
     list_->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
     transition(p, before);
+    if (kWhich[which] == kPObject) object_valid_ = true;
     static std::vector<ComPtr<ID3D12Resource>> kept;
     kept.push_back(buffer);
     return true;

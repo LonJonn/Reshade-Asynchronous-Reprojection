@@ -2116,6 +2116,202 @@ int main(int argc, char** argv) {
         std::printf("viewmodel mask: not tested (needs the continuous warp)\n");
     }
 
+    // E036B: fit-only motion analysis (single-queue verified hybrid with no kPObject consumers).
+    // Verifies: (1) absence of adapter skips kPObject allocation while preserving exact MotionFit,
+    // (2) with adapter + stale held_between_, fit-only skips kPObject and viewmodel_character while preserving exact MotionFit,
+    // (3) motion reference defensively forces full kPObject allocation even if fit_only=true,
+    // (4) full analysis matches fit-only MotionFit and activates viewmodel_character + read_back(5),
+    // (5) lost and recovered eligibility (full -> fit-only -> return to full) keeps kPObject allocated (no churn),
+    //     blocks stale kPObject reads while fit-only, and cleanly restores generic mask/read_back on return to full.
+    {
+        Renderer fit_r;
+        std::string fit_err;
+        EXPECT(fit_r.init(sh.adapter, window, W, H, kColour, 0, fit_err), "E036B fit_r init: %s", fit_err.c_str());
+        fit_r.set_rig_check(true);
+        EXPECT(fit_r.open_session(sh.producer_pid, sh.session, fit_err), "E036B fit_r open_session: %s", fit_err.c_str());
+        EXPECT(!fit_r.object_allocated() && !fit_r.object_valid(), "E036B: kPObject unallocated at init");
+
+        D3D12_RESOURCE_DESC md = cd; md.Width = DW; md.Height = DH; md.Format = DXGI_FORMAT_R16G16_FLOAT;
+        D3D12_RESOURCE_DESC vd = cd; vd.Format = DXGI_FORMAT_R8_UNORM;
+        ComPtr<ID3D12Resource> f_bb, f_depth, f_motion, f_cover;
+        game->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &cd, D3D12_RESOURCE_STATE_PRESENT, nullptr, IID_PPV_ARGS(&f_bb));
+        game->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &dd, D3D12_RESOURCE_STATE_DEPTH_WRITE, &clear, IID_PPV_ARGS(&f_depth));
+        game->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &md, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(&f_motion));
+        game->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &vd, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(&f_cover));
+
+        ComPtr<ID3D12DescriptorHeap> frtv, fdsv;
+        D3D12_DESCRIPTOR_HEAP_DESC fh{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 3, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+        game->CreateDescriptorHeap(&fh, IID_PPV_ARGS(&frtv));
+        fh.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV; fh.NumDescriptors = 1;
+        game->CreateDescriptorHeap(&fh, IID_PPV_ARGS(&fdsv));
+        const UINT rtv_inc = game->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        auto frtv_at = [&](UINT i) { auto h = frtv->GetCPUDescriptorHandleForHeapStart(); h.ptr += SIZE_T(i) * rtv_inc; return h; };
+        game->CreateRenderTargetView(f_bb.Get(), nullptr, frtv_at(0));
+        game->CreateRenderTargetView(f_motion.Get(), nullptr, frtv_at(1));
+        game->CreateRenderTargetView(f_cover.Get(), nullptr, frtv_at(2));
+        game->CreateDepthStencilView(f_depth.Get(), &dsv, fdsv->GetCPUDescriptorHandleForHeapStart());
+
+        ComPtr<ID3D12Fence> ff; game->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&ff));
+        UINT64 ffv = 0;
+
+        const CameraBasis prev_basis = apply_rotation(source, {0, 0, 1}, -0.05, 0, source.pos);
+        const Mat4 fit_c2p = clip_source_to_target(projection, view_matrix(source, {}), view_matrix(prev_basis, {}));
+        Camera fit_cam = cam;
+        std::memcpy(fit_cam.clip_to_prev_clip, fit_c2p.data(), sizeof(fit_cam.clip_to_prev_clip));
+
+        auto publish_fit_frame = [&](std::uint64_t fid, bool with_vm) -> int {
+            alloc->Reset();
+            list->Reset(alloc.Get(), nullptr);
+            D3D12_RESOURCE_BARRIER tb{}; tb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            tb.Transition = {f_bb.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET};
+            list->ResourceBarrier(1, &tb);
+            const float bg[4] = {0.2f, 0.2f, 0.2f, 1.0f};
+            const float mv_cam[4] = {0.03f, 0.0f, 0.0f, 0.0f};
+            const float mv_bar[4] = {0.25f, 0.15f, 0.0f, 0.0f};
+            const float cov_one[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+            const D3D12_RECT bar_rect{LONG(DW / 2 - 8), 0, LONG(DW / 2 + 8), LONG(DH)};
+            list->ClearRenderTargetView(frtv_at(0), bg, 0, nullptr);
+            list->ClearDepthStencilView(fdsv->GetCPUDescriptorHandleForHeapStart(), D3D12_CLEAR_FLAG_DEPTH, 0.5f, 0, 0, nullptr);
+            list->ClearRenderTargetView(frtv_at(1), mv_cam, 0, nullptr);
+            list->ClearRenderTargetView(frtv_at(1), mv_bar, 1, &bar_rect);
+            list->ClearRenderTargetView(frtv_at(2), cov_one, 0, nullptr);
+            std::swap(tb.Transition.StateBefore, tb.Transition.StateAfter);
+            list->ResourceBarrier(1, &tb);
+            producer.on_constants(fid, fit_cam);
+            producer.on_tag(fid, kDepth, f_depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, 0, 0, DW, DH, list.Get());
+            producer.on_tag(fid, kMotion, f_motion.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, 0, 0, DW, DH, list.Get());
+            if (with_vm) producer.on_tag(fid, kViewmodel, f_cover.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, 0, 0, W, H, list.Get());
+            const auto tok = producer.begin_present(f_bb.Get(), list.Get());
+            list->Close();
+            ID3D12CommandList* cl[] = {list.Get()};
+            queue->ExecuteCommandLists(1, cl);
+            producer.finish_present(queue.Get(), tok);
+            queue->Signal(ff.Get(), ++ffv);
+            while (ff->GetCompletedValue() < ffv) Sleep(1);
+            int fs = -1;
+            for (int i = 0; i < kSlots; ++i) if (sh.slots[i].state == kReady && sh.slots[i].frame_id == fid) fs = i;
+            if (fs >= 0 && with_vm) {
+                SlotMeta& sm = const_cast<SlotMeta&>(sh.slots[fs]);
+                sm.fp_depth[0] = 0.4f; sm.fp_depth[1] = 0.6f;
+            }
+            return fs;
+        };
+
+        auto drain_fit = [&](std::uint64_t target_fid) -> MotionFit {
+            MotionFit out{};
+            for (int i = 0; i < 8 && out.frame != target_fid; ++i) {
+                if (!fit_r.take_motion_fit(out)) {
+                    fit_r.begin_frame();
+                    fit_r.finish_frame(false, 0);
+                    fit_r.wait_idle();
+                }
+            }
+            return out;
+        };
+
+        auto fits_equal = [](const MotionFit& a, const MotionFit& b) {
+            auto near_eq = [](double x, double y) { return std::fabs(x - y) <= 1e-5 * std::max(1.0, std::fabs(y)); };
+            return near_eq(a.samples, b.samples) && near_eq(a.moving, b.moving) &&
+                   near_eq(a.gc[0], b.gc[0]) && near_eq(a.gc[1], b.gc[1]) &&
+                   near_eq(a.gg[0], b.gg[0]) && near_eq(a.gg[1], b.gg[1]) &&
+                   near_eq(a.cc[0], b.cc[0]) && near_eq(a.cc[1], b.cc[1]);
+        };
+
+        const int s_no_vm = publish_fit_frame(3101, false);
+        const int s_with_vm = publish_fit_frame(3102, true);
+        EXPECT(s_no_vm >= 0 && s_with_vm >= 0, "E036B: synthetic frames published");
+
+        if (s_no_vm >= 0 && s_with_vm >= 0) {
+            std::vector<std::uint16_t> obj_px;
+            std::uint32_t obj_w = 0, obj_h = 0;
+
+            // 1. Absence of adapter (no kViewmodel), fit-only: kPObject stays unallocated, fit computed.
+            fit_r.set_viewmodel(false, 0);
+            fit_r.begin_frame();
+            const IngestedSource src_no_vm = fit_r.ingest(sh, s_no_vm);
+            EXPECT(src_no_vm.has_depth && src_no_vm.has_motion && !src_no_vm.has_viewmodel, "E036B: no-adapter frame ingested");
+            fit_r.analyze_motion(src_no_vm, fit_cam.clip_to_prev_clip, 1.0f, 1.0f, true, true, true, false, 3101, 0.0f, true);
+            EXPECT(!fit_r.object_allocated() && !fit_r.object_valid(), "E036B: absence of adapter fit-only leaves kPObject unallocated");
+            EXPECT(fit_r.character_source() == 0u, "E036B: absence of adapter character_source == 0");
+            fit_r.finish_frame(false, 0);
+            fit_r.wait_idle();
+            EXPECT(!fit_r.read_back(5, obj_px, obj_w, obj_h), "E036B: read_back(kPObject) rejected when unallocated");
+            const MotionFit fit_no_adapter = drain_fit(3101);
+            EXPECT(fit_no_adapter.frame == 3101 && fit_no_adapter.samples > 0 && fit_no_adapter.moving > 0 && fit_no_adapter.gg[0] > 0,
+                   "E036B: no-adapter fit-only returned non-trivial fit (samples=%.0f moving=%.0f)", fit_no_adapter.samples, fit_no_adapter.moving);
+
+            // 2. With adapter + stale held_between_, fit-only: kPObject still unallocated, viewmodel_character skipped.
+            fit_r.set_viewmodel(true, 0);
+            fit_r.set_held_between(true, 0.5f);
+            fit_r.begin_frame();
+            const IngestedSource src_vm = fit_r.ingest(sh, s_with_vm);
+            EXPECT(src_vm.has_depth && src_vm.has_motion && src_vm.has_viewmodel, "E036B: adapter frame ingested");
+            fit_r.analyze_motion(src_vm, fit_cam.clip_to_prev_clip, 1.0f, 1.0f, true, true, true, false, 3102, 0.0f, true);
+            EXPECT(!fit_r.object_allocated() && !fit_r.object_valid(), "E036B: hybrid fit-only leaves kPObject unallocated even with adapter and held_between_");
+            EXPECT(fit_r.character_source() == 0u, "E036B: hybrid fit-only skips viewmodel_character");
+            fit_r.finish_frame(false, 0);
+            fit_r.wait_idle();
+            const MotionFit fit_hybrid = drain_fit(3102);
+            EXPECT(fit_hybrid.frame == 3102, "E036B: hybrid fit-only returned fit");
+
+            // 3. Motion reference overrides fit_only defensively -> forces full kPObject allocation/writes.
+            fit_r.set_motion_reference(true);
+            fit_r.begin_frame();
+            const IngestedSource src_mr = fit_r.ingest(sh, s_with_vm);
+            fit_r.analyze_motion(src_mr, fit_cam.clip_to_prev_clip, 1.0f, 1.0f, true, true, true, false, 3103, 0.0f, true);
+            EXPECT(fit_r.object_allocated() && fit_r.object_valid(), "E036B: motion_ref_ forces full kPObject even when fit_only=true");
+            fit_r.finish_frame(false, 0);
+            fit_r.wait_idle();
+            fit_r.set_motion_reference(false);
+            (void)drain_fit(3103);
+
+            // 4. Full analysis (fit_only=false): equals fit-only MotionFit and activates viewmodel_character + read_back(5).
+            fit_r.begin_frame();
+            const IngestedSource src_full = fit_r.ingest(sh, s_with_vm);
+            fit_r.analyze_motion(src_full, fit_cam.clip_to_prev_clip, 1.0f, 1.0f, true, true, true, false, 3104, 0.0f, false);
+            EXPECT(fit_r.object_allocated() && fit_r.object_valid(), "E036B: full analysis allocates and validates kPObject");
+            EXPECT(fit_r.character_source() == 2u, "E036B: full analysis restores viewmodel_character");
+            fit_r.finish_frame(false, 0);
+            fit_r.wait_idle();
+            EXPECT(fit_r.read_back(5, obj_px, obj_w, obj_h) && obj_w == DW && obj_h == DH, "E036B: read_back(kPObject) succeeds after full");
+            const MotionFit fit_full = drain_fit(3104);
+            EXPECT(fit_full.frame == 3104, "E036B: full analysis returned fit");
+            EXPECT(fits_equal(fit_no_adapter, fit_full), "E036B: no-adapter fit-only matches full MotionFit exactly");
+            EXPECT(fits_equal(fit_hybrid, fit_full), "E036B: hybrid fit-only matches full MotionFit exactly");
+
+            // 5. Lost and recovered eligibility: full -> fit-only (no churn, no stale reads) -> return to full (recovers mask).
+            fit_r.begin_frame();
+            const IngestedSource src_lost = fit_r.ingest(sh, s_with_vm);
+            fit_r.analyze_motion(src_lost, fit_cam.clip_to_prev_clip, 1.0f, 1.0f, true, true, true, false, 3105, 0.0f, true);
+            EXPECT(fit_r.object_allocated() && !fit_r.object_valid(), "E036B: full->fit-only keeps kPObject allocated (no churn) and marks invalid");
+            EXPECT(fit_r.build_no_warp_mask(src_lost, fit_cam.clip_to_prev_clip, false, true, true) == nullptr,
+                   "E036B: build_no_warp_mask refuses stale kPObject after fit-only");
+            fit_r.finish_frame(false, 0);
+            fit_r.wait_idle();
+            EXPECT(!fit_r.read_back(5, obj_px, obj_w, obj_h), "E036B: read_back(kPObject) refuses stale kPObject after fit-only");
+            const MotionFit fit_recovered = drain_fit(3105);
+            EXPECT(fit_recovered.frame == 3105 && fits_equal(fit_recovered, fit_full), "E036B: re-entered fit-only matches full MotionFit");
+
+            fit_r.begin_frame();
+            const IngestedSource src_back = fit_r.ingest(sh, s_with_vm);
+            fit_r.analyze_motion(src_back, fit_cam.clip_to_prev_clip, 1.0f, 1.0f, true, true, true, false, 3106, 0.0f, false);
+            EXPECT(fit_r.object_allocated() && fit_r.object_valid(), "E036B: return to full re-validates kPObject");
+            EXPECT(fit_r.build_no_warp_mask(src_back, fit_cam.clip_to_prev_clip, false, true, true) != nullptr,
+                   "E036B: return to full restores generic build_no_warp_mask");
+            fit_r.finish_frame(false, 0);
+            fit_r.wait_idle();
+            EXPECT(fit_r.read_back(5, obj_px, obj_w, obj_h) && obj_w == DW && obj_h == DH, "E036B: read_back(kPObject) succeeds after return to full");
+            const MotionFit fit_back = drain_fit(3106);
+            EXPECT(fit_back.frame == 3106 && fits_equal(fit_back, fit_full), "E036B: return to full matches MotionFit");
+            std::printf("E036B fit-only motion analysis: equal fit verified (samples=%.0f moving=%.0f gc=(%.4g,%.4g))\n",
+                        fit_full.samples, fit_full.moving, fit_full.gc[0], fit_full.gc[1]);
+
+            const_cast<Shared&>(sh).slots[s_no_vm].state = kFree;
+            const_cast<Shared&>(sh).slots[s_with_vm].state = kFree;
+        }
+        fit_r.wait_idle();
+    }
+
     // Timing: GPU time of a whole presenter frame (Latewarp + blit), steady state.
     // Every 4th frame takes in a new game frame (ingest + rendered-frame Latewarp), like 30 fps -> 120 Hz.
     double total = 0; int samples = 0;

@@ -2188,10 +2188,17 @@ void render_thread() {
                 // (MotionReference, development - FW_MOTION_REF: what moves with the screen by the game's vectors alone, Renderer::set_motion_reference -
                 // held and shown along its own motion between game frames; no follow share, no character hold)
                 static const bool motion_ref = GetEnvironmentVariableW(L"FW_MOTION_REF", nullptr, 0) != 0;
+                // (StencilMask=1, development: the character from the game's stencil - see Renderer::stencil_character)
+                static const bool stencil_mask = GetEnvironmentVariableW(L"FW_STENCIL_MASK", nullptr, 0) != 0;
                 renderer.set_motion_reference(motion_ref);
                 const bool attached_mask = !hybrid_skip_generic && (settings.keep_attached || motion_ref) && s.has_depth && s.has_motion;
                 const bool mask = hud_mask || attached_mask;
                 incoming.masked = mask;
+                // E036B: In single-queue verified NVIDIA hybrid with no generic mask or kPObject consumer on this frame,
+                // run fit-only motion analysis (no kPObject allocation/writes) while keeping all scale/camera fit math.
+                const bool hybrid_verified = hybrid_module_verified && (!hybrid_verify_module || hybrid_module_logged);
+                const bool analyze_fit_only = hybrid_skip_generic && hybrid_verified && !mask && !motion_ref && !stencil_mask &&
+                                              !dump_requested && dump_stage == 0 && !g_rec.active && !settings.show_mask;
                 // Every frame with depth and motion vectors is analysed, whatever is kept still: besides the masks
                 // (and the shelved object interpolation) the analysis gives the per-frame fit that locks the motion
                 // vector scale and checks the game's camera (camera_check.hpp), which every game needs. (It does
@@ -2213,9 +2220,8 @@ void render_thread() {
                 camera_followed_now = false;
                 renderer.analyze_motion(s, cam.clip_to_prev_clip, float(mv_scale.scale(0, s.depth_rect.w)),
                                         float(mv_scale.scale(1, s.depth_rect.h)), mv_scale.valid, cam.depth_inverted != 0,
-                                        settings.near_camera_rule != 0, settings.turn_rule != 0, m.frame_id, floor_pivot_depth);
-                // (StencilMask=1, development: the character from the game's stencil - see Renderer::stencil_character)
-                static const bool stencil_mask = GetEnvironmentVariableW(L"FW_STENCIL_MASK", nullptr, 0) != 0;
+                                        settings.near_camera_rule != 0, settings.turn_rule != 0, m.frame_id, floor_pivot_depth,
+                                        analyze_fit_only);
                 if (stencil_mask)
                     renderer.stencil_character(s, cam.view_to_clip, cam.clip_to_prev_clip, float(mv_scale.scale(0, s.depth_rect.w)), float(mv_scale.scale(1, s.depth_rect.h)),
                                                mv_scale.valid, cam.depth_inverted != 0);
