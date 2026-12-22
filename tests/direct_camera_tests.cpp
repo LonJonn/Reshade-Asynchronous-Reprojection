@@ -6,6 +6,7 @@
 #include "addon/direct_camera.hpp"
 #include "presenter/camera_estimator.hpp"
 #include "presenter/direct_camera_gate.hpp"
+#include "presenter/pose.hpp"
 #include <cmath>
 #include <cstdio>
 #include <random>
@@ -519,6 +520,346 @@ static void test_addon_take() {
     delete sh;
 }
 
+// E036D helpers: convert measured points to generic MotionSamples and Camera to CameraBasis (as main.cpp does).
+static std::vector<MotionSample> to_motion_samples(const std::vector<CameraSearch::Point>& pts) {
+    std::vector<MotionSample> out;
+    out.reserve(pts.size());
+    for (const auto& p : pts) {
+        MotionSample s{};
+        s.x = p.x;
+        s.y = p.y;
+        s.mx = p.mx;
+        s.my = p.my;
+        s.depth = p.depth;
+        s.valid = 1.0f;
+        out.push_back(s);
+    }
+    return out;
+}
+
+static CameraBasis basis_from_camera(const Camera& c) {
+    auto v = [](const float* f) { return Vec3{f[0], f[1], f[2]}; };
+    return {v(c.pos), normalize(v(c.right)), normalize(v(c.up)), normalize(v(c.fwd))};
+}
+
+static bool camera_finite(const Camera& c) {
+    for (int i = 0; i < 16; ++i)
+        if (!std::isfinite(c.clip_to_prev_clip[i]) || !std::isfinite(c.view_to_clip[i])) return false;
+    for (int i = 0; i < 3; ++i)
+        if (!std::isfinite(c.right[i]) || !std::isfinite(c.up[i]) || !std::isfinite(c.fwd[i]) || !std::isfinite(c.pos[i])) return false;
+    return std::isfinite(c.fov) && c.fov > 0.0f;
+}
+
+static double worst_reproj_error(const Camera& cam, const std::vector<CameraSearch::Point>& pts, bool standard) {
+    double worst = 0.0;
+    for (const auto& p : pts) {
+        const double x = 2.0 * p.x / kW - 1.0, y = 1.0 - 2.0 * p.y / kH;
+        const double stored = standard ? 1.0 - p.depth : p.depth;
+        const double in[4] = {x, y, stored, 1.0};
+        double o[4]{};
+        for (int j = 0; j < 4; ++j)
+            for (int k = 0; k < 4; ++k) o[j] += in[k] * cam.clip_to_prev_clip[k * 4 + j];
+        const double px = (o[0] / o[3] - x) * 0.5 * kW, py = -(o[1] / o[3] - y) * 0.5 * kH;
+        worst = std::fmax(worst, std::hypot(px - p.mx, py - p.my));
+    }
+    return worst;
+}
+
+// E036D: Adapter-free startup with generic CameraEstimator and controller-only (zero mouse) PoseModel.
+static void test_adapter_free_generic_and_controller() {
+    // 1. No adapter: direct camera is disallowed and never emits a block; generic search stays unpaused.
+    auto* sh = new Shared();
+    static MatrixCandidate out[kMatrixCandidates];
+    dc::set_allowed(false);
+    const int calls_before = g_search_calls;
+    const std::uint32_t n = dc::take(out, kMatrixCandidates, sh, true, &fake_search, nullptr);
+    EXPECT(n == 2 && dc::leading(out, n) == 0 && g_search_calls == calls_before + 1 && !dc::search_paused(),
+           "adapter-free take emits only generic search candidates and never pauses search");
+    DirectCameraGate gate;
+    const auto prep = DirectCameraGate::prepare(out, n, false, kW, kH);
+    std::uint32_t reason = 0;
+    EXPECT(!prep.present && gate.wants_samples(prep) && !gate.use(prep, DirectCameraGate::kNotJudged, reason) &&
+               reason == dc::kUnavailable,
+           "adapter-free gate requests generic motion samples and falls back cleanly");
+    delete sh;
+
+    // 2. Generic CameraEstimator + controller-only PoseModel (zero mouse events, right stick only).
+    std::mt19937 rng(41);
+    CameraEstimator est;
+    PoseModel model;
+    PoseSettings ps;
+    ps.use_mouse = false;
+    ps.use_stick = true;
+    ps.auto_fraction = 0.25;
+    model.configure(ps);
+
+    const double fov = 1.15;
+    const double stick_gain_x = 1.8, stick_gain_y = -0.9, stick_power = 2.0;
+    const double fps = 30.0, latency = 0.02;
+    Pose prev_pose{0.0, 0.0, 0.0, {10.0, 2.0, -5.0}};
+    Pose cur_pose = prev_pose;
+    double t = 0.0, next_frame = 1.0 / fps;
+    std::uint64_t frame_id = 0;
+    int rejected = 0;
+    double worst_generic_err = 0.0;
+    double pred_sse = 0.0, hold_sse = 0.0;
+    int pred_n = 0;
+    std::vector<std::pair<double, double>> yaw_truth;
+
+    for (int step = 0; step < 22000; ++step) {
+        t += 0.001;
+        const double sx = 0.85 * std::sin(t * 0.9) + 0.25 * std::sin(t * 2.7);
+        const double sy = 0.45 * std::sin(t * 0.6 + 0.8);
+        cur_pose.yaw += stick_gain_x * StickHistory::curve(sx, stick_power) * 0.001;
+        cur_pose.pitch += stick_gain_y * StickHistory::curve(sy, stick_power) * 0.001;
+        cur_pose.pitch = std::clamp(cur_pose.pitch, -0.7, 0.7);
+        if ((step % 4) == 0) model.stick.add(t, std::round(sx * 1000.0) / 1000.0, std::round(sy * 1000.0) / 1000.0);
+        yaw_truth.push_back({t, cur_pose.yaw});
+
+        if (t >= next_frame) {
+            next_frame += 1.0 / fps;
+            const auto pts = measured(cur_pose, prev_pose, fov, fov, true, rng);
+            const auto samples = to_motion_samples(pts);
+            Camera game{};
+            game.depth_inverted = 0;
+            game.fov = float(fov);
+            game.estimated = 1;
+            const Camera cam = est.update(samples, kW, kH, game);
+            if (est.last_rejected()) ++rejected;
+            EXPECT(camera_finite(cam), "adapter-free generic CameraEstimator output is finite");
+            if (frame_id >= 5 && !est.last_rejected())
+                worst_generic_err = std::fmax(worst_generic_err, worst_reproj_error(cam, pts, true));
+            model.add_source(++frame_id, t, t + latency, basis_from_camera(cam), false, t + latency);
+            prev_pose = cur_pose;
+        }
+        if (step >= 18000 && (step % 8) == 0 && frame_id > 10) {
+            const Prediction p = model.predict(t + latency);
+            const double src_t = model.source_time();
+            const double target_t = src_t + p.horizon;
+            auto yaw_at = [&](double when) {
+                for (auto it = yaw_truth.rbegin(); it != yaw_truth.rend(); ++it) {
+                    if (it->first <= when) return it->second;
+                }
+                return 0.0;
+            };
+            const double delta_truth = yaw_at(target_t) - yaw_at(src_t);
+            const double err = p.yaw - delta_truth;
+            pred_sse += err * err;
+            hold_sse += delta_truth * delta_truth;
+            ++pred_n;
+        }
+    }
+    model.fit();
+    const auto& px = model.params(0);
+    const auto& py = model.params(1);
+    EXPECT(rejected == 0, "adapter-free generic CameraEstimator accepted all %llu frames (rejected %d)",
+           static_cast<unsigned long long>(frame_id), rejected);
+    EXPECT(worst_generic_err < 1.5, "adapter-free generic clip_to_prev_clip stays accurate (worst %.3f px)", worst_generic_err);
+    EXPECT(px.gain == 0.0 && py.gain == 0.0, "controller-only session learns zero mouse gain");
+    EXPECT(px.quality >= kMinFitQuality && py.quality >= kMinFitQuality,
+           "controller-only generic session reaches warp fit quality (yaw %.2f, pitch %.2f)", px.quality, py.quality);
+    EXPECT(std::fabs(px.stick_gain / stick_gain_x - 1.0) < 0.25 && px.stick_power == stick_power,
+           "controller-only yaw stick gain %.2f and curve %.0f learned from generic estimator", px.stick_gain, px.stick_power);
+    const double pred_rms = std::sqrt(pred_sse / std::max(1, pred_n));
+    const double hold_rms = std::sqrt(hold_sse / std::max(1, pred_n));
+    EXPECT(pred_n > 100 && pred_rms < hold_rms * 0.6,
+           "controller-only prediction beats holding the frame (%.2f vs %.2f mrad)", pred_rms * 1000.0, hold_rms * 1000.0);
+}
+
+// E036D: Direct camera capability loss and return within one session, with seamless generic estimator handover.
+static void test_direct_camera_loss_and_return_session() {
+    std::mt19937 rng(73);
+    dc::Source src;
+    DirectCameraGate gate;
+    CameraEstimator est;
+    MatrixCandidate buf[dc::kEntries + 4]{};
+    const double fov = 1.15;
+    Pose before{0.2, 0.05, 0.0, {100.0, 3.0, -40.0}};
+
+    auto step_frame = [&](bool direct_allowed, bool& used_direct, bool& paused_search, std::uint32_t& reason_out) {
+        Pose now = before;
+        now.yaw += 0.018;
+        now.pitch += 0.003;
+        now.pos = add(now.pos, {0.04, 0.0, 0.06});
+        const auto pts = measured(now, before, fov, fov, true, rng);
+        const auto samples = to_motion_samples(pts);
+
+        dc::Capture cap{};
+        if (direct_allowed) cap = capture(now, fov, true);
+        else cap.reason = dc::kLayout;
+        src.begin(cap);
+        const auto taken = src.take(buf, dc::kEntries + 4, direct_allowed, gate.verdict(), true);
+        src.end();
+        paused_search = taken.pause_search;
+
+        const auto prep = DirectCameraGate::prepare(buf, taken.count, false, kW, kH);
+        const bool want_samples = gate.wants_samples(prep);
+        const auto judged = (prep.present && want_samples) ? gate.judge(prep, pts, kW, kH) : DirectCameraGate::kNotJudged;
+        used_direct = gate.use(prep, judged, reason_out);
+
+        Camera game{};
+        game.depth_inverted = 0;
+        game.fov = float(fov);
+        game.estimated = 1;
+        Camera cam{};
+        if (used_direct) {
+            CameraEstimator::M3 turn{};
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j) turn[i][j] = prep.motion.turn[i][j];
+            cam = est.follow(turn, {prep.motion.move[0], prep.motion.move[1], prep.motion.move[2]},
+                             prep.motion.now.fov, kW, kH, game, prep.motion.before.fov);
+        } else {
+            cam = est.update(samples, kW, kH, game);
+            EXPECT(!est.last_rejected(), "generic fallback frame accepted cleanly");
+        }
+        EXPECT(camera_finite(cam), "session camera stays finite");
+        EXPECT(worst_reproj_error(cam, pts, true) < 1.5, "session clip_to_prev_clip stays accurate");
+        before = now;
+    };
+
+    // 1. Prime and prove direct camera until search pauses.
+    bool used = false, paused = false;
+    std::uint32_t reason = 0;
+    for (int i = 0; i < DirectCameraGate::kProveFrames + dc::Source::kSteadyBeforePause + 3; ++i)
+        step_frame(true, used, paused, reason);
+    EXPECT(gate.verdict() == kDirectProven && used && paused,
+           "session phase 1: direct camera proven and camera search paused");
+
+    // 2. Capability loss mid-session: search unpauses immediately, generic estimator takes over smoothly.
+    for (int i = 0; i < 8; ++i) {
+        step_frame(false, used, paused, reason);
+        EXPECT(!used && !paused && reason == dc::kUnavailable,
+               "session phase 2 frame %d: direct camera absent -> generic estimator active and search unpaused", i);
+    }
+
+    // 3. Capability return within the same session: resumes cleanly and re-pauses search once steady.
+    bool re_paused = false;
+    for (int i = 0; i < dc::Source::kSteadyBeforePause + 2; ++i) {
+        step_frame(true, used, paused, reason);
+        if (i == 0) EXPECT(!used && reason == dc::kNoPrevious, "first returned frame without previous uses generic estimator");
+        else EXPECT(used && gate.verdict() == kDirectProven, "returned frame %d resumes direct camera", i);
+        if (paused) re_paused = true;
+    }
+    EXPECT(re_paused, "session phase 3: camera search re-pauses after steady direct camera return");
+}
+
+// E036D: Invalid camera recovery (non-finite, mismatch, sustained disagreement -> rejection -> retry -> re-proven).
+static void test_invalid_camera_recovery() {
+    std::mt19937 rng(99);
+    DirectCameraGate gate;
+    CameraEstimator est;
+    const double fov = 1.2;
+    Pose before{0.1, -0.05, 0.0, {50.0, 2.0, 20.0}};
+
+    auto step_generic = [&](const Pose& now, const std::vector<CameraSearch::Point>& pts) {
+        Camera game{};
+        game.depth_inverted = 0;
+        game.fov = float(fov);
+        game.estimated = 1;
+        const Camera cam = est.update(to_motion_samples(pts), kW, kH, game);
+        EXPECT(camera_finite(cam) && !est.last_rejected(), "generic estimator handles invalid-camera frame cleanly");
+        EXPECT(worst_reproj_error(cam, pts, true) < 1.5, "generic fallback reprojection accurate during invalid camera");
+        before = now;
+    };
+
+    // 1. Prove direct camera first.
+    std::uint32_t reason = 0;
+    for (int i = 0; i < DirectCameraGate::kProveFrames; ++i) {
+        Pose now = before;
+        now.yaw += 0.02;
+        const auto pts = measured(now, before, fov, fov, true, rng);
+        const auto v = block_of(frame_from(now, before, fov, fov, true));
+        const auto d = DirectCameraGate::prepare(v.data(), std::uint32_t(v.size()), false, kW, kH);
+        const auto j = gate.judge(d, pts, kW, kH);
+        EXPECT(gate.use(d, j, reason), "initial proving frame %d followed", i);
+        Camera game{};
+        game.depth_inverted = 0;
+        game.estimated = 1;
+        CameraEstimator::M3 turn{};
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c) turn[r][c] = d.motion.turn[r][c];
+        est.follow(turn, {d.motion.move[0], d.motion.move[1], d.motion.move[2]}, d.motion.now.fov, kW, kH, game, d.motion.before.fov);
+        before = now;
+    }
+    EXPECT(gate.verdict() == kDirectProven, "proven before invalid-camera injection");
+
+    // 2. Inject non-finite camera matrix -> rejected for this frame, generic estimator takes over cleanly.
+    {
+        Pose now = before;
+        now.yaw += 0.02;
+        const auto pts = measured(now, before, fov, fov, true, rng);
+        dc::Frame bad = frame_from(now, before, fov, fov, true);
+        bad.view.m[13] = NAN;
+        const auto v = block_of(bad);
+        const auto d = DirectCameraGate::prepare(v.data(), std::uint32_t(v.size()), false, kW, kH);
+        EXPECT(d.present && d.reason == dc::kNotFinite && gate.wants_samples(d) &&
+                   !gate.use(d, DirectCameraGate::kNotJudged, reason) && reason == dc::kNotFinite,
+               "non-finite direct camera refused and samples requested");
+        step_generic(now, pts);
+    }
+
+    // 3. Inject depth-convention mismatch -> refused, generic estimator takes over cleanly.
+    {
+        Pose now = before;
+        now.yaw += 0.02;
+        const auto pts = measured(now, before, fov, fov, true, rng);
+        const auto v = block_of(frame_from(now, before, fov, fov, true));
+        const auto d = DirectCameraGate::prepare(v.data(), std::uint32_t(v.size()), true, kW, kH);
+        EXPECT(d.present && d.reason == dc::kMismatch && gate.wants_samples(d) &&
+                   !gate.use(d, DirectCameraGate::kNotJudged, reason) && reason == dc::kMismatch,
+               "mismatched depth convention refused and samples requested");
+        step_generic(now, pts);
+    }
+
+    // 4. Sustained disagreeing camera -> transitions to kDirectRejected; generic estimator handles every frame.
+    for (int i = 0; i < DirectCameraGate::kRejectDisagree; ++i) {
+        Pose now = before;
+        now.yaw += 0.02;
+        const auto pts = measured(now, before, fov, fov, true, rng, 0.04);
+        const auto v = block_of(frame_from(now, before, fov, fov, true));
+        const auto d = DirectCameraGate::prepare(v.data(), std::uint32_t(v.size()), false, kW, kH);
+        const auto j = gate.judge(d, pts, kW, kH);
+        EXPECT(j == DirectCameraGate::kDisagrees && !gate.use(d, j, reason),
+               "disagreeing frame %d rejected", i);
+        step_generic(now, measured(now, before, fov, fov, true, rng));
+    }
+    EXPECT(gate.verdict() == kDirectRejected, "sustained invalid camera transitions gate to kDirectRejected");
+
+    // 5. Wait out kRetryFrames while rejected (generic path remains active), then re-prove with valid frames.
+    {
+        Pose now = before;
+        now.yaw += 0.02;
+        const auto v = block_of(frame_from(now, before, fov, fov, true));
+        const auto d = DirectCameraGate::prepare(v.data(), std::uint32_t(v.size()), false, kW, kH);
+        for (int i = 0; i < DirectCameraGate::kRetryFrames; ++i) {
+            EXPECT(!gate.use(d, DirectCameraGate::kNotJudged, reason), "frame %d during retry cooldown not followed", i);
+        }
+        EXPECT(gate.verdict() == kDirectChecking, "gate returns to kDirectChecking after retry cooldown");
+    }
+
+    for (int i = 0; i < DirectCameraGate::kProveFrames; ++i) {
+        Pose now = before;
+        now.yaw += 0.02;
+        const auto pts = measured(now, before, fov, fov, true, rng);
+        const auto v = block_of(frame_from(now, before, fov, fov, true));
+        const auto d = DirectCameraGate::prepare(v.data(), std::uint32_t(v.size()), false, kW, kH);
+        const auto j = gate.judge(d, pts, kW, kH);
+        EXPECT(j == DirectCameraGate::kAgrees && gate.use(d, j, reason), "recovery frame %d agrees and is followed", i);
+        Camera game{};
+        game.depth_inverted = 0;
+        game.estimated = 1;
+        CameraEstimator::M3 turn{};
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c) turn[r][c] = d.motion.turn[r][c];
+        const Camera cam = est.follow(turn, {d.motion.move[0], d.motion.move[1], d.motion.move[2]},
+                                      d.motion.now.fov, kW, kH, game, d.motion.before.fov);
+        EXPECT(camera_finite(cam) && worst_reproj_error(cam, pts, true) < 0.5,
+               "recovered direct camera reprojection accurate on frame %d", i);
+        before = now;
+    }
+    EXPECT(gate.verdict() == kDirectProven, "gate re-proven after invalid camera recovery");
+}
+
 int main() {
     test_addon_take();
     test_block();
@@ -529,6 +870,9 @@ int main() {
     test_source();
     test_gate();
     test_follow();
+    test_adapter_free_generic_and_controller();
+    test_direct_camera_loss_and_return_session();
+    test_invalid_camera_recovery();
     if (failures) std::printf("%d failure(s)\n", failures);
     else std::printf("direct camera: all passed\n");
     return failures ? 1 : 0;
