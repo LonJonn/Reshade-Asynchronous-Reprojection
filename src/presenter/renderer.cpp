@@ -11284,8 +11284,27 @@ bool Renderer::ensure_private(PrivateId id, std::uint32_t w, std::uint32_t h, DX
     }
     made_here_[id] = true;
     p.width = w; p.height = h; p.format = format; p.state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-    device_->CreateUnorderedAccessView(p.texture.Get(), nullptr, nullptr, cpu(note_desc(kPrivUav + id, p.texture.Get())));
-    device_->CreateShaderResourceView(p.texture.Get(), nullptr, cpu(note_desc(kPrivSrv + id, p.texture.Get())));
+    bind_private_descriptors(id);
+    return true;
+}
+
+void Renderer::bind_private_descriptors(PrivateId id) {
+    if (!private_[id].texture) return;
+    device_->CreateUnorderedAccessView(private_[id].texture.Get(), nullptr, nullptr, cpu(note_desc(kPrivUav + id, private_[id].texture.Get())));
+    device_->CreateShaderResourceView(private_[id].texture.Get(), nullptr, cpu(note_desc(kPrivSrv + id, private_[id].texture.Get())));
+}
+
+bool Renderer::rotate_previous_colour(PrivateId from) {
+    if (split_ || share_sets_) return false;
+    auto& src = private_[from];
+    auto& prev = private_[kPPrevious];
+    if (!src.texture || !prev.texture || src.texture.Get() == prev.texture.Get()) return false;
+    if (src.width != prev.width || src.height != prev.height || src.format != prev.format) return false;
+    std::swap(src, prev);
+    bind_private_descriptors(from);
+    bind_private_descriptors(kPPrevious);
+    transition(prev, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    ++previous_colour_rotations_;
     return true;
 }
 
@@ -12424,11 +12443,27 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
     } else if (keep_previous_ && ingested_) {
         const PrivateId from = last_had_hudless_ ? kPHudless : kPBackbuffer;
         if (private_[from].texture && ensure_private(kPPrevious, private_[from].width, private_[from].height, private_[from].format)) {
-            transition(private_[from], D3D12_RESOURCE_STATE_COPY_SOURCE);
-            transition(private_[kPPrevious], D3D12_RESOURCE_STATE_COPY_DEST);
-            list_->CopyResource(private_[kPPrevious].texture.Get(), private_[from].texture.Get());
-            transition(private_[from], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            transition(private_[kPPrevious], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            bool can_rotate = false;
+            if (from == kPBackbuffer) {
+                // convert() unconditionally overwrites every pixel of kPBackbuffer immediately below.
+                can_rotate = private_[kPBackbuffer].width == bb.width && private_[kPBackbuffer].height == bb.height &&
+                             private_[kPBackbuffer].format == colour;
+            } else if (from == kPHudless) {
+                // Rotate kPHudless only when take_hudless() is guaranteed to overwrite every pixel of kPHudless
+                // with matching dimensions and format before any consumer reads it.
+                const auto& h = m.tex[kHudless];
+                can_rotate = sources[kHudless] != nullptr && h.width == bb.width && h.height == bb.height &&
+                             private_[kPHudless].width == bb.width && private_[kPHudless].height == bb.height &&
+                             private_[kPHudless].format == colour_format(static_cast<DXGI_FORMAT>(h.format));
+            }
+            if (!can_rotate || !rotate_previous_colour(from)) {
+                transition(private_[from], D3D12_RESOURCE_STATE_COPY_SOURCE);
+                transition(private_[kPPrevious], D3D12_RESOURCE_STATE_COPY_DEST);
+                list_->CopyResource(private_[kPPrevious].texture.Get(), private_[from].texture.Get());
+                transition(private_[from], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                transition(private_[kPPrevious], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                ++previous_colour_copies_;
+            }
             previous_valid_ = true;
             previous_from_hudless_ = last_had_hudless_;
         }
@@ -13003,7 +13038,7 @@ bool Renderer::read_back(int which, std::vector<std::uint16_t>& pixels, std::uin
     const SeamTool seam_tool(seam_tool_);  // (not the warp's reads - see seam_report)
     static const PrivateId kWhich[] = {kPBackbuffer, kPOutput, kPScene, kPDepth, kPMotion, kPObject, kPMask, kPHudScore, kPWorld, kPFill,
                                        kPStashColor, kPStashDepth, kPStashMotion, kPFlowB, kPStashHudless, kPStash2Color, kPStash2Hudless,
-                                       kPStash2Depth, kPStash2Motion, kPHudless, kPGen0, kPGen1, kPGen2, kPGenZ0, kPGenZ1, kPGenZ2, kPUi, kPWarpMask, kPRetLayer, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPMem0, kPPaths, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPTetherF, kPTetherA, kPRetCells, kPOwnMove, kPToPrev, kPTetherT, kPFit};
+                                       kPStash2Depth, kPStash2Motion, kPHudless, kPGen0, kPGen1, kPGen2, kPGenZ0, kPGenZ1, kPGenZ2, kPUi, kPWarpMask, kPRetLayer, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPMem0, kPPaths, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPTetherF, kPTetherA, kPRetCells, kPOwnMove, kPToPrev, kPTetherT, kPFit, kPPrevious};
     if (which < 0 || which >= int(std::size(kWhich))) return false;
     // (the sight reticles' layer: the history texture written last)
     // (the background memory: the one written last)
@@ -13118,11 +13153,15 @@ bool Renderer::read_back(int which, std::vector<std::uint16_t>& pixels, std::uin
     return true;
 }
 
+bool Renderer::read_back_previous(std::vector<std::uint16_t>& pixels, std::uint32_t& w, std::uint32_t& h) {
+    return read_back(52, pixels, w, h);
+}
+
 bool Renderer::write_back(int which, const std::vector<std::uint16_t>& pixels, std::uint32_t w, std::uint32_t h) {
     const SeamTool seam_tool(seam_tool_);  // (not the warp's reads - see seam_report)
     static const PrivateId kWhich[] = {kPBackbuffer, kPOutput, kPScene, kPDepth, kPMotion, kPObject, kPMask, kPHudScore, kPWorld, kPFill,
                                        kPStashColor, kPStashDepth, kPStashMotion, kPFlowB, kPStashHudless, kPStash2Color, kPStash2Hudless,
-                                       kPStash2Depth, kPStash2Motion, kPHudless, kPGen0, kPGen1, kPGen2, kPGenZ0, kPGenZ1, kPGenZ2, kPUi, kPWarpMask, kPRetLayer, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPMem0, kPPaths, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPTetherF, kPTetherA, kPRetCells, kPOwnMove, kPToPrev, kPTetherT, kPFit};
+                                       kPStash2Depth, kPStash2Motion, kPHudless, kPGen0, kPGen1, kPGen2, kPGenZ0, kPGenZ1, kPGenZ2, kPUi, kPWarpMask, kPRetLayer, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPMem0, kPPaths, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPTetherF, kPTetherA, kPRetCells, kPOwnMove, kPToPrev, kPTetherT, kPFit, kPPrevious};
     if (which < 0 || which >= int(std::size(kWhich)) || pixels.size() < std::size_t(w) * h * 4) return false;
     auto& p = kWhich[which] == kPMem0 ? private_[kPMem0 + std::max(shown_.mem, 0)]
             : split_ && shown_id(kWhich[which]) ? front_[kWhich[which]] : private_[kWhich[which]];
