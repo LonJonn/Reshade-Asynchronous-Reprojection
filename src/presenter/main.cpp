@@ -9,6 +9,7 @@
 #include "presenter/direct_camera_gate.hpp"
 #include "presenter/renderer.hpp"
 #include "presenter/nvidia_hybrid.hpp"
+#include "presenter/nvidia_presenter.hpp"
 #include "presenter/output_effects.hpp"
 #include "presenter/memory_guard.hpp"
 #include "presenter/refresh_budget.hpp"
@@ -1259,6 +1260,7 @@ void render_thread() {
     bool hybrid_module_verified = true;
     bool hybrid_fallback_xpar = false;
     bool hybrid_module_logged = false;
+    NvidiaHybridLogState hybrid_log_state{};
     std::string hybrid_reject_reason;
     if (nvidia_hybrid) {
         if (!latewarp_dir_from_env) {
@@ -1619,6 +1621,9 @@ void render_thread() {
         // XPAR's own warp engine (chosen, or Latewarp not available): the one that moves objects and shows the
         // game's generated images.
         auto own_engine_on = [&]() { return settings.warp_engine == 1 || !latewarp.ready() || hybrid_fallback_xpar; };
+        auto hybrid_eligible = [&](bool own) {
+            return is_nvidia_hybrid_eligible({nvidia_hybrid, own, g_app.in_process, renderer.split(), renderer.warp_only()});
+        };
         // Moving objects without frame generation (option): XPAR moves them itself, one game frame late.
         // The game's frame generation is on and its images are not coming with the frames (NVIDIA Latewarp
         // chosen, or a kind of frame generation XPAR does not take): step aside.
@@ -1674,7 +1679,7 @@ void render_thread() {
             // Set viewmodel intake BEFORE the first ingest so frame 0 captures kPVmCover under E033 hybrid as well as XPAR.
             {
                 const bool own_now = own_engine_on();
-                const bool hybrid_vm_now = nvidia_hybrid && !own_now && !g_app.in_process && !renderer.split() && !renderer.warp_only();
+                const bool hybrid_vm_now = hybrid_eligible(own_now);
                 renderer.set_viewmodel((own_now || hybrid_vm_now) && settings.viewmodel_mask != 0, int(std::min(settings.viewmodel_view, 2u)));
             }
             intake = {};
@@ -2176,8 +2181,7 @@ void render_thread() {
                 game_has_hud_layers = s.has_hudless && s.has_ui && settings.use_ui_tags;
                 // E033 opt-in NVIDIA hybrid with trusted HUD layers routes the exact viewmodel mask directly to
                 // Latewarp.NoWarpMask and HUD via HudlessColor/UIColorAlpha, avoiding redundant generic mask work.
-                const bool hybrid_skip_generic = nvidia_hybrid && !own_engine_on() && !g_app.in_process && !renderer.split() &&
-                                                 !renderer.warp_only() && !frame_generation && game_has_hud_layers;
+                const bool hybrid_skip_generic = hybrid_eligible(own_engine_on()) && !frame_generation && game_has_hud_layers;
                 // Two independent parts of the no-warp mask: the HUD (only games without HUD layers) and
                 // what moves with the camera (every game: third-person character, first-person weapon).
                 const bool hud_mask = settings.no_warp_mask && !game_has_hud_layers && s.has_depth;
@@ -3058,7 +3062,7 @@ void render_thread() {
         // FrameWarp's own warp engine when chosen, when Latewarp is not available, on strict hybrid verification
         // fallback, or while a split-queue intake is draining across a live WarpEngine 1 -> 0 switch.
         const bool own_engine = own_engine_on() || renderer.split();
-        const bool hybrid_vm_enabled = nvidia_hybrid && !own_engine && !g_app.in_process && !renderer.split() && !renderer.warp_only();
+        const bool hybrid_vm_enabled = hybrid_eligible(own_engine);
         HybridDecision hybrid_decision{};
         bool hybrid_vm_used = false;
         static std::uint32_t hybrid_vm_warps_total = 0;
@@ -3257,40 +3261,6 @@ void render_thread() {
                 inputs.no_warp_mask = renderer.no_warp_mask();
                 inputs.mask_rect = source.color_rect;
             }
-            if (nvidia_hybrid && !own_engine) {
-                ID3D12Resource* const vm_mask = renderer.viewmodel_cover_mask(source);
-                HybridPolicyInput hpi{};
-                hpi.opt_in = true;
-                hpi.own_engine = own_engine;
-                hpi.latewarp_ready = latewarp.ready();
-                hpi.in_process = g_app.in_process;
-                hpi.split_queues = renderer.split();
-                hpi.warp_only = renderer.warp_only();
-                hpi.frame_generation = frame_generation;
-                hpi.trusted_hud_layers = source.has_hudless && source.has_ui && settings.use_ui_tags != 0;
-                hpi.viewmodel_enabled = settings.viewmodel_mask != 0;
-                hpi.has_exact_viewmodel = vm_mask != nullptr;
-                hpi.has_standard_mask = source_masked && renderer.no_warp_mask() != nullptr;
-                hpi.module_verified = hybrid_module_verified;
-                hybrid_decision = decide_nvidia_hybrid(hpi);
-                static HybridMaskMode last_hybrid_mode = HybridMaskMode::kStandard;
-                static bool last_hybrid_active = false;
-                if (hybrid_decision.active != last_hybrid_active || hybrid_decision.mask_mode != last_hybrid_mode) {
-                    logf("E033 NVIDIA hybrid state: active=%d, mode=%s", int(hybrid_decision.active), hybrid_decision.reason);
-                    last_hybrid_active = hybrid_decision.active;
-                    last_hybrid_mode = hybrid_decision.mask_mode;
-                }
-                if (hybrid_decision.active) {
-                    inputs.ui_premultiplied = hybrid_ui_premul >= 0 ? (hybrid_ui_premul != 0) : source.ui_from_hudless;
-                    if (hybrid_decision.mask_mode == HybridMaskMode::kExactViewmodel) {
-                        inputs.no_warp_mask = vm_mask;
-                        inputs.mask_rect = source.color_rect;
-                        hybrid_vm_used = true;
-                    } else if (hybrid_decision.mask_mode == HybridMaskMode::kTrustedHudOnly) {
-                        inputs.no_warp_mask = nullptr;
-                    }
-                }
-            }
             const double z_sign = view_z_sign(source_camera.view_to_clip);
             if (own_engine) {
                 Mat4 m = clip_source_to_target(projection, view_matrix(source_basis, origin, z_sign), view_matrix(p.camera, origin, z_sign));
@@ -3451,26 +3421,60 @@ void render_thread() {
                     g_rec.note_output(crop ? crop_tag : shown_frame, line);
                 }
             } else {
-                warped = latewarp.evaluate(list, inputs, first_eval, view_matrix(p.camera, origin, z_sign),
-                                           view_matrix(source_basis, origin, z_sign), projection);
-                if (!hybrid_module_logged) {
-                    const LatewarpModuleInfo mi = Latewarp12::inspect_loaded_module();
+                const NvidiaFramePrepResult prep = prepare_nvidia_frame(
+                    inputs,
+                    NvidiaFramePrepInput{
+                        nvidia_hybrid,
+                        own_engine,
+                        latewarp.ready(),
+                        g_app.in_process,
+                        renderer.split(),
+                        renderer.warp_only(),
+                        frame_generation,
+                        source.has_hudless && source.has_ui && settings.use_ui_tags != 0,
+                        settings.viewmodel_mask != 0,
+                        source_masked,
+                        source.ui_from_hudless,
+                        hybrid_module_verified,
+                        hybrid_ui_premul,
+                        nvidia_hybrid ? renderer.viewmodel_cover_mask(source) : nullptr,
+                        source_masked ? renderer.no_warp_mask() : nullptr,
+                        source.color_rect,
+                    },
+                    hybrid_log_state);
+                hybrid_decision = prep.decision;
+                hybrid_vm_used = prep.hybrid_vm_used;
+                if (prep.state_changed) {
+                    logf("E033 NVIDIA hybrid state: active=%d, mode=%s", int(hybrid_decision.active), hybrid_decision.reason);
+                }
+                const NvidiaSubmitResult sub = submit_nvidia_frame(
+                    latewarp,
+                    NvidiaSubmitInput{
+                        list,
+                        &inputs,
+                        first_eval,
+                        view_matrix(p.camera, origin, z_sign),
+                        view_matrix(source_basis, origin, z_sign),
+                        projection,
+                        hybrid_verify_module,
+                        hybrid_module_logged,
+                        &hybrid_expect,
+                        &g_app.base_dir,
+                    });
+                warped = sub.warped;
+                hybrid_module_logged = sub.module_logged;
+                if (sub.module_inspected) {
+                    const auto& mi = sub.module_info;
                     logf("latewarp loaded module: loaded=%d path=%s version=%s sha256=%s count=%u (eval_ok=%d)",
                          int(mi.loaded), mi.path.u8string().c_str(), mi.version_string.c_str(), mi.sha256.c_str(),
-                         mi.module_count, int(warped));
-                    if (mi.loaded || warped) hybrid_module_logged = true;
-                    if (hybrid_verify_module) {
-                        const auto chk = verify_latewarp_module(mi, hybrid_expect, true);
-                        if (!chk.ok) {
-                            const bool shadowed = is_shadowed_by_adjacent_dll(mi, g_app.base_dir, hybrid_expect.expected_dll);
-                            hybrid_module_verified = false;
-                            hybrid_fallback_xpar = true;
-                            hybrid_reject_reason = (shadowed ? "shadowed by presenter-adjacent nvngx_latewarp.dll: " : "") + chk.reason;
-                            warped = false;
-                            logf("E033 NVIDIA hybrid: loaded module failed verification (%s); discarding frame and falling back to XPAR",
-                                 hybrid_reject_reason.c_str());
-                        }
-                    }
+                         mi.module_count, int(sub.eval_ok));
+                }
+                if (sub.module_rejected) {
+                    hybrid_module_verified = false;
+                    hybrid_fallback_xpar = true;
+                    hybrid_reject_reason = sub.reject_reason;
+                    logf("E033 NVIDIA hybrid: loaded module failed verification (%s); discarding frame and falling back to XPAR",
+                         hybrid_reject_reason.c_str());
                 }
                 if (warped && hybrid_vm_used) ++hybrid_vm_warps_total;
             }
@@ -3707,12 +3711,7 @@ void render_thread() {
             static std::uint32_t vm_csv_at = 0;
             const int vm = (renderer.viewmodel_warps() != vm_csv_at || (warped && hybrid_vm_used)) ? 1 : 0;
             vm_csv_at = renderer.viewmodel_warps();
-            const char* engine_label = !warped ? "none"
-                : own_engine ? "xpar"
-                : !hybrid_decision.active ? "latewarp"
-                : hybrid_decision.mask_mode == HybridMaskMode::kExactViewmodel ? "latewarp-hybrid-vm"
-                : hybrid_decision.mask_mode == HybridMaskMode::kTrustedHudOnly ? "latewarp-hybrid-hud"
-                : "latewarp-hybrid";
+            const char* engine_label = presenter_engine_label(warped, own_engine, hybrid_decision);
             wr(g_app.csv_outputs, "%lld,%llu,%d,%.6f,%.6f,%.4f,%.3f,%d,%lld,%lld,%lld,%u,%u,%u,%u,%lld,%ld,%lld,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.4f,%.4f,%.4f,%.4f,%.4f,%d,0,0,%.2f,%llu,%llu,%s,%s,%ld,%.8f,%.8f,%d,%s,%d\n",
                          qpc_now(), static_cast<unsigned long long>(source_frame), same_picture ? 2 : int(warped), applied.yaw, applied.pitch,
                          applied.horizon * 1000.0, renderer.last_gpu_ms(), mark, tm.submit, tm.gpu_start, tm.gpu_end, pstats.last_present_count,
