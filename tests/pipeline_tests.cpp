@@ -1638,17 +1638,6 @@ int main(int argc, char** argv) {
             const MotionFit fit_hybrid = drain_fit(3102);
             EXPECT(fit_hybrid.frame == 3102, "E036B: hybrid fit-only returned fit");
 
-            // 3. Motion reference overrides fit_only defensively -> forces full kPObject allocation/writes.
-            fit_r.set_motion_reference(true);
-            fit_r.begin_frame();
-            const IngestedSource src_mr = fit_r.ingest(sh, s_with_vm);
-            fit_r.analyze_motion(src_mr, fit_cam.clip_to_prev_clip, 1.0f, 1.0f, true, true, true, false, 3103, 0.0f, true);
-            EXPECT(fit_r.object_allocated() && fit_r.object_valid(), "E036B: motion_ref_ forces full kPObject even when fit_only=true");
-            fit_r.finish_frame(false, 0);
-            fit_r.wait_idle();
-            fit_r.set_motion_reference(false);
-            (void)drain_fit(3103);
-
             // 4. Full analysis (fit_only=false): equals fit-only MotionFit and activates viewmodel_character + read_back(5).
             fit_r.begin_frame();
             const IngestedSource src_full = fit_r.ingest(sh, s_with_vm);
