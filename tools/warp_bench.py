@@ -310,18 +310,58 @@ def turn(a):
     lap('scored')
     print(f'{a.px:g} px a game frame. Error in the parts of the picture beside the weapon, as a share of the mean brightness:')
     for name, _ in names:
-        for label, first, end in (('first 3 pictures', 0, 3), ('later', 3, a.count)):
+        groups = [(f'pictures {i}-{min(i + 2, a.count - 1)}', i, i + 3) for i in range(0, a.count, 3)]
+        for label, first, end in groups:
             r = [x for m, n, rows in done if m == name and first <= n < end for x in rows]
             own = [x for x in r if x['refresh'] < REFRESHES]
             mean = lambda k, q=own: float(np.nanmean([x[k] for x in q])) if q else float('nan')
-            print(f"  {name:14s} {label:17s} strip {mean('strip'):.3f} (by refresh {' '.join('%.3f' % mean('strip', [x for x in own if x['refresh'] == k]) for k in range(REFRESHES))})"
+            print(f"  {name:14s} {label:13s} strip {mean('strip'):.3f} (by refresh {' '.join('%.3f' % mean('strip', [x for x in own if x['refresh'] == k]) for k in range(REFRESHES))})"
                   f"  change {np.nanmean([x['change'] for x in r if not x.get('reset')]):.3f}, at a new picture {np.nanmean([x['change'] for x in r if x.get('reset')] or [np.nan]):.3f}"
                   f"  beside it {mean('beside'):.3f}  rest {mean('rest'):.3f}  weapon {mean('weapon'):.3f}  strip px {mean('px'):.0f}")
 
 
+def real(a):
+    """capture 8, three game frames of a real turn: the second one warped to the third one's camera, against the third one itself"""
+    s = Session(a.lab, cameras=True)
+    b = {k: np.array([float(v) for v in s.basis[s.number(8, k)].split()]) for k in WHICH}
+    yaw = [float(np.arctan2(b[k][10], b[k][9])) for k in WHICH]
+    pitch = [float(np.arcsin(b[k][11])) for k in WHICH]
+    c = f'{s.dir}/captures/capture_8_'
+    truth = load(c + 'hudless.f16')[..., :3]
+    solid = {k: grow(np.repeat(np.repeat(load(f'{c}{WHICH[k]}depth.f16')[..., 0] > 1 / 20, 2, 0), 2, 1), 6) for k in ('prev', 'current')}
+    move = b['current'][:3] - b['prev'][:3]
+    side, ahead = float(move @ b['prev'][3:6]), float(move @ b['prev'][9:12])
+    # the camera the presenter follows from frame to frame, against the pictures: the frame before looked up with it
+    for line in open(s.cameras(8)):
+        if line.startswith('current clip_to_prev_clip'):
+            m = np.array([float(v) for v in line.split()[2:]]).reshape(4, 4)
+    was = load(c + 'prev_hudless.f16')[..., :3]
+    far = np.repeat(np.repeat(load(c + 'depth.f16')[..., 0], 2, 0), 2, 1)
+    x, y = np.meshgrid((np.arange(W) + .5) / W * 2 - 1, 1 - (np.arange(H) + .5) / H * 2)
+    q = np.stack([x, y, far, np.ones_like(x)], -1) @ m
+    px, py = (q[..., 0] / q[..., 3] + 1) / 2 * W - .5, (1 - q[..., 1] / q[..., 3]) / 2 * H - .5
+    ok = (px > 4) & (px < W - 5) & (py > 4) & (py < H - 5) & ~solid['current'] & (bilinear(solid['prev'].astype(np.float32), px, py) == 0)
+    light = truth.mean()
+    ok &= np.random.default_rng(1).random(ok.shape) < .04  # (enough of them)
+    qx, qy, right = px[ok], py[ok], truth[ok]
+    off = lambda dx, dy: float(np.abs(was[np.rint(qy + dy).astype(int), np.rint(qx + dx).astype(int)] - right).mean() / light)
+    best = min((off(dx, dy), dx, dy) for dx in np.arange(-3, 3.1, .5) for dy in np.arange(-3, 3.1, .5))
+    print(f'the frame before followed by the camera: error {off(0, 0):.3f}; best with a shift of {best[1]:g}, {best[2]:g} px: {best[0]:.3f}', flush=True)
+    for name, setup in [v.split(':', 1) for v in a.variants.split(';')]:
+        run(a.lab, a.out, setup.split(',') + [s.frame(8, 'prev2'), 'warp skip 0.01 0 discard', s.frame(8, 'prev')] +
+            [f'warp {name}_{k} {(yaw[2] - yaw[1]) * k / 4} {(pitch[2] - pitch[1]) * k / 4} {side * k / 4} {ahead * k / 4}' for k in (1, 2, 3, 4)])
+        got = load(f'{a.out}/{name}_4.f16')[..., :3]
+        t = yaw[2] - yaw[1]
+        sx, sy = turned(t, (0, 0, W, H))  # (its world is left-handed: a growing angle turns right)
+        strip = ~solid['current'] & (bilinear(solid['prev'].astype(np.float32), sx, sy) > 0)
+        e = np.abs(got - truth).mean(2) / light
+        rest = ~solid['current'] & ~grow(strip, 24)
+        print(f'  {name:10s} strip {e[strip].mean():.3f} ({int(strip.sum())} px)  rest {e[rest].mean():.3f}')
+
+
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('what', choices=['reproduce', 'turn'])
+    p.add_argument('what', choices=['reproduce', 'turn', 'real'])
     p.add_argument('--lab', required=True)
     p.add_argument('--out', required=True)
     p.add_argument('--px', type=float, default=110)
