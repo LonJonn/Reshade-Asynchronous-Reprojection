@@ -216,6 +216,8 @@ struct LoopState {
     bool wait_for_refresh(const Settings& settings, bool generation_aside, bool latewarp_aside);
     void resync_pacing();
     void update_latency_and_lead(const Settings& settings, bool same_picture, bool warped, const Prediction& applied, double now);
+    void configure_pose(const Settings& settings);
+    Prediction predict_target_camera(const Settings& settings, double now);
     bool service_latewarp();
     WarpResult evaluate_latewarp(ID3D12GraphicsCommandList* list, const Settings& settings, const Prediction& p, double now);
 

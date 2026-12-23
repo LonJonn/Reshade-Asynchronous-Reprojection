@@ -69,6 +69,7 @@ add_custom_target(shader_pack DEPENDS "${FW_SHADER_PACK}")  # (one target: two w
 add_executable(FrameWarpPresenter WIN32 src/presenter/main.cpp
                src/presenter/intake.cpp
                src/presenter/pacing.cpp
+               src/presenter/predict_step.cpp
                src/presenter/latewarp_session.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
 target_link_libraries(FrameWarpPresenter PRIVATE fw_presenter_core user32 pdh xinput cabinet)
 add_dependencies(FrameWarpPresenter shader_pack)
