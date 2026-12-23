@@ -20,7 +20,7 @@ cbuffer C : register(b0) {
     uint4 pic;                           // the picture's rectangle in the coverage
     uint channel, mask, value, seq;
     float near_depth; uint flags; float2 distance;  // flags: 1 depth inverted, 2 motion given, 4 picture given, 8 by depth, 16 the plane read as colour
-    float guard_depth; uint guard_limit; uint most; uint unused;
+    float guard_depth; uint guard_limit; uint most; float margin;  // (margin: rendered pixels the marks are grown by)
 };
 Texture2D<uint4> id_t : register(t0);
 Texture2D<float> depth_t : register(t1);
@@ -120,8 +120,25 @@ groupshared uint g_bin[48];  // (pixels, carried, world: 10 bits each - at most 
 }
 
 // Each output pixel from the 4x4 rendered pixels round it: all alike - that. Else the marks weighed by distance and, with the
-// picture, by how alike the picture is here and there; the step made one output pixel wide.
-[numthreads(8, 8, 1)] void cs_cover(uint3 id : SV_DispatchThreadID) {
+// picture, by how alike the picture is here and there; the step made one output pixel wide. With a margin the marks reach that much
+// further, whatever the colours say: an upscaler spreads the first-person models' edge over the pixels next to it, and what is not
+// marked there moves off with the scenery as a thin second outline (E048: a quarter of the weapon's colour one output pixel outside,
+// a sixth at two). The marks round a group are read once, for all of its pixels.
+groupshared uint g_count;
+groupshared uint g_marks[256];  // (16x16: 8 output pixels, at most a rendered one each, and 3 more either side)
+int2 marks_from(uint2 group) { return int2(floor((float2(int2(group * 8) - int2(pic.xy)) + 0.5) * float2(ext.zw) / float2(pic.zw) + jitter - 0.5)) - 3; }
+uint mark_at(int2 q, int2 from) {
+    const int2 i = q - from;
+    return all(i >= 0) && all(i < 16) ? g_marks[i.y * 16 + i.x] : marked(q);
+}
+[numthreads(8, 8, 1)] void cs_cover(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint gi : SV_GroupIndex) {
+    const int2 from = marks_from(group.xy);
+    if (gi == 0) g_count = 0;
+    GroupMemoryBarrierWithGroupSync();
+    uint mine = 0, before;
+    for (uint n = gi; n < 256; n += 64) { const uint one = marked(from + int2(n % 16, n / 16)); g_marks[n] = one; mine += one; }
+    if (mine) InterlockedAdd(g_count, mine, before);
+    GroupMemoryBarrierWithGroupSync();
     uint w, h;
     cover_u.GetDimensions(w, h);
     if (id.x >= w || id.y >= h) return;
@@ -130,17 +147,31 @@ groupshared uint g_bin[48];  // (pixels, carried, world: 10 bits each - at most 
     const bool open = !(flags & 8) || (m_u.Load(0) == seq && m_u.Load(44) <= guard_limit && m_u.Load(8) <= most);
     if (!open || any(p < 0) || any(p >= int2(pic.zw))) { cover_u[id.xy] = 0; return; }
     const float2 to_render = float2(ext.zw) / float2(pic.zw);
+    // (no edge near: nearly every group. Not where a rendered pixel is smaller than one of the picture: the 16 may not reach)
+    if (all(to_render <= 1) && (g_count == 0 || g_count == 256)) { cover_u[id.xy] = g_count ? 1 : 0; return; }
     const float2 u = (float2(p) + 0.5) * to_render + jitter - 0.5;
     const int2 base = int2(floor(u));
     uint sum = 0;
     float m[16];
     int k;
     for (k = 0; k < 16; ++k) {
-        const uint one = marked(base + int2(k % 4, k / 4) - 1);
+        const uint one = mark_at(base + int2(k % 4, k / 4) - 1, from);
         sum += one;
         m[k] = one;
     }
-    if (sum == 0 || sum == 16) { cover_u[id.xy] = sum ? 1 : 0; return; }
+    if (sum == 16) { cover_u[id.xy] = 1; return; }
+    float grown = 0;
+    if (margin > 0) {
+        // (a marked rendered pixel reaches half a pixel from its centre, and the margin; the end one output pixel wide)
+        float nearest = 1e6;
+        for (k = 0; k < 36; ++k) {
+            const int2 q = base + int2(k % 6, k / 6) - 2;
+            const float2 d = float2(q) - u;
+            if (mark_at(q, from)) nearest = min(nearest, dot(d, d));
+        }
+        grown = saturate((min(margin, 1.25) + 0.5 - sqrt(nearest)) / max(to_render.x, 1e-3) + 0.5);
+    }
+    if (sum == 0 || grown == 1) { cover_u[id.xy] = grown; return; }
     const float3 here = (flags & 4) ? pic_t.Load(int3(id.xy, 0)).rgb : float3(0, 0, 0);
     float total = 1e-6, on = 0;
     for (k = 0; k < 16; ++k) {
@@ -160,7 +191,7 @@ groupshared uint g_bin[48];  // (pixels, carried, world: 10 bits each - at most 
         on += weight * m[k];
     }
     const float sharp = max(1.0, 1.0 / max(to_render.x, 1e-3));
-    cover_u[id.xy] = saturate((on / total - 0.5) * sharp + 0.5);
+    cover_u[id.xy] = max(grown, saturate((on / total - 0.5) * sharp + 0.5));
 }
 )";
 
@@ -173,7 +204,8 @@ struct Constants {
     std::uint32_t flags;
     float distance[2];
     float guard_depth;
-    std::uint32_t guard_limit, most, unused;
+    std::uint32_t guard_limit, most;
+    float margin;
 };
 static_assert(sizeof(Constants) == 40 * 4);
 
@@ -395,7 +427,7 @@ void bind(ID3D12GraphicsCommandList* list, const Frame& f, const Plane& p, unsig
     c.near_depth = f.near_depth;
     c.flags = (f.depth_inverted ? 1u : 0u) | (f.motion ? 2u : 0u) | (f.picture ? 4u : 0u) | (f.by_depth ? 8u : 0u) | (colour ? 16u : 0u);
     c.distance[0] = f.distance[0]; c.distance[1] = f.distance[1];
-    c.guard_depth = f.guard_depth; c.guard_limit = f.guard_limit; c.most = f.most;
+    c.guard_depth = f.guard_depth; c.guard_limit = f.guard_limit; c.most = f.most; c.margin = f.margin;
     ID3D12DescriptorHeap* heaps[] = {g.heap.Get()};
     list->SetDescriptorHeaps(1, heaps);
     list->SetComputeRootSignature(g.root.Get());

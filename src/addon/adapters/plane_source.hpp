@@ -82,6 +82,7 @@ public:
         std::copy(c.clip_to_prev_clip, c.clip_to_prev_clip + 16, f.clip_to_prev);
         for (int i = 0; i < 2; ++i) { f.mv_scale[i] = c.mvec_scale[i]; f.jitter[i] = c.jitter[i]; }
         f.jitter_sign = s.jitter_sign;
+        f.margin = s.margin;
         f.near_depth = by_depth && !(guard > 0) ? 0.0f : limit;
         if (by_depth) {
             const float (&m)[16] = c.view_to_clip;

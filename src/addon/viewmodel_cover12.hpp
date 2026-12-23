@@ -47,6 +47,7 @@ struct Frame {
     bool by_depth = false;          // no plane: marked = nearer than near_depth (0: nothing yet, only measured)...
     float guard_depth = 0;          // ...if at most guard_limit pixels lie between near_depth and this
     std::uint32_t guard_limit = 0, most = 0;  // ...and at most this many are marked
+    float margin = 0;               // the coverage reaches this many rendered pixels past the marks (at most 1.25)
     float distance[2] = {};         // a depth value d lies at |distance[0] / (d + distance[1])|, in the camera's units
 };
 // By distance (by_depth): kBins of them, kBinsPerOctave to a doubling from 1 unit on; what lies beyond is not counted.

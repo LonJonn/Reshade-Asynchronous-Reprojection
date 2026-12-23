@@ -328,6 +328,34 @@ void test_cover(Gpu& g, Scene& s) {
         EXPECT(errors[c] < cases[c].limit, "%s: the edge %.3f px off", cases[c].name, errors[c]);
     }
     EXPECT(errors[0] < errors[5], "the right jitter sign is the better one");
+    // A margin (E048): everything within it is covered, whatever its colour, and nothing much further is.
+    for (int j = 0; j < 4; ++j) {
+        s.draw(g, kFirst, 12, kJitter[j * 2][0], kJitter[j * 2][1]);
+        vc::take(++id, s.depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, g.list.Get(), true, {0, 0, RW, RH});
+        g.barrier(s.depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COMMON);
+        g.barrier(s.motion.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
+        auto f = frame_of(s, id, s.depth.Get(), s.motion.Get(), s.picture[0].Get(), 1);
+        f.margin = 1;
+        vc::measure(f, g.list.Get());
+        ID3D12Resource* cover = vc::cover(f, g.list.Get());
+        g.barrier(s.depth.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        g.barrier(s.motion.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        EXPECT(cover != nullptr, "covered with a margin: %s", vc::stats().reason);
+        if (!cover) return;
+        const auto px = g.read(cover, 1);
+        const double scale = double(PW) / RW;
+        int inside = 0, beyond = 0, missed = 0, wrong = 0;
+        for (UINT y = 4; y + 4 < OH; ++y)
+            for (UINT x = 4; x + 4 < PW; ++x) {
+                const double d = hands(x + 0.5, y + 0.5) / scale;  // (rendered pixels outside the outline)
+                const int c = px[std::size_t(y) * OW + PX + x];
+                if (d < 0.5) { ++inside; missed += c < 250; }
+                if (d > 2.5) { ++beyond; wrong += c > 0; }
+            }
+        EXPECT(inside > 1000 && missed <= inside / 1000, "margin: %d of %d pixels within half a rendered pixel left out", missed, inside);
+        EXPECT(beyond > 1000 && wrong <= beyond / 10000, "margin: %d of %d pixels past 2.5 rendered pixels marked", wrong, beyond);
+        for (vc::Measured m; vc::poll(m);) {}
+    }
     // GPU time, at rest and alone
     for (int i = 0; i < 40; ++i) {
         vc::take(++id, s.depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, g.list.Get(), true, {});
@@ -469,7 +497,8 @@ void test_way(Gpu& g, Scene& s) {
         double outside = 1;
         if (shared) {
             const double e = edge_error(g.read(shared.Get(), 1), outside);
-            EXPECT(e < 0.5 && outside == 0, "the slot holds that frame's coverage (edge %.3f px off, %.0f wrong)", e, outside);
+            // (out by the margin, one rendered pixel, and no more)
+            EXPECT(std::abs(e - double(PW) / RW) < 0.5 && outside == 0, "the slot holds that frame's coverage (edge %.3f px off, %.0f wrong)", e, outside);
         }
         EXPECT(w.frames(10, kFirst, 0) == 10, "...and at rest, once trusted");
         // third person: the last hands' judgement is a few frames old - then nothing, and no harm to the trust
@@ -511,7 +540,7 @@ void test_by_depth(Gpu& g, Scene& s) {
         if (c.empty()) return;
         const double e = edge_error(c, outside);
         std::printf("by depth: edge %.3f output px off, %.0f wrong away from it; %s\n", e, outside, w.host.first_person_note().c_str());
-        EXPECT(e < 0.9 && outside == 0, "the hands, whole (edge %.3f px off, %.0f wrong)", e, outside);
+        EXPECT(std::abs(e - double(PW) / RW) < 0.9 && outside == 0, "the hands, whole and the margin (edge %.3f px off, %.0f wrong)", e, outside);
         const auto& m = w.producer.shared()->slots[w.slot];
         EXPECT(m.fp_depth[0] < 0.01f / 0.42f && m.fp_depth[0] > 0.01f / 2 && m.fp_depth[1] == 1, "the slice %.4f..%.4f", m.fp_depth[0], m.fp_depth[1]);
         // The very frame a wall is there, before any number is back: whatever goes out holds nothing.
@@ -583,10 +612,20 @@ float half(std::uint16_t h) {
 void replay(Gpu& g, const std::wstring& from, const std::wstring& to) {
     vc::set_device(g.device.Get());
     std::uint64_t id = 0;
-    for (int shot = 1; shot <= 2; ++shot)
+    for (int shot = 1; shot <= 9; ++shot)
         for (const wchar_t* which : {L"prev2_", L"prev_", L""}) {
             const std::wstring name = L"capture_" + std::to_wstring(shot) + L"_" + which;
             Half4 depth, motion, picture;
+            FILE* cameras = nullptr;
+            if (_wfopen_s(&cameras, (from + L"\\capture_" + std::to_wstring(shot) + L"_cameras.txt").c_str(), L"r") || !cameras) continue;  // (no such capture)
+            float jitter[2] = {};
+            for (char line[1024]; std::fgets(line, sizeof line, cameras);) {
+                const std::string start = std::string(!*which ? "current" : which[4] == L'2' ? "prev2" : "prev") + " view_to_clip";
+                float m[10] = {};
+                if (std::strncmp(line, start.c_str(), start.size()) == 0 && std::sscanf(line + start.size(), "%f %f %f %f %f %f %f %f %f %f", m, m + 1, m + 2, m + 3, m + 4, m + 5, m + 6, m + 7, m + 8, m + 9) == 10)
+                    { jitter[0] = m[8] / 2; jitter[1] = -m[9] / 2; }  // (of the picture: rendered pixels below)
+            }
+            std::fclose(cameras);
             if (!load(from + L"\\" + name + L"depth.f16", depth) || !load(from + L"\\" + name + L"motion.f16", motion) || !load(from + L"\\" + name + L"frame.f16", picture)) {
                 EXPECT(false, "%ls not read", name.c_str());
                 continue;
@@ -597,7 +636,7 @@ void replay(Gpu& g, const std::wstring& from, const std::wstring& to) {
             const auto mt = upload(g, motion.v.data(), w, h, 8, DXGI_FORMAT_R16G16B16A16_FLOAT), pt = upload(g, picture.v.data(), picture.w, picture.h, 8, DXGI_FORMAT_R16G16B16A16_FLOAT);
             struct Change { const char* what; float wall, tilt, longer, grass, post = 0; };
             std::vector<Change> changes = {{"as captured", 0, 0, 1, 0}};
-            if (!*which) {
+            if (!*which && shot <= 2) {
                 for (const float cm : {150.f, 100.f, 80.f, 60.f, 50.f, 45.f, 40.f, 35.f, 30.f, 25.f, 20.f}) changes.push_back({"wall ahead", cm, 0, 1, 0});
                 for (const float cm : {100.f, 60.f, 50.f, 40.f, 30.f}) changes.push_back({"wall at the side", cm, 2, 1, 0});
                 for (const float x : {1.5f, 2.f, 3.f, 4.f, 6.f}) changes.push_back({"longer weapon", 0, 0, x, 0});
@@ -622,6 +661,7 @@ void replay(Gpu& g, const std::wstring& from, const std::wstring& to) {
                 f.depth = dt.Get(); f.motion = mt.Get(); f.picture = pt.Get();
                 f.depth_ext = {0, 0, w, h}; f.out_w = picture.w; f.out_h = picture.h; f.picture_rect = {0, 0, picture.w, picture.h};
                 for (int i = 0; i < 4; ++i) f.clip_to_prev[i * 5] = 1;  // (nothing turns in these: the judgement by motion is not tried here)
+                f.jitter[0] = jitter[0] * w; f.jitter[1] = jitter[1] * h;
                 f.by_depth = true; f.distance[0] = 1; f.guard_limit = n / kGapStray;
                 Stalker2FirstPerson first{PlaneSignal{PlaneSignal::kDepth}};
                 PlaneSignal s;
@@ -633,6 +673,7 @@ void replay(Gpu& g, const std::wstring& from, const std::wstring& to) {
                     first.plane(s);
                     if (first.depth(lo, hi)) {
                         f.near_depth = 1 / s.near_distance; f.guard_depth = 1 / s.gap; f.most = s.most;
+                        f.jitter_sign = s.jitter_sign; f.margin = s.margin;
                         if (k == 8) cover = vc::cover(f, g.list.Get());
                     } else f.near_depth = 0;
                     g.run();

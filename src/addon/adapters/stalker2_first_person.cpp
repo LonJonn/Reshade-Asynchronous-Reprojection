@@ -81,6 +81,10 @@ void set_stalker2_signal(const std::string& text) {
 Stalker2FirstPerson::Stalker2FirstPerson(const PlaneSignal& s) : signal_(s) {
     signal_.near_distance = s.source == PlaneSignal::kDepth ? 0.0f : kMarkedReach;
     signal_.gap = 0;
+    // (depth: where the edge lies in 15 frames of 5 captures against the frame's jitter - E048 session 2. And the margin: one rendered
+    // pixel out DLSS still has a sixth of the weapon's colour in the picture)
+    if (s.source == PlaneSignal::kDepth) signal_.jitter_sign = 1;
+    signal_.margin = 1;
 }
 Stalker2FirstPerson::Stalker2FirstPerson() : Stalker2FirstPerson([] {
     std::lock_guard lock(g_mutex);

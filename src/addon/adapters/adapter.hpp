@@ -94,6 +94,7 @@ struct PlaneSignal {
     std::uint32_t mask = 0, value = 0;
     float near_distance = 0;            // the furthest a first-person model reaches, in the camera's units (kDepth, 0: not known now)
     float gap = 0;                      // kDepth: ...marked only in a frame with nothing between near_distance and this...
+    float margin = 0;                   // rendered pixels the coverage reaches past the marks: how far the upscaler spreads their edge
     std::uint32_t most = 0;             // ...and no more than this many pixels nearer (a wall come close all at once)
 };
 struct PlaneMeasure {  // (viewmodel_cover12::Measured, but for the bins; "tested": where the camera's own motion is past 2 px)
