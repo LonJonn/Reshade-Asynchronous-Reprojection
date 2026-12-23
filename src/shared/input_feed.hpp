@@ -267,6 +267,9 @@ inline bool view_target(const PredictFeed& f, const Settings& s, bool overlay_op
     return true;
 }
 
+// Whether the picture stands still: its newest frame older (s) than frames usually are when they come and two frames more.
+inline bool picture_stands(double age, double latency, double frame) { return frame > 0 && age > latency + 2 * frame; }
+
 // The presenter's auto horizon: how far past its frame's input cutoff the camera shown is - each refresh's displayed
 // camera time less the newest frame's time and the learned delay, the median of the last 240 refreshes (~1 s at 240 Hz), taken anew
 // every 30 (with fast snap on sustained shifts confirmed over 2 consecutive 30-refresh blocks); 0 or less: nothing to feed

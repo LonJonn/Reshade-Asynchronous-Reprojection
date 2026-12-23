@@ -1321,6 +1321,19 @@ static void feed_horizon_rules() {
     for (int i = 0; i < 480; ++i) h.add(-0.01);
     EXPECT(h.horizon() == 0.0, "a camera between past frames: nothing (%.4f)", h.horizon());
 
+    // A loading screen of a second between frames 15 ms apart that come 30 ms after their time: the picture stands, and its refreshes, each
+    // at the horizon's limit, leave what is fed as it was. Unknown frame interval: as if it moved.
+    EXPECT(!picture_stands(0.059, 0.030, 0.015) && picture_stands(0.061, 0.030, 0.015) && !picture_stands(9.0, 0.030, 0), "when the picture stands");
+    for (bool rule : {false, true}) {
+        h.reset();
+        for (int i = 0; i < 240; ++i) h.add(0.020);
+        for (int i = 0; i < 240; ++i) {
+            const double age = 0.030 + i / 240.0;
+            if (!rule || !picture_stands(age, 0.030, 0.015)) h.add(std::min(age, 0.1));
+        }
+        EXPECT(rule ? std::fabs(h.horizon() - 0.020) < 1e-9 : h.horizon() > 0.099, "after a loading screen (rule %d): %.4f", rule, h.horizon());
+    }
+
     // Sustained +20 ms step shift snaps within 60 refreshes (2 blocks of 30) instead of waiting 240.
     h.reset();
     for (int i = 0; i < 240; ++i) h.add(0.020);
