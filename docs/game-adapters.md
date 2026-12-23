@@ -23,6 +23,7 @@ so it costs other games nothing.
 | `kCapInputFeed` | where the game reads the mouse (observed, never changed) | [the predictive view](viewmodel-mask-and-predicted-camera.md) | any API |
 | `kCapViewTurn` | how to turn only the rendered camera (with the mouse reads) | the predictive view without moving the game's aim | X-Ray |
 | `kCapForegroundMouse` | the game's own raw mouse input, observed as it arrives (never changed) | every mouse report for the pose and the predictive feed while the game is in the foreground (E022) | X-Ray |
+| `kCapDirectCamera` | the engine's own verified world view and projection matrices | follow the game's camera directly without camera search or fitting (E030) | X-Ray |
 | `kCapSceneBehind`, `kCapOverlays` | the G-buffer behind the hands, screen-fixed overlays | nothing yet | reserved |
 
 Each can be switched off in `[FrameWarp]`: `AdapterHud=0`, `AdapterFirstPerson=0`, `AdapterInputFeed=0`, `AdapterViewTurn=0`,
@@ -119,8 +120,8 @@ retired that path.
 
 ### 4b. Foreground mouse (optional)
 
-Windows merges raw mouse input for a background receiver - the presenter's own registration - into ~8 ms reports, while
-the foreground game gets every report (E021: 0.995 ms against 8 ms). An adapter whose game takes its mouse from raw input
+Windows merges raw mouse input for a background receiver - the presenter's own registration - into coarser reports, while
+the foreground game gets every report. An adapter whose game takes its mouse from raw input
 in its own process can offer `kCapForegroundMouse` (descriptor: `install_foreground_mouse`, `remove_foreground_mouse`). The
 X-Ray one (`xray_mouse.cpp`) finds the game's raw mouse registration (`GetRegisteredRawInputDevices`) and puts a
 thread-specific `WH_GETMESSAGE` hook on the thread its `WM_INPUT` reaches - in the game's process only, no global hook. It
@@ -151,8 +152,8 @@ observer on a real registration. Set FW_TEST_MOUSE_MOVES=1 to include injected r
 ### 5. Test
 
 - `tests/adapter_tests.cpp`: feed synthetic events; check what is classified, and when trust is given and lost.
-- In game: the Debug section shows the adapter's name, state and capabilities. Use the outline views for first
-  person, and turn the camera for a minute before judging the predictive view, so the mouse gain is learned.
+- In game: the Debug section shows the adapter's name, state, capabilities, and weapon outline draw/warp counters. Turn
+  the camera for a minute before judging the predictive view, so the mouse gain is learned.
 
 ## What belongs in an adapter
 
