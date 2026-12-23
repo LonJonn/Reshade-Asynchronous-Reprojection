@@ -645,6 +645,8 @@ bool patch(void** entry, void* to) {
 }
 // (only an entry still ours is put back: another tool may have hooked it since)
 void unhook(Probe& p) {
+    static std::mutex once;  // (the probe's thread and the add-on's end can both come here: one would close the page the other writes)
+    std::lock_guard lock(once);
     if (!p.table) return;
     if (p.table[kSlotCalcSceneView] == reinterpret_cast<void*>(&hook_calc)) patch(&p.table[kSlotCalcSceneView], reinterpret_cast<void*>(p.calc));
     if (p.table[kSlotProjectionData] == reinterpret_cast<void*>(&hook_projection)) patch(&p.table[kSlotProjectionData], reinterpret_cast<void*>(p.projection));
