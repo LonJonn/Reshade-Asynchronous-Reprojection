@@ -643,13 +643,13 @@ bool g_feature_flush = false;      // (a change: the GPU lines now, for the time
 std::string feature_names(std::uint32_t off) {
     static const std::pair<std::uint32_t, const char*> names[] = {
         {kDevCarried, "weapon/character carried"}, {kDevHud, "HUD kept still"}, {kDevLimits, "passes limited to where they matter"},
-        {kDevProgressive, "progressive work (2026-11-20)"}, {kDevFewerSubmits, "fewer interruptions of the game (2026-11-21)"}};
+        {kDevProgressive, "progressive work (2026-11-20)"}};
     std::string out;
     for (const auto& [bit, name] : names)
         if (off & bit) { out += out.empty() ? "off: " : ", "; out += name; }
     return out.empty() ? "everything on, as shipped" : out;
 }
-constexpr std::uint32_t kTestedFeatures = kDevCarried | kDevHud | kDevLimits | kDevProgressive | kDevFewerSubmits;
+constexpr std::uint32_t kTestedFeatures = kDevCarried | kDevHud | kDevLimits | kDevProgressive;
 void apply_feature_test(Settings& s, Renderer& renderer) {
     // (development, FW_DEV_OFF=<DevFeature bits>: categories off from the start without the panel - the test game's batches)
     static const std::uint32_t env_off = [] {
@@ -661,7 +661,7 @@ void apply_feature_test(Settings& s, Renderer& renderer) {
     s.dev_features_off |= env_off;
     const std::uint32_t off = s.dev_features_off & kTestedFeatures;
     if (off & kDevCarried) { s.keep_attached = 0; s.follow_share = 0; s.hold_characters = 0; s.hold_reticles = 0; }
-    if (off & kDevHud) { s.no_warp_mask = 0; s.use_ui_tags = 0; s.game_hud_layers = 0; s.hud_learn = 0; s.hud_fill = 0; }
+    if (off & kDevHud) { s.no_warp_mask = 0; s.use_ui_tags = 0; s.game_hud_layers = 0; s.hud_learn = 0; }
     renderer.set_pass_limits(!(off & kDevLimits));
     renderer.set_hud_sparse(!(off & kDevProgressive));
     renderer.set_progressive_exact(!(off & kDevProgressive));
@@ -1398,7 +1398,7 @@ void render_thread() {
                                               (settings.hold_reticles != 0 && settings.keep_attached != 0));
             renderer.set_ui_from_hudless(settings.use_ui_tags != 0);
             // (before the first ingest, so frame 0 captures kPVmCover)
-            renderer.set_viewmodel(settings.viewmodel_mask != 0, int(std::min(settings.viewmodel_view, 2u)));
+            renderer.set_viewmodel(settings.viewmodel_mask != 0);
             intake = {};
             intake.slot = newest;
             const bool wants_samples = m.camera.estimated != 0;
@@ -2027,7 +2027,6 @@ void render_thread() {
                     if (!settings.game_hud_layers) renderer.reset_layer_trust();
                     renderer.build_no_warp_mask(for_mask, cam.clip_to_prev_clip, hud_mask, s.has_motion && mv_scale.valid, attached_mask,
                                                 cam.depth_inverted != 0, settings.hud_from_scene == 2,
-                                                false, 0,  // (no filling or stretching around held pixels: XPAR's own warp only)
                                                 settings.hold_reticles != 0, settings.follow_share != 0 && !motion_ref);
                     if (++mask_builds >= 300 && diag()) {
                         mask_builds = 0;
@@ -2466,7 +2465,7 @@ void render_thread() {
         // first-person draws): the first-person models by their exact outline, from the adapter's coverage and depth range
         // (Renderer::set_viewmodel) - Latewarp's NoWarpMask, with the game's HUD layers; for a frame without them, the warp as without
         // it. The panel's line: the last 10 s.
-        renderer.set_viewmodel(settings.viewmodel_mask != 0, int(std::min(settings.viewmodel_view, 2u)));
+        renderer.set_viewmodel(settings.viewmodel_mask != 0);
         {
             static std::uint32_t vm_refreshes = 0, vm_with = 0, hybrid_vm_at = 0;
             static std::int64_t vm_window = 0;
@@ -2804,11 +2803,11 @@ void render_thread() {
             const int n = ++captures;
             for (const auto& [which, name] : {std::pair{0, L"frame"}, std::pair{1, L"output"}, std::pair{2, L"scene"}, std::pair{3, L"depth"},
                                               std::pair{4, L"motion"}, std::pair{5, L"object"}, std::pair{6, L"mask"}, std::pair{7, L"hudscore"},
-                                              std::pair{8, L"world"}, std::pair{9, L"fill"}, std::pair{10, L"prev_frame"},
+                                              std::pair{8, L"world"}, std::pair{10, L"prev_frame"},
                                               std::pair{11, L"prev_depth"}, std::pair{12, L"prev_motion"}, std::pair{14, L"prev_hudless"},
                                               std::pair{15, L"prev2_frame"}, std::pair{16, L"prev2_hudless"}, std::pair{17, L"prev2_depth"},
                                               std::pair{18, L"prev2_motion"}, std::pair{19, L"hudless"},
-                                              std::pair{26, L"ui"}, std::pair{27, L"warp_mask"}, std::pair{28, L"layer"},
+                                              std::pair{26, L"ui"},
                                               std::pair{35, L"share"}}) {
                 std::vector<std::uint16_t> px;
                 std::uint32_t cw = 0, ch = 0;
