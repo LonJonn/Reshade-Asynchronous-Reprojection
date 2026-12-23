@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <emmintrin.h>
 #include <utility>
 #include <vector>
 
@@ -98,42 +99,78 @@ public:
         // Gauss-Newton with the exact Jacobian (one projection per sample and iteration). The rotation is
         // updated multiplicatively: R <- exp(delta) R, for which d(R c)/d(delta) = -[R c]x.
         M3 R = rotation(omega);
-        int used = 0;
-        auto evaluate = [&](const M3& Rm, const V3& t, double A[6][6], double g[6]) {
-            double sum = 0; int n = 0;
-            for (const auto& p : s) {
-                if (p.valid < 0.5f) continue;
-                const double X = (p.x - w * 0.5) / f, Y = -(p.y - h * 0.5) / f, d = p.depth;
-                const V3 c = mul(Rm, V3{X, Y, 1.0});
-                const double qx = c[0] + t[0] * d, qy = c[1] + t[1] * d, qz = std::max(c[2] + t[2] * d, 1e-6);
-                const double px = w * 0.5 + fp * qx / qz, py = h * 0.5 - fp * qy / qz;
-                const double r[2] = {px - (p.x + p.mx), py - (p.y + p.my)};
-                sum += r[0] * r[0] + r[1] * r[1]; ++n;
-                if (!A) continue;
-                // Each projection row depends on just one transverse coordinate and z.
-                // Expand dq/d(delta) = -[c]x and dq/dT = d * I so we never form the
-                // zero Ty column for x or Tx column for y. Accumulate x then y as before.
-                const double iz = 1.0 / qz;
-                const double sx = fp * iz, sy = -fp * iz;
-                const double zx = -fp * qx * iz * iz, zy = fp * qy * iz * iz;
-                auto accumulate = [&](const V3& turn, int axis, double lateral, double forward, double residual) {
-                    for (int i = 0; i < 3; ++i) {
-                        g[i] += turn[i] * residual;
-                        for (int j = i; j < 3; ++j) A[i][j] += turn[i] * turn[j];
-                        A[i][axis] += turn[i] * lateral;
-                        A[i][5] += turn[i] * forward;
-                    }
-                    g[axis] += lateral * residual;
-                    g[5] += forward * residual;
-                    A[axis][axis] += lateral * lateral;
-                    A[axis][5] += lateral * forward;
-                    A[5][5] += forward * forward;
-                };
-                accumulate({zx * c[1], sx * c[2] - zx * c[0], -sx * c[1]}, 3, sx * d, zx * d, r[0]);
-                accumulate({-sy * c[2] + zy * c[1], -zy * c[0], sy * c[0]}, 4, sy * d, zy * d, r[1]);
+        // The valid samples as separate arrays, two at a time (SSE2, which every x64 processor has). Each sum still adds the same
+        // numbers in the same order as one sample at a time would: the result is the same to the last bit.
+        FitScratch& q = fit_scratch();
+        const int used = q.load(s, w, h, f);
+        const int padded = used + (used & 1);
+        // Projects every sample with a turn and a move, keeps what the normal equations need of it, and returns the mean squared residual.
+        auto project = [&](const M3& Rm, const V3& t) {
+            const __m128d r00 = _mm_set1_pd(Rm[0][0]), r01 = _mm_set1_pd(Rm[0][1]), r02 = _mm_set1_pd(Rm[0][2]);
+            const __m128d r10 = _mm_set1_pd(Rm[1][0]), r11 = _mm_set1_pd(Rm[1][1]), r12 = _mm_set1_pd(Rm[1][2]);
+            const __m128d r20 = _mm_set1_pd(Rm[2][0]), r21 = _mm_set1_pd(Rm[2][1]), r22 = _mm_set1_pd(Rm[2][2]);
+            const __m128d t0 = _mm_set1_pd(t[0]), t1 = _mm_set1_pd(t[1]), t2 = _mm_set1_pd(t[2]);
+            const __m128d cx = _mm_set1_pd(w * 0.5), cy = _mm_set1_pd(h * 0.5), vf = _mm_set1_pd(fp), tiny = _mm_set1_pd(1e-6);
+            double sum = 0;
+            for (int i = 0; i < padded; i += 2) {
+                const __m128d X = _mm_loadu_pd(q.X + i), Y = _mm_loadu_pd(q.Y + i), d = _mm_loadu_pd(q.d + i);
+                const __m128d c0 = _mm_add_pd(_mm_add_pd(_mm_mul_pd(r00, X), _mm_mul_pd(r01, Y)), r02);
+                const __m128d c1 = _mm_add_pd(_mm_add_pd(_mm_mul_pd(r10, X), _mm_mul_pd(r11, Y)), r12);
+                const __m128d c2 = _mm_add_pd(_mm_add_pd(_mm_mul_pd(r20, X), _mm_mul_pd(r21, Y)), r22);
+                const __m128d qx = _mm_add_pd(c0, _mm_mul_pd(t0, d)), qy = _mm_add_pd(c1, _mm_mul_pd(t1, d));
+                const __m128d qz = _mm_max_pd(tiny, _mm_add_pd(c2, _mm_mul_pd(t2, d)));
+                const __m128d rx = _mm_sub_pd(_mm_add_pd(cx, _mm_div_pd(_mm_mul_pd(vf, qx), qz)), _mm_loadu_pd(q.tx + i));
+                const __m128d ry = _mm_sub_pd(_mm_sub_pd(cy, _mm_div_pd(_mm_mul_pd(vf, qy), qz)), _mm_loadu_pd(q.ty + i));
+                _mm_storeu_pd(q.c0 + i, c0); _mm_storeu_pd(q.c1 + i, c1); _mm_storeu_pd(q.c2 + i, c2);
+                _mm_storeu_pd(q.qx + i, qx); _mm_storeu_pd(q.qy + i, qy); _mm_storeu_pd(q.qz + i, qz);
+                _mm_storeu_pd(q.rx + i, rx); _mm_storeu_pd(q.ry + i, ry);
+                const __m128d e = _mm_add_pd(_mm_mul_pd(rx, rx), _mm_mul_pd(ry, ry));
+                sum += _mm_cvtsd_f64(e);
+                if (i + 1 < used) sum += _mm_cvtsd_f64(_mm_unpackhi_pd(e, e));
             }
-            used = n;
-            return n ? sum / n : 1e30;
+            return used ? sum / used : 1e30;
+        };
+        // J^T J (upper triangle) and J^T r of the samples as last projected. Each projection row depends on just one transverse
+        // coordinate and z: with dq/d(delta) = -[c]x and dq/dT = d * I, the x row has no Ty column and the y row no Tx column.
+        auto normal_equations = [&](double A[6][6], double g[6]) {
+            const __m128d vf = _mm_set1_pd(fp), nf = _mm_set1_pd(-fp), one = _mm_set1_pd(1.0), sign = _mm_set1_pd(-0.0);
+            const __m128d zero = _mm_setzero_pd();
+            // Sums both rows add to, x first (named by their two entries), and sums of one row each: x in the low half, y in the high.
+            __m128d a00_01 = zero, a02_12 = zero, a11_22 = zero, a05_15 = zero, a25_55 = zero, g0_1 = zero, g2_5 = zero;
+            __m128d a03_04 = zero, a13_14 = zero, a23_24 = zero, a33_44 = zero, a35_45 = zero, g3_4 = zero;
+            // (one sample: its turn columns, its transverse and forward move columns and its residual, each as x row | y row)
+            auto add = [&](__m128d v0, __m128d v1, __m128d v2, __m128d l, __m128d z, __m128d r) {
+                auto both = [](__m128d& to, __m128d k, __m128d a, __m128d b) {
+                    to = _mm_add_pd(to, _mm_mul_pd(_mm_unpacklo_pd(k, k), _mm_unpacklo_pd(a, b)));
+                    to = _mm_add_pd(to, _mm_mul_pd(_mm_unpackhi_pd(k, k), _mm_unpackhi_pd(a, b)));
+                };
+                both(a00_01, v0, v0, v1); both(a02_12, v2, v0, v1); both(a05_15, z, v0, v1); both(g0_1, r, v0, v1);
+                both(a25_55, z, v2, z); both(g2_5, r, v2, z);
+                const __m128d x12 = _mm_unpacklo_pd(v1, v2), y12 = _mm_unpackhi_pd(v1, v2);
+                a11_22 = _mm_add_pd(_mm_add_pd(a11_22, _mm_mul_pd(x12, x12)), _mm_mul_pd(y12, y12));
+                a03_04 = _mm_add_pd(a03_04, _mm_mul_pd(v0, l)); a13_14 = _mm_add_pd(a13_14, _mm_mul_pd(v1, l));
+                a23_24 = _mm_add_pd(a23_24, _mm_mul_pd(v2, l)); a33_44 = _mm_add_pd(a33_44, _mm_mul_pd(l, l));
+                a35_45 = _mm_add_pd(a35_45, _mm_mul_pd(l, z)); g3_4 = _mm_add_pd(g3_4, _mm_mul_pd(l, r));
+            };
+            for (int i = 0; i < padded; i += 2) {
+                const __m128d c0 = _mm_loadu_pd(q.c0 + i), c1 = _mm_loadu_pd(q.c1 + i), c2 = _mm_loadu_pd(q.c2 + i), d = _mm_loadu_pd(q.d + i);
+                const __m128d iz = _mm_div_pd(one, _mm_loadu_pd(q.qz + i));
+                const __m128d sx = _mm_mul_pd(vf, iz), sy = _mm_mul_pd(nf, iz);
+                const __m128d zx = _mm_mul_pd(_mm_mul_pd(_mm_mul_pd(nf, _mm_loadu_pd(q.qx + i)), iz), iz);
+                const __m128d zy = _mm_mul_pd(_mm_mul_pd(_mm_mul_pd(vf, _mm_loadu_pd(q.qy + i)), iz), iz);
+                const __m128d x0 = _mm_mul_pd(zx, c1), x1 = _mm_sub_pd(_mm_mul_pd(sx, c2), _mm_mul_pd(zx, c0)), x2 = _mm_xor_pd(sign, _mm_mul_pd(sx, c1));
+                const __m128d y0 = _mm_sub_pd(_mm_mul_pd(zy, c1), _mm_mul_pd(sy, c2)), y1 = _mm_xor_pd(sign, _mm_mul_pd(zy, c0)), y2 = _mm_mul_pd(sy, c0);
+                const __m128d lx = _mm_mul_pd(sx, d), ly = _mm_mul_pd(sy, d), fx = _mm_mul_pd(zx, d), fy = _mm_mul_pd(zy, d);
+                const __m128d rx = _mm_loadu_pd(q.rx + i), ry = _mm_loadu_pd(q.ry + i);
+                add(_mm_unpacklo_pd(x0, y0), _mm_unpacklo_pd(x1, y1), _mm_unpacklo_pd(x2, y2), _mm_unpacklo_pd(lx, ly), _mm_unpacklo_pd(fx, fy), _mm_unpacklo_pd(rx, ry));
+                if (i + 1 < used)
+                    add(_mm_unpackhi_pd(x0, y0), _mm_unpackhi_pd(x1, y1), _mm_unpackhi_pd(x2, y2), _mm_unpackhi_pd(lx, ly), _mm_unpackhi_pd(fx, fy), _mm_unpackhi_pd(rx, ry));
+            }
+            auto put = [](double& low, double& high, __m128d v) { _mm_storel_pd(&low, v); _mm_storeh_pd(&high, v); };
+            put(A[0][0], A[0][1], a00_01); put(A[0][2], A[1][2], a02_12); put(A[1][1], A[2][2], a11_22);
+            put(A[0][5], A[1][5], a05_15); put(A[2][5], A[5][5], a25_55); put(A[0][3], A[0][4], a03_04);
+            put(A[1][3], A[1][4], a13_14); put(A[2][3], A[2][4], a23_24); put(A[3][3], A[4][4], a33_44);
+            put(A[3][5], A[4][5], a35_45); put(g[0], g[1], g0_1); put(g[2], g[5], g2_5); put(g[3], g[4], g3_4);
         };
         double lambda = 0;
         auto prior_cost = [&](const V3& t) {
@@ -143,12 +180,14 @@ public:
             return lambda * c / used;
         };
         double best = 1e30, best_data = 1e30;
+        const double start = project(R, T);
         for (int it = 0; it < 5; ++it) {
+            // (the samples are already projected with R and T: at the start above, then by the step that was kept)
             double A[6][6] = {}, g[6] = {};
-            const double e = evaluate(R, T, A, g);
+            normal_equations(A, g);
             if (it == 0) {
                 if (prior && prior_weight > 0) lambda = prior_weight * (A[3][3] + A[4][4] + A[5][5]) / 3.0;
-                best = e + prior_cost(T); best_data = e;
+                best = start + prior_cost(T); best_data = start;
             }
             for (int i = 0; i < 6; ++i) for (int j = 0; j < i; ++j) A[i][j] = A[j][i];
             if (lambda > 0)
@@ -158,7 +197,7 @@ public:
             if (!solve6(A, g, step)) break;
             const M3 Rn = mul(rotation(V3{-step[0], -step[1], -step[2]}), R);
             const V3 Tn{T[0] - step[3], T[1] - step[4], T[2] - step[5]};
-            const double en_data = evaluate(Rn, Tn, nullptr, nullptr), en = en_data + prior_cost(Tn);
+            const double en_data = project(Rn, Tn), en = en_data + prior_cost(Tn);
             if (!(en < best)) break;
             const double gain = best - en;
             R = Rn; T = Tn; best = en; best_data = en_data;
@@ -418,6 +457,36 @@ public:
     }
 
 private:
+    // fit_motion's working arrays, kept from frame to frame (one set per thread): the valid samples - direction X, Y, depth, where the
+    // motion vector points (tx, ty) - and their last projection: turned (c), turned and moved (q), off by (r).
+    struct FitScratch {
+        double *X = nullptr, *Y = nullptr, *d = nullptr, *tx = nullptr, *ty = nullptr;
+        double *c0 = nullptr, *c1 = nullptr, *c2 = nullptr, *qx = nullptr, *qy = nullptr, *qz = nullptr, *rx = nullptr, *ry = nullptr;
+        // Returns the number of valid samples; an odd one out is followed by a copy of itself.
+        int load(const std::vector<MotionSample>& s, double w, double h, double f) {
+            const std::size_t room = s.size() + 2;
+            if (room > room_) {
+                memory_.resize(room * 13);
+                room_ = room;
+                double** const all[] = {&X, &Y, &d, &tx, &ty, &c0, &c1, &c2, &qx, &qy, &qz, &rx, &ry};
+                for (std::size_t k = 0; k < 13; ++k) *all[k] = memory_.data() + k * room;
+            }
+            int n = 0;
+            for (const auto& p : s) {
+                if (p.valid < 0.5f) continue;
+                X[n] = (p.x - w * 0.5) / f; Y[n] = -(p.y - h * 0.5) / f; d[n] = p.depth;
+                tx[n] = p.x + p.mx; ty[n] = p.y + p.my;
+                ++n;
+            }
+            if (n & 1) { X[n] = X[n - 1]; Y[n] = Y[n - 1]; d[n] = d[n - 1]; tx[n] = tx[n - 1]; ty[n] = ty[n - 1]; }
+            return n;
+        }
+    private:
+        std::vector<double> memory_;
+        std::size_t room_ = 0;
+    };
+    static FitScratch& fit_scratch() { thread_local FitScratch scratch; return scratch; }
+
     // The turn and the move of a frame, added to the camera put together so far.
     Camera advance(const V3& omega, const V3& T, const Camera& game, double w, double h, bool noisy, bool follow_zoom) {
         // The camera now sits at T in the previous camera's coordinates: world move = B_prev * T.
