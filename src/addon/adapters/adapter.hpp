@@ -143,6 +143,10 @@ struct AdapterDescriptor {
     // a present once the capability is given, whatever the predictive view; remove_view_turn takes those hooks out too (the same hooks).
     const char* (*install_direct_camera)() = nullptr;
     const char* short_name = nullptr;  // the game, for the title of the panel's adapter tab
+    // A development recording of the engine, reading only: called once at the start for the game's adapter; starts nothing unless its own ini
+    // key and detailed diagnostics are on.
+    void (*start_probe)() = nullptr;
+    void (*stop_probe)() = nullptr;
 };
 
 }  // namespace fw::adapters

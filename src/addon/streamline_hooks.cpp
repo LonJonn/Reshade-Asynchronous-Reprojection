@@ -1,4 +1,5 @@
 #include "addon/streamline_hooks.hpp"
+#include "addon/frame_points.hpp"
 #include "addon/sl_read.hpp"
 #include "addon/ui_probe.hpp"
 #include "common/inline_hook.hpp"
@@ -111,6 +112,7 @@ int hk_set_constants(const void* values, const void* frame, const void* viewport
                     break;
                 }
         }
+        if (got == sl::Constants::Camera) frame_points::at(frame_points::kConstants, id, &cam);
         // (a camera found unusable is left out: the upscaler's hooks publish the frames, camera estimated)
         if (got == sl::Constants::Camera && !g_producer->game_camera_unusable() && !g_producer->feed_publishing()) g_producer->on_constants(id, cam);
         // (no camera: published with the frame's tags - handle_tags - as an estimated one)
@@ -368,6 +370,7 @@ int hk_marker(std::uint32_t marker, const void* frame) {
     std::uint32_t id = 0;
     if (g_producer && read_frame_token(frame, &id)) {
         if (auto* s = stats()) { ++s->marker_calls; if (marker < 16) ++s->marker_counts[marker]; }
+        if (marker <= kPresentEnd) frame_points::at(static_cast<frame_points::Point>(marker), id);
         if (marker == kSimulationStart) g_producer->on_sim_start(id, qpc_now());
         else if (marker == kPresentStart) g_producer->on_present_marker(id);
         else if (marker == kRenderSubmitStart) g_producer->on_render_submit(id);

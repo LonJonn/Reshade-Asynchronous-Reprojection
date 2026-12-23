@@ -83,6 +83,12 @@ inline const char* health_name(Health::State s) {
     return s == Health::kHealthy ? "trusted" : s == Health::kDetached ? "let go" : "checking";
 }
 
+// Whether any capability switched on needs the frame's draws, targets and pipelines. Otherwise only the present and a new swap
+// chain are listened to: a game recording on many threads is not made to take the host's lock at every bind for nothing.
+inline bool needs_draw_events(std::uint32_t enabled) {
+    return (enabled & (kCapHud | kCapFirstPerson | kCapSceneBehind | kCapOverlays)) != 0;
+}
+
 // The ReShade events, registered only when the game has an adapter (host.cpp; the tests count the calls).
 class Registrar {
 public:

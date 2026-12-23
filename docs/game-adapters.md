@@ -11,6 +11,7 @@ so it costs other games nothing.
 | `host_logic.hpp` | Which adapter the game gets, whether it is trusted, which capabilities are on (no ReShade; unit-tested) |
 | `host.cpp` | The adapter table, the ReShade events turned into `AdapterEvent`, the hand-over to the producer |
 | `xray.cpp` | The X-Ray adapter: the worked example |
+| `stalker2.cpp`, `stalker2_engine.hpp`, `stalker2_view.cpp` | The S.T.A.L.K.E.R. 2 adapter: what it offers, finding the engine by name, the mouse and the probe |
 | `xray_input.cpp` | Its mouse hook (DirectInput 8) |
 | `xray_view.cpp`, `xray_view_math.hpp`, `rtti.hpp` | Its view turn: hooks on engine virtual functions |
 
@@ -58,6 +59,37 @@ The input hook checks for a relative mouse. The view hook also checks
 the camera layout, buffered reads, fitted sensitivity and presenter state.
 A failed view check cannot authorize changing input. A fault caught by
 the host disables all adapter output for the run.
+
+## S.T.A.L.K.E.R. 2
+
+`stalker2` matches `Stalker2-Win64-Shipping.exe` (Unreal 5.5.4, Direct3D 12). Its camera and HUD-less picture come from
+Streamline and are not offered again. An adapter that offers nothing told from draws gets no draw events
+(`needs_draw_events`), so the game's recording threads pay nothing.
+
+- **Foreground mouse:** X-Ray's observer, without the DirectInput evidence. Unreal may take its reports once a frame. The
+  presenter then keeps the background source (section 4b).
+- **First person:** `Stalker2Adapter` takes an optional classifier (a `GameAdapter`) and passes on only its
+  `kCapFirstPerson`. It goes in at `stalker2_create`.
+- **Predictive view:** not built. The panel says so. The probe below records what it needs.
+
+**The probe (E048).** While detailed diagnostics are on, `stalker2_view.cpp` observes `ULocalPlayer::CalcSceneView` and the
+`GetProjectionData` inside it, on the game's thread, through `UGSCLocalPlayer`'s function table. It changes nothing in the
+engine but those two table entries. `Stalker2Probe=0` in `[FrameWarp]` switches it off, and without diagnostics nothing is
+looked for or hooked. Offsets are looked up by class and property name in the exe's own tables. Any mismatch ends the probe with
+its reason in `ReShade.log` ("S.T.A.L.K.E.R. 2 probe"). The engine's view goes through the same trust rule as an adapter
+(`Health`), against Streamline's camera on turning frames only. Nothing uses the view yet. `stalker2_engine_tests <exe>` runs the
+finding on the game's exe without starting it.
+
+**Where a view turn would go.** Turn the rotation `GetProjectionData` returns, only inside `CalcSceneView`. Culling, shadows and
+Streamline's constants all derive from it. Gameplay's own calls come from elsewhere and never see it, so there is nothing to
+restore. The hands and weapon must turn too, about the camera, by the same angle. The probe tells which of these applies:
+
+1. They already hang on the camera or carry Unreal's first-person type: turn the view's first-person transform.
+2. They are ordinary meshes on the player: use Unreal's late update (`FLateUpdateManager`, made for VR and present in the exe).
+   It moves the render copies of a component and everything attached to it, and leaves the components alone.
+
+The forecast must also include the turn still owed by the game's smoothing: the part of counts already taken that the camera has
+not shown yet.
 
 ## Writing one for another game
 

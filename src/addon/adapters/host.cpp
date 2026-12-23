@@ -1,5 +1,8 @@
 #include "addon/adapters/host.hpp"
+#include "addon/frame_points.hpp"
 #include "addon/game_cost.hpp"
+#include "addon/adapters/stalker2.hpp"
+#include "addon/adapters/stalker2_view.hpp"
 #include "addon/adapters/xray.hpp"
 #include "addon/adapters/xray_input.hpp"
 #include "addon/adapters/xray_mouse.hpp"
@@ -26,6 +29,8 @@ const std::vector<AdapterDescriptor>& table() {
     static const std::vector<AdapterDescriptor> adapters = {
         {"xray", "X-Ray (S.T.A.L.K.E.R. Anomaly)", xray_matches, xray_create, xray_input::install, xray_view::install, xray_view::remove,
          xray_mouse::install, xray_mouse::remove, xray_view::install_camera, "Anomaly"},
+        {"stalker2", "S.T.A.L.K.E.R. 2", stalker2_matches, stalker2_create, stalker2_view::install_input_feed, nullptr, nullptr,
+         stalker2_view::install_mouse, xray_mouse::remove, nullptr, "S.T.A.L.K.E.R. 2", stalker2_view::start, stalker2_view::stop},
     };
     return adapters;
 }
@@ -34,6 +39,7 @@ HostCore g_core;
 std::mutex g_mutex;  // (events come from the game's threads; only ever taken when the game has an adapter)
 std::atomic<std::uint64_t> g_immediate{0};  // Direct3D 11: the immediate context's command list (from the present)
 bool g_registered = false;
+bool g_draw_events = false;  // (needs_draw_events: the draw, bind, pipeline and resource events registered too)
 HudSink g_hud_sink;  // (the producer's entry point for kCapHud - addon.cpp)
 ViewmodelWanted g_vm_wanted;  // (kCapFirstPerson: reprojection on - automatic since E020 - and the producer's entry point - addon.cpp)
 ViewmodelSink g_vm_sink;
@@ -432,7 +438,7 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
     e.kind = EventKind::kPresent;
     e.streamline_frame = streamline_current_frame();
     dispatch(e);
-    draw_filter_present();
+    if (g_draw_events) draw_filter_present();
     {
         game_cost::Scope cost(game_cost::kWeaponPresent);  // (E028)
         viewmodel_present(queue, chain);
@@ -441,6 +447,7 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
     feed_present();
     direct_camera_present();
     foreground_mouse_present();
+    frame_points::at(frame_points::kReShadePresent, static_cast<std::uint32_t>(e.streamline_frame));
 }
 void on_destroy_resource(device*, resource res) {
     {
@@ -465,30 +472,36 @@ void on_init_swapchain(swapchain* chain, bool) {
 class ReShadeRegistrar final : public Registrar {
 public:
     void register_events() override {
-        reshade::register_event<reshade::addon_event::init_pipeline>(FW_TIMED(kResourceEvents, on_init_pipeline));
-        reshade::register_event<reshade::addon_event::destroy_pipeline>(FW_TIMED(kResourceEvents, on_destroy_pipeline));
-        reshade::register_event<reshade::addon_event::bind_pipeline>(FW_TIMED(kAdapterEvents, on_bind_pipeline));
-        reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kAdapterEvents, on_bind_targets));
-        reshade::register_event<reshade::addon_event::bind_viewports>(FW_TIMED(kAdapterEvents, on_viewports));
-        reshade::register_event<reshade::addon_event::draw>(FW_TIMED(kAdapterEvents, on_draw));
-        reshade::register_event<reshade::addon_event::draw_indexed>(FW_TIMED(kAdapterEvents, on_draw_indexed));
+        g_draw_events = needs_draw_events(g_core.enabled());
+        if (g_draw_events) {
+            reshade::register_event<reshade::addon_event::init_pipeline>(FW_TIMED(kResourceEvents, on_init_pipeline));
+            reshade::register_event<reshade::addon_event::destroy_pipeline>(FW_TIMED(kResourceEvents, on_destroy_pipeline));
+            reshade::register_event<reshade::addon_event::bind_pipeline>(FW_TIMED(kAdapterEvents, on_bind_pipeline));
+            reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kAdapterEvents, on_bind_targets));
+            reshade::register_event<reshade::addon_event::bind_viewports>(FW_TIMED(kAdapterEvents, on_viewports));
+            reshade::register_event<reshade::addon_event::draw>(FW_TIMED(kAdapterEvents, on_draw));
+            reshade::register_event<reshade::addon_event::draw_indexed>(FW_TIMED(kAdapterEvents, on_draw_indexed));
+            reshade::register_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy_resource));
+        }
         reshade::register_event<reshade::addon_event::present>(FW_TIMED(kPresentAdapter, on_present));
-        reshade::register_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy_resource));
         reshade::register_event<reshade::addon_event::init_swapchain>(FW_TIMED(kOther, on_init_swapchain));
         g_registered = true;
     }
     void unregister_events() override {
         if (!g_registered) return;
         reshade::unregister_event<reshade::addon_event::init_swapchain>(FW_TIMED(kOther, on_init_swapchain));
-        reshade::unregister_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy_resource));
         reshade::unregister_event<reshade::addon_event::present>(FW_TIMED(kPresentAdapter, on_present));
-        reshade::unregister_event<reshade::addon_event::draw_indexed>(FW_TIMED(kAdapterEvents, on_draw_indexed));
-        reshade::unregister_event<reshade::addon_event::draw>(FW_TIMED(kAdapterEvents, on_draw));
-        reshade::unregister_event<reshade::addon_event::bind_viewports>(FW_TIMED(kAdapterEvents, on_viewports));
-        reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kAdapterEvents, on_bind_targets));
-        reshade::unregister_event<reshade::addon_event::bind_pipeline>(FW_TIMED(kAdapterEvents, on_bind_pipeline));
-        reshade::unregister_event<reshade::addon_event::destroy_pipeline>(FW_TIMED(kResourceEvents, on_destroy_pipeline));
-        reshade::unregister_event<reshade::addon_event::init_pipeline>(FW_TIMED(kResourceEvents, on_init_pipeline));
+        if (g_draw_events) {
+            reshade::unregister_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy_resource));
+            reshade::unregister_event<reshade::addon_event::draw_indexed>(FW_TIMED(kAdapterEvents, on_draw_indexed));
+            reshade::unregister_event<reshade::addon_event::draw>(FW_TIMED(kAdapterEvents, on_draw));
+            reshade::unregister_event<reshade::addon_event::bind_viewports>(FW_TIMED(kAdapterEvents, on_viewports));
+            reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kAdapterEvents, on_bind_targets));
+            reshade::unregister_event<reshade::addon_event::bind_pipeline>(FW_TIMED(kAdapterEvents, on_bind_pipeline));
+            reshade::unregister_event<reshade::addon_event::destroy_pipeline>(FW_TIMED(kResourceEvents, on_destroy_pipeline));
+            reshade::unregister_event<reshade::addon_event::init_pipeline>(FW_TIMED(kResourceEvents, on_init_pipeline));
+        }
+        g_draw_events = false;
         g_registered = false;
     }
 };
@@ -513,15 +526,18 @@ void init(HudSink hud_sink, ViewmodelWanted viewmodel_wanted, ViewmodelSink view
     g_target_details = !g_fast_events || g_core.needs_target_details();
     char text[200];
     if (g_core.active())
-        std::snprintf(text, sizeof(text), "FrameWarp: game adapter %s (capabilities 0x%x, switched on 0x%x; fast events %s) - checking it before use",
-                      g_core.name(), g_core.offered(), g_core.enabled(), g_fast_events ? "on" : "off (AdapterFastEvents=0)");
+        std::snprintf(text, sizeof(text), "FrameWarp: game adapter %s (capabilities 0x%x, switched on 0x%x; draw events %s) - checking it before use",
+                      g_core.name(), g_core.offered(), g_core.enabled(),
+                      !g_draw_events ? "not needed" : g_fast_events ? "on, fast" : "on, every one (AdapterFastEvents=0)");
     else
         std::snprintf(text, sizeof(text), "FrameWarp: no game adapter for this game - nothing registered for one");
     diag_log(reshade::log::level::info, text);
+    if (g_core.active() && g_core.descriptor() && g_core.descriptor()->start_probe) g_core.descriptor()->start_probe();
 }
 
 void shutdown() {
     std::lock_guard lock(g_mutex);
+    if (g_core.descriptor() && g_core.descriptor()->stop_probe) g_core.descriptor()->stop_probe();
     if (g_core.descriptor() && g_core.descriptor()->remove_view_turn && (g_feed_installed || g_direct_running)) g_core.descriptor()->remove_view_turn();
     direct_camera::set_allowed(false);
     g_direct_running = g_direct_tried = false;
