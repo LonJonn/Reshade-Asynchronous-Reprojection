@@ -35,22 +35,13 @@ inline bool valid_view(const Matrix& m) {
     return true;
 }
 
-// At the image edge, tan(half FOV) = 1 / projection scale. The additional
-// field of view can absorb this much uncertainty without forecasting it.
-inline double beyond_margin(double forecast, double gain, double scale, double shown) {
-    if (!(shown > 0 && shown < 1 && scale > 0 && std::fabs(gain) > 0)) return forecast;
-    const double margin = std::atan(1.0 / scale) - std::atan(shown / scale);
-    return std::copysign(std::max(0.0, std::fabs(forecast) - margin / std::fabs(gain)), forecast);
-}
-
 // One axis of the turn, counts. target and forecast come from view_target, so target - forecast is the measured part that passed
 // its gates: zero on an axis it left out (pitch past its limit), whatever the unread counts. The forecast reported is the turn
-// beyond that measured part after the margin, the cap and rounding - never the raw unread taken from a suppressed zero.
+// beyond that measured part after the cap and rounding - never the raw unread taken from a suppressed zero.
 constexpr double kMaxTurn = 0.5;  // radians (a wild estimate is never turned further)
-struct AxisTurn { double target; long counts; double angle; float forecast; };  // (target: after the margin, before cap and rounding)
-inline AxisTurn axis_turn(double target, double forecast, double gain, double scale, double shown) {
+struct AxisTurn { double target; long counts; double angle; float forecast; };  // (target: before cap and rounding)
+inline AxisTurn axis_turn(double target, double forecast, double gain) {
     const double measured = target - forecast;
-    target += beyond_margin(forecast, gain, scale, shown) - forecast;
     const double limit = std::floor(kMaxTurn / std::fabs(gain));
     const long counts = std::lround(std::clamp(target, -limit, limit));
     return {target, counts, counts * gain, float(counts - std::lround(std::clamp(measured, -limit, limit)))};

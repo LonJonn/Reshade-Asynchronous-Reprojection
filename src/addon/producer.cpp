@@ -36,47 +36,38 @@ DXGI_FORMAT copy_format(DXGI_FORMAT f) {
 void default_settings(Settings& s) {
     s = Settings{};
     s.enabled = 1; s.use_mouse = 1; s.use_ui_tags = 1;
-    s.warp_engine = 1;  // XPAR's own engine (NVIDIA Latewarp is the alternative)
+    // (left at 0 by the reset above, the fields of XPAR's own warp engine, which is gone: warp_engine - 0 is NVIDIA Latewarp, the only
+    // warp - warp_splat, floor_release, overscan_pct, edge_fill, hud_fill, stretch_width, background_memory, memory_resolution,
+    // object_interp, whole_pixels, viewmodel_view)
     s.rotation_extrapolation = 1.0f;
     s.max_horizon_ms = 100.0f;
     s.prediction_ms = -16.0f;  // manual value, used when auto is off
     s.present_lead_ms = 6.0f;  // manual value, used when the automatic lead is off
     s.present_lead_auto = 1;
     s.frame_cap = 1;  // prevent GPU queueing, standing aside while the game's Reflex is on
-    s.floor_release = 1;  // the ground around the character moves with a measured orbit (acts only while one is in use)
     s.hold_reticles = 1;  // sight reticles drawn without depth move with the gun (acts only inside a sight's window)
     s.game_hud_layers = 1;  // the HUD from the game's own HUD layer / final picture where found
-    s.warp_splat = 0;  // the XPAR warp by the search; 1: by forward splat (off by default since 2026-11-10: +28-38% of the warp's GPU time for scores within 0.5% on recordings)
     s.hold_characters = 1;  // whole characters held
     s.hud_learn = 1;  // learn where the game draws its HUD
     s.follow_share = 1;  // the character/weapon by the share of the turn it follows
     s.share_from_input = 1;  // ...of the turn the input explains
     s.edge_unlimited = 1;  // Auto latency 5 ("Newest camera input possible"): always the input up to now, no edge limit (user 2026-11-27)
     s.edge_limit_pct = 0.0f;  // camera as of now: no more of the edge uncovered than Auto's
-    s.overscan_pct = 0.0f;  // off: the game's frame shown whole
-    s.edge_fill = 2;  // dithered (the frame as it is past the edge, a dithered band inside it - user, 2026-10-21); soft and extended edge pixels are the options
     s.no_warp_mask = 1;   // HUD detection in games without HUD layers
     s.keep_attached = 1;  // character / first-person weapon detection, every game
     s.near_camera_rule = 1;
-    s.hud_fill = 1;  // fill behind the HUD from the upscaler's output (XPAR engine)
-    s.turn_rule = 1;
-    s.stretch_width = 1;
-    s.background_memory = 1;  // what the warp uncovers comes from the scenery last seen there (XPAR engine)  // hold what stays nearly still on screen while the camera turns (orbit cameras)
+    s.turn_rule = 1;  // hold what stays nearly still on screen while the camera turns (orbit cameras)
     s.fps_counter = 2;  // the frame counter on, top right (user 2026-11-11: the Steam overlay's is hidden under the presenter)
     s.fps_counter_scale = 1;  // (1 .. 4 times its size)
     s.ui_scale = 1.0f;        // (the panel, 1 .. 4 times)
     s.latency_counter = 0;    // (the latency rows under the frame counter: off by default, user 2026-11-14)
-    s.object_interp = 2;  // what moves on its own shown between game frames, the two frames blended (on since 2026-11-13; 0 off)
-    s.reshade_on_output = 1;  // the game's ReShade effects on XPAR's picture (user 2026-11-12: on every path - HUD-less picture, frame generation - at their cost each refresh)
-    s.memory_resolution = 2;  // (the background memory at a quarter of the picture's resolution: with the continuous warp it fills only
-                              // the screen edges and behind the HUD - no difference seen against 1/2 or full, Requiem; full ~16x the video memory)
+    s.reshade_on_output = 1;  // the game's ReShade effects on XPAR's picture (user 2026-11-12: on every path, the HUD-less picture's too - at their cost each refresh)
     s.hud_from_scene = 2;  // HUD from the upscaler's output + camera-motion check (learned HUD without an upscaler output)
     s.auto_prediction = 6;     // default: Balanced mode (clean edges) - now .. one game frame back; 3: Auto - 1/2 game frame, 1/4 in games
                                // without HUD layers (shorter warps hide mask misses), 1 without DLSS/FSR (XPAR's own motion); 1: full, 2: half, 4: quarter
     s.manual_gain_x = s.manual_gain_y = 0.0f; s.manual_delay_ms = 0.0f;
     s.use_controller = 1;  // the right stick drives rotation too
     s.even_pacing = 1;     // the stick's turn shown evenly (PoseSettings::input_paced)
-    s.whole_pixels = 1;    // the warp's picture from whole game pixels (Renderer::set_whole_pixels)
     s.movement_frames = fw::kMovementNoLimit;  // walking and strafing glide over the whole game frame
     s.predict_strength = 1.0f;  // (the predictive view, when on: the whole forecast, auto horizon)
     // (viewmodel_mask: automatic - the add-on sets it at each present while the game adapter offers first-person draws)

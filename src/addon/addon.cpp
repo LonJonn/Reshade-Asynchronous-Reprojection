@@ -263,40 +263,34 @@ bool presenter_running() {
 // after every update too; and the predictive view with its strength and horizon, chosen by the player for this game: E020 kept
 // a saved CameraUpdate=2 on, where an update used to switch it off).
 // Retired keys, ignored where an old ReShade.ini still has them (E020): PredictUseMargin and PredictReportTimes (both automatic
-// now - shared/input_feed.hpp) and ViewmodelMask (automatic where the game adapter supports it - Settings::viewmodel_mask).
+// now - shared/input_feed.hpp) and ViewmodelMask (automatic where the game adapter supports it - Settings::viewmodel_mask); and what
+// went with XPAR's own warp engine (E038): WarpEngine, ForwardSplatWarp, ObjectInterpolation, BackgroundMemory, MemoryResolution,
+// EdgeFill, WholePixels, Overscan, StretchWidth, FillBehindHud, FloorRelease.
 struct Persisted { const char* key; std::uint32_t fw::Settings::*u; float fw::Settings::*f; bool keep = false; };
 constexpr Persisted kPersisted[] = {
     {"UseMouse", &fw::Settings::use_mouse, nullptr},
     {"RotationExtrapolation", nullptr, &fw::Settings::rotation_extrapolation},
     {"AutoLatency", &fw::Settings::auto_prediction, nullptr},
     {"LatencySmoothness", nullptr, &fw::Settings::prediction_ms},
-    {"FloorRelease", &fw::Settings::floor_release, nullptr},
     {"HoldReticles", &fw::Settings::hold_reticles, nullptr},
     {"GameHudLayers", &fw::Settings::game_hud_layers, nullptr},
     {"HudLearn", &fw::Settings::hud_learn, nullptr},
     {"FollowShare", &fw::Settings::follow_share, nullptr},
     {"ShareFromInput", &fw::Settings::share_from_input, nullptr},
-    {"ForwardSplatWarp", &fw::Settings::warp_splat, nullptr},
     {"HoldWholeCharacter", &fw::Settings::hold_characters, nullptr},
     {"MaxExtrapolation", nullptr, &fw::Settings::max_horizon_ms},
     {"PresentLead", nullptr, &fw::Settings::present_lead_ms},
     {"PresentLeadAuto", &fw::Settings::present_lead_auto, nullptr},
     {"FrameCap", &fw::Settings::frame_cap, nullptr},
-    {"EdgeFill", &fw::Settings::edge_fill, nullptr},
-    {"MemoryResolution", &fw::Settings::memory_resolution, nullptr},
     {"FpsCounter", &fw::Settings::fps_counter, nullptr},
     {"FpsCounterScale", &fw::Settings::fps_counter_scale, nullptr, true},
     {"LatencyCounter", &fw::Settings::latency_counter, nullptr},
     {"UiScale", nullptr, &fw::Settings::ui_scale, true},
     {"ReShadeOnOutput", &fw::Settings::reshade_on_output, nullptr},
-    {"ObjectInterpolation", &fw::Settings::object_interp, nullptr},
     {"EvenPacing", &fw::Settings::even_pacing, nullptr},
-    {"WholePixels", &fw::Settings::whole_pixels, nullptr},
     {"EdgeLimit", nullptr, &fw::Settings::edge_limit_pct},
     {"EdgeUnlimited", &fw::Settings::edge_unlimited, nullptr},
     {"MovementFrames", &fw::Settings::movement_frames, nullptr},
-    {"Overscan", nullptr, &fw::Settings::overscan_pct, true},  // (kept: it goes with the game's own field of view, set to match)
-    {"WarpEngine", &fw::Settings::warp_engine, nullptr},
     {"KeepHudStill", &fw::Settings::use_ui_tags, nullptr},
     {"KeepStillHud", &fw::Settings::no_warp_mask, nullptr},
     {"KeepStillCharacter", &fw::Settings::keep_attached, nullptr},
@@ -321,9 +315,8 @@ void write_persisted(const Persisted& p, double v) {
 // The settings with keys of their own in ReShade.ini (read where the add-on starts, written by the panel), and their
 // defaults. GameCameraCheck is no setting: what the presenter found out about the game's own camera.
 struct Saved { const char* key; int default_value; };
-constexpr Saved kSaved[] = {{"HudFromDlssOutput", 2}, {"FillBehindHud", 1}, {"HoldOrbitedCharacter", 1},
-                            {"NearCameraRule", 1}, {"RecordDiagnostics", 0}, {"BackgroundMemory", 1},
-                            {"StretchWidth", 1}, {"GameCameraCheck", 0},
+constexpr Saved kSaved[] = {{"HudFromDlssOutput", 2}, {"HoldOrbitedCharacter", 1},
+                            {"NearCameraRule", 1}, {"RecordDiagnostics", 0}, {"GameCameraCheck", 0},
                             {"GpuPriority", 0}, {"ForceBorderless", 0}, {"Controller", 1}};
 // At start: the remembered values (none yet, or after an update: the defaults are written instead).
 void load_persisted(fw::Settings& s, bool reset) {
@@ -607,7 +600,6 @@ void attach_swapchain(swapchain* sc) {
     if (auto* shared = g_producer->shared()) {
         const int from_scene = saved("HudFromDlssOutput");
         shared->settings.hud_from_scene = from_scene == 2 ? 2 : (from_scene != 0 ? 1 : 0);
-        shared->settings.hud_fill = saved("FillBehindHud") != 0;
         shared->settings.turn_rule = saved("HoldOrbitedCharacter") != 0;
         shared->settings.near_camera_rule = saved("NearCameraRule") != 0;
         // ([FrameWarp] DiagnosticsOn=1, development: detailed diagnostics on in every run - the test games; never in a shipped ini)
@@ -616,8 +608,6 @@ void attach_swapchain(swapchain* sc) {
         const bool diag_forced = reshade::get_config_value(nullptr, "FrameWarp", "DiagnosticsOn", dev_diag, &dev_diag_size) && dev_diag[0] == '1';
         shared->settings.record_diagnostics = saved("RecordDiagnostics") != 0 || diag_forced;
         fw::g_diag = shared->settings.record_diagnostics != 0;  // (see diag.hpp)
-        shared->settings.background_memory = saved("BackgroundMemory") != 0;
-        shared->settings.stretch_width = static_cast<std::uint32_t>(std::clamp(saved("StretchWidth"), 0, 32));
         shared->settings.gpu_priority = static_cast<std::uint32_t>(std::clamp(saved("GpuPriority"), 0, 2));
         shared->settings.use_controller = saved("Controller") != 0;
         load_persisted(shared->settings, settings_reset);
@@ -993,34 +983,25 @@ struct HiddenFromUi {
     bool auto_latency = false;
     bool edge_limit = false;            // (Auto latency 5, "Newest camera input possible")
     bool latency_smoothness = true;     // (the manual latency slider, Auto latency off)
-    bool floor_release = true;
     bool max_extrapolation = true;
     bool manual_mouse_gain = true;
     bool present_lead = true;
     bool frame_cap = false;
     bool gpu_priority = true;
-    bool warp_engine = true;
-    bool forward_splat = true;
-    bool background_memory = true;
-    bool memory_resolution = true;
-    bool edge_fill = false;
     bool keep_hud_still = true;         // (HUD-less + UI tags)
     bool keep_still = true;             // (HUD / character / weapon)
     bool near_camera_rule = true;
     bool follow_share = true;
     bool share_from_input = true;
-    bool stretch = true;
     bool turn_rule = true;              // (keep still what the camera turns around)
     bool hold_whole_character = true;
     bool hold_reticles = true;
     bool find_hud = true;
     bool game_hud_layers = true;
     bool hud_learn = true;
-    bool fill_behind_hud = true;
     bool force_borderless = false;
     bool invert_warp = true;
     bool even_pacing = true;            // (controller; on by default)
-    bool whole_pixels = true;           // (XPAR engine; on by default)
 };
 constexpr HiddenFromUi kHiddenFromUi;
 bool shown_in_ui(bool hidden) {
@@ -1120,8 +1101,8 @@ void draw_overlay(effect_runtime*) {
         bool on = s.reshade_on_output != 0;
         if (ImGui::Checkbox("ReShade effects on XPAR's picture", &on)) s.reshade_on_output = on;
         hint("The game's ReShade effects drawn on the picture XPAR shows, every refresh, and switched off in the game meanwhile. Without "
-             "it they are missing whenever XPAR takes the game's picture before ReShade draws them: the game's picture without its HUD, "
-             "and frame generation's images. Costs the effects' GPU time once a refresh instead of once a game frame. While the ReShade "
+             "it they are missing whenever XPAR takes the game's picture before ReShade draws them: the game's picture without its "
+             "HUD. Costs the effects' GPU time once a refresh instead of once a game frame. While the ReShade "
              "menu is open the game draws them as usual. Depth-based effects get no depth on XPAR's picture. Takes effect when the "
              "presenter starts. Remembered per game.");
         if (on && presenter_running()) {
@@ -1144,23 +1125,25 @@ void draw_overlay(effect_runtime*) {
 
     const bool alive = presenter_running();
     ImGui::Text("Presenter: %s", alive ? "running" : "not running");
+    // (the one warp: without it the game is shown as it is - the presenter's message says why, and goes on trying where it can)
+    if (alive && p.latewarp == 1)
+        ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "NVIDIA warp unavailable, showing the game unwarped: %s", p.message);
+    else if (alive && p.latewarp == 0)
+        ImGui::TextDisabled("Starting NVIDIA warp...");
     if (alive && p.hardware_scheduling == 1)
         ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f),
                            "Hardware-accelerated GPU scheduling is OFF: output may not reach the refresh rate.\n"
                            "Turn it on in Windows Settings > System > Display > Graphics, then restart the PC.");
     if (alive && p.frame_generation == 1)
         ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f),
-                           "Frame generation is on in the game and XPAR cannot use this kind: XPAR is paused. It uses\n"
-                           "DLSS and FSR 3.1 frame generation with its own warp engine; otherwise turn frame generation off.");
-    else if (alive && p.frame_generation == 2)
-        ImGui::TextDisabled("Frame generation: XPAR shows the game's generated images, each moved to the current camera");
+                           "Frame generation is on in the game: XPAR is paused, the game is shown as it is.\n"
+                           "Turn the game's frame generation off to use XPAR.");
     if (alive && p.memory_guard >= 3)
         ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f),
                            "Not enough video memory for XPAR next to the game: XPAR is paused, the game is shown as it is.\n"
                            "It starts again by itself once there is room. Lower the game's texture quality to make room.");
     else if (alive && p.memory_guard)
-        ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "Video memory is short: XPAR let go of %s to stay within it.",
-                           p.memory_guard >= 2 ? "the sight reticle layers and the background memory" : "the sight reticle layers");
+        ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "Video memory is short: XPAR let go of the sight reticle layers to stay within it.");
     // (VramRetryOnToggle, on by default - dev/PLAN_vram_retry.md: reprojection off and on again retries at once - the presenter's
     // MemoryGuard::retry. The key reaches this process's environment at the presenter's launch - see launch_presenter)
     if (alive && p.memory_guard) {
@@ -1205,7 +1188,7 @@ void draw_overlay(effect_runtime*) {
     if (alive) {
         ImGui::Text("Output %.1f fps | game %.1f fps | warp GPU %.2f ms | source age %.1f ms",
                     p.output_fps, p.source_fps, p.warp_gpu_ms, p.source_age_ms);
-        ImGui::TextWrapped("%s", p.message);
+        if (p.latewarp != 1) ImGui::TextWrapped("%s", p.message);  // (1: shown above)
     }
 
     if (ImGui::Button("Reset all settings to defaults")) reset_all_settings(s);
@@ -1243,9 +1226,9 @@ void draw_overlay(effect_runtime*) {
              "default) - at the cost of more artifacts: a fast turn uncovers more at the screen's edge and widens what the warp "
              "has to bend beside the character or weapon. Balanced mode: your mouse or stick input up to this moment whenever that shows "
              "nothing the game has not rendered, down to one game frame back during fast turns, so the screen's edges stay "
-             "clean (what the warp reveals then comes from the game's last frames: keep Background memory on). No latency "
+             "clean. No latency "
              "added or removed by XPAR: the turn exactly as old as the game's own frames are when they are done - the XPAR row under the frame "
-             "counter at 0 - while turning and while the frame time swings; in fast turns the screen's edge needs the edge fill.");
+             "counter at 0 - while turning and while the frame time swings; fast turns uncover more at the screen's edge.");
         }
         if (s.auto_prediction == 5 && shown_in_ui(kHiddenFromUi.edge_limit)) {
             bool unlimited = s.edge_unlimited != 0;
@@ -1270,14 +1253,6 @@ void draw_overlay(effect_runtime*) {
             if (auto_latency) ImGui::EndDisabled();
             hint("Negative: smoother, adds that much delay | positive: predicts further ahead.");
         }
-        // (only where a measured orbit is in use: the only place it acts)
-        if (alive && p.orbit_in_use && shown_in_ui(kHiddenFromUi.floor_release)) {
-            bool floor_release = s.floor_release != 0;
-            if (ImGui::Checkbox("Let the ground around the character move with the orbit", &floor_release)) s.floor_release = floor_release;
-            hint("\"Keep still what the camera turns around\" no longer holds the ground around the character - it barely "
-                 "moves on screen in an orbit too, but the warp around the measured pivot moves it right. Only shown, and only "
-                 "acting, while turns are predicted around a measured orbit pivot; near the pivot's distance. Remembered per game.");
-        }
         if (shown_in_ui(kHiddenFromUi.max_extrapolation)) ImGui::SliderFloat("Max extrapolation (ms)", &s.max_horizon_ms, 0.0f, 200.0f, "%.0f");
         {
             // (the predictive view - input_feed.hpp. Here, after Auto latency: its auto horizon is what that mode shows)
@@ -1289,7 +1264,7 @@ void draw_overlay(effect_runtime*) {
             ImGui::EndDisabled();
             hint("The game renders each image turned by the mouse movement it has not read yet, plus a forecast of the movement until "
                  "the image is shown, so the warp has less to cover. Only the rendered view turns: what the game reads and its aim are "
-                 "left alone. Where overscan is in use the forecast covers only the movement beyond its margin. Remembered per game, "
+                 "left alone. Remembered per game, "
                  "also over updates.", why);
             if (predictive && !why) {
                 const auto f = fw::input_feed::stats();
@@ -1307,8 +1282,6 @@ void draw_overlay(effect_runtime*) {
                     }
                     if (alive && p.update.requested == s.predict_camera)
                         ImGui::TextDisabled("  Last image %s (%s)", fw::camera_mode_name(p.update.active), fw::feed_reason_text(p.update.reason));
-                    if (alive && fw::forecast_margin_shown(p.overscan_state, p.overscan_shown) > 0.0f)
-                        ImGui::TextDisabled("  Overscan in use: forecasting only beyond its margin");
                 }
                 ImGui::SliderFloat("Prediction strength", &s.predict_strength, 0.0f, 1.5f, "%.2f");
                 hint("The share of the forecast applied: 1 the whole of it, 0 none (the unread movement alone). Remembered per game.");
@@ -1403,7 +1376,7 @@ void draw_overlay(effect_runtime*) {
                 ImGui::TextDisabled("(game held to %.1f fps, now %.1f | GPU done %.1f ms after present | held %.1f ms)", st.cap_fps, st.game_fps,
                                     st.present_to_done_ms, st.wait_ms);
             else
-                ImGui::TextDisabled("(measuring; off during frame generation, not for Vulkan yet)");
+                ImGui::TextDisabled("(measuring; not for Vulkan yet)");
         }
         if (p.lat_age_ms > 0.0f)
             ImGui::Text("Latency: camera shown %.1f ms behind | present to screen %.1f ms | camera age on screen %.1f ms | presents queued %.1f",
@@ -1416,125 +1389,21 @@ void draw_overlay(effect_runtime*) {
         }
     }
 
-    if (ImGui::CollapsingHeader("Warp", ImGuiTreeNodeFlags_DefaultOpen)) {
-        static const char* const kEngines[] = {"NVIDIA Latewarp", "XPAR (default)"};
-        // NVIDIA Latewarp is optional: only selectable once the presenter reports it ready.
-        const bool latewarp = sh.presenter.latewarp == 2;
-        int engine = latewarp && s.warp_engine != 1 ? 0 : 1;
-        if (shown_in_ui(kHiddenFromUi.warp_engine)) {
-            ImGui::BeginDisabled(!latewarp);
-            if (ImGui::Combo("Warp engine", &engine, kEngines, 2)) s.warp_engine = static_cast<std::uint32_t>(engine);
-            ImGui::EndDisabled();
-        }
+    if (ImGui::CollapsingHeader("Picture", ImGuiTreeNodeFlags_DefaultOpen)) {
         // What the current path reads (2026-11-10, user: a setting the warp does not use now is greyed, its explanation says
-        // why). Each reason checked against the presenter: main.cpp's per-frame calls, Renderer::build_no_warp_mask and
-        // own_warp. The continuous warp (ContinuousWarp) and the forward splat change none of these: both read the shares, the
-        // stretch, the memory, the edge fill, the HUD fill and the reticle layer.
-        const bool latewarp_used = latewarp && s.warp_engine != 1;  // (main.cpp: the XPAR engine = warp_engine 1 or Latewarp not ready)
+        // why). Each reason checked against the presenter: main.cpp's per-frame calls and Renderer::build_no_warp_mask.
         const bool attached = s.keep_attached != 0, hud_kept = s.no_warp_mask != 0;
         const bool sharing = attached && s.follow_share != 0;
         // (the game hands its HUD over - HUD-less picture + UI layer: the presenter builds no HUD mask, see hud_source)
         const bool hud_from_game = alive && p.hud_source == 1;
-        const char* const why_engine = latewarp_used ? "NVIDIA Latewarp is the warp engine" : nullptr;
         const char* const why_character = !attached ? "\"Keep still\" leaves out the character/weapon" : nullptr;
         const char* const why_shared = sharing ? "\"Character/weapon by how much it follows the turn\" is on - each spot moves by its share instead" : nullptr;
         const char* const why_hud = !hud_kept ? "\"Keep still\" leaves out the HUD"
                                   : hud_from_game ? "the game hands its HUD over (HUD-less picture + UI layer) - nothing to find" : nullptr;
-        // (no mask - neither the HUD nor the character/weapon kept: no memory is made, nor read - update_memory and own_warp's remembered)
-        const bool any_mask = attached || (hud_kept && !hud_from_game);
         auto first = [](std::initializer_list<const char*> whys) -> const char* {
             for (const char* w : whys) if (w) return w;
             return nullptr;
         };
-        bool splat = s.warp_splat != 0;
-        if (shown_in_ui(kHiddenFromUi.forward_splat)) {
-            ImGui::BeginDisabled(why_engine != nullptr);
-            if (ImGui::Checkbox("Forward-splat warp (XPAR engine)", &splat)) s.warp_splat = splat;
-            ImGui::EndDisabled();
-            hint("Every point of the game's frame is placed where your camera now sees it, the nearest one winning, and what "
-                 "nothing reaches is filled from the scenery behind: near objects keep their shape and edges are not doubled "
-                 "when strafing. Off (the default): the warp searches from each pixel of the screen - about a third less GPU time "
-                 "per refresh, a weapon's or character's outline a little less exact. Remembered per game.", why_engine);
-        }
-        // (A/B, 2.4 development - Settings::object_interp: not hidden, it is there to be compared in game)
-        {
-            // (the game's own frame generation on: its images are shown instead, or XPAR is paused - the presenter skips this then)
-            const char* const why = first({why_engine, !s.follow_share ? "\"Character/weapon by how much it follows the turn\" is off" : nullptr,
-                                           alive && p.frame_generation != 0 ? "the game's own frame generation is on" : nullptr});
-            // (2: the two frames blended - the only mode offered. 1, the newest frame shifted, is left in the presenter for comparison:
-            // the ini key alone)
-            bool objects = s.object_interp != 0;
-            ImGui::BeginDisabled(why != nullptr);
-            // (named "Interpolate moving objects between game frames (XPAR engine)" until 2026-11-18 - user)
-            if (ImGui::Checkbox("XPAR Frame Generation", &objects)) s.object_interp = objects ? 2u : 0u;
-            ImGui::EndDisabled();
-            hint("Moving objects interpolated between game frames (XPAR engine). Characters, the first-person weapon and whatever else moves on its own are shown at every refresh where they "
-                 "were at that moment: the game's last two frames blended along the motion, what a mover uncovers taken from the "
-                 "frame before - instead of stepping at the game's frame rate. Needs the game's motion vectors. With a still "
-                 "camera every refresh is drawn then (more GPU time). Not with the game's own frame generation, whose images "
-                 "move them already. On by default; remembered per game.", why);
-        }
-        bool memory = s.background_memory != 0;
-        const char* const why_memory = first({why_engine, !any_mask ? "\"Keep still\" is Off - the memory is kept only with something kept still" : nullptr,
-                                              alive && p.memory_guard >= 2 ? "video memory is short - the memory guard let it go" : nullptr});
-        if (shown_in_ui(kHiddenFromUi.background_memory)) {
-            ImGui::BeginDisabled(why_memory != nullptr);
-            if (ImGui::Checkbox("Background memory for uncovered areas (XPAR engine)", &memory)) {
-                s.background_memory = memory;
-                reshade::set_config_value(nullptr, "FrameWarp", "BackgroundMemory", memory ? "1" : "0");
-            }
-            ImGui::EndDisabled();
-            hint("Beside the character/weapon, behind the HUD and at the screen edges: the scenery as last seen there, when recent.", why_memory);
-        }
-        if (shown_in_ui(kHiddenFromUi.memory_resolution)) {
-            const char* const why = first({why_memory, !memory ? "background memory is off" : nullptr});
-            ImGui::BeginDisabled(why != nullptr);
-            static const char* const kMemoryResolutions[] = {"Full", "1/2", "1/4 (default)"};
-            int memory_res = static_cast<int>(std::min<std::uint32_t>(s.memory_resolution, 2));
-            if (ImGui::Combo("Background memory resolution", &memory_res, kMemoryResolutions, 3)) s.memory_resolution = static_cast<std::uint32_t>(memory_res);
-            ImGui::EndDisabled();
-            hint("The resolution the background memory keeps the scenery at, against the game's picture: full fills behind the HUD, "
-                 "the character and the screen edges as sharp as the scenery around them, for about 4x the video memory (about "
-                 "415, 105 and 26 MB at 4K for full, 1/2 and 1/4) and more GPU time; 1/2 and 1/4 are softer where they fill. "
-                 "Remembered per game.", why);
-        }
-        if (shown_in_ui(kHiddenFromUi.edge_fill)) {
-            ImGui::BeginDisabled(why_engine != nullptr);
-            static const char* const kEdgeFills[] = {"Extended edge pixels", "Soft", "Dithered (default)"};
-            int edge_fill = static_cast<int>(std::min<std::uint32_t>(s.edge_fill, 2));
-            if (ImGui::Combo("Uncovered screen edges (XPAR engine)", &edge_fill, kEdgeFills, 3)) s.edge_fill = static_cast<std::uint32_t>(edge_fill);
-            ImGui::EndDisabled();
-            hint("What a fast turn uncovers past the edge of the game's frame, where background memory has nothing: soft blurs "
-                 "the scenery along the edge more the further out, slightly less saturated; extended edge pixels repeat the "
-                 "edge (sharper close to it, streaks further out); dithered shows the game's frame as it is there, mixed into "
-                 "the warped picture in a fine pattern near the edge - noisy, not smeared. Remembered per game.", why_engine);
-        }
-        if (shown_in_ui(kHiddenFromUi.whole_pixels)) {
-            ImGui::BeginDisabled(why_engine != nullptr);
-            bool whole = s.whole_pixels != 0;
-            if (ImGui::Checkbox("Whole pixels (XPAR engine)", &whole)) s.whole_pixels = whole;
-            ImGui::EndDisabled();
-            hint("The warped picture takes the nearest of the game's own pixels, never a blend of neighbours: as sharp as the "
-                 "game's frame on every refresh. Off: blended (bilinear) - fine detail softens by how far between pixels the "
-                 "warp lands, so a turn can go sharp and soft with its speed. On, things sit up to half a pixel from their exact "
-                 "place. Remembered per game.", why_engine);
-        }
-        {
-            ImGui::BeginDisabled(why_engine != nullptr);
-            ImGui::SliderFloat("Overscan (% of width per side, XPAR engine)", &s.overscan_pct, 0.0f, 25.0f, "%.1f");
-            ImGui::EndDisabled();
-            // (the game's field of view to set for it: its tangent widened by the crop - k = 1 + 2 m / 100)
-            const double k = 1.0 + 2.0 * std::max(0.0, double(s.overscan_pct)) / 100.0;
-            const double at75 = 2.0 * std::atan(std::tan(75.0 * 3.14159265358979 / 360.0) * k) * 360.0 / 3.14159265358979;
-            char text[420];
-            std::snprintf(text, sizeof(text),
-                          "Zooms in on a game set to render a wider view than the screen shows: XPAR shows the centre, scaled up to "
-                          "the screen, so a turn shows pixels the game rendered in the margin instead of filling the edge. Raise the "
-                          "game's field of view to match: its tangent times %.3f (a vertical 75 deg becomes %.1f). The HUD stays as the "
-                          "game lays it out. 0: off.", k, at75);
-            hint(text, why_engine);
-            if (p.overscan_state == 2) ImGui::TextDisabled("(overscan not in use: %s)", p.overscan_note);
-        }
         {
             int movement = static_cast<int>(std::min<std::uint32_t>(s.movement_frames, fw::kMovementNoLimit));
             if (ImGui::SliderInt("Max interpolated frames for movement", &movement, 0, static_cast<int>(fw::kMovementNoLimit),
@@ -1545,8 +1414,6 @@ void draw_overlay(effect_runtime*) {
                  "the game frame's, so less is warped by movement (less shimmer on foliage) but the movement steps. 0: movement at the "
                  "game's own frame rate. No limit: it glides over the whole game frame. Remembered per game.");
         }
-        if (!latewarp && shown_in_ui(kHiddenFromUi.warp_engine))
-            ImGui::TextDisabled("NVIDIA Latewarp is not installed (optional: nvngx_latewarp.dll, NVIDIA GPUs only)");
         bool ui = s.use_ui_tags != 0;
         if (shown_in_ui(kHiddenFromUi.keep_hud_still) && ImGui::Checkbox("Keep HUD still (HUD-less + UI tags)", &ui)) s.use_ui_tags = ui;
         // What is kept unwarped: the HUD (detected in games without HUD layers) and what moves with the
@@ -1564,9 +1431,7 @@ void draw_overlay(effect_runtime*) {
         // (the character/weapon's settings stay listed when it is left out - greyed, as every setting the path does not read)
         if (attached) {
             if (p.mv_scale_x == 0.0f) ImGui::TextDisabled("Character/weapon: starts after a few seconds of turning the camera");
-            else if (alive) ImGui::TextDisabled(p.character_source == 2   ? "Weapon/hands: exact outline"
-                                                : p.character_source == 1 ? "Character: found through the game's depth buffer"
-                                                                          : "Character: estimated from the motion");
+            else if (alive) ImGui::TextDisabled(p.character_source == 2 ? "Weapon/hands: exact outline" : "Character: estimated from the motion");
         }
         {
             // (both rules mark what the analysis finds attached to the camera - cs_analyze - which the share reads too: cs_share_up)
@@ -1587,7 +1452,7 @@ void draw_overlay(effect_runtime*) {
                 ImGui::EndDisabled();
                 hint("Each spot is moved by the share of the camera's turn it has followed on screen lately (the character the camera "
                      "orbits or follows: none; the scenery: all of it; the ground around the character: part of it) instead of being "
-                     "held or not. No edge for it to split along, and much lighter. The stretch and holding the whole character are "
+                     "held or not. No edge for it to split along, and much lighter. Holding the whole character is "
                      "not used with it. Remembered per game.", why_character);
             }
             if (shown_in_ui(kHiddenFromUi.share_from_input)) {
@@ -1599,18 +1464,6 @@ void draw_overlay(effect_runtime*) {
                 hint("Measured against the part of the camera's turn your mouse or stick explains - what the warp applies - instead "
                      "of the camera's whole turn: a car's steering or a gun's own animation no longer counts. A spot whose motion "
                      "suddenly disagrees with what it has followed so far counts less. Remembered per game.", why);
-            }
-            int stretch = static_cast<int>(std::min(s.stretch_width, 32u));
-            if (shown_in_ui(kHiddenFromUi.stretch)) {
-                const char* const why = first({why_character, why_engine, why_shared});
-                ImGui::BeginDisabled(why != nullptr);
-                if (ImGui::SliderInt("Stretch around character/weapon (render px, XPAR engine)", &stretch, 0, 32, stretch ? "%d" : "off")) {
-                    s.stretch_width = static_cast<std::uint32_t>(stretch);
-                    const std::string value = std::to_string(stretch);
-                    reshade::set_config_value(nullptr, "FrameWarp", "StretchWidth", value.c_str());
-                }
-                ImGui::EndDisabled();
-                hint("The scenery beside it stretches instead of tearing into streaks when strafing or turning.", why);
             }
             bool orbited = s.turn_rule != 0;
             if (shown_in_ui(kHiddenFromUi.turn_rule)) {
@@ -1635,7 +1488,7 @@ void draw_overlay(effect_runtime*) {
             }
             bool reticles = s.hold_reticles != 0;
             if (shown_in_ui(kHiddenFromUi.hold_reticles)) {
-                const char* const why = first({why_character, why_engine,
+                const char* const why = first({why_character,
                                                alive && p.memory_guard >= 1 ? "video memory is short - the memory guard let the layers go" : nullptr});
                 ImGui::BeginDisabled(why != nullptr);
                 if (ImGui::Checkbox("Hold sight reticles", &reticles)) s.hold_reticles = reticles;
@@ -1643,7 +1496,7 @@ void draw_overlay(effect_runtime*) {
                 hint("For red dot and holographic sights whose reticle skips while turning: the game draws it without depth of its own, "
                      "so it is warped with the scenery behind the glass. Here what is on the glass (reticle, glow, reflections) is "
                      "learned as a layer that moves with the gun, within a few frames of turning, and the warp moves only the scenery "
-                     "under it. Sights the game draws with depth are held already. XPAR engine. Remembered per game.", why);
+                     "under it. Sights the game draws with depth are held already. Remembered per game.", why);
             }
         }
         {
@@ -1685,7 +1538,7 @@ void draw_overlay(effect_runtime*) {
                      why_hud);
             }
             // (the game's HUD layer and HUD learning are the add-on's: what they give is used with the HUD kept still or not -
-            // the HUD-less picture is warped and the HUD laid over it (own_warp's split) - so never greyed)
+            // the HUD-less picture is warped and the HUD laid over it - so never greyed)
             bool layers = s.game_hud_layers != 0;
             if (shown_in_ui(kHiddenFromUi.game_hud_layers) && ImGui::Checkbox("Use the game's own HUD layer when found", &layers)) s.game_hud_layers = layers;
             if (shown_in_ui(kHiddenFromUi.game_hud_layers))
@@ -1740,19 +1593,6 @@ void draw_overlay(effect_runtime*) {
                 else
                     ImGui::TextDisabled("Game's HUD layer: not found (the HUD is detected)");
             }
-            if (shown_in_ui(kHiddenFromUi.fill_behind_hud)) {
-                // (main.cpp: the fill only from the upscaler's output - Find the HUD 1 or 2 - and the XPAR engine; own_warp: not
-                // with the game's HUD layers, whose HUD-less picture has the scenery itself)
-                const char* const why = first({why_hud, why_engine, find == 0 ? "\"Find the HUD\" learns from camera motion - no upscaler output to fill from" : nullptr});
-                bool fill = s.hud_fill != 0;
-                ImGui::BeginDisabled(why != nullptr);
-                if (ImGui::Checkbox("Fill behind the HUD from the upscaler output (XPAR engine)", &fill)) {
-                    s.hud_fill = fill;
-                    reshade::set_config_value(nullptr, "FrameWarp", "FillBehindHud", fill ? "1" : "0");
-                }
-                ImGui::EndDisabled();
-                hint("Shows the scenery the HUD covers when the camera turns, instead of a smeared trail.", why);
-            }
         }
         if (shown_in_ui(kHiddenFromUi.force_borderless)) {
             bool borderless = force_borderless();
@@ -1782,13 +1622,8 @@ void draw_overlay(effect_runtime*) {
         }
         hint("What FrameWarp is told about this game's engine, checked before it is used ([FrameWarp] Adapter=off turns it off).");
         // (the exact weapon/hands outline - automatic where the game adapter tells the first-person draws, Settings::viewmodel_mask -
-        // its debug view and counters; the predictive view's turn)
+        // its counters; the predictive view's turn)
         if (s.viewmodel_mask) {
-            static const char* const kViews[] = {"Off", "Coverage (white: covered, orange: edge, blue: by depth only)", "Scenery behind the edge (magenta: none found)"};
-            int view = static_cast<int>(std::min(s.viewmodel_view, 2u));
-            if (ImGui::Combo("Weapon outline view", &view, kViews, 3)) s.viewmodel_view = static_cast<std::uint32_t>(view);
-            hint("The exact weapon/hands outline is built in where the game adapter tells the first-person draws (XPAR engine, "
-                 "continuous warp): this shows what it covers. A frame without it warps as before.");
             const auto c = fw::viewmodel_cover::stats();
             if (!c.in_use)
                 ImGui::TextDisabled("Weapon outline not in use: %s", c.reason);
@@ -1832,37 +1667,8 @@ void draw_overlay(effect_runtime*) {
             {fw::kDevCarried, "Weapon / character carried with the camera",
              "Off: the first-person weapon and a third-person character are warped as scenery (follow share, attached pixels, "
              "whole-character hold and sight reticles off)."},
-            {fw::kDevTether, "No tears between near and far (continuous warp)",
-             "Off: no displacement field - the old holding way, gaps beside what is held filled from elsewhere."},
             {fw::kDevHud, "HUD kept still",
              "Off: the HUD is warped with the picture (the game's HUD layers, HUD detection and learning off - in the add-on too)."},
-            {fw::kDevMemory, "Uncovered areas from the scenery seen before (background memory)",
-             "Off: what a turn uncovers is filled without the memory."},
-            {fw::kDevBetween, "Movement between game frames (two frames blended, the weapon's own motion)",
-             "Off: what moves on its own stays where the game frame shows it until the next one."},
-            {fw::kDevEdges, "Dithered screen edges",
-             "Off: past the frame's edge its edge pixels are extended."},
-            {fw::kDevLimits, "Passes limited to where they matter (same picture)",
-             "On: the blend's halo passes skip what has nothing moving within reach, the mask what has nothing carried or "
-             "attached around it, the continuous warp's field what has no tear between near and far within reach - the "
-             "same picture (but for a few pixels at the screen's edge). Off: every pass over the whole picture, as before."},
-            {fw::kDevProgressive, "Progressive work (2026-11-20)",
-             "On: the warp's field solved on coarser blocks while the view is still or slow (dev key FieldBlocksBySpeed, on; =0 off), "
-             "the learned HUD detection looking closely only where HUD was found, the field's untorn blocks skipped, the search "
-             "pass also with a sight's reticle layer, the own motion estimate lighter (dev key FlowLight=1 only - off by default: "
-             "it moved edges where the game gives no vectors). Off: each as before - to compare GPU time and picture."},
-            {fw::kDevFewerSubmits, "Fewer interruptions of the game (2026-11-21)",
-             "On: a refresh with nothing new to show sends nothing to the GPU, and a game frame's analysis and HUD/mask/memory "
-             "go to the GPU together - each piece of work sent stops the game's own for a moment. Off: as before - to compare "
-             "the game's fps. The picture is the same."},
-            {fw::kDevBlendNear, "Blend the frame before only near movers (2026-11-25)",
-             "On: XPAR frame generation mixes in the frame before only where something moves on its own within reach - not on "
-             "scenery whose vectors differ a little from the camera's. Needs \"Passes limited to where they matter\" on. Off: "
-             "blended wherever the vectors differ from the camera's, as before."},
-            {fw::kDevTetherDither, "Continuous warp: no stretch (gaps filled, 2026-11-29)",
-             "On: the continuous warp still decides what holds, but nothing is shown stretched or pulled - the scenery the field "
-             "dragged is shown where its own motion lands it, and the gaps that leaves beside the weapon, a character or anything "
-             "nearer are filled from behind, steady across game frames. Off: the scenery beside them stretched, as before."},
             {fw::kDevDirectCamera, "Camera from the engine (E030)",
              "On: where the game adapter captures the engine's own camera (X-Ray), it goes with each frame, is proven against the "
              "frame's motion and then followed - the camera search in the game and the fit in the presenter sit out. Off: the "
@@ -1873,33 +1679,6 @@ void draw_overlay(effect_runtime*) {
             bool on = !fw::dev_off(s, c.bit);
             if (ImGui::Checkbox(c.name, &on)) s.dev_features_off = on ? (s.dev_features_off & ~c.bit) : (s.dev_features_off | c.bit);
             hint(c.what);
-        }
-        // (the no-stretch picks - shipped 2026-11-29 as a category above, its fill and outline still to compare)
-        {
-            // (its picks - dev/PLAN_fill_visibility.md: dev_features_off bits 16-21, 0 = the default / the env's)
-            static const char* const fills[] = {"Default (7, or FW_TETHER_FILL)", "0: the frame as it is", "A: memory, else stretched far",
-                                                "B: memory, else far edge / stretched", "C: as B, pattern with the scenery",
-                                                "4: steady (the refresh before's fill, carried)", "5: push-pull from behind",
-                                                "6: steady, else push-pull", "7: steady across game frames", "8: ghosting (what moves, stretched)"};
-            static const int fill_bits[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
-            int fi = int((s.dev_features_off >> fw::kDevFillShift) & 15u);
-            if (fi > 9) fi = 0;
-            ImGui::SetNextItemWidth(320);
-            if (ImGui::Combo("Gap fill (test)", &fi, fills, 10))
-                s.dev_features_off = (s.dev_features_off & ~(15u << fw::kDevFillShift)) | (std::uint32_t(fill_bits[fi]) << fw::kDevFillShift);
-            hint("What the no-stretch test shows in a gap no frame has. A-C and 4-6 take the background memory first; 4 keeps the "
-                 "refresh before's fill of the same spot of the far scenery (steadier between game frames); 5 a smooth fill from the "
-                 "far side's colours (push-pull); 6 the steady fill, else push-pull; 7 as 4, kept across game frames too (up to three); 8 ghosting: what moves stretched into the gap, no memory.");
-            static const char* const outlines[] = {"Default (1 px movers only, or FW_TETHER_OUTLINE)", "2 rendered px", "1 rendered px", "None",
-                                                   "1 rendered px, movers only"};
-            int oi = int((s.dev_features_off >> fw::kDevOutlineShift) & 7u);
-            if (oi > 4) oi = 0;
-            ImGui::SetNextItemWidth(320);
-            if (ImGui::Combo("Outline kept (test)", &oi, outlines, 5))
-                s.dev_features_off = (s.dev_features_off & ~(7u << fw::kDevOutlineShift)) | (std::uint32_t(oi) << fw::kDevOutlineShift);
-            hint("How close to a nearer thing's edge the no-stretch test keeps the field's placing (its anti-aliased outline goes "
-                 "with it): wider stops more specks of it floating off, but shows as a ring of background around it. Movers only: a nearer thing "
-                 "that moves with what is beside it (the far ground against the sky at the horizon) has no outline kept.");
         }
         if (ImGui::Button("All as shipped")) s.dev_features_off = 0;
     }
