@@ -471,7 +471,7 @@ struct Producing {  // the game with the add-on's producer in it
         window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, L"FwParity", L"FrameWarp parity", WS_POPUP, 0, 0, int(s.w), int(s.h), nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         EXPECT(window && producer.attach(g.device.Get()), "window and producer");
         choose_nvidia(0, producer.shared()->settings);
-        report_latewarp(0, producer.shared()->presenter);  // main:3890 - with it the add-on leaves generated images (Producer::generation_wanted)
+        report_latewarp(0, producer.shared()->presenter);
         resize(s);
     }
     ~Producing() { g.wait(); if (window) DestroyWindow(window); }
@@ -543,7 +543,7 @@ struct Producing {  // the game with the add-on's producer in it
         if (gives.probe) producer.on_hud_probe(tex.tex[GameTextures::kNoHud].Get(), common, l, gives.probe, false, gives.probe_use);
         if (gives.generate) {  // (2x: one image a frame - the frame's own picture stands in for it)
             InterlockedIncrement(&sh().generation_calls);
-            producer.on_generated(id, 1, 1, tex.tex[GameTextures::kBack].Get(), common, tex.tex[GameTextures::kBack].Get(), common, l);
+            // As in the add-on, count generation calls without capturing the generated image.
         }
         const auto token = producer.begin_present(tex.tex[GameTextures::kBack].Get(), l);
         g.run();
@@ -794,13 +794,10 @@ private:
             if (masked_) { in.no_warp_mask = renderer_.no_warp_mask(); in.mask_rect = source_.color_rect; }
             const double z = view_z_sign(camera_.view_to_clip);
             NvidiaFramePrepInput np{};  // main:3427-3449 (what is not set here is off in NVIDIA mode, as the struct has it)
-            np.opt_in = true;
-            np.latewarp_ready = latewarp_.ready();
             np.trusted_hud_layers = source_.has_hudless && source_.has_ui && st.use_ui_tags != 0;
             np.viewmodel_enabled = viewmodel;
             np.source_masked = masked_;
             np.source_ui_from_hudless = source_.ui_from_hudless;
-            np.module_verified = module_ok_;
             np.exact_viewmodel_mask = renderer_.viewmodel_cover_mask(source_);
             np.standard_no_warp_mask = masked_ ? renderer_.no_warp_mask() : nullptr;
             np.color_rect = source_.color_rect;
@@ -808,7 +805,7 @@ private:
             NvidiaSubmitInput si{};  // main:3456-3469
             si.list = list; si.inputs = &in; si.first_eval = first_eval_;
             si.target_view = view_matrix(to, from.pos, z); si.source_view = view_matrix(from, from.pos, z); si.projection = projection;
-            si.verify_module = true; si.module_logged = module_logged_; si.module_expect = &expect_;
+            si.module_logged = module_logged_; si.module_expect = &expect_;
             const fs::path none;
             si.presenter_dir = &none;
             // (submit_nvidia_frame with the evaluation wrapped: exactly what it is called with is recorded, and what it wrote)
@@ -1088,7 +1085,7 @@ const std::vector<Scenario>& scenarios() {
             r.frames(10, Gives{});
             for (const Pose& p : poses) r.p.again(p, true);
         }},
-        // The game generates frames: in NVIDIA mode the add-on takes none of its images (Producer::generation_wanted), the presenter
+        // The game generates frames: in NVIDIA mode the add-on takes none of its images, the presenter
         // warps on until it has noticed (about a second) and then steps aside until it is off.
         {"frame_generation", true, [](GpuGame& g, const Screen& s, const std::string& n) {
             Run r(g, s, n); r.p.viewmodel = true;
