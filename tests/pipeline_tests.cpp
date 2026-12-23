@@ -362,7 +362,7 @@ int main(int argc, char** argv) {
         }
 
         // Frame generation (the game's own, used automatically): its generated image is taken where it is
-        // generated, the frame is published once the GPU has run that command list, taken in with the image.
+        // generated, the frame is published once the GPU has run that command list, taken in; the image itself is not (the frames alone are shown).
         {
             ComPtr<ID3D12Resource> gen;
             game->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &cd, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(&gen));
@@ -396,10 +396,8 @@ int main(int argc, char** argv) {
             if (g_slot >= 0) {
                 renderer.begin_frame();
                 const IngestedSource gs = renderer.ingest(sh, g_slot);
-                EXPECT(gs.generated == 1 && gs.per_frame == 1, "frame generation: the image is taken in with the frame (%d of %d)", gs.generated,
+                EXPECT(gs.generated == 1 && gs.per_frame == 1, "frame generation: the frame says how many images come with it (%d of %d)", gs.generated,
                        gs.per_frame);
-                renderer.analyze_motion(gs, still.clip_to_prev_clip, 1.0f, 1.0f, true, true, true, false, fid);
-                renderer.prepare_generated(gs, 1.0f, 1.0f, true, true, true);
                 renderer.finish_frame(false, 0);
                 renderer.wait_idle();
             }
@@ -429,10 +427,6 @@ int main(int argc, char** argv) {
                 EXPECT(s6 >= 0 && m6.generated == 3 && m6.per_frame == 5 && m6.gen_index[0] == 1 && m6.gen_index[1] == 3 && m6.gen_index[2] == 5,
                        "frame generation 6x: images 1, 3 and 5 kept, the frame published after the last");
             }
-            // Frame generation off: its textures go (video memory), and come back with it.
-            EXPECT(renderer.has_generated(), "frame generation: its textures are held while it is on");
-            renderer.release_generated();
-            EXPECT(!renderer.has_generated(), "frame generation: its textures released once it is off");
             Sleep(600);  // (frame generation's images stop: presents publish frames again)
             EXPECT(!producer.generation_active(), "frame generation: over half a second after its last image");
         }

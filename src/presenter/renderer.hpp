@@ -40,11 +40,8 @@ struct IngestedSource {
     bool has_motion = false;  // game motion vectors converted into the private motion texture
     bool motion_estimated = false;  // ...or none from the game: XPAR's own, estimated from the picture
     std::uint32_t motion_candidate = 0;  // the motion search: the candidate in kPMotionProbe (0: none)
-    // Frame generation (the game's own): images generated between the previous frame and this one, taken in
-    // with it (kPGen0..), of per_frame per frame; taken image i is the game's number gen_index[i], showing the
-    // moment gen_index[i] / (per_frame + 1) of the way from the previous frame.
+    // Frame generation (the game's own): images published with this frame, of per_frame per frame (they are not taken in).
     int generated = 0, per_frame = 0;
-    int gen_index[kMaxGenerated] = {};
     // HUD learning (the add-on's hud_learn): where the final picture differs from a copy taken at a candidate point.
     bool has_probe = false;
     std::uint32_t hud_candidate = 0;
@@ -61,9 +58,6 @@ struct RecordedFrame {
     std::uint32_t cw = 0, ch = 0, dw = 0, dh = 0;
     std::vector<std::uint8_t> colour, depth, motion, ui;
     std::vector<std::uint8_t> stencil;  // (StencilMask=1: the game's stencil on the depth's grid, R8 - empty without; stencil_<i>.bin)
-    bool output = false;  // (record_output: what the warp showed for game frame `tag` - colour alone, the picture's recorded size)
-    int gen = -1;         // (record_generated: the frame's generated image of this index - colour alone, as output)
-    bool source = false;  // (record_output with a crop and source: the picture the warp read, not what it showed)
 };
 
 // HUD detection frames: learned from, skipped for too few telling pixels, or held back by the
@@ -245,15 +239,6 @@ public:
     PassTimes take_pass_times() { const PassTimes t = pass_times_; pass_times_ = {}; return t; }
     // Debug: tints the no-warp mask and the HUD score onto the warped output (call after Latewarp).
     void tint_mask();
-    // Frame generation, once per game frame (after the motion analysis): the generated images taken in with
-    // the frame made ready for the warp - each one's depth (this frame's, moved back along the motion vectors
-    // to the image's moment) and, with the HUD-less picture and UI layer, the UI they show taken back out
-    // (the warp puts the frame's UI back over it, as on every frame).
-    void prepare_generated(const IngestedSource& src, float scale_x, float scale_y, bool scale_valid, bool use_ui_tags, bool depth_inverted);
-    // ...and once frame generation is off: whether its textures are still held, and letting them go (both
-    // texture sets and the game's shared copies; waits for the GPU).
-    bool has_generated() const;
-    void release_generated();
     // Video memory short (the presenter's memory guard, main.cpp): the sight reticle layers and the background memory let
     // go of - made again when they are used again (the layers once a sight's window is seen again). Safe at any time: the
     // warp reads neither once its textures are gone, and the GPU is done with them before they are freed (retire).
@@ -456,14 +441,6 @@ public:
     // Sequence recording (development, see record_frame): queue the frame just taken in; collect finished ones.
     static constexpr int kRecSlots = 16;  // (with frame generation up to 5 a game frame: the frame, 3 generated images, a display)
     bool record_frame(std::uint64_t tag, bool ui);
-    // (and the game's generated image i of the frame just taken in, as the game made it - before prepare_generated takes the
-    // UI out - shrunk as the frame's picture is; seq_replay hands it over as the add-on does)
-    bool record_generated(std::uint64_t tag, int i);
-    // (and what the warp just drew, shrunk as the frame's picture is - after own_warp, on the refresh's list: tag, the game frame shown)
-    bool record_output(std::uint64_t tag);
-    // ...a window of it at full size (crop w x h at x0, y0 of the output), or of the picture the warp read last (source) -
-    // Page Down's clips: every refresh, fine detail kept
-    bool record_crop(std::uint64_t tag, bool source, std::uint32_t x0, std::uint32_t y0, std::uint32_t w, std::uint32_t h);
     bool take_recorded(RecordedFrame& out);
     bool recording_in_flight() const { for (const auto& r : rec_) if (r.state.load() != 0) return true; return false; }
     // The character/weapon by how much of the camera's turn each spot follows (Settings::follow_share): measured on every
@@ -648,7 +625,7 @@ private:
         DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
         D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     };
-    enum PrivateId { kPBackbuffer, kPHudless, kPUi, kPDepth, kPMotion, kPZeroUi, kPOutput, kPObject, kPObjKindA, kPObjKindB, kPGen0, kPGen1, kPGen2, kPGenZ0, kPGenZ1, kPGenZ2, kPPrevious, kPHudScore, kPMask, kPScene, kPAttached, kPWorld, kPFill, kPMem0, kPMem1, kPMemZ0, kPMemZ1, kPRampRows, kPRamp, kPWarpMask, kPHudKind, kPStashColor, kPStashDepth, kPStashMotion, kPStashHudless, kPStash2Color, kPStash2Hudless, kPStash2Depth, kPStash2Motion, kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB, kPRetCells, kPRetEncl, kPRetA, kPRetB, kPRetLayer, kPHudLearned, kPHudTiles, kPStill, kPGrowA, kPGrowB, kPProbe, kPProbeTilesA, kPProbeTilesB, kPShareA, kPShareB, kPShareT, kPShare, kPRetDirtyA, kPRetDirtyB, kPShareT2, kPShareHalf, kPRecColour, kPRecUi, kPShareResid, kPOwnMove, kPShareSeam, kPAttHist, kPMemVis, kPMaskRaw, kPMemF0, kPMemF1, kPMemFZ0, kPMemFZ1, kPGunMove, kPMemRatio, kPMotionProbe, kPMotionGame, kPStencil, kPStenCellsA, kPStenCellsB, kPStenMask, kPStenGrowA, kPStenGrowB, kPStenAge, kPStenLumaA, kPStenLumaB, kPStenElig, kPStenFringeA, kPStenFringeB, kPDepthVA, kPDepthVB, kPMemMask, kPShareSm, kPShareSmA, kPRecOut, kPGunFlag, kPOwnT, kPToPrev, kPPrevCol, kPPrevTo, kPFitPart, kPFit, kPOwnTiles, kPProbeFoot, kPLayerPrev, kPVmCover, kPCount };
+    enum PrivateId { kPBackbuffer, kPHudless, kPUi, kPDepth, kPMotion, kPZeroUi, kPOutput, kPObject, kPObjKindA, kPObjKindB, kPPrevious, kPHudScore, kPMask, kPScene, kPAttached, kPWorld, kPFill, kPMem0, kPMem1, kPMemZ0, kPMemZ1, kPRampRows, kPRamp, kPWarpMask, kPHudKind, kPStashColor, kPStashDepth, kPStashMotion, kPStashHudless, kPStash2Color, kPStash2Hudless, kPStash2Depth, kPStash2Motion, kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB, kPRetCells, kPRetEncl, kPRetA, kPRetB, kPRetLayer, kPHudLearned, kPHudTiles, kPStill, kPGrowA, kPGrowB, kPProbe, kPProbeTilesA, kPProbeTilesB, kPShareA, kPShareB, kPShareT, kPShare, kPRetDirtyA, kPRetDirtyB, kPShareT2, kPShareHalf, kPRecColour, kPRecUi, kPShareResid, kPOwnMove, kPShareSeam, kPAttHist, kPMemVis, kPMaskRaw, kPMemF0, kPMemF1, kPMemFZ0, kPMemFZ1, kPGunMove, kPMemRatio, kPMotionProbe, kPMotionGame, kPStencil, kPStenCellsA, kPStenCellsB, kPStenMask, kPStenGrowA, kPStenGrowB, kPStenAge, kPStenLumaA, kPStenLumaB, kPStenElig, kPStenFringeA, kPStenFringeB, kPDepthVA, kPDepthVB, kPMemMask, kPShareSm, kPShareSmA, kPGunFlag, kPOwnT, kPToPrev, kPPrevCol, kPPrevTo, kPFitPart, kPFit, kPOwnTiles, kPProbeFoot, kPLayerPrev, kPVmCover, kPCount };
 
     // What the warp reads of a frame taken in besides its textures (the intake in the game, step 2a): with split queues
     // the shown frame's, made by the intake and handed over with the set (show_intake, set_split); the single queue reads
@@ -679,7 +656,6 @@ private:
     // The textures the warp reads, kept twice with split queues (front_: the shown set).
     static bool shown_id(PrivateId id) {
         return id == kPBackbuffer || id == kPHudless || id == kPUi || id == kPDepth || id == kPMask || id == kPFill || id == kPWarpMask || id == kPShare || id == kPOwnMove || id == kPToPrev ||
-               (id >= kPGen0 && id <= kPGenZ2) ||
                id == kPRetLayer || id == kPGunMove;
     }
     const Private& shown(PrivateId id) const { return split_ && shown_id(id) ? front_[id] : private_[id]; }
@@ -816,7 +792,7 @@ private:
     // Passes with the second constant block and 10 SRVs (the XPAR warp and the moving objects).
     void w_dispatch(ID3D12PipelineState* pso, const void* constants, const float w[kWConstants], UINT table, UINT groups_x, UINT groups_y);
     bool ensure_hud_gate();
-    ComPtr<ID3D12PipelineState> cs_gen_depth_, cs_gen_unui_, cs_hudless_clear_, cs_hudless_count_, cs_hudless_score_, cs_hudless_fill_, cs_layer_hud_, cs_layer_check_clear_, cs_layer_check_, cs_layer_keep_, cs_obj_join_init_, cs_obj_join_, cs_obj_join_final_, cs_still_, cs_hold_fill_, cs_grow_init_, cs_grow_clear_, cs_grow_, cs_grow_final_, cs_copy4_;
+    ComPtr<ID3D12PipelineState> cs_hudless_clear_, cs_hudless_count_, cs_hudless_score_, cs_hudless_fill_, cs_layer_hud_, cs_layer_check_clear_, cs_layer_check_, cs_layer_keep_, cs_obj_join_init_, cs_obj_join_, cs_obj_join_final_, cs_still_, cs_hold_fill_, cs_grow_init_, cs_grow_clear_, cs_grow_, cs_grow_final_, cs_copy4_;
     bool viewmodel_ = false;  // set_viewmodel
     int viewmodel_view_ = 0;
     float vm_range_[2] = {0, 0};  // (the first-person depth range of the frame last taken in - take_viewmodel)
@@ -888,9 +864,6 @@ private:
         std::uint64_t tag = 0, fence = 0;
         int context = 0;
         bool has_ui = false;
-        bool output = false;  // (record_output: colour alone)
-        int gen = -1;         // (record_generated: which generated image - colour alone)
-        bool source = false;  // (record_output: the warp's source picture, not its output)
         std::atomic<int> state{0};  // 0 free, 1 queued on a list, 2 submitted (its fence known) - see take_recorded
     };
     RecSlot rec_[kRecSlots];

@@ -366,57 +366,6 @@ float view_w(float d) {
     return vz * wproj.z + wproj.w;
 }
 
-// Frame generation (the game's own), once per game frame per generated image. Its
-// depth: this frame's, moved back along the motion vectors to the image's moment (alpha: 0 the previous
-// frame .. 1 this one): the point at q in the image is the one at p with p + (1 - alpha) motion(p) = q. Flag 1:
-// the motion vector scale is known (otherwise this frame's depth as it is); flag 16: depth reversed (nearer = larger).
-// Of the points the search visits, the one that lands nearest q; none within 4 pixels - scenery the frame has covered
-// by then, beside something that moves differently (the held weapon) - the farthest visited. (The search's last point
-// alone flipped between scenery and weapon there and often ended on the weapon: a band of scenery beside it with the
-// weapon's depth, thrown aside by the warp - Cyberpunk DLSS FG 2x seq_4, the hand smeared; offline 58180 -> 2460
-// such depth-grid pixels over 20 frames)
-Texture2D<float> gd_depth_t : register(t0);
-Texture2D<float2> gd_motion_t : register(t1);
-RWTexture2D<float> gd_out_u : register(u0);
-[numthreads(8, 8, 1)] void cs_gen_depth(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= grid)) return;
-    float z = gd_depth_t.Load(int3(id.xy, 0));
-    if ((flags & 1) && all(id.xy >= rect.xy) && all(id.xy < rect.xy + rect.zw)) {
-        const float2 size = float2(rect.zw);
-        const float2 q = (float2(id.xy - rect.xy) + 0.5) / size;
-        const int2 lo = int2(rect.xy), hi = int2(rect.xy + rect.zw) - 1;
-        const bool reversed = (flags & 16) != 0;
-        float2 uv = q;
-        float best = 1e30, best_z = z, far_z = z;
-        [unroll] for (int i = 0; i < 7; ++i) {
-            const int2 at = clamp(lo + int2(floor(uv * size)), lo, hi);
-            const float2 m = gd_motion_t.Load(int3(min(uint2(at), mv_size - 1), 0)) * mv_scale;
-            const float d = gd_depth_t.Load(int3(at, 0));
-            const float2 landed = (float2(at - lo) + 0.5) / size + (1.0 - alpha) * m;
-            const float miss = length((landed - q) * size);
-            if (miss < best) { best = miss; best_z = d; }
-            far_z = reversed ? min(far_z, d) : max(far_z, d);
-            uv = q - (1.0 - alpha) * m;
-        }
-        z = best <= 4.0 ? best_z : far_z;
-    }
-    gd_out_u[id.xy] = z;
-}
-// ...and, with the HUD-less picture and UI layer, the UI the image shows taken back out (the warp puts the
-// frame's UI back over it): c = scene (1 - ui.a) + ui.rgb solved for the scene where the UI lets enough
-// through, this frame's HUD-less picture where it covers it (blended in between).
-Texture2D<float4> gu_ui_t : register(t0);
-Texture2D<float4> gu_hudless_t : register(t1);
-RWTexture2D<float4> gu_colour_u : register(u0);
-[numthreads(8, 8, 1)] void cs_gen_unui(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= out_size)) return;
-    const float4 ui = gu_ui_t.Load(int3(id.xy, 0));
-    if (all(ui == 0)) return;
-    const float4 c = gu_colour_u[id.xy];
-    const float3 under = gu_hudless_t.Load(int3(id.xy, 0)).rgb;
-    const float3 scene = ui.a < 0.97 ? max((c.rgb - ui.rgb) / (1.0 - ui.a), 0.0) : under;
-    gu_colour_u[id.xy] = float4(lerp(scene, under, saturate((ui.a - 0.5) / 0.45)), c.a);
-}
 
 // Moving objects, once per game frame before anything else: one object, one way of moving. The motion analysis
 // tells pixel by pixel what moves with the camera (attached: kept still and moved along its own on-screen
@@ -4808,19 +4757,16 @@ RWTexture2D<float4> rec_ui_u : register(u1);
     const uint f = max(groups_x, 1u);
     float3 c = 0;
     float4 u = 0;
-    // (flag 8: a window at full size - rect.xy its corner in the picture, f 1: record_crop)
-    const uint2 origin = (flags & 8) ? rect.xy : uint2(0, 0);
     for (uint y = 0; y < f; ++y)
         for (uint x = 0; x < f; ++x) {
-            const int3 q = int3(min(origin + id.xy * f + uint2(x, y), out_size - 1), 0);
+            const int3 q = int3(min(id.xy * f + uint2(x, y), out_size - 1), 0);
             c += rec_colour_t.Load(q).rgb;
             if (flags & 1) u += rec_ui_t.Load(q);
         }
     rec_colour_u[id.xy] = float4(c / float(f * f), 1);
     u /= float(f * f);
     // (a one-channel texture keeps x: the coverage there)
-    // (flag 4: the warp's output alone - record_output; u1 is the colour's own texture then)
-    if (!(flags & 4)) rec_ui_u[id.xy] = (flags & 1) ? ((flags & 2) ? u : u.aaaa) : 0.0;
+    rec_ui_u[id.xy] = (flags & 1) ? ((flags & 2) ? u : u.aaaa) : 0.0;
 }
 )";
 
@@ -4892,7 +4838,6 @@ constexpr UINT kXGunCheckSrv = kXHudGateUav + 2, kXGunCheckUav = kXGunCheckSrv +
 constexpr UINT kXVmCharSrv = kXGunCheckUav + 2, kXVmCharUav = kXVmCharSrv + 6;
 constexpr UINT kW = kXVmCharUav + 2;
 enum WTable : UINT { kWShown, kWJoinInit, kWJoinAB, kWJoinBA, kWJoinFinal,
-                     kWGenDepth0, kWGenDepth1, kWGenDepth2, kWGenUi0, kWGenUi1, kWGenUi2,
                      kWStill, kWHoldInit, kWHoldAB, kWHoldBA, kWHoldFinal, kWHoldFill, kWHoldFillFinal, kWGrowInit, kWGrowAB, kWGrowBA,
                      kWGrowFinal, kWShareMeasure, kWShareH, kWShareV, kWShareBins, kWShareUp, kWShareResid, kWResidBlurH, kWResidBlurV, kWOwnUp, kWOwnHaloH, kWOwnHaloV, kWToPrev, kWSeamH, kWSeamV, kWAttHist,
                      kWStenHist, kWStenCells, kWStenFloodAB, kWStenFloodBA, kWStenApply, kWStenCount,
@@ -5573,7 +5518,7 @@ bool Renderer::create_pipelines(std::string& error) {
         error = "warp root signature"; return false;
     }
     struct { const char* entry; ComPtr<ID3D12PipelineState>* pso; } ws[] = {
-        {"cs_gen_depth", &cs_gen_depth_}, {"cs_gen_unui", &cs_gen_unui_}, {"cs_obj_join_init", &cs_obj_join_init_}, {"cs_obj_join", &cs_obj_join_}, {"cs_obj_join_final", &cs_obj_join_final_}, {"cs_still", &cs_still_}, {"cs_hold_fill", &cs_hold_fill_}, {"cs_grow_init", &cs_grow_init_}, {"cs_grow_clear", &cs_grow_clear_}, {"cs_grow", &cs_grow_}, {"cs_grow_final", &cs_grow_final_}, {"cs_share_measure", &cs_share_measure_}, {"cs_share_blur", &cs_share_blur_}, {"cs_share_bins", &cs_share_bins_}, {"cs_share_final", &cs_share_final_}, {"cs_share_up", &cs_share_up_}, {"cs_share_seam", &cs_share_seam_}, {"cs_att_hist", &cs_att_hist_}, {"cs_share_resid", &cs_share_resid_}, {"cs_resid_blur", &cs_resid_blur_}, {"cs_own_up", &cs_own_up_}, {"cs_own_halo_h", &cs_own_halo_h_}, {"cs_own_halo_v", &cs_own_halo_v_}, {"cs_to_prev", &cs_to_prev_}, {"cs_fit_sums", &cs_fit_sums_}, {"cs_fit_total", &cs_fit_total_}, 
+        {"cs_obj_join_init", &cs_obj_join_init_}, {"cs_obj_join", &cs_obj_join_}, {"cs_obj_join_final", &cs_obj_join_final_}, {"cs_still", &cs_still_}, {"cs_hold_fill", &cs_hold_fill_}, {"cs_grow_init", &cs_grow_init_}, {"cs_grow_clear", &cs_grow_clear_}, {"cs_grow", &cs_grow_}, {"cs_grow_final", &cs_grow_final_}, {"cs_share_measure", &cs_share_measure_}, {"cs_share_blur", &cs_share_blur_}, {"cs_share_bins", &cs_share_bins_}, {"cs_share_final", &cs_share_final_}, {"cs_share_up", &cs_share_up_}, {"cs_share_seam", &cs_share_seam_}, {"cs_att_hist", &cs_att_hist_}, {"cs_share_resid", &cs_share_resid_}, {"cs_resid_blur", &cs_resid_blur_}, {"cs_own_up", &cs_own_up_}, {"cs_own_halo_h", &cs_own_halo_h_}, {"cs_own_halo_v", &cs_own_halo_v_}, {"cs_to_prev", &cs_to_prev_}, {"cs_fit_sums", &cs_fit_sums_}, {"cs_fit_total", &cs_fit_total_}, 
         {"cs_copy4", &cs_copy4_},
         {"cs_sten_clear", &cs_sten_clear_}, {"cs_sten_hist", &cs_sten_hist_}, {"cs_sten_cells", &cs_sten_cells_}, {"cs_sten_flood", &cs_sten_flood_},
         {"cs_sten_apply", &cs_sten_apply_}, {"cs_sten_count", &cs_sten_count_}, {"cs_sten_grow_init", &cs_sten_grow_init_}, {"cs_sten_grow", &cs_sten_grow_}, {"cs_sten_age", &cs_sten_age_}, {"cs_sten_close", &cs_sten_close_}, {"cs_sten_comp_clear", &cs_sten_comp_clear_}, {"cs_sten_comp_count", &cs_sten_comp_count_}, {"cs_sten_comp_max", &cs_sten_comp_max_}, {"cs_sten_prune", &cs_sten_prune_}, {"cs_sten_luma", &cs_sten_luma_}, {"cs_sten_elig", &cs_sten_elig_}, {"cs_sten_fringe", &cs_sten_fringe_}, {"cs_sten_fringe_apply", &cs_sten_fringe_apply_}};
@@ -6290,14 +6235,6 @@ void Renderer::stencil_character(const IngestedSource& src, const float view_to_
     sten_pending_[frame_index_] = true;
 }
 
-bool Renderer::has_generated() const {
-    for (int id = kPGen0; id <= kPGenZ2; ++id)
-        if (private_[id].texture || front_[id].texture || back_[id].texture) return true;
-    for (int slot = 0; slot < kSlots; ++slot)
-        for (int i = 0; i < kMaxGenerated; ++i) if (shared_[slot][kGen0 + i].resource) return true;
-    return false;
-}
-
 void Renderer::release_reticle_layers() {
     if (ret_create_) {
         while (!ret_create_->done.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -6312,56 +6249,6 @@ void Renderer::release_memory() {
     mem_last_ = shown_.mem = mem_pending_ = -1;
     for (const PrivateId id : {kPMem0, kPMem1, kPMemZ0, kPMemZ1, kPMemVis, kPMemF0, kPMemF1, kPMemFZ0, kPMemFZ1, kPMemRatio}) retire(id);
     mem_front_valid_ = false;
-}
-
-void Renderer::release_generated() {
-    wait_idle();
-    for (int id = kPGen0; id <= kPGenZ2; ++id) private_[id] = Private{}, front_[id] = Private{}, back_[id] = Private{};
-    for (int slot = 0; slot < kSlots; ++slot)
-        for (int i = 0; i < kMaxGenerated; ++i) {
-            shared_[slot][kGen0 + i] = SharedTex{};
-            srv_resource_[kSrcSrv + slot * kTexCount + kGen0 + i] = nullptr;
-        }
-}
-
-void Renderer::prepare_generated(const IngestedSource& src, float scale_x, float scale_y, bool scale_valid, bool use_ui_tags,
-                                 bool depth_inverted) {
-    if (!src.generated || !src.has_depth || !private_[kPDepth].texture) return;
-    const auto& depth = private_[kPDepth];
-    const UINT w = depth.width, h = depth.height;
-    const bool motion = src.has_motion && !src.motion_estimated && private_[kPMotion].texture;
-    const bool unui = use_ui_tags && src.has_hudless && src.has_ui && private_[kPHudless].texture && private_[kPUi].texture;
-    XConstants c{};
-    const Rect2 r = src.depth_rect.w ? src.depth_rect : Rect2{0, 0, w, h};
-    c.rect[0] = r.x; c.rect[1] = r.y; c.rect[2] = std::min(r.w, w - r.x); c.rect[3] = std::min(r.h, h - r.y);
-    c.grid[0] = w; c.grid[1] = h;
-    c.mv_size[0] = motion ? private_[kPMotion].width : 1; c.mv_size[1] = motion ? private_[kPMotion].height : 1;
-    c.mv_scale[0] = scale_x; c.mv_scale[1] = scale_y;
-    c.flags = (motion && scale_valid ? 1u : 0u) | (depth_inverted ? 16u : 0u);
-    float wc[kWConstants] = {};
-    for (int i = 0; i < src.generated; ++i) {
-        const auto z = static_cast<PrivateId>(kPGenZ0 + i), colour = static_cast<PrivateId>(kPGen0 + i);
-        if (!ensure_private(z, w, h, DXGI_FORMAT_R32_FLOAT) || !private_[colour].texture) return;
-        c.alpha = float(src.gen_index[i]) / float(src.per_frame + 1);
-        const UINT d = kWGenDepth0 + i;
-        for (UINT k = 0; k < kWSrvCount; ++k) set_x_srv(kWSrv(d) + k, kPDepth);
-        if (motion) set_x_srv(kWSrv(d) + 1, kPMotion);
-        set_x_uav(kWUav(d) + 0, z); set_x_uav(kWUav(d) + 1, z);
-        transition(private_[z], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        w_dispatch(cs_gen_depth_.Get(), &c, wc, d, (w + 7) / 8, (h + 7) / 8);
-        transition(private_[z], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        if (unui && private_[kPUi].width == private_[colour].width && private_[kPUi].height == private_[colour].height) {
-            XConstants u = c;
-            u.out_size[0] = private_[colour].width; u.out_size[1] = private_[colour].height;
-            const UINT t = kWGenUi0 + i;
-            for (UINT k = 0; k < kWSrvCount; ++k) set_x_srv(kWSrv(t) + k, kPUi);
-            set_x_srv(kWSrv(t) + 1, kPHudless);
-            set_x_uav(kWUav(t) + 0, colour); set_x_uav(kWUav(t) + 1, colour);
-            transition(private_[colour], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            w_dispatch(cs_gen_unui_.Get(), &u, wc, t, (u.out_size[0] + 7) / 8, (u.out_size[1] + 7) / 8);
-            transition(private_[colour], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        }
-    }
 }
 
 void Renderer::hold_characters(const IngestedSource& src, const float clip_to_prev_clip[16], const float view_to_clip[16], bool scale_valid,
@@ -8087,7 +7974,7 @@ bool Renderer::rotate_previous_colour(PrivateId from) {
     return true;
 }
 
-static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "ObjKindA", "ObjKindB", "Gen0", "Gen1", "Gen2", "GenZ0", "GenZ1", "GenZ2", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "Fill", "Mem0", "Mem1", "MemZ0", "MemZ1", "RampRows", "Ramp", "WarpMask", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "RetA", "RetB", "RetLayer", "HudLearned", "HudTiles", "Still", "GrowA", "GrowB", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "RetDirtyA", "RetDirtyB", "ShareT2", "ShareHalf", "RecColour", "RecUi", "ShareResid", "OwnMove", "ShareSeam", "AttHist", "MemVis", "MaskRaw", "MemF0", "MemF1", "MemFZ0", "MemFZ1", "GunMove", "MemRatio", "MotionProbe", "MotionGame", "Stencil", "StenCellsA", "StenCellsB", "StenMask", "StenGrowA", "StenGrowB", "StenAge", "StenLumaA", "StenLumaB", "StenElig", "StenFringeA", "StenFringeB", "DepthVA", "DepthVB", "MemMask", "ShareSm", "ShareSmA", "RecOut", "GunFlag", "OwnT", "ToPrev", "PrevCol", "PrevTo", "FitPart", "Fit", "OwnTiles", "ProbeFoot", "LayerPrev", "VmCover"};
+static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "ObjKindA", "ObjKindB", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "Fill", "Mem0", "Mem1", "MemZ0", "MemZ1", "RampRows", "Ramp", "WarpMask", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "RetA", "RetB", "RetLayer", "HudLearned", "HudTiles", "Still", "GrowA", "GrowB", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "RetDirtyA", "RetDirtyB", "ShareT2", "ShareHalf", "RecColour", "RecUi", "ShareResid", "OwnMove", "ShareSeam", "AttHist", "MemVis", "MaskRaw", "MemF0", "MemF1", "MemFZ0", "MemFZ1", "GunMove", "MemRatio", "MotionProbe", "MotionGame", "Stencil", "StenCellsA", "StenCellsB", "StenMask", "StenGrowA", "StenGrowB", "StenAge", "StenLumaA", "StenLumaB", "StenElig", "StenFringeA", "StenFringeB", "DepthVA", "DepthVB", "MemMask", "ShareSm", "ShareSmA", "GunFlag", "OwnT", "ToPrev", "PrevCol", "PrevTo", "FitPart", "Fit", "OwnTiles", "ProbeFoot", "LayerPrev", "VmCover"};
 
 UINT Renderer::note_desc(UINT index, ID3D12Resource* r) {
     if (seam_audit_) desc_res_[index] = r;
@@ -9079,7 +8966,7 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
     if (!bb.valid || !fence_game_) return out;
     ID3D12Resource* sources[kTexCount]{};
     for (int k = 0; k < kTexCount; ++k)
-        if (m.tex[k].valid) sources[k] = shared_texture(slot, k, m.tex[k].generation);
+        if (m.tex[k].valid && !(k >= kGen0 && k <= kGen2)) sources[k] = shared_texture(slot, k, m.tex[k].generation);
     if (!sources[kBackbuffer]) return out;
     {  // (the textures every frame is written into made first: one that could not be - the GPU's memory full - leaves this frame out,
        // the last one stays shown. Found missing halfway, its barriers and passes went to a texture that was not there)
@@ -9389,17 +9276,11 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
             srv_resource_[kSrcSrv + s * kTexCount + kScene] = nullptr;
         }
     }
-    // Frame generation: the images generated before this frame, in order (with its depth only).
-    for (int i = 0; i < std::min<int>(int(m.generated), kMaxGenerated) && out.has_depth; ++i) {
-        const auto& g = m.tex[kGen0 + i];
-        const auto id = static_cast<PrivateId>(kPGen0 + i);
-        if (!sources[kGen0 + i] || g.width != bb.width || g.height != bb.height ||
-            !ensure_private(id, bb.width, bb.height, colour_format(static_cast<DXGI_FORMAT>(g.format)))) break;
-        convert(sources[kGen0 + i], static_cast<DXGI_FORMAT>(g.format), slot, kGen0 + i, id, bb.width, bb.height);
-        out.gen_index[i] = int(m.gen_index[i]) >= 1 && m.gen_index[i] <= m.per_frame ? int(m.gen_index[i]) : i + 1;
-        out.generated = i + 1;
+    // The game's own frame generation: how many images it makes for each frame (the presenter shows the frames alone).
+    if (m.generated && out.has_depth) {
+        out.generated = std::min<int>(int(m.generated), kMaxGenerated);
+        out.per_frame = std::max<int>(int(m.per_frame), out.generated);
     }
-    if (out.generated) out.per_frame = std::max<int>(int(m.per_frame), out.gen_index[out.generated - 1]);
     ingested_ = true;
     last_had_hudless_ = out.has_hudless;
     mark_stage();
@@ -9712,7 +9593,7 @@ bool Renderer::read_back(int which, std::vector<std::uint16_t>& pixels, std::uin
     const SeamTool seam_tool(seam_tool_);  // (not the warp's reads - see seam_report)
     static const PrivateId kWhich[] = {kPBackbuffer, kPOutput, kPScene, kPDepth, kPMotion, kPObject, kPMask, kPHudScore, kPWorld, kPFill,
                                        kPStashColor, kPStashDepth, kPStashMotion, kPFlowB, kPStashHudless, kPStash2Color, kPStash2Hudless,
-                                       kPStash2Depth, kPStash2Motion, kPHudless, kPGen0, kPGen1, kPGen2, kPGenZ0, kPGenZ1, kPGenZ2, kPUi, kPWarpMask, kPRetLayer, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPMem0, kPCount, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPCount, kPCount, kPRetCells, kPOwnMove, kPToPrev, kPCount, kPFit, kPPrevious};
+                                       kPStash2Depth, kPStash2Motion, kPHudless, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPUi, kPWarpMask, kPRetLayer, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPMem0, kPCount, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPCount, kPCount, kPRetCells, kPOwnMove, kPToPrev, kPCount, kPFit, kPPrevious};
     // (kPCount: a number no longer in use - the others keep theirs)
     if (which < 0 || which >= int(std::size(kWhich)) || kWhich[which] == kPCount) return false;
     // (the sight reticles' layer: the history texture written last)
@@ -9836,7 +9717,7 @@ bool Renderer::write_back(int which, const std::vector<std::uint16_t>& pixels, s
     const SeamTool seam_tool(seam_tool_);  // (not the warp's reads - see seam_report)
     static const PrivateId kWhich[] = {kPBackbuffer, kPOutput, kPScene, kPDepth, kPMotion, kPObject, kPMask, kPHudScore, kPWorld, kPFill,
                                        kPStashColor, kPStashDepth, kPStashMotion, kPFlowB, kPStashHudless, kPStash2Color, kPStash2Hudless,
-                                       kPStash2Depth, kPStash2Motion, kPHudless, kPGen0, kPGen1, kPGen2, kPGenZ0, kPGenZ1, kPGenZ2, kPUi, kPWarpMask, kPRetLayer, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPMem0, kPCount, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPCount, kPCount, kPRetCells, kPOwnMove, kPToPrev, kPCount, kPFit, kPPrevious};
+                                       kPStash2Depth, kPStash2Motion, kPHudless, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPUi, kPWarpMask, kPRetLayer, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPMem0, kPCount, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPCount, kPCount, kPRetCells, kPOwnMove, kPToPrev, kPCount, kPFit, kPPrevious};
     if (which < 0 || which >= int(std::size(kWhich)) || kWhich[which] == kPCount || pixels.size() < std::size_t(w) * h * 4) return false;
     auto& p = kWhich[which] == kPMem0 ? private_[kPMem0 + std::max(shown_.mem, 0)]
             : split_ && shown_id(kWhich[which]) ? front_[kWhich[which]] : private_[kWhich[which]];
@@ -9956,123 +9837,7 @@ bool Renderer::record_frame(std::uint64_t tag, bool ui) {
         transition(src, k == 0 || k == 3 ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : before);
     }
     r.has_stencil = planes == 5;
-    r.output = false; r.gen = -1;
     r.tag = tag; r.has_ui = ui; r.context = context_; r.fence = 0;
-    r.state.store(1, std::memory_order_release);
-    return true;
-}
-
-// Sequence recording (development): what the warp just drew (kPOutput) shrunk by the factor the frame's picture is (record_frame) -
-// the same grid, pixel for pixel, as the picture seq_replay warps - into a read-back slot on this refresh's list; tag: the game
-// frame it showed. seq_replay FW_MATCH redraws the same refresh from the clip and compares the two: a recording whose replay
-// does not match what was on the screen is not to be trusted.
-bool Renderer::record_output(std::uint64_t tag) { return record_crop(tag, false, 0, 0, 0, 0); }
-bool Renderer::record_crop(std::uint64_t tag, bool source, std::uint32_t x0, std::uint32_t y0, std::uint32_t w, std::uint32_t h) {
-    const SeamTool seam_tool(seam_tool_);  // (not the warp's reads - see seam_report)
-    const bool crop = w > 0 && h > 0;
-    const PrivateId src_id = source ? warp_colour_ : kPOutput;
-    Private& o = source && split_ && shown_id(src_id) ? front_[src_id] : private_[src_id];
-    const auto& c0 = private_[kPBackbuffer];
-    if (!o.texture || !c0.texture || !cs_rec_down_) return false;
-    int idx = -1;
-    for (int k = 0; k < kRecSlots && idx < 0; ++k) {
-        const int i = (rec_next_ + k) % kRecSlots;
-        if (rec_[i].state.load(std::memory_order_acquire) == 0) idx = i;
-    }
-    if (idx < 0) return false;
-    rec_next_ = (idx + 1) % kRecSlots;
-    RecSlot& r = rec_[idx];
-    if (crop && (x0 + w > o.width || y0 + h > o.height)) return false;
-    const UINT f = crop ? 1u : std::max(1u, static_cast<UINT>(std::lround(double(c0.height) / 1080.0)));
-    const UINT cw = crop ? w : (o.width + f - 1) / f, ch = crop ? h : (o.height + f - 1) / f;
-    if (!ensure_private(kPRecOut, cw, ch, DXGI_FORMAT_R11G11B10_FLOAT)) return false;
-    const auto desc = private_[kPRecOut].texture->GetDesc();
-    UINT64 total = 0;
-    device_->GetCopyableFootprints(&desc, 0, 1, 0, &r.foot[0], nullptr, nullptr, &total);
-    if (!r.buffer[0] || r.buffer[0]->GetDesc().Width < total) {
-        r.buffer[0].Reset();
-        D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_READBACK;
-        D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = total; bd.Height = 1;
-        bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&r.buffer[0]))))
-            return false;
-    }
-    r.width[0] = static_cast<std::uint32_t>(desc.Width); r.height[0] = desc.Height;
-    const UINT t = kXRec + UINT(idx) * 8;
-    for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(t + i, src_id, source);
-    set_x_uav(t + kXSrvCount, kPRecOut);
-    set_x_uav(t + kXSrvCount + 1, kPRecOut);
-    const auto out_before = o.state;
-    transition(o, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    transition(private_[kPRecOut], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    XConstants c{};
-    c.grid[0] = cw; c.grid[1] = ch; c.out_size[0] = o.width; c.out_size[1] = o.height; c.groups_x = f; c.flags = 4u | (crop ? 8u : 0u); c.rect[0] = x0; c.rect[1] = y0;
-    x_dispatch(cs_rec_down_.Get(), &c, t, t + kXSrvCount, (cw + 7) / 8, (ch + 7) / 8);
-    transition(private_[kPRecOut], D3D12_RESOURCE_STATE_COPY_SOURCE);
-    D3D12_TEXTURE_COPY_LOCATION dst{r.buffer[0].Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
-    dst.PlacedFootprint = r.foot[0];
-    D3D12_TEXTURE_COPY_LOCATION from{private_[kPRecOut].texture.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
-    list_->CopyTextureRegion(&dst, 0, 0, 0, &from, nullptr);
-    transition(private_[kPRecOut], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    transition(o, out_before);
-    r.has_stencil = false; r.has_ui = false; r.output = true; r.gen = -1; r.source = source;
-    r.tag = tag; r.context = context_; r.fence = 0;
-    r.state.store(1, std::memory_order_release);
-    return true;
-}
-
-// Sequence recording (development): the game's generated image i of the frame just taken in (kPGen0 + i, as the game made it:
-// called before prepare_generated takes the UI out), shrunk by the factor the frame's picture is (record_frame) - through
-// kPRecColour on the intake's own list, before record_frame uses it - into a read-back slot, colour alone (as record_output).
-bool Renderer::record_generated(std::uint64_t tag, int i) {
-    const SeamTool seam_tool(seam_tool_);  // (not the warp's reads - see seam_report)
-    if (i < 0 || i >= kMaxGenerated) return false;
-    const PrivateId gid = static_cast<PrivateId>(kPGen0 + i);
-    const auto& g = private_[gid];
-    const auto& c0 = private_[kPBackbuffer];
-    if (!g.texture || !c0.texture || g.width != c0.width || g.height != c0.height || !cs_rec_down_) return false;
-    int idx = -1;
-    for (int k = 0; k < kRecSlots && idx < 0; ++k) {
-        const int s = (rec_next_ + k) % kRecSlots;
-        if (rec_[s].state.load(std::memory_order_acquire) == 0) idx = s;
-    }
-    if (idx < 0) return false;
-    rec_next_ = (idx + 1) % kRecSlots;
-    RecSlot& r = rec_[idx];
-    const UINT f = std::max(1u, static_cast<UINT>(std::lround(double(c0.height) / 1080.0)));
-    const UINT cw = (c0.width + f - 1) / f, ch = (c0.height + f - 1) / f;
-    if (!ensure_private(kPRecColour, cw, ch, DXGI_FORMAT_R11G11B10_FLOAT)) return false;
-    const auto desc = private_[kPRecColour].texture->GetDesc();
-    UINT64 total = 0;
-    device_->GetCopyableFootprints(&desc, 0, 1, 0, &r.foot[0], nullptr, nullptr, &total);
-    if (!r.buffer[0] || r.buffer[0]->GetDesc().Width < total) {
-        r.buffer[0].Reset();
-        D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_READBACK;
-        D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = total; bd.Height = 1;
-        bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&r.buffer[0]))))
-            return false;
-    }
-    r.width[0] = static_cast<std::uint32_t>(desc.Width); r.height[0] = desc.Height;
-    const UINT t = kXRec + UINT(idx) * 8;
-    for (UINT k = 0; k < kXSrvCount; ++k) set_x_srv(t + k, gid);
-    set_x_uav(t + kXSrvCount, kPRecColour);
-    set_x_uav(t + kXSrvCount + 1, kPRecColour);
-    const auto gen_before = private_[gid].state;
-    transition(private_[gid], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    transition(private_[kPRecColour], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    XConstants c{};
-    c.grid[0] = cw; c.grid[1] = ch; c.out_size[0] = g.width; c.out_size[1] = g.height; c.groups_x = f; c.flags = 4u;
-    x_dispatch(cs_rec_down_.Get(), &c, t, t + kXSrvCount, (cw + 7) / 8, (ch + 7) / 8);
-    transition(private_[kPRecColour], D3D12_RESOURCE_STATE_COPY_SOURCE);
-    D3D12_TEXTURE_COPY_LOCATION dst{r.buffer[0].Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
-    dst.PlacedFootprint = r.foot[0];
-    D3D12_TEXTURE_COPY_LOCATION from{private_[kPRecColour].texture.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
-    list_->CopyTextureRegion(&dst, 0, 0, 0, &from, nullptr);
-    transition(private_[kPRecColour], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    transition(private_[gid], gen_before);
-    r.has_stencil = false; r.has_ui = false; r.output = true; r.gen = i;
-    r.tag = tag; r.context = context_; r.fence = 0;
     r.state.store(1, std::memory_order_release);
     return true;
 }
@@ -10092,7 +9857,7 @@ bool Renderer::take_recorded(RecordedFrame& out) {
     std::vector<std::uint8_t>* dst[5] = {&out.colour, &out.depth, &out.motion, &out.ui, &out.stencil};
     for (int k = 0; k < 5; ++k) {
         dst[k]->clear();
-        if ((k == 3 && !r.has_ui) || (k == 4 && !r.has_stencil) || (r.output && k > 0)) continue;
+        if ((k == 3 && !r.has_ui) || (k == 4 && !r.has_stencil)) continue;
         std::uint8_t* mapped = nullptr;
         if (FAILED(r.buffer[k]->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) { r.state.store(0, std::memory_order_release); return false; }
         const std::uint32_t bytes = k == 3 && r.foot[k].Footprint.Format == DXGI_FORMAT_R8G8B8A8_UNORM ? 4u : kBytes[k];
@@ -10104,10 +9869,7 @@ bool Renderer::take_recorded(RecordedFrame& out) {
         r.buffer[k]->Unmap(0, &none);
     }
     out.tag = r.tag;
-    out.cw = r.width[0]; out.ch = r.height[0]; out.dw = r.output ? 0 : r.width[1]; out.dh = r.output ? 0 : r.height[1];
-    out.output = r.output;
-    out.gen = r.gen;
-    out.source = r.source; r.source = false;
+    out.cw = r.width[0]; out.ch = r.height[0]; out.dw = r.width[1]; out.dh = r.height[1];
     r.state.store(0, std::memory_order_release);
     return true;
 }
