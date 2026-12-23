@@ -735,8 +735,38 @@ struct PendingVk { command_queue* queue = nullptr; std::uint64_t token = 0; };
 PendingVk g_pending_vk;
 bool g_finish_present_seen = false;
 
+// S.T.A.L.K.E.R. 2 (E050), black at launch: right after its first frames the game makes a device on every adapter and lets it go again,
+// while its own is compiling shaders. With a graphics card listed twice (a virtual display's driver does that) destroying the one on the
+// second entry breaks the driver's shader cache for the game's device: a fault in D3DSCache.dll or D3D12Core.dll on a driver thread, or a
+// hang. It does so without ReShade and the add-on too (tests/device_churn_harness.cpp). So a device made beside the game's is kept: one
+// reference each, never given back. Direct3D has one device per adapter, so the game gets the same one the next time: one per adapter.
+// [FrameWarp] KeepExtraDevices=0: off.
+bool g_keep_extra_devices = false;
+std::mutex g_devices_mutex;
+int g_d3d12_devices = 0;
+std::vector<LUID> g_kept_devices;
+void on_init_device(device* dev) {
+    if (dev->get_api() != device_api::d3d12) return;
+    std::lock_guard lock(g_devices_mutex);
+    if (++g_d3d12_devices < 2 || !g_keep_extra_devices) return;  // (alone: the game's own, or one of its checks before that)
+    std::uint32_t vendor = 0;
+    if (!dev->get_property(device_properties::vendor_id, &vendor) || vendor == 0x1414) return;  // (Microsoft's software one: harmless)
+    auto* native = reinterpret_cast<ID3D12Device*>(dev->get_native());
+    const LUID id = native->GetAdapterLuid();
+    for (const LUID& k : g_kept_devices) if (k.LowPart == id.LowPart && k.HighPart == id.HighPart) return;
+    native->AddRef();
+    g_kept_devices.push_back(id);
+    char text[160];
+    std::snprintf(text, sizeof(text), "FrameWarp: a second Direct3D 12 device (adapter %08lx) is kept: destroying it while shaders compile can hang the game", id.LowPart);
+    fw::diag_log(reshade::log::level::info, text);
+}
+
 // Vulkan: the images imported into the game's device go before the device does.
 void on_destroy_device(device* dev) {
+    if (dev->get_api() == device_api::d3d12) {
+        std::lock_guard lock(g_devices_mutex);
+        --g_d3d12_devices;
+    }
     if (g_producer && dev->get_api() == device_api::vulkan) {
         g_pending_vk = {};
         g_producer->detach_vulkan();
@@ -965,6 +995,9 @@ void register_callbacks() {
             int probe = 0;
             reshade::get_config_value(nullptr, "FrameWarp", "HandsMarkProbe", probe);
             fw::fp_probe::init(probe != 0, g_producer.get());
+            int keep = 1;
+            reshade::get_config_value(nullptr, "FrameWarp", "KeepExtraDevices", keep);
+            g_keep_extra_devices = keep != 0;
         }
     }
     fw::mv_probe::init();
@@ -1019,6 +1052,8 @@ void register_callbacks() {
     reshade::register_event<reshade::addon_event::copy_texture_region>(FW_TIMED(kTagEvents, on_tag_copy_region));
     reshade::register_event<reshade::addon_event::copy_resource>(FW_TIMED(kTagEvents, on_tag_copy));
     reshade::register_event<reshade::addon_event::create_resource>(FW_TIMED(kResourceEvents, on_create_resource));
+    g_d3d12_devices = 0;  // (ReShade loads the add-on with the first device, before its init event)
+    reshade::register_event<reshade::addon_event::init_device>(FW_TIMED(kOther, on_init_device));
     reshade::register_event<reshade::addon_event::destroy_device>(FW_TIMED(kOther, on_destroy_device));
     reshade::register_event<reshade::addon_event::reshade_open_overlay>(FW_TIMED(kOther, on_open_overlay));
     reshade::register_event<reshade::addon_event::create_swapchain>(FW_TIMED(kOther, on_create_swapchain));
@@ -1053,6 +1088,7 @@ void unregister_callbacks() {
     reshade::unregister_event<reshade::addon_event::create_swapchain>(FW_TIMED(kOther, on_create_swapchain));
     reshade::unregister_event<reshade::addon_event::reshade_open_overlay>(FW_TIMED(kOther, on_open_overlay));
     reshade::unregister_event<reshade::addon_event::destroy_device>(FW_TIMED(kOther, on_destroy_device));
+    reshade::unregister_event<reshade::addon_event::init_device>(FW_TIMED(kOther, on_init_device));
     reshade::unregister_event<reshade::addon_event::create_resource>(FW_TIMED(kResourceEvents, on_create_resource));
     reshade::unregister_event<reshade::addon_event::present>(FW_TIMED(kPresentAddon, on_present));
     reshade::unregister_event<reshade::addon_event::execute_command_list>(FW_TIMED(kTagEvents, on_execute_command_list));
