@@ -63,69 +63,6 @@ inline Mat4 view_matrix(const CameraBasis& c, Vec3 origin, double z_sign = 1.0) 
             static_cast<float>(-dot(p, c.right)), static_cast<float>(-dot(p, c.up)), static_cast<float>(-dot(p, z)), 1.0f};
 }
 
-// Row-vector 4x4 helpers for the own warp engine.
-inline Mat4 mat_mul(const Mat4& a, const Mat4& b) {
-    Mat4 r{};
-    for (int i = 0; i < 4; ++i)
-        for (int j = 0; j < 4; ++j) {
-            double v = 0;
-            for (int k = 0; k < 4; ++k) v += double(a[i * 4 + k]) * double(b[k * 4 + j]);
-            r[i * 4 + j] = static_cast<float>(v);
-        }
-    return r;
-}
-inline bool mat_inverse(const Mat4& m, Mat4& out) {
-    double a[4][8];
-    for (int i = 0; i < 4; ++i)
-        for (int j = 0; j < 8; ++j) a[i][j] = j < 4 ? double(m[i * 4 + j]) : (j - 4 == i ? 1.0 : 0.0);
-    for (int c = 0; c < 4; ++c) {
-        int pivot = c;
-        for (int r = c + 1; r < 4; ++r) if (std::fabs(a[r][c]) > std::fabs(a[pivot][c])) pivot = r;
-        if (std::fabs(a[pivot][c]) < 1e-12) return false;
-        for (int j = 0; j < 8; ++j) std::swap(a[c][j], a[pivot][j]);
-        const double d = a[c][c];
-        for (int j = 0; j < 8; ++j) a[c][j] /= d;
-        for (int r = 0; r < 4; ++r)
-            if (r != c) { const double f = a[r][c]; for (int j = 0; j < 8; ++j) a[r][j] -= f * a[c][j]; }
-    }
-    for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) out[i * 4 + j] = static_cast<float>(a[i][j + 4]);
-    return true;
-}
-// Displayed camera clip space -> rendered frame clip space for the camera's rotation only (translation
-// removed): clip_t * P^-1 * V_t^-1 * V_s * P.
-inline Mat4 clip_to_source_rotation(const Mat4& projection, const Mat4& view_target, const Mat4& view_source) {
-    Mat4 inv_p{}, inv_vt{};
-    Mat4 identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-    if (!mat_inverse(projection, inv_p) || !mat_inverse(view_target, inv_vt)) return identity;
-    Mat4 rot = mat_mul(inv_vt, view_source);
-    rot[12] = rot[13] = rot[14] = 0.0f; rot[3] = rot[7] = rot[11] = 0.0f; rot[15] = 1.0f;
-    return mat_mul(mat_mul(inv_p, rot), projection);
-}
-
-// Rendered frame clip space (with depth) -> displayed camera clip space, rotation and movement:
-// clip_s * P^-1 * V_s^-1 * V_t * P.
-inline Mat4 clip_source_to_target(const Mat4& projection, const Mat4& view_source, const Mat4& view_target) {
-    Mat4 inv_p{}, inv_vs{};
-    Mat4 identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-    if (!mat_inverse(projection, inv_p) || !mat_inverse(view_source, inv_vs)) return identity;
-    return mat_mul(mat_mul(mat_mul(inv_p, inv_vs), view_target), projection);
-}
-
-// Frame generation: an image generated `back` (0..1) of the way from a frame to the previous one is seen from
-// the frame's camera moved that part of the way back. The game's own reprojection clipToPrevClip C (this frame's
-// clip space -> the previous frame's) is the view-space motion between the two cameras seen through the
-// projection (P^-1 T P), so blending it, (1 - back) I + back C, blends that motion - exact at both ends, nearly
-// rigid in between for a frame's worth of motion, whatever the engine's units and projection.
-// frame_to_target: the frame's clip space -> the displayed camera's; returned: the image's clip space -> the
-// displayed camera's (the same when there is nothing to blend).
-inline Mat4 generated_to_target(const float clip_to_prev_clip[16], double back, const Mat4& frame_to_target) {
-    if (back <= 0) return frame_to_target;
-    Mat4 blend{}, to_frame{};
-    for (int i = 0; i < 16; ++i) blend[i] = float((i % 5 == 0 ? 1.0 - back : 0.0) + back * double(clip_to_prev_clip[i]));
-    if (!mat_inverse(blend, to_frame)) return frame_to_target;
-    return mat_mul(to_frame, frame_to_target);
-}
-
 // Signed yaw about world up from a to b, and elevation of a forward vector.
 inline double yaw_between(Vec3 a, Vec3 b, Vec3 up) {
     const Vec3 ah = normalize(a - up * dot(a, up)), bh = normalize(b - up * dot(b, up));
@@ -469,7 +406,6 @@ struct PoseSettings {
 struct Prediction {
     CameraBasis camera;
     double yaw = 0, pitch = 0;  // applied deltas relative to the source (radians)
-    double input_yaw = 0, input_pitch = 0;  // ...of which the input's (mouse, stick, the handoff blend: not the camera's own turn going on)
     double horizon = 0;          // seconds predicted past the source
 };
 
@@ -547,20 +483,6 @@ public:
         const double newest = frames_.back().t;
         return newest - windowed_back((newest - tau) / frame_interval_) * frame_interval_;
     }
-    // How far behind the newest game frame the position is shown, in game frames (0..1) - for the held weapon, shown at the
-    // same moment (Renderer::set_held_between).
-    // (shown: the frame on the screen. With split queues the model has the next frame a moment before it is shown - up to a
-    // refresh: counted from the newest there, the frame still shown was moved back a whole game frame for that refresh - a
-    // character shown between game frames (Renderer::set_objects_between) jumped back and forth at every game frame whose
-    // refresh fell into that moment, Cyberpunk at 30 fps, 2026-11-13; the weapon by its smaller motion. 0: the newest)
-    double position_frames_back(std::uint64_t shown = 0) const {
-        if (frame_interval_ <= 0 || frames_.empty()) return 0.0;
-        double t = frames_.back().t;
-        if (shown)
-            for (std::size_t i = frames_.size(); i-- > 0 && frames_.size() - i <= 4;)
-                if (frames_[i].id == shown) { t = frames_[i].t; break; }
-        return windowed_back(std::clamp((t - position_tau_free()) / frame_interval_, 0.0, 1.0));
-    }
     // ...and how it was turned then (unwrapped yaw, pitch - as Frame::theta), the same way.
     void theta_at(double t, double out[2]) const {
         out[0] = src_.theta[0]; out[1] = src_.theta[1];
@@ -577,8 +499,6 @@ public:
             out[0] = a.theta[0]; out[1] = a.theta[1];
         }
     }
-    // Whether the camera has turned around a pivot lately (a third-person camera; see orbit_consistent_), within `seconds`.
-    bool orbited_within(double now, double seconds) const { return orbit_seen_t_ > 0 && now - orbit_seen_t_ < seconds; }
     // Where the game's camera was at time t, between its frames (straight between two; no further than the newest - nothing
     // extrapolated - nor back across a cut).
     Vec3 position_at(double t) const {
@@ -715,7 +635,6 @@ public:
                     const double median = v[v.size() / 2], spread = (v[v.size() * 3 / 4] - v[v.size() / 4]) / std::max(std::fabs(median), 1e-9);
                     orbit_active_ = median > 0 && spread < (orbit_active_ ? 0.25 : 0.15);
                     orbit_consistent_ = orbit_active_ ? median : 0.0;
-                    if (orbit_active_) orbit_seen_t_ = t;
                     // The pivot beside and above the view axis (an over-the-shoulder camera turns round the character, not round
                     // the point straight ahead): least squares over the same turns, pos_b - pos_a = (B_a - B_b) (side, lift,
                     // distance), the distance held at the median above. RE Requiem's recordings (seq_10..12): one pivot (-4.3, ~0,
@@ -874,10 +793,6 @@ public:
             // units back and forth a refresh, and a turn starting after a pause smeared across the screen, 2026-10-30)
             out.camera.pos = (position_clock_ > 0 ? out.camera.pos + shown_movement(delta) : pos) + blend_pos_ * fade;
             out.yaw = delta[0]; out.pitch = delta[1]; out.horizon = reached - src_.t;
-            // (the input's part, as below: the camera's own history the input's if there was input lately; never the blend)
-            const bool lately = input_active(src_.t - kInputLately, now);
-            out.input_yaw = lately ? delta[0] - blend_[0] * fade : 0.0;
-            out.input_pitch = lately ? delta[1] - blend_[1] * fade : 0.0;
             return out;
         }
         // (the camera's own turn carried on - a smoothed camera finishing the input's turn, or one turning by itself; and the
@@ -885,14 +800,13 @@ public:
         // (with no input it is shown with the position, a game frame back - see below: nothing of the player's to catch up with, and
         // the sway of walking is a turn and a sideways move that cancel on the screen. The turn ahead and the position behind, they
         // no longer did: RE2's scenery wobbled while walking, the mouse untouched - 0.05-0.2 degrees a frame, 2026-10-30)
-        double going_on[2] = {0, 0}, blended[2] = {0, 0}, turned_then[2] = {0, 0};
+        double blended[2] = {0, 0}, turned_then[2] = {0, 0};
         const bool own_ahead = position_clock_ <= 0 || input_active(src_.t - kInputLately, now);
         if (!own_ahead) theta_at(position_tau(), turned_then);
         for (int k = 0; k < 2; ++k) {
             const AxisParams& p = params_[k];
             const double tau = p.tau;
-            going_on[k] = own_ahead ? glide(k, h) * settings_.rotation_extrapolation : turned_then[k] - src_.theta[k];
-            delta[k] = going_on[k];
+            delta[k] = own_ahead ? glide(k, h) * settings_.rotation_extrapolation : turned_then[k] - src_.theta[k];
             const double g = gain(k);
             if (settings_.use_mouse && gate_ && follows_ && g != 0.0) {
                 const double d = settings_.manual_gain ? settings_.manual_delay : p.delay;
@@ -915,19 +829,13 @@ public:
             double paced[2];
             bool axis[2] = {false, false};
             if (input_paced_theta(src_.t + h, paced, axis)) {
-                for (int k = 0; k < 2; ++k) if (axis[k]) { delta[k] = paced[k] - src_.theta[k] + blended[k]; going_on[k] = 0; }
+                for (int k = 0; k < 2; ++k) if (axis[k]) { delta[k] = paced[k] - src_.theta[k] + blended[k]; }
                 paced_last_ = true;
             }
         }
         out.camera = apply_rotation(src_.basis, up_.get(), delta[0], delta[1], orbit_pivot());
         out.camera.pos = out.camera.pos + shown_movement(delta) + blend_pos_ * std::exp(-(now - blend_t_) / std::max(settings_.blend_tau, 1e-4));
         out.yaw = delta[0]; out.pitch = delta[1]; out.horizon = h;
-        // The input's part (the follow share's two parts, see Settings::share_from_input): the mouse and the stick, and the
-        // camera's own turn going on while there was input lately (a smoothed camera finishing it) - not without (a car's
-        // steering, a camera turning by itself); never the handoff blend.
-        const bool lately = input_active(src_.t - kInputLately, now);
-        out.input_yaw = delta[0] - blended[0] - (lately ? 0.0 : going_on[0]);
-        out.input_pitch = delta[1] - blended[1] - (lately ? 0.0 : going_on[1]);
         return out;
     }
 
@@ -988,7 +896,7 @@ public:
         }
         return model;
     }
-    // The camera's own turn going on h seconds past the newest frame while there is input (predict's going_on). With an input
+    // The camera's own turn going on h seconds past the newest frame while there is input. With an input
     // model: the input already given that the smoothed camera has not shown yet, gliding in - exact under the model, and it
     // ends when the input ends. The newest frame's mean speed carried on (what the model's tau * w stands for) overshot every
     // quick pan that stopped: at the stop that speed was still the pan's, and Anomaly's camera (no smoothing to speak of) was
@@ -1518,7 +1426,6 @@ private:
     std::deque<OrbitMove> orbit_moves_;
     double orbit_side_consistent_ = 0, orbit_lift_consistent_ = 0, orbit_side_used_ = 0, orbit_lift_used_ = 0;
     bool orbit_active_ = false;
-    double orbit_seen_t_ = 0;  // (the last source time a consistent pivot was measured - orbited_within)
     int since_fit_ = 0;
     std::deque<double> intervals_;
     double frame_interval_ = 0;

@@ -19,13 +19,10 @@ inline CameraBasis game_basis(const CameraBasis& observed, const CameraUpdate& u
     return {observed.pos, axis(u.game.right), axis(u.game.up), axis(u.game.fwd)};
 }
 
-// Keep the absolute target and the non-input share of its rotation. The
-// uncovered edge and input-follow mask are relative to the image on screen.
+// Measure the target turn relative to the image on screen.
 inline Prediction from_render(Prediction p, const CameraBasis& render, Vec3 up) {
     const double yaw = yaw_between(render.fwd, p.camera.fwd, up);
     const double pitch = elevation(p.camera.fwd, up) - elevation(render.fwd, up);
-    p.input_yaw += yaw - p.yaw;
-    p.input_pitch += pitch - p.pitch;
     p.yaw = yaw;
     p.pitch = pitch;
     return p;

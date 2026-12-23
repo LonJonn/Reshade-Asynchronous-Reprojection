@@ -4,7 +4,7 @@
 // add-on does (planar D32S8 depth at render resolution, RGBA8 backbuffer); device B runs the
 // presenter's Renderer + Latewarp12 and we check the warped marker moves by the expected amount.
 #include "addon/producer.hpp"
-#include "presenter/pose.hpp"
+#include "clip_matrices.hpp"
 #include "presenter/renderer.hpp"
 #include <cmath>
 #include <cstdio>
@@ -1503,9 +1503,8 @@ int main(int argc, char** argv) {
     // E036B: fit-only motion analysis (single-queue verified hybrid with no kPObject consumers).
     // Verifies: (1) absence of adapter skips kPObject allocation while preserving exact MotionFit,
     // (2) with adapter, fit-only skips kPObject and viewmodel_character while preserving exact MotionFit,
-    // (3) motion reference defensively forces full kPObject allocation even if fit_only=true,
-    // (4) full analysis matches fit-only MotionFit and activates viewmodel_character + read_back(5),
-    // (5) lost and recovered eligibility (full -> fit-only -> return to full) keeps kPObject allocated (no churn),
+    // (3) full analysis matches fit-only MotionFit and activates viewmodel_character + read_back(5),
+    // (4) lost and recovered eligibility (full -> fit-only -> return to full) keeps kPObject allocated (no churn),
     //     blocks stale kPObject reads while fit-only, and cleanly restores generic mask/read_back on return to full.
     {
         HWND fit_window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"FrameWarp fit test", WS_POPUP, 0, 0, W, H, nullptr, nullptr, wc.hInstance, nullptr);

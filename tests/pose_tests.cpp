@@ -1,4 +1,4 @@
-#include "presenter/pose.hpp"
+#include "clip_matrices.hpp"
 #include "presenter/frame_clock.hpp"
 #include "shared/input_feed.hpp"
 #include <deque>
@@ -55,7 +55,7 @@ static void rotation_conventions() {
     const Mat4 v = view_matrix(turned, {});
     const double z = turned.fwd.x * v[2] + turned.fwd.y * v[6] + turned.fwd.z * v[10];
     EXPECT(std::fabs(z - 1.0) < 1e-6, "forward maps to +z (%f)", z);
-    // An unmoved camera gives the identity in float (the own engine then shows the frame as it is), for
+    // An unmoved camera gives the identity in float for
     // reversed and standard depth, small and large near planes, cameras far from the world origin.
     double worst = 0;
     for (double znear : {0.01, 0.1, 10.0})
@@ -289,11 +289,6 @@ static void driving_keeps_gain() {
     const auto& x = model.params(0);
     std::printf("  driving: yaw gain %g (true %g), quality %.2f\n", x.gain, g.gain_x, x.quality);
     EXPECT(std::fabs(x.gain / g.gain_x - 1.0) < 0.2, "yaw gain kept while driving: %g (true %g)", x.gain, g.gain_x);
-    // Steering alone for a while: the input's part of the prediction is none of the turn going on.
-    for (int i = 0; i < 1500; ++i) { g.self_turn = 1.0; g.step(0, 0); }
-    const Prediction p = model.predict(g.t);
-    std::printf("  driving: predicted turn %.4f rad, of it the input's %.4f\n", p.yaw, p.input_yaw);
-    EXPECT(std::fabs(p.input_yaw) < 1e-6, "steering alone: no input part (%.5f of %.5f)", p.input_yaw, p.yaw);
 }
 
 static void cursor_gate_blocks_mouse() {
@@ -707,7 +702,7 @@ static void movement_limit_windows() {
     for (int i = 0; i < 4; ++i) { PoseSettings ps; ps.movement_refreshes = limits[i]; models[i].configure(ps); models[i].set_refresh_interval(refresh); }
     std::uint64_t frame = 0;
     double next_frame_t = 0, newest_t = 0;
-    double worst_zero = 0, worst_one_late = 0, worst_one_vs_free = 0, worst_big = 0, free_late = 0, held_zero = 0, held_one_late = 0;
+    double worst_zero = 0, worst_one_late = 0, worst_one_vs_free = 0, worst_big = 0, free_late = 0;
     for (int r = 0; r < 600; ++r) {
         const double now = r / 120.0;
         while (next_frame_t + latency <= now) {
@@ -724,18 +719,15 @@ static void movement_limit_windows() {
         }
         const double since = now - (newest_t + latency);  // (the newest frame has been shown this long)
         worst_zero = std::max(worst_zero, behind[1]);
-        held_zero = std::max(held_zero, models[1].position_frames_back());  // (the held weapon and moving objects, shown at the same moment)
         worst_one_vs_free = std::max(worst_one_vs_free, behind[2] - behind[0]);
         worst_big = std::max(worst_big, std::fabs(behind[3] - behind[0]));
         if (since >= 0.5 / fps) {
             worst_one_late = std::max(worst_one_late, behind[2]); free_late = std::max(free_late, behind[0]);
-            held_one_late = std::max(held_one_late, models[2].position_frames_back());
         }
     }
     EXPECT(worst_zero < 1e-3, "no interpolation: the position shown is the newest frame's (off by %.4f)", worst_zero);
     EXPECT(worst_one_vs_free < 1e-3, "one refresh: never farther behind the newest frame than without a limit (%.4f)", worst_one_vs_free);
     EXPECT(free_late > 0.1 && worst_one_late < 0.5 * free_late, "one refresh: the glide has ended by half the interval (%.3f against %.3f)", worst_one_late, free_late);
-    EXPECT(held_zero < 1e-9 && held_one_late < 0.05, "the held weapon's moment follows the limit (%.3f with none, %.3f late with one refresh)", held_zero, held_one_late);
     EXPECT(worst_big < 1e-3, "a limit past the frame interval is no limit (%.4f)", worst_big);
 }
 
