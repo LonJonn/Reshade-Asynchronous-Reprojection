@@ -5,6 +5,7 @@
 #include "addon/diag.hpp"
 #include "addon/fp_probe.hpp"
 #include "addon/producer.hpp"
+#include "addon/viewmodel_cover12.hpp"
 #include <reshade.hpp>
 #include <d3dcompiler.h>
 #include <d3d12sdklayers.h>
@@ -24,7 +25,44 @@ Producer* g_producer = nullptr;
 int failures = 0;
 #define CHECK(x) do { if (!(x)) { ++failures; std::printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
 
+// The hands' coverage (viewmodel_cover12.hpp) as the add-on makes it: from ReShade's own native list, on resources of its native device.
+// (E048: its heap came from ReShade's proxy device, which a resource's GetDevice gives, and the first frame in the game crashed)
+struct MaskTap final : FrameTap {
+    bool stencil = false;
+    unsigned covered = 0, marked[2]{}, wrong = 0;
+    void tagged(std::uint64_t frame, Tex kind, ID3D12Resource* source, D3D12_RESOURCE_STATES state, const TexInfo& a, ID3D12GraphicsCommandList* list) override {
+        if (kind == kDepth && stencil) viewmodel_cover12::take(frame, source, state, list, true, {a.ext_x, a.ext_y, a.ext_w, a.ext_h});
+    }
+    bool presenting(const Present& p, Cover& out) override {
+        for (viewmodel_cover12::Measured m; viewmodel_cover12::poll(m);) {
+            const std::uint32_t n = m.by_depth ? m.near_all : m.marked_near;
+            if (n) ++marked[m.by_depth ? 0 : 1];
+        }
+        if (!p.depth || !p.motion) return false;
+        const Camera& c = p.meta->camera;
+        viewmodel_cover12::Frame f;
+        f.frame = p.meta->frame_id; f.depth = p.depth; f.motion = p.motion; f.picture = p.backbuffer;
+        f.depth_ext = {0, 0, W, H}; f.out_w = W; f.out_h = H; f.picture_rect = {0, 0, W, H};
+        std::copy(c.clip_to_prev_clip, c.clip_to_prev_clip + 16, f.clip_to_prev);
+        for (int i = 0; i < 2; ++i) f.mv_scale[i] = c.mvec_scale[i];
+        f.near_depth = 0.01f / 0.5f;
+        f.mark = {0, 0x20, 0x20};
+        if (!stencil) { f.by_depth = true; f.guard_depth = 0.01f / 0.7f; f.guard_limit = 100; f.most = W * H; f.distance[0] = 0.01f; }
+        if (!viewmodel_cover12::measure(f, p.list)) { ++wrong; return false; }
+        out.texture = viewmodel_cover12::cover(f, p.list);
+        out.lo = 0; out.hi = 1;
+        if (out.texture) ++covered;
+        return out.texture != nullptr;
+    }
+};
+MaskTap g_mask;
 void on_present(reshade::api::command_queue* queue, reshade::api::swapchain* chain, const reshade::api::rect*, const reshade::api::rect*, uint32_t, const reshade::api::rect*) {
+    if (!g_producer->ready()) {  // (as addon.cpp: ReShade's native device, not the proxy the app has)
+        CHECK(g_producer->attach(reinterpret_cast<ID3D12Device*>(queue->get_device()->get_native())));
+        g_producer->set_swapchain(static_cast<HWND>(chain->get_hwnd()), W, H, DXGI_FORMAT_R8G8B8A8_UNORM, 0);
+        viewmodel_cover12::set_device(reinterpret_cast<ID3D12Device*>(queue->get_device()->get_native()));
+        g_producer->set_frame_tap(0, &g_mask);
+    }
     auto* list = queue->get_immediate_command_list();
     const auto token = g_producer->begin_present(reinterpret_cast<ID3D12Resource*>(chain->get_current_back_buffer().handle), reinterpret_cast<ID3D12GraphicsCommandList*>(list->get_native()));
     queue->flush_immediate_command_list();
@@ -76,8 +114,6 @@ int wmain() {
     CHECK(SUCCEEDED(factory->CreateSwapChainForHwnd(queue.Get(), window, &sd, nullptr, nullptr, &chain1)));
     ComPtr<IDXGISwapChain3> chain;
     chain1.As(&chain);
-    CHECK(producer.attach(device.Get()));
-    producer.set_swapchain(window, W, H, DXGI_FORMAT_R8G8B8A8_UNORM, 0);
 
     ComPtr<ID3D12DescriptorHeap> rtvs, dsvs;
     D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, N + 2, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
@@ -166,6 +202,7 @@ int wmain() {
     const float turn = 14.0f / W;  // (a frame's turn, in the picture's width)
     std::uint64_t id = 1000;
     for (int shot = 0; shot < 4; ++shot) {
+        g_mask.stencil = (shot & 1) != 0;
         for (int f = 0; f < 24; ++f) {
             const std::uint64_t number = ++id;
             const float jx = (number % 2 ? 0.35f : -0.3f), jy = (number % 3 ? -0.25f : 0.4f);
@@ -250,6 +287,9 @@ int wmain() {
         info->GetMessage(i, m, &n);
         if (m->Severity <= D3D12_MESSAGE_SEVERITY_ERROR && ++failures <= 8) std::printf("Direct3D: %s\n", m->pDescription);
     }
+    std::printf("mask: %u coverages, hands seen in %u measurements by depth and %u by stencil, %u refused (%s)\n", g_mask.covered, g_mask.marked[0], g_mask.marked[1], g_mask.wrong,
+                viewmodel_cover12::stats().reason);
+    CHECK(g_mask.covered > 80 && g_mask.marked[0] && g_mask.marked[1] && g_mask.wrong < 4);
     std::printf("debug layer %s\n", info ? "on" : "off");
     fp_probe::shutdown();
     reshade::unregister_event<reshade::addon_event::present>(on_present);

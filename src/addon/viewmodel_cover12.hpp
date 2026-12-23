@@ -69,6 +69,9 @@ struct Measured {
 };
 bool poll(Measured& m);  // the next finished one, oldest first
 
+// The native device everything here is made on; nothing works before it is told. Under ReShade never the one a resource's GetDevice gives:
+// that is ReShade's proxy, whose descriptor heaps crash the native lists used here (E048, S.T.A.L.K.E.R. 2's first frame).
+void set_device(ID3D12Device* device);
 void set_timestamp_frequency(std::uint64_t ticks_per_second);
 void reset();  // (another device, the game leaving)
 

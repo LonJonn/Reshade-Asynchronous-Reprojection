@@ -356,6 +356,7 @@ void viewmodel_present(command_queue* queue, swapchain* chain) {
 // Direct3D 12: the plane's state in the log, when the coverage starts or stops and every 10 s (the frames themselves go through g_plane).
 void plane_present(command_queue* queue) {
     if (!g_plane || !queue || queue->get_device()->get_api() != device_api::d3d12) return;
+    viewmodel_cover12::set_device(reinterpret_cast<ID3D12Device*>(queue->get_device()->get_native()));
     std::uint64_t frequency = 0;
     reinterpret_cast<ID3D12CommandQueue*>(queue->get_native())->GetTimestampFrequency(&frequency);
     viewmodel_cover12::set_timestamp_frequency(frequency);
@@ -627,6 +628,7 @@ void shutdown() {
     g_feed_wanted = nullptr;
     input_feed::set_allowed(false);  // (the hook, if installed, stays: it passes the reads on unchanged)
     viewmodel_cover::reset();
+    viewmodel_cover12::reset();
     g_back_buffers.clear();
     g_blend_states.clear();
     g_contexts.clear();

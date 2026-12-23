@@ -264,17 +264,6 @@ void release_all() {
     if (g.readback && g.mapped) g.readback->Unmap(0, nullptr);
     g = State{};
 }
-bool use_device(ID3D12Resource* of) {
-    ComPtr<ID3D12Device> device;
-    if (FAILED(of->GetDevice(IID_PPV_ARGS(&device)))) return false;
-    if (device.Get() != g.device.Get()) {
-        const std::uint64_t frequency = g.frequency;  // (told once, maybe before the first plane)
-        release_all();
-        g.frequency = frequency;
-        g.device = device;
-    }
-    return true;
-}
 bool make_texture(ComPtr<ID3D12Resource>& t, UINT64 w, UINT h, DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags) {
     if (t) {
         const auto d = t->GetDesc();
@@ -447,7 +436,7 @@ constexpr UINT measure_stamp(unsigned ring) { return 2 * kFrames + 4 * ring; }
 bool take(std::uint64_t frame, ID3D12Resource* source, D3D12_RESOURCE_STATES state, ID3D12GraphicsCommandList* list, bool stencil, Rect ext) {
     if (!frame || !source || !list) return false;
     std::lock_guard lock(g_mutex);
-    if (!use_device(source)) return false;
+    if (!g.device) { g.reason = "no device yet"; return false; }
     Plane* p = nullptr;
     for (Plane& x : g.planes) if (x.texture && x.frame == frame) p = &x;
     if (!p) p = &g.planes[g.next_plane++ % kFrames];
@@ -487,8 +476,8 @@ bool take(std::uint64_t frame, ID3D12Resource* source, D3D12_RESOURCE_STATES sta
 bool measure(const Frame& f, ID3D12GraphicsCommandList* list) {
     std::lock_guard lock(g_mutex);
     for (auto it = g.old.begin(); it != g.old.end();) it = --it->second <= 0 ? g.old.erase(it) : it + 1;
-    if (f.by_depth && f.depth && !use_device(f.depth)) return false;  // (no take() came before)
-    if (!list || !g.device) return false;
+    if (!list) return false;
+    if (!g.device) { g.reason = "no device yet"; return false; }
     Plane none;
     none.ext = f.depth_ext;
     Plane* p = f.by_depth ? &none : plane_of(f);
@@ -602,6 +591,14 @@ bool poll(Measured& m) {
     return true;
 }
 
+void set_device(ID3D12Device* device) {
+    std::lock_guard lock(g_mutex);
+    if (device == g.device.Get()) return;
+    const std::uint64_t frequency = g.frequency;
+    release_all();
+    g.frequency = frequency;
+    g.device = device;
+}
 void set_timestamp_frequency(std::uint64_t f) {
     std::lock_guard lock(g_mutex);
     g.frequency = f;

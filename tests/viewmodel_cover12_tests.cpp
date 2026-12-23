@@ -289,6 +289,8 @@ void test_cover(Gpu& g, Scene& s) {
     std::uint64_t frequency = 0;
     g.queue->GetTimestampFrequency(&frequency);
     vc::set_timestamp_frequency(frequency);
+    EXPECT(!vc::take(1, s.depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, g.list.Get(), true, {}), "nothing before the device is told");
+    vc::set_device(g.device.Get());
     // The slot's copies stand in COMMON; here the scene's own textures are taken there for the present.
     struct Case { const char* name; int picture, sign; double limit; } cases[] = {
         {"jitter known, picture stands out", 0, 1, 0.5}, {"jitter known, no picture", -1, 1, 0.6}, {"jitter known, hands look like the background", 1, 1, 0.8},
@@ -412,6 +414,7 @@ struct Way {  // the add-on's, from the depth's tag to the slot
                                                place ? std::function<vc::Rect(const SlotMeta&)>([](const SlotMeta&) { return vc::Rect{PX, 0, PW, PH}; }) : nullptr);
         EXPECT(producer.attach(g.device.Get()), "the producer attaches");
         producer.set_swapchain(GetDesktopWindow(), OW, OH, DXGI_FORMAT_R8G8B8A8_UNORM, 0);
+        vc::set_device(g.device.Get());
         producer.set_frame_tap(0, source.get());
     }
     ~Way() { producer.set_frame_tap(0, nullptr); g.run(); vc::reset(); }
@@ -578,6 +581,7 @@ float half(std::uint16_t h) {
     return h & 0x8000 ? -v : v;
 }
 void replay(Gpu& g, const std::wstring& from, const std::wstring& to) {
+    vc::set_device(g.device.Get());
     std::uint64_t id = 0;
     for (int shot = 1; shot <= 2; ++shot)
         for (const wchar_t* which : {L"prev2_", L"prev_", L""}) {

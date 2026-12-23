@@ -138,7 +138,7 @@ if(BUILD_TESTING)
   set_tests_properties(viewmodel_cover12 PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
   # (...the probe's own events under a real ReShade: not a CTest, it needs ReShade's dxgi.dll beside it - see the file)
   add_executable(fp_probe_harness tests/fp_probe_harness.cpp src/addon/fp_probe.cpp src/addon/fp_capture.cpp src/addon/input_feed.cpp src/addon/producer.cpp
-                 src/addon/vk_transport.cpp src/addon/game_cost.cpp)
+                 src/addon/viewmodel_cover12.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp)
   target_link_libraries(fp_probe_harness PRIVATE fw_options d3d12 dxgi d3dcompiler user32 advapi32)
   target_include_directories(fp_probe_harness SYSTEM PRIVATE third_party/reshade/include third_party/imgui third_party/vulkan/include)
   add_executable(hook_tests tests/hook_tests.cpp src/common/inline_hook.cpp)
