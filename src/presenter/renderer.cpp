@@ -307,11 +307,6 @@ bool floor_at(int2 p, int k) {
                                             (n > 1.0 / 64.0 || carried)) ||
                                            turn_still);
                     o = float4(own, n, attached ? 2 : (moving ? 1 : 0));
-                    // (flag 4096 - set_mem_static, development: attached, and yet the camera's own motion here explains it - its own
-                    // motion within the limit, as "moving": 2.25, still attached for everything else. Under an orbit what is near
-                    // its centre - the orbited character standing, a beacon beside her - barely moves on screen and is held, yet
-                    // it stands still in the world: the background memory may take it in - see mem_static_held)
-                    if ((flags & 4096) && attached && dot(own, own) <= limit * limit) o.w = 2.25;
                 }
                 // The scale fit only uses pixels whose motion vector points along the camera motion (either
                 // sign per axis); attached or independently moving pixels would bias it.
@@ -1692,7 +1687,7 @@ RWTexture2D<float4> vc_object_u : register(u0);
     const float n = (flags & 16) ? d : 1.0 - d;
     float4 o = vc_object_u[p];
     if (d >= alpha && d <= threshold) {
-        if (o.w > 1.5) return;  // (attached already: 2, or 2.25 - see cs_analyze's flag 4096)
+        if (o.w > 1.5) return;  // (attached already)
         o = float4(o.xy, n, 2);
     } else {
         if (o.w < 1.5 || n <= 1.0 / 64.0) return;
@@ -2628,18 +2623,6 @@ RWTexture2D<float> rf_share_u : register(u0);
     rf_share_u[id.xy] = rp_follow(int2(id.xy), rest);
 }
 
-// The memory's mask (set_motion_reference): the no-warp mask, and 0.73 - carried, not held - where a pixel moves on its own
-// (cs_ref_pick's u0). Nothing is held then, and the memory took Leon's hair and the suppressor in as scenery and gave them back
-// in the strip they uncovered: a second copy where they had been - seq_21 210, seq_23 162. At output resolution, as the mask.
-Texture2D<float> mm_mask_t : register(t0);
-Texture2D<float> mm_moving_t : register(t1);
-RWTexture2D<unorm float> mm_u : register(u0);
-[numthreads(8, 8, 1)] void cs_mem_mask(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= out_size)) return;
-    const float2 uv = (float2(id.xy) + 0.5) / float2(out_size);
-    const int2 pr = int2(rect.xy) + int2(min(uint2(uv * float2(rect.zw)), rect.zw - 1));
-    mm_u[id.xy] = max(mm_mask_t.Load(int3(id.xy, 0)), mm_moving_t.Load(int3(pr, 0)) > 0.5 ? 0.73 : 0.0);
-}
 // Depth where the game's vectors say otherwise (set_motion_reference): hair is drawn after the depth - Leon's strands carry his
 // motion vectors to 0.1 px up to ~10 px out of his head, over the wall's depth (seq_21 210: 2249 px whose vector is not their depth's
 // camera motion, 90 px apart). Warped at the wall's depth the camera's motion carried them off with the wall each refresh and the
@@ -3634,356 +3617,7 @@ bool hud_near(Texture2D<float> score, int2 p) {
 }
 
 SamplerState ow_linear : register(s0);  // bilinear, clamped to the edge
-static const float kMemMargin = 0.125;  // the memory covers the screen plus this much on every side
-static const float kMemForget = 60.0;   // game frames
-// Where a memory pixel's content lies: off its centre by up to a memory pixel each way, kept beside its depth as two 8-bit
-// steps of 1/127 (y of the depth texture; 0: on its centre - so that the depth alone, one channel without y, reads as the
-// centre: the depth texture is R32 unless flag 512 keeps offsets, half its memory). Carried from one memory pixel to another, the content
-// went with the nearest one - a fraction of a pixel off every game frame, the same way all the while the camera moved
-// so: at the picture's resolution the scenery behind and beyond the frame drifted from where it was, edges in it out of
-// place (strafing, an orbit: false edges +12..22%). Its own position kept, nothing is lost to the rounding. (Kept only with
-// cs_memory's flag 512, a dev choice; by default the content is resampled onto the centres - see mem_carry - offsets 0.)
-float2 mem_off(float packed) {
-    const uint q = uint(packed + 32639.5);  // (127 * 256 + 127: the centre)
-    return (float2(q >> 8, q & 255u) - 127.0) / 127.0;
-}
-float mem_pack(float2 off) {
-    const uint2 q = uint2(clamp(round(off * 127.0), -127.0, 127.0) + 127.0);
-    return float(q.x * 256u + q.y) - 32639.0;
-}
 
-// Background memory (option): the scenery around the view as last seen - behind held pixels (weapon,
-// character, HUD) and up to kMemMargin beyond the frame's edges - at the picture's resolution. Once per game
-// frame: what is visible and not held now is written in; everything else is carried over from the
-// previous memory, moved with the camera at its remembered depth (a short fixed-point search, as the
-// warp does), older by as much as it was carried; after kMemForget frames of it it is forgotten. rgb: colour, a: game frames since
-// seen (255: nothing); a second texture holds the depth. flags: 1 previous memory valid, 16 depth inverted;
-// grid: memory size; rect: the depth region; clip_to_prev: this frame's clip -> the previous frame's.
-// What is visible does not replace remembered scenery clearly farther away (a person walking past, a pole the camera
-// moves by): the memory keeps what is behind it, as last seen, for the warp to show where moving the view uncovers it
-// (see ow_find); with age it is forgotten, and what is in front written in.
-// Age counts only the frames that carried a pixel to another memory cell (mem_aged): with the camera still - or swaying
-// by a fraction of a pixel - nothing ages - what is remembered behind the gun or the HUD stays until the picture
-// shows that spot again (the user, 2026-10-20: forget it only when newer data replaces it). Before: a frame each, gone
-// after 60 game frames however still the camera stood.
-Texture2D<float4> mem_frame_t : register(t0);
-Texture2D<float> mem_mask_t : register(t1);
-Texture2D<float> mem_depth_t : register(t2);
-Texture2D<float4> mem_prev_t : register(t3);
-Texture2D<float2> mem_prevz_t : register(t4);
-// (flag 4: this frame's motion analysis - w over 0.5: attached to the camera or moving on its own, not scenery)
-Texture2D<float4> mem_object_t : register(t5);
-// (flag 64: t5 is the game's HUD layer instead - its coverage in x with flag 128, else in w: nothing it covers at all goes in,
-// faint panels and the soft edges of text and frames too. Since faint panels are seen through (cs_layer_hud's flag 1) the
-// no-warp mask holds only what the layer covers by half or more, and the memory took in the rest as scenery - the panels'
-// tint and the frames' and glyphs' edges - and gave it back beside the HUD: a pale copy of the minimap's frame, ghost
-// letters by the quest text, synthetic estimated motion. Only scenery, never the HUD)
-bool mem_under_hud(float2 s) {
-    const float4 v = mem_object_t.SampleLevel(ow_linear, saturate(s), 0);
-    return ((flags & 128) ? v.x : v.w) > 0.02;
-}
-RWTexture2D<float4> mem_u : register(u0);
-RWTexture2D<float2> memz_u : register(u1);  // (depth; where the content lies - see mem_off)
-// Nearness of a stored depth (larger = nearer), whichever way round depth is stored: ~32 steps per doubling.
-float mem_near(float d) {
-    const float x = (flags & 16) ? d : 1.0 - d;
-    return log2(max(x, 1e-12)) * 32.0;
-}
-// (flag 2, default: not beside what is held either - within two rendered pixels, in any of 8 directions: its anti-aliased
-// edge blends it with the scenery, and remembered as scenery - with uncovered areas filled from the memory first - it came
-// back as a dotted bright line where the hand's edge had been, Cyberpunk. In rendered pixels: as wide as the upscaler's
-// edge, at any resolution)
-// (flag 16384 - set_mem_static, development, cs_mem_vis only: t3 is this frame's motion analysis there. Held as carried - the
-// mask's 0.65 to 0.9, not the HUD, a sight or an outline - and still in the world by the analysis: none of its own motion past
-// the limit - kind 0 - or attached but explained by the camera's motion, 2.25 (cs_analyze's flag 4096). Under an orbit the
-// beacon beside the orbited character was held with her and never remembered: the strips a turn opened beside them were
-// filled with what the memory had seen there long before - Enshrouded seq_1, capture 27. Held, it is still what the memory
-// keeps)
-float mem_kind(float2 s) { return mem_prev_t.Load(int3(rect.xy + min(uint2(s * float2(rect.zw)), rect.zw - 1), 0)).w; }
-bool mem_static_held(float2 s) {
-    if (!(flags & 16384) || !(flags & 16)) return false;
-    // (not within 64x the near plane - reversed depth over 1/64, the analysis' near-camera range: a first-person gun is still on
-    // screen whenever the camera is, "explained" by it then - remembered, copies of it came back behind itself, the synthetic
-    // aim +76%)
-    if (mem_depth_t.Load(int3(rect.xy + min(uint2(s * float2(rect.zw)), rect.zw - 1), 0)) > 1.0 / 64.0) return false;
-    const float m = mem_mask_t.Load(int3(min(uint2(s * float2(out_size)), out_size - 1), 0));
-    const float k = mem_kind(s);
-    return m >= 0.65 && m < 0.9 && (k < 0.5 || (k > 2.1 && k < 2.4));
-}
-bool mem_beside_held(float2 s) {
-    const float2 step = 1.0 / float2(rect.zw);
-    [unroll] for (int k = 0; k < 16; ++k) {
-        const int2 d = kRetDirs[k & 7] * ((k >> 3) + 1);
-        const float2 q = s + float2(d) * step;
-        if (all(q >= 0) && all(q <= 1) && mem_mask_t.Load(int3(min(uint2(q * float2(out_size)), out_size - 1), 0)) > 0.5 &&
-            !mem_static_held(q)) return true;
-    }
-    return false;
-}
-// (flag 32: not beside something clearly nearer either - within two rendered pixels, 6 nearness steps (~14%) nearer than
-// the depth here - held or not: an outline's pixels mix the near thing's colour with what is behind while their depth is
-// what is behind, and remembered as scenery they came back as a dark line along it in the band its move uncovered - RE
-// Requiem's Leon lagging a turn's start, his parts not held for a moment: his own edge along his head and fist, seq_1
-// frame 290. The scenery right beside a near thing is remembered once that has moved off it)
-bool mem_beside_nearer(float2 s, float vz) {
-    const float2 step = 1.0 / float2(rect.zw);
-    const float here = mem_near(vz);
-    [unroll] for (int k = 0; k < 16; ++k) {
-        const int2 d = kRetDirs[k & 7] * ((k >> 3) + 1);
-        const float2 q = s + float2(d) * step;
-        if (any(q < 0) || any(q > 1)) continue;
-        if (mem_near(mem_depth_t.Load(int3(rect.xy + min(uint2(q * float2(rect.zw)), rect.zw - 1), 0))) > here + 6.0) return true;
-    }
-    return false;
-}
-// (older by a frame only when carried from another memory cell - read from where it was more than half a cell away, each
-// way: resampled, it can drift. Less than that it is read from its own cell, copied as it is: a camera's idle sway - a
-// fraction of a pixel to and fro, Cyberpunk standing still - aged it by the fraction until the edge it had seen was
-// forgotten in under two seconds, the soft fill back where the memory had it; counted by cells, it keeps)
-float mem_aged(float age, uint2 cell, float2 from_uv) {
-    if (flags & 8) return age + 1.0;  // (dev, set_mem_age_old: a frame each, as before 2026-10-20)
-    const bool resampled = any(abs(from_uv * float2(grid) - (float2(cell) + 0.5)) >= 0.5);
-    return max(age + (resampled ? 1.0 : 0.0), 1.0);  // (1 at least: not seen this frame - 0 is only what is visible)
-}
-// What may go into the memory as scenery, once per rendered pixel (the memory is at the output's resolution, finer than
-// the render grid: its checks of the pixels around - 32 reads - were made for each memory pixel 4 times over and more):
-// the depth there, or -1 where it is not scenery - beside what is held, an object by the analysis, under the HUD, beside
-// something clearly nearer (see cs_memory). grid: the render rect's size.
-RWTexture2D<float> mv_u : register(u0);
-// (mem_beside_nearer for cs_mem_vis: the nearness of the group's 8 x 8 rendered pixels and 2 more on every side, read and worked out
-// once into the group's memory - each pixel read its 16 neighbours' depth and took their logarithm, up to 17 times per texel.
-// Outside the frame -1e30, never nearer: skipped there as before)
-groupshared float mv_near[12 * 12];
-bool mv_beside_nearer(int2 r, int2 base, float here) {
-    [unroll] for (int k = 0; k < 16; ++k) {
-        const int2 l = r + kRetDirs[k & 7] * ((k >> 3) + 1) - base;
-        if (mv_near[l.y * 12 + l.x] > here + 6.0) return true;
-    }
-    return false;
-}
-[numthreads(8, 8, 1)] void cs_mem_vis(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
-    const int2 base = int2(gid.xy) * 8 - 2;
-    if (flags & 32) {
-        for (uint t = gi; t < 144; t += 64) {
-            const int2 q = base + int2(t % 12, t / 12);
-            mv_near[t] = all(q >= 0) && all(q < int2(rect.zw)) ? mem_near(mem_depth_t.Load(int3(int2(rect.xy) + q, 0))) : -1e30;
-        }
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if (any(id.xy >= rect.zw)) return;
-    const float2 s = (float2(id.xy) + 0.5) / float2(rect.zw);
-    const float vz = mem_depth_t.Load(int3(rect.xy + id.xy, 0));
-    const bool scenery = !((flags & 2) && mem_beside_held(s)) && !((flags & 4) && mem_object_t.Load(int3(rect.xy + id.xy, 0)).w > 0.5) &&
-                         !((flags & 64) && mem_under_hud(s)) && !((flags & 32) && mv_beside_nearer(int2(id.xy), base, mem_near(vz)));
-    // (flag 16384: held but still in the world - its depth + 2, which cs_memory takes in despite the mask. What moves on its
-    // own or is carried in a way the camera does not explain - kind 1, or 2 - gives -2 - its depth: cs_memory forgets what it
-    // remembered there at about that depth - a copy of it from when it stood still - and keeps what lies behind)
-    if (flags & 16384) {
-        const float k = mem_kind(s);
-        if (scenery && mem_static_held(s)) { mv_u[id.xy] = vz + 2.0; return; }
-        if ((k > 0.5 && k < 1.5) || (k > 1.5 && k < 2.1)) { mv_u[id.xy] = -2.0 - vz; return; }
-    }
-    mv_u[id.xy] = scenery ? vz : -1.0;
-}
-// What was remembered for this memory pixel, carried with the camera at its own depth (a short fixed-point search, as the
-// warp does): its colour and age, its depth, where it lies now (off: see mem_off), and the previous memory's uv it came
-// from. Flag 1024 (default): its colour sampled where it was, between pixels - no drift; a little softer with each game
-// frame it is carried while hidden (the synthetic benchmark: lower error and fewer false edges than the old half-resolution
-// memory everywhere but strafing at the frame's edge). Flag 512 (dev): the content whose own position is nearest - mem_off -
-// with its offset carried on, never resampled (sharper, lowest error, but false edges when the camera moves sideways:
-// content colliding at the memory's depth steps). Neither: the nearest pixel's, on its centre (drifts).
-bool mem_carry(float2 s, float far, out float4 prev, out float d, out float2 off, out float2 from) {
-    prev = 0; d = far; off = 0; from = 0;
-    bool ok = true;
-    uint2 pi = uint2(0, 0);
-    [loop] for (int it = 0; it < 3 && ok; ++it) {
-        const float4 p = mul(float4(s.x * 2 - 1, 1 - s.y * 2, d, 1), clip_to_prev);
-        ok = p.w > 0;
-        const float2 pu = (float2(p.x / p.w * 0.5 + 0.5, 0.5 - p.y / p.w * 0.5) + kMemMargin) / (1.0 + 2.0 * kMemMargin);
-        ok = ok && all(pu >= 0) && all(pu < 1);
-        pi = min(uint2(saturate(pu) * float2(grid)), grid - 1);
-        from = pu;
-        if (ok) d = mem_prevz_t.Load(int3(pi, 0)).x;
-    }
-    if (!ok) return false;
-    if (flags & 512) {
-        // (the content at pixel j lies at j + 0.5 + its offset: the one lying nearest where this pixel was, from, is the
-        // one meant for here - and it lies as far off this pixel's centre now)
-        const float2 at = from * float2(grid);
-        const float2 o = mem_off(mem_prevz_t.Load(int3(pi, 0)).y);
-        pi = uint2(clamp(int2(floor(at - o)), int2(0, 0), int2(grid) - 1));
-        const float2 z = mem_prevz_t.Load(int3(pi, 0));
-        d = z.x;
-        off = clamp(float2(pi) + 0.5 + mem_off(z.y) - at, -1.0, 1.0);
-    }
-    prev = mem_prev_t.Load(int3(pi, 0));
-    if (flags & 1024) {
-        // (only from pixels that hold scenery, their weights renormalised: never-seen ones are black - sampled in with the
-        // rest, the frontier of what is remembered darkened with each game frame it was carried, while its age was the
-        // nearest pixel's: a black line along the frame's edges walking backwards, Cyberpunk capture 18)
-        const float2 t = from * float2(grid) - 0.5;
-        const int2 b = int2(floor(t));
-        const float2 fr = t - float2(b);
-        float3 sum = 0;
-        float wsum = 0;
-        [unroll] for (int k = 0; k < 4; ++k) {
-            const float4 v = mem_prev_t.Load(int3(clamp(b + int2(k & 1, k >> 1), int2(0, 0), int2(grid) - 1), 0));
-            const float w = ((k & 1) ? fr.x : 1.0 - fr.x) * ((k >> 1) ? fr.y : 1.0 - fr.y);
-            if (v.a < kMemForget) { sum += v.rgb * w; wsum += w; }
-        }
-        if (wsum > 1e-4) prev.rgb = sum / wsum;
-    }
-    return true;
-}
-[numthreads(8, 8, 1)] void cs_memory(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= grid)) return;
-    const float2 s = (float2(id.xy) + 0.5) / float2(grid) * (1.0 + 2.0 * kMemMargin) - kMemMargin;
-    // (flag 4: and scenery by this frame's analysis - what is attached to the camera or moves on its own is not: a gun
-    // kicked up by recoil, out of the mask for a few frames, went in at its own depth where nothing farther was remembered -
-    // behind where the gun rests again, which the picture does not show, so nothing replaced it while the camera stood
-    // still and the fill beside the gun showed pieces of it, RE Requiem; Leon's sleeve over the shoulder likewise)
-    // (flag 256: those checks made once per rendered pixel by cs_mem_vis - t2 holds its result, the depth or -1)
-    bool visible = all(s >= 0) && all(s <= 1) && mem_mask_t.Load(int3(min(uint2(s * float2(out_size)), out_size - 1), 0)) <= 0.5;
-    float vz_here = 0.0;
-    float mover_z = -1.0;  // (flag 16384: the depth of what moves here - see cs_mem_vis)
-    if (flags & 256) {
-        float pre = visible ? mem_depth_t.Load(int3(min(uint2(s * float2(rect.zw)), rect.zw - 1), 0)) : -1.0;
-        if ((flags & 16384) && all(s >= 0) && all(s <= 1)) {
-            const float v = mem_depth_t.Load(int3(min(uint2(s * float2(rect.zw)), rect.zw - 1), 0));
-            if (v >= 2.0) pre = v - 2.0;  // (held but still in the world: in, despite the mask)
-            if (v <= -2.0) { mover_z = -2.0 - v; pre = -1.0; }
-        }
-        visible = pre >= 0.0;
-        vz_here = max(pre, 0.0);
-    } else {
-        visible = visible && !((flags & 2) && mem_beside_held(s)) &&
-                  !((flags & 4) && mem_object_t.Load(int3(rect.xy + min(uint2(s * float2(rect.zw)), rect.zw - 1), 0)).w > 0.5) &&
-                  !((flags & 64) && mem_under_hud(s));
-        vz_here = visible ? mem_depth_t.Load(int3(rect.xy + min(uint2(s * float2(rect.zw)), rect.zw - 1), 0)) : 0.0;
-        if (visible && (flags & 32) && mem_beside_nearer(s, vz_here)) visible = false;
-    }
-    const float far = (flags & 16) ? 0.0 : 1.0;
-    if (visible) {
-        const float vz = vz_here;
-        // (what was remembered here, carried with the camera at its own depth: kept if clearly farther than what is
-        // visible now - more than ~25% - and not too old)
-        bool keep = false;
-        float4 kept = 0;
-        float kz = far;
-        float2 koff = 0;
-        if (flags & 1) {
-            float4 prev;
-            float d;
-            float2 off, from;
-            if (mem_carry(s, far, prev, d, off, from)) {
-                const float age = mem_aged(prev.a, id.xy, from);
-                // (flag 8192 - set_mem_front, development: never - what is visible always goes in. Kept, the memory held a
-                // surface the camera had since moved behind something nearer: grass seen beside the beacon stayed under the
-                // beacon once the camera circled on, and came back in the strip a turn uncovered beside the character -
-                // where the beacon went on, Enshrouded capture 27)
-                keep = !(flags & 8192) && age < kMemForget && mem_near(d) + 10.0 < mem_near(vz);
-                kept = float4(prev.rgb, age); kz = d; koff = off;
-            }
-        }
-        // (flag 2048: the scenery taken out from under a colour layer, kept unclamped for laying the layer back exactly - see
-        // cs_layer_unblend: into the memory within range. Its 8-bit layer's rounding, grown under faint panels, carried and
-        // shown again behind the gun: behind false edges +11% at 30 fps, the synthetic colour scenes)
-        float3 seen_now = mem_frame_t.SampleLevel(ow_linear, s, 0).rgb;
-        if (flags & 2048) seen_now = (flags & 32768) ? max(seen_now, 0.0) : saturate(seen_now);
-        mem_u[id.xy] = keep ? kept : float4(seen_now, 0);
-        memz_u[id.xy] = float2(keep ? kz : vz, mem_pack(keep ? koff : float2(0, 0)));
-        return;
-    }
-    float4 v = float4(0, 0, 0, 255);
-    float z = far;
-    float2 voff = 0;
-    if (flags & 1) {
-        float4 prev;
-        float d;
-        float2 off, from;
-        if (mem_carry(s, far, prev, d, off, from)) {
-            const float age = mem_aged(prev.a, id.xy, from);
-            // (flag 16384: not where it is a copy of what moves here now - remembered at about its depth, ~25%)
-            const bool mover_copy = mover_z >= 0.0 && abs(mem_near(d) - mem_near(mover_z)) <= 10.0;
-            // (flag 65536 - the layer of the frame before, set_mem_last: only what that frame saw itself)
-            if (age < kMemForget && !mover_copy && (!(flags & 65536) || prev.a < 0.5)) { v = float4(prev.rgb, age); z = d; voff = off; }
-        }
-    }
-    mem_u[id.xy] = v;
-    memz_u[id.xy] = float2(z, mem_pack(voff));
-}
-// The light's change since the previous game frame, on what is seen in both: per cell of kMemRelightCell memory pixels a
-// side, log(now / then) of the means per channel and the pixels it is from (u0, rgb, a). A light that moves with the
-// camera - a flashlight - relights the scenery each frame; the memory kept what it hid lit as it was when last seen and
-// gave it back in the strips the character and the gun uncovered: bright streaks along their wake on the dark wall,
-// lasting long after - RE Requiem seq_2 (the user, 2026-10-30). Only where the same surface was seen then and is now -
-// about the same depth (~25%, as cs_memory keeps) and seen the frame before (age 0).
-// Same bindings as cs_memory; grid: the memory's size.
-static const uint kMemRelightCell = 8;
-RWTexture2D<float4> mr_u : register(u0);
-bool mem_seen_now(float2 s, out float vz) {
-    vz = 0;
-    if (any(s < 0) || any(s > 1) || mem_mask_t.Load(int3(min(uint2(s * float2(out_size)), out_size - 1), 0)) > 0.5) return false;
-    const float v = mem_depth_t.Load(int3((flags & 256) ? int2(0, 0) : int2(rect.xy), 0) + int3(min(uint2(s * float2(rect.zw)), rect.zw - 1), 0));
-    if ((flags & 256) && v < 0.0) return false;  // (not scenery - see cs_mem_vis)
-    vz = (flags & 256) && v >= 2.0 ? v - 2.0 : v;
-    return true;
-}
-[numthreads(8, 8, 1)] void cs_mem_ratio(uint3 id : SV_DispatchThreadID) {
-    const uint2 cells = (grid + kMemRelightCell - 1) / kMemRelightCell;
-    if (any(id.xy >= cells)) return;
-    const float far = (flags & 16) ? 0.0 : 1.0;
-    float3 sum_now = 0, sum_then = 0;
-    float n = 0;
-    // (every other memory pixel each way: enough for a mean)
-    [loop] for (uint j = 0; j < kMemRelightCell; j += 2)
-        [loop] for (uint i = 0; i < kMemRelightCell; i += 2) {
-            const uint2 cell = id.xy * kMemRelightCell + uint2(i, j);
-            if (any(cell >= grid)) continue;
-            const float2 s = (float2(cell) + 0.5) / float2(grid) * (1.0 + 2.0 * kMemMargin) - kMemMargin;
-            float vz;
-            if (!mem_seen_now(s, vz)) continue;
-            float4 prev;
-            float d;
-            float2 off, from;
-            if (!mem_carry(s, far, prev, d, off, from) || prev.a > 0.5 || abs(mem_near(d) - mem_near(vz)) > 10.0) continue;
-            sum_now += max(mem_frame_t.SampleLevel(ow_linear, s, 0).rgb, 0.0);
-            sum_then += max(prev.rgb, 0.0);
-            n += 1.0;
-        }
-    // (the ratio of the means, not the mean of the ratios: per pixel, a textured surface carried a fraction of a pixel and
-    // resampled read as a change of light - the memory behind objects relit at random, synthetic turn behind +10%, strafe
-    // +10-60%. An offset of a thousandth of white: the ratio of near-black noise is no light's change)
-    mr_u[id.xy] = float4(n > 0 ? log2((sum_now + 1e-3 * n) / (sum_then + 1e-3 * n)) : float3(0, 0, 0), n);
-}
-// What the memory holds out of sight, relit by the change cs_mem_ratio measured around it (t0; within two cells each way,
-// nearer cells weighing more, by how much they saw): u0, the memory just written, in place. Where nothing around was seen
-// in both frames, as it was.
-Texture2D<float4> mr_t : register(t0);
-RWTexture2D<float4> mrl_u : register(u0);
-[numthreads(8, 8, 1)] void cs_mem_relight(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= grid)) return;
-    float4 v = mrl_u[id.xy];
-    if (v.a < 0.5 || v.a >= kMemForget) return;  // (seen now - or nothing)
-    const uint2 cells = (grid + kMemRelightCell - 1) / kMemRelightCell;
-    const float2 c = (float2(id.xy) + 0.5) / float(kMemRelightCell) - 0.5;
-    float3 sum = 0;
-    float wsum = 0;
-    [unroll] for (int j = -2; j <= 3; ++j)
-        [unroll] for (int i = -2; i <= 3; ++i) {
-            const int2 q = int2(floor(c)) + int2(i, j);
-            if (any(q < 0) || any(q >= int2(cells))) continue;
-            const float4 r = mr_t.Load(int3(q, 0));
-            if (r.a <= 0) continue;
-            const float2 dq = float2(q) - c;
-            const float w = exp(-dot(dq, dq) * 0.5) * r.a;
-            sum += r.rgb * (w / r.a);
-            wsum += w;
-        }
-    if (wsum <= 0) return;
-    v.rgb *= exp2(sum / wsum);
-    mrl_u[id.xy] = v;
-}
 
 // XPAR's own motion estimation, for games that give depth but no motion vectors (no DLSS or FSR: depth
 // from ReShade). From the picture of this game frame and of the one before: for every pixel of a grid
@@ -4786,7 +4420,7 @@ constexpr UINT kXHudSrv = kX + 32, kXHudUav = kX + 38, kXMaskSrv = kX + 40, kXMa
 constexpr UINT kXTintSrv = kX + 56, kXTintUav = kX + 62, kXSceneSrv = kX + 64, kXSceneUav = kX + 70;
 constexpr UINT kXHudlessSrv = kX + 72, kXHudlessUav = kX + 78;
 constexpr UINT kXAttSrv = kX + 80, kXAttUav = kX + 86, kXWorldUav = kX + 88, kXFillSrv = kX + 90, kXFillUav = kX + 96;
-constexpr UINT kXMemSrv = kX + 98, kXMemUav = kX + 104, kXRowsSrv = kX + 106, kXRowsUav = kX + 112;
+constexpr UINT kXRowsSrv = kX + 106, kXRowsUav = kX + 112;
 constexpr UINT kXRampSrv = kX + 114, kXRampUav = kX + 120;
 constexpr UINT kXRetEnclSrv = kX + 122, kXRetEnclUav = kX + 128, kXRetSrv = kX + 130, kXRetUav = kX + 136;
 constexpr UINT kXRetAlignSrv = kX + 138, kXRetAlignUav = kX + 144;
@@ -4807,29 +4441,20 @@ constexpr UINT kXProbeTilesSrv = kXTilesUav + 2, kXProbeTilesUav = kXProbeTilesS
 constexpr UINT kXCoverSrv = kXProbeScoreUav + 2, kXCoverUav = kXCoverSrv + 6;
 // Sequence recording (record_frame): a table per slot in flight (6 + 2 each).
 constexpr UINT kXRec = kXCoverUav + 2;
-// The background memory's per-rendered-pixel checks (cs_mem_vis; 6 + 2).
-constexpr UINT kXMemVisSrv = kXRec + Renderer::kRecSlots * 8, kXMemVisUav = kXMemVisSrv + 6;
 // The HUD layer from the HUD-less picture (cs_hudless_count, _ui, _keep at ingestion; 6 + 2 each).
-constexpr UINT kXHudUiSrv = kXMemVisUav + 2, kXHudUiUav = kXHudUiSrv + 6, kXHudKeepSrv = kXHudUiUav + 2, kXHudKeepUav = kXHudKeepSrv + 6;
+constexpr UINT kXHudUiSrv = kXRec + Renderer::kRecSlots * 8, kXHudUiUav = kXHudUiSrv + 6, kXHudKeepSrv = kXHudUiUav + 2, kXHudKeepUav = kXHudKeepSrv + 6;
 // The scenery under a colour HUD layer (cs_layer_unblend; 6 + 2).
 constexpr UINT kXUnblendSrv = kXHudKeepUav + 2, kXUnblendUav = kXUnblendSrv + 6;
 // The mask's boundaries smoothed (cs_mask_smooth; 6 + 2).
 constexpr UINT kXSmoothSrv = kXUnblendUav + 2, kXSmoothUav = kXSmoothSrv + 6;
-// The background memory's front layer (set_mem_two; 6 + 2): its own slots - the back layer's pass reads its descriptors when
-// it runs, after the front's are written.
-constexpr UINT kXMemFSrv = kXSmoothUav + 2, kXMemFUav = kXMemFSrv + 6;
 // What is attached to the camera: its motion (cs_gun_motion; 6 + 2).
-constexpr UINT kXGunSrv = kXMemFUav + 2, kXGunUav = kXGunSrv + 6;
-// The background memory relit (cs_mem_ratio, cs_mem_relight; 6 + 2 each).
-constexpr UINT kXMemRatioSrv = kXGunUav + 2, kXMemRatioUav = kXMemRatioSrv + 6, kXMemRelightSrv = kXMemRatioUav + 2, kXMemRelightUav = kXMemRelightSrv + 6;
+constexpr UINT kXGunSrv = kXSmoothUav + 2, kXGunUav = kXGunSrv + 6;
 // The scenery's motion from the camera found (cs_camera_fill; 6 + 2).
-constexpr UINT kXCamFillSrv = kXMemRelightUav + 2, kXCamFillUav = kXCamFillSrv + 6;
+constexpr UINT kXCamFillSrv = kXGunUav + 2, kXCamFillUav = kXCamFillSrv + 6;
 // The depth the vectors explain (cs_depth_vec; 5 passes of 6 + 2).
 constexpr UINT kXDepthVec = kXCamFillUav + 2;
-// The memory's mask (cs_mem_mask; 6 + 2).
-constexpr UINT kXMemMaskSrv = kXDepthVec + 5 * 8, kXMemMaskUav = kXMemMaskSrv + 6;
 // The shares smoothed (cs_ref_raw, cs_share_weights, cs_share_rows/cols x2; 6 tables of 6 + 2).
-constexpr UINT kXShareSm = kXMemMaskUav + 2;
+constexpr UINT kXShareSm = kXDepthVec + 5 * 8;
 // The camera check (cs_hud_apply: 6 + 2; cs_hud_gate: its args at u0, 2).
 constexpr UINT kXHudApplySrv = kXShareSm + 6 * 8, kXHudApplyUav = kXHudApplySrv + 6, kXHudGateUav = kXHudApplyUav + 2;
 // The gun's vectors checked against the frame before (cs_gun_check; 6 + 2).
@@ -4850,7 +4475,6 @@ constexpr UINT kHeapSize = kW + kWTables * kWTableSize;
 // and swap_shown rewrote the per-texture ones - D3D12 wants a bound descriptor unchanged until the GPU is past it. A bank is used
 // again once its allocator's frame is complete - see begin)
 constexpr UINT kBanks = 6, kBankSize = 16384;
-constexpr float kMemMargin = 0.125f;  // as in the shaders
 // Scene HUD fit buffer (see cs_scene_*): curve accumulators and curves, wash-out accumulators and
 // values, 2 tile sets, HUD pixel count (same layout as the shader's constants).
 constexpr UINT kSceneBins = 64, kSceneTile = 128, kSceneMaxTiles = 4096;
@@ -5490,7 +5114,7 @@ bool Renderer::create_pipelines(std::string& error) {
         {"cs_scene_clear", &cs_scene_clear_}, {"cs_scene_accum", &cs_scene_accum_}, {"cs_scene_finish", &cs_scene_finish_},
         {"cs_scene_tiles", &cs_scene_tiles_}, {"cs_scene_hud", &cs_scene_hud_}, {"cs_scene_fill", &cs_scene_fill_}, {"cs_scene_grey", &cs_scene_grey_},
         {"cs_scene_grey_finish", &cs_scene_grey_finish_}, {"cs_scene_wash", &cs_scene_wash_}, {"cs_scene_wash_finish", &cs_scene_wash_finish_},
-        {"cs_attached", &cs_attached_}, {"cs_probe_tiles", &cs_probe_tiles_}, {"cs_probe_clear", &cs_probe_clear_}, {"cs_probe_score", &cs_probe_score_}, {"cs_memory", &cs_memory_}, {"cs_mem_ratio", &cs_mem_ratio_}, {"cs_mem_relight", &cs_mem_relight_}, {"cs_gun_motion", &cs_gun_motion_}, {"cs_gun_check", &cs_gun_check_}, {"cs_vm_character", &cs_vm_character_},{"cs_ref_pick", &cs_ref_pick_}, {"cs_ref_frac", &cs_ref_frac_}, {"cs_depth_vec", &cs_depth_vec_}, {"cs_mem_mask", &cs_mem_mask_}, {"cs_share_weights", &cs_share_weights_}, {"cs_ref_raw", &cs_ref_raw_}, {"cs_share_rows", &cs_share_rows_}, {"cs_share_cols", &cs_share_cols_}, {"cs_hudless_ui", &cs_hudless_ui_}, {"cs_hudless_keep", &cs_hudless_keep_}, {"cs_layer_unblend", &cs_layer_unblend_}, {"cs_layer_seam_clear", &cs_layer_seam_clear_}, {"cs_mem_vis", &cs_mem_vis_}, {"cs_ramp_rows", &cs_ramp_rows_}, {"cs_ramp", &cs_ramp_},
+        {"cs_attached", &cs_attached_}, {"cs_probe_tiles", &cs_probe_tiles_}, {"cs_probe_clear", &cs_probe_clear_}, {"cs_probe_score", &cs_probe_score_}, {"cs_gun_motion", &cs_gun_motion_}, {"cs_gun_check", &cs_gun_check_}, {"cs_vm_character", &cs_vm_character_},{"cs_ref_pick", &cs_ref_pick_}, {"cs_ref_frac", &cs_ref_frac_}, {"cs_depth_vec", &cs_depth_vec_}, {"cs_share_weights", &cs_share_weights_}, {"cs_ref_raw", &cs_ref_raw_}, {"cs_share_rows", &cs_share_rows_}, {"cs_share_cols", &cs_share_cols_}, {"cs_hudless_ui", &cs_hudless_ui_}, {"cs_hudless_keep", &cs_hudless_keep_}, {"cs_layer_unblend", &cs_layer_unblend_}, {"cs_layer_seam_clear", &cs_layer_seam_clear_}, {"cs_ramp_rows", &cs_ramp_rows_}, {"cs_ramp", &cs_ramp_},
         {"cs_flow_luma", &cs_flow_luma_}, {"cs_flow_feat", &cs_flow_feat_}, {"cs_flow_search", &cs_flow_search_}, {"cs_flow_search_par", &cs_flow_search_par_},{"cs_flow_lk", &cs_flow_lk_},
         {"cs_flow_median", &cs_flow_median_}, {"cs_flow_motion", &cs_flow_motion_}, {"cs_flow_fill", &cs_flow_fill_},
         {"cs_ret_cells", &cs_ret_cells_}, {"cs_ret_cells_flat", &cs_ret_cells_flat_}, {"cs_ret_enclose", &cs_ret_enclose_}, {"cs_ret_layer", &cs_ret_layer_},
@@ -5800,7 +5424,7 @@ void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_pre
     c.threshold = 1.0f;
     c.groups_x = gx;
     c.flags = (scale_valid ? 1u : 0u) | (depth_inverted ? 16u : 0u) | (near_rule ? 0u : 64u) | (turn_rule ? 128u : 0u) |
-              (floor_pivot_depth > 0 ? 512u : 0u) | (rig_check_ ? 2048u : 0u) | (mem_static_ ? 4096u : 0u) |
+              (floor_pivot_depth > 0 ? 512u : 0u) | (rig_check_ ? 2048u : 0u) |
               (skip_object ? 16384u : 0u);
     c.alpha = floor_pivot_depth;  // (the floor release's pivot depth; alpha is unused by this pass otherwise)
     if (own_motion_) { c.flags |= 2u; c.out_size[0] = std::max(1u, w / 2); c.out_size[1] = std::max(1u, h / 2); }  // (level 0 of the displacements)
@@ -6243,12 +5867,6 @@ void Renderer::release_reticle_layers() {
     ret_window_seen_ = false;
     ret_seen_bits_ = 0;
     retire(kPRetA); retire(kPRetB);
-}
-
-void Renderer::release_memory() {
-    mem_last_ = shown_.mem = mem_pending_ = -1;
-    for (const PrivateId id : {kPMem0, kPMem1, kPMemZ0, kPMemZ1, kPMemVis, kPMemF0, kPMemF1, kPMemFZ0, kPMemFZ1, kPMemRatio}) retire(id);
-    mem_front_valid_ = false;
 }
 
 void Renderer::hold_characters(const IngestedSource& src, const float clip_to_prev_clip[16], const float view_to_clip[16], bool scale_valid,
@@ -7619,7 +7237,7 @@ bool Renderer::set_split(bool on) {
     info_b_ = SetInfo{};
     if (on) {
         shown_.mask = mask_ready_; shown_.fill = fill_ready_; shown_.stretch = stretch_built_; shown_.share_mask = share_mask_built_; shown_.layer = layer_built_; shown_.ret = ret_latest_;
-        shown_.game_vectors = game_vectors_; shown_.flow_ui_masked = flow_ui_masked_; shown_.share_orbit = share_orbit_; shown_.mem_front_valid = mem_front_valid_;
+        shown_.game_vectors = game_vectors_; shown_.flow_ui_masked = flow_ui_masked_; shown_.share_orbit = share_orbit_;
         shown_.blend_linear = blend_linear_; shown_.layer_linear = layer_linear_; shown_.layer_full = layer_full_; shown_.layer_trust = layer_trust_;
         shown_.gun_skipped = gun_skipped_;
     }
@@ -7629,7 +7247,6 @@ bool Renderer::set_split(bool on) {
     previous_valid_ = false;
     pending_show_ = 0; release_wait_ = 0;
     info_p_ = info_f_ = info_prev_ = info_b_ = SetInfo{}; warp_read_back_ = false;
-    mem_last_ = shown_.mem = mem_pending_ = -1;
     split_ = on;
     for (auto* a : {seam_warp_reads_, seam_intake_front_, seam_intake_warpmade_, seam_stale_, seam_warp_stale_, seam_desc_w_}) std::fill(a, a + kPCount, 0u);
     std::fill(std::begin(seam_written_), std::end(seam_written_), std::uint8_t(0));
@@ -7641,7 +7258,6 @@ ID3D12GraphicsCommandList* Renderer::begin_intake() {
     std::fill(std::begin(seam_fresh_), std::end(seam_fresh_), false);
     built_mask_ = false;
     fill_ready_ = false;
-    mem_pending_ = -1;
     gun_pending_ = gun_skipped_ = false;  // (E030: see set_gun_on_demand)
     return begin(1);
 }
@@ -7649,8 +7265,8 @@ ID3D12GraphicsCommandList* Renderer::begin_intake() {
 Renderer::FrameMeta Renderer::made_meta() const {
     FrameMeta m;
     m.mask = built_mask_; m.fill = fill_ready_; m.stretch = stretch_built_; m.share_mask = share_mask_built_; m.layer = layer_built_;
-    m.ret = ret_latest_; m.mem = mem_pending_;
-    m.game_vectors = game_vectors_; m.flow_ui_masked = flow_ui_masked_; m.share_orbit = share_orbit_; m.mem_front_valid = mem_front_valid_;
+    m.ret = ret_latest_;
+    m.game_vectors = game_vectors_; m.flow_ui_masked = flow_ui_masked_; m.share_orbit = share_orbit_;
     m.blend_linear = blend_linear_; m.layer_linear = layer_linear_; m.layer_full = layer_full_; m.layer_trust = layer_trust_;
     m.gun_skipped = gun_skipped_;
     return m;
@@ -7672,151 +7288,6 @@ bool Renderer::show_intake() {
     // Warps recorded so far may still read the set the intake writes next.
     release_wait_ = fence_values_[0];
     pending_show_ = 0;
-    return true;
-}
-
-bool Renderer::update_memory(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool consecutive) {
-    const UINT ow = private_[kPBackbuffer].width, oh = private_[kPBackbuffer].height;
-    auto fail = [&]() { mem_last_ = mem_pending_ = -1; if (!split_) shown_.mem = -1; return false; };
-    if (!src.valid || !src.has_depth || !private_[kPDepth].texture || !private_[kPMask].texture ||
-        private_[kPMask].width != ow || private_[kPMask].height != oh) return fail();
-    // (at the picture's own resolution, a memory pixel for each of its pixels - what it gives back meets the scenery
-    // around it with no seam; at half of it, the HUD's surroundings filled from it were visibly softer, the user 2026-10-21)
-    const float mem_scale = mem_res_ == 2 ? 0.25f : mem_res_ == 1 ? 0.5f : 1.0f;  // (the option - see set_mem_resolution)
-    const UINT mw = static_cast<UINT>(std::ceil(ow * (1.0f + 2.0f * kMemMargin) * mem_scale));
-    const UINT mh = static_cast<UINT>(std::ceil(oh * (1.0f + 2.0f * kMemMargin) * mem_scale));
-    const int r = mem_last_, wi = r == 0 ? 1 : 0;
-    const auto wc = static_cast<PrivateId>(kPMem0 + wi), wz = static_cast<PrivateId>(kPMemZ0 + wi);
-    // (the depth alone unless the offsets are kept - flag 512, mem_pos_: see mem_off. ~13 MB less a texture at 4K and the default
-    // 1/2, ~52 at full - twice, written and read in turn)
-    const DXGI_FORMAT z_format = mem_pos_ ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R32_FLOAT;
-    if (!ensure_private(wc, mw, mh, DXGI_FORMAT_R16G16B16A16_FLOAT) || !ensure_private(wz, mw, mh, z_format)) return fail();
-    const bool prev = consecutive && r >= 0 && private_[kPMem0 + r].width == mw && private_[kPMem0 + r].height == mh &&
-                      private_[kPMemZ0 + r].width == mw && private_[kPMemZ0 + r].format == z_format;
-    XConstants c{};
-    std::memcpy(c.clip_to_prev, clip_to_prev_clip, sizeof(c.clip_to_prev));
-    c.out_size[0] = ow; c.out_size[1] = oh;
-    c.grid[0] = mw; c.grid[1] = mh;
-    const UINT dw = private_[kPDepth].width, dh = private_[kPDepth].height;
-    const Rect2 dr = src.depth_rect.w ? src.depth_rect : Rect2{0, 0, dw, dh};
-    c.rect[0] = dr.x; c.rect[1] = dr.y; c.rect[2] = std::min(dr.w, dw - dr.x); c.rect[3] = std::min(dr.h, dh - dr.y);
-    // (this frame's analysis: it runs only with motion)
-    const bool objects = memory_scenery_ && src.has_motion && object_valid_ && private_[kPObject].texture && private_[kPObject].width == private_[kPDepth].width &&
-                         private_[kPObject].height == private_[kPDepth].height;
-    c.flags = (prev ? 1u : 0u) | (depth_inverted ? 16u : 0u) | (memory_margin_ ? 2u : 0u) | (objects ? 4u : 0u) | (mem_age_old_ ? 8u : 0u) | (mem_fringe_ ? 32u : 0u) |
-              (mem_pos_ ? 512u : mem_nearest_ ? 0u : 1024u) | (mem_front_ ? 8192u : 0u);
-    // (set_mem_static: held but still in the world remembered - see mem_static_held; needs this frame's analysis)
-    const bool mem_static = mem_static_ && src.has_motion && object_valid_ && private_[kPObject].texture && private_[kPObject].width == private_[kPDepth].width &&
-                            private_[kPObject].height == private_[kPDepth].height;
-    // (the HUD-less picture when the game sends one: the memory is scenery)
-    const PrivateId frame = (src.has_hudless || src.scene_derived) && private_[kPHudless].texture ? kPHudless : kPBackbuffer;
-    if (frame == kPHudless && src.scene_derived) c.flags |= 2048u;
-    const PrivateId seen = frame;
-    // (set_motion_reference: the mask with what moves on its own - cs_mem_mask - for the memory's passes alone)
-    PrivateId mem_mask = kPMask;
-    // (on - FW_MEM_MASK_OFF, development: without it nothing that moves on its own is kept out of the memory under the motion
-    // reference, the first-person gun included - copies of it came back in the strip a strafe uncovered beside it, Cyberpunk seq_6
-    // in game, and along its edges looking up and down, seq_5. Off, on the next-frame score alone: Requiem seq_23's false edges on
-    // the scenery +69%, on Leon +79% - not yet rechecked as shown)
-    static const bool mem_mask_on = std::getenv("FW_MEM_MASK_OFF") == nullptr;
-    if (motion_ref_ && ref_built_ && mem_mask_on && private_[kPAttached].width == dw && private_[kPAttached].height == dh &&
-        ensure_private(kPMemMask, ow, oh, DXGI_FORMAT_R8_UNORM)) {
-        for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXMemMaskSrv + i, kPMask);
-        set_x_srv(kXMemMaskSrv + 1, kPAttached);
-        set_x_uav(kXMemMaskUav + 0, kPMemMask); set_x_uav(kXMemMaskUav + 1, kPMemMask);
-        transition(private_[kPMemMask], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        x_dispatch(cs_mem_mask_.Get(), &c, kXMemMaskSrv, kXMemMaskUav, (ow + 7) / 8, (oh + 7) / 8);
-        transition(private_[kPMemMask], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        mem_mask = kPMemMask;
-    }
-    set_x_srv(kXMemSrv + 0, seen);
-    set_x_srv(kXMemSrv + 1, mem_mask);
-    set_x_srv(kXMemSrv + 2, kPDepth);
-    set_x_srv(kXMemSrv + 3, prev ? static_cast<PrivateId>(kPMem0 + r) : seen);
-    set_x_srv(kXMemSrv + 4, prev ? static_cast<PrivateId>(kPMemZ0 + r) : kPDepth);
-    // (t5: the HUD layer's coverage, when the game gives one - see mem_under_hud; the objects only for the dev rule)
-    const bool hud_layer = !objects && src.has_ui && !src.has_hudless && private_[kPUi].texture && private_[kPUi].width == ow && private_[kPUi].height == oh;
-    if (hud_layer) c.flags |= 64u | (private_[kPUi].format == DXGI_FORMAT_R8_UNORM ? 128u : 0u);
-    const PrivateId t5 = objects ? kPObject : hud_layer ? kPUi : kPDepth;
-    // (the checks around each rendered pixel once, at the render grid - see cs_mem_vis; the memory then reads their result
-    // in place of the depth, flag 256)
-    if (!mem_vis_off_ && ensure_private(kPMemVis, c.rect[2], c.rect[3], DXGI_FORMAT_R32_FLOAT)) {
-        for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXMemVisSrv + i, kPDepth);
-        set_x_srv(kXMemVisSrv + 0, seen);
-        set_x_srv(kXMemVisSrv + 1, mem_mask);
-        set_x_srv(kXMemVisSrv + 5, t5);
-        if (mem_static) { set_x_srv(kXMemVisSrv + 3, kPObject); c.flags |= 16384u; }
-        set_x_uav(kXMemVisUav + 0, kPMemVis); set_x_uav(kXMemVisUav + 1, kPMemVis);
-        transition(private_[kPMemVis], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        x_dispatch(cs_mem_vis_.Get(), &c, kXMemVisSrv, kXMemVisUav, (c.rect[2] + 7) / 8, (c.rect[3] + 7) / 8);
-        transition(private_[kPMemVis], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        set_x_srv(kXMemSrv + 2, kPMemVis);
-        c.flags |= 256u;
-    }
-    set_x_srv(kXMemSrv + 5, t5);
-    set_x_uav(kXMemUav + 0, wc); set_x_uav(kXMemUav + 1, wz);
-    transition(private_[wc], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    transition(private_[wz], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    x_dispatch(cs_memory_.Get(), &c, kXMemSrv, kXMemUav, (mw + 7) / 8, (mh + 7) / 8);
-    // (what it holds out of sight relit by the light's change seen around it - see cs_mem_ratio: measured on the previous
-    // memory and this frame, then applied to the memory just written)
-    const UINT rw = (mw + 7) / 8, rh = (mh + 7) / 8;  // (kMemRelightCell)
-    if (prev && mem_relight_ && ensure_private(kPMemRatio, rw, rh, DXGI_FORMAT_R16G16B16A16_FLOAT)) {
-        for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXMemRatioSrv + i, kPDepth);
-        set_x_srv(kXMemRatioSrv + 0, seen);
-        set_x_srv(kXMemRatioSrv + 1, mem_mask);
-        set_x_srv(kXMemRatioSrv + 2, (c.flags & 256u) ? kPMemVis : kPDepth);
-        set_x_srv(kXMemRatioSrv + 3, static_cast<PrivateId>(kPMem0 + r));
-        set_x_srv(kXMemRatioSrv + 4, static_cast<PrivateId>(kPMemZ0 + r));
-        set_x_uav(kXMemRatioUav + 0, kPMemRatio); set_x_uav(kXMemRatioUav + 1, kPMemRatio);
-        transition(private_[kPMemRatio], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        x_dispatch(cs_mem_ratio_.Get(), &c, kXMemRatioSrv, kXMemRatioUav, (rw + 7) / 8, (rh + 7) / 8);
-        transition(private_[kPMemRatio], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        D3D12_RESOURCE_BARRIER mb{}; mb.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; mb.UAV.pResource = private_[wc].texture.Get();
-        list_->ResourceBarrier(1, &mb);
-        for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXMemRelightSrv + i, kPMemRatio);
-        set_x_uav(kXMemRelightUav + 0, wc); set_x_uav(kXMemRelightUav + 1, wc);
-        x_dispatch(cs_mem_relight_.Get(), &c, kXMemRelightSrv, kXMemRelightUav, (mw + 7) / 8, (mh + 7) / 8);
-    }
-    transition(private_[wc], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    transition(private_[wz], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    // (set_mem_two, development: the front layer - the same pass, what is visible always replacing what it keeps (flag
-    // 8192), from its own previous one - see ow_mem_front)
-    if (mem_two_ || mem_last_frame_) {
-        const auto fc = static_cast<PrivateId>(kPMemF0 + wi), fz = static_cast<PrivateId>(kPMemFZ0 + wi);
-        if (ensure_private(fc, mw, mh, DXGI_FORMAT_R16G16B16A16_FLOAT) && ensure_private(fz, mw, mh, z_format)) {
-            const bool prev_f = prev && mem_front_valid_ && private_[kPMemF0 + r].width == mw && private_[kPMemF0 + r].height == mh &&
-                                private_[kPMemFZ0 + r].width == mw && private_[kPMemFZ0 + r].format == z_format;
-            XConstants f = c;
-            f.flags = (f.flags & ~1u) | (prev_f ? 1u : 0u) | 8192u;
-            // (set_mem_last: the frame before, its scenery by the mask and the HUD - what is around held things too, the very
-            // strips a move opens beside them; checked here, not by cs_mem_vis)
-            if (mem_last_frame_) {
-                f.flags = (f.flags & ~(4u | 256u | 16384u)) | 65536u;
-                if (mem_last_frame_ < 3) f.flags &= ~32u;
-                if (mem_last_frame_ < 2) f.flags &= ~2u;
-            }
-            set_x_srv(kXMemFSrv + 0, seen);
-            set_x_srv(kXMemFSrv + 1, mem_mask);
-            set_x_srv(kXMemFSrv + 2, (f.flags & 256u) ? kPMemVis : kPDepth);
-            set_x_srv(kXMemFSrv + 3, prev_f ? static_cast<PrivateId>(kPMemF0 + r) : seen);
-            set_x_srv(kXMemFSrv + 4, prev_f ? static_cast<PrivateId>(kPMemFZ0 + r) : kPDepth);
-            set_x_srv(kXMemFSrv + 5, t5);
-            set_x_uav(kXMemFUav + 0, fc); set_x_uav(kXMemFUav + 1, fz);
-            transition(private_[fc], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            transition(private_[fz], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            x_dispatch(cs_memory_.Get(), &f, kXMemFSrv, kXMemFUav, (mw + 7) / 8, (mh + 7) / 8);
-            transition(private_[fc], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            transition(private_[fz], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            mem_front_valid_ = true;
-        } else {
-            mem_front_valid_ = false;
-        }
-    } else {
-        mem_front_valid_ = false;
-    }
-    mem_last_ = mem_pending_ = wi;
-    if (!split_) shown_.mem = wi;
     return true;
 }
 
@@ -7974,7 +7445,7 @@ bool Renderer::rotate_previous_colour(PrivateId from) {
     return true;
 }
 
-static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "ObjKindA", "ObjKindB", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "Fill", "Mem0", "Mem1", "MemZ0", "MemZ1", "RampRows", "Ramp", "WarpMask", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "RetA", "RetB", "RetLayer", "HudLearned", "HudTiles", "Still", "GrowA", "GrowB", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "RetDirtyA", "RetDirtyB", "ShareT2", "ShareHalf", "RecColour", "RecUi", "ShareResid", "OwnMove", "ShareSeam", "AttHist", "MemVis", "MaskRaw", "MemF0", "MemF1", "MemFZ0", "MemFZ1", "GunMove", "MemRatio", "MotionProbe", "MotionGame", "Stencil", "StenCellsA", "StenCellsB", "StenMask", "StenGrowA", "StenGrowB", "StenAge", "StenLumaA", "StenLumaB", "StenElig", "StenFringeA", "StenFringeB", "DepthVA", "DepthVB", "MemMask", "ShareSm", "ShareSmA", "GunFlag", "OwnT", "ToPrev", "PrevCol", "PrevTo", "FitPart", "Fit", "OwnTiles", "ProbeFoot", "LayerPrev", "VmCover"};
+static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "ObjKindA", "ObjKindB", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "Fill", "RampRows", "Ramp", "WarpMask", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "RetA", "RetB", "RetLayer", "HudLearned", "HudTiles", "Still", "GrowA", "GrowB", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "RetDirtyA", "RetDirtyB", "ShareT2", "ShareHalf", "RecColour", "RecUi", "ShareResid", "OwnMove", "ShareSeam", "AttHist", "MaskRaw", "GunMove", "MotionProbe", "MotionGame", "Stencil", "StenCellsA", "StenCellsB", "StenMask", "StenGrowA", "StenGrowB", "StenAge", "StenLumaA", "StenLumaB", "StenElig", "StenFringeA", "StenFringeB", "DepthVA", "DepthVB", "ShareSm", "ShareSmA", "GunFlag", "OwnT", "ToPrev", "PrevCol", "PrevTo", "FitPart", "Fit", "OwnTiles", "ProbeFoot", "LayerPrev", "VmCover"};
 
 UINT Renderer::note_desc(UINT index, ID3D12Resource* r) {
     if (seam_audit_) desc_res_[index] = r;
@@ -7995,9 +7466,8 @@ void Renderer::seam_read(PrivateId id, bool front) {
     if (!split_ || seam_tool_) return;
     if (front) { if (context_ == 1) ++seam_intake_front_[id]; else if (!shown_fresh_[id] && front_[id].texture) ++seam_warp_stale_[id]; return; }
     if (!private_[id].texture) return;
-    // (the shown frame's background memory and sight layer: kept by index, two copies - the intake writes the other one)
-    const bool own_copy = (shown_.mem >= 0 && (id == kPMem0 + shown_.mem || id == kPMemZ0 + shown_.mem || id == kPMemF0 + shown_.mem || id == kPMemFZ0 + shown_.mem)) ||
-                          id == shown_.ret;
+    // (the shown frame's sight layer: kept by index, two copies - the intake writes the other one)
+    const bool own_copy = id == shown_.ret;
     if (context_ == 0 && (seam_written_[id] & 2) && !own_copy) ++seam_warp_reads_[id];
     if (context_ == 1 && (seam_written_[id] & 1)) ++seam_intake_warpmade_[id];
     if (context_ == 1 && shown_id(id) && !seam_fresh_[id]) ++seam_stale_[id];
@@ -8014,8 +7484,6 @@ bool Renderer::export_shown(SetExport& out) const {
     };
     for (int i = 0; i < kPCount; ++i)
         if (shown_id(static_cast<PrivateId>(i))) add(static_cast<PrivateId>(i), front_[i]);
-    if (shown_.mem >= 0)
-        for (const int base : {int(kPMem0), int(kPMemZ0), int(kPMemF0), int(kPMemFZ0)}) add(static_cast<PrivateId>(base + shown_.mem), private_[base + shown_.mem]);
     add(shown_.ret, private_[shown_.ret]);
     static_assert(sizeof(FrameMeta) <= sizeof(out.meta) && sizeof(SetInfo) <= sizeof(out.info), "the set's metadata fits the export");
     static_assert(sizeof(FrameMeta) <= sizeof(HandoffSet::meta) && sizeof(SetInfo) <= sizeof(HandoffSet::info) && sizeof(IngestedSource) <= sizeof(HandoffSet::source) &&
@@ -8057,7 +7525,6 @@ bool Renderer::import_shown(const SetExport& in, DWORD pid, std::uint64_t sessio
     ++shown_serial_;
     // (what the metadata says is in use, handed over or not - a texture made outside ensure_private had no handle: the sight layers)
     if (shown_.layer && !private_[shown_.ret].texture) ++handoff_missing_[shown_.ret];
-    if (shown_.mem >= 0 && !private_[kPMem0 + shown_.mem].texture) ++handoff_missing_[kPMem0 + shown_.mem];
     back_valid_ = false;  // (two sets: the frame before is not handed over - the blend needs three, see back_)
     const Private& bb = front_[kPBackbuffer];
     if (bb.texture && !ensure_private(kPOutput, bb.width, bb.height, bb.format)) return false;
@@ -8081,8 +7548,6 @@ void Renderer::drop_sets() {
     opened_sets_.clear();
     pending_show_ = 0; release_wait_ = 0; shown_.mask = shown_.fill = shown_.layer = false;
     info_p_ = info_f_ = info_prev_ = info_b_ = SetInfo{}; back_valid_ = warp_read_back_ = false;
-    mem_last_ = shown_.mem = mem_pending_ = -1;
-    mem_front_valid_ = false;
 }
 
 std::string Renderer::handoff_report() const {
@@ -8132,7 +7597,6 @@ bool Renderer::open_session(DWORD pid, std::uint64_t session, std::string& error
     wait_idle();
     pending_show_ = 0; release_wait_ = 0; shown_.mask = shown_.fill = shown_.layer = false;
     info_p_ = info_f_ = info_prev_ = info_b_ = SetInfo{}; back_valid_ = warp_read_back_ = false;
-    mem_last_ = shown_.mem = mem_pending_ = -1;
     fence_game_.Reset();
     for (auto& slot : shared_) for (auto& t : slot) t = SharedTex{};
     std::fill(std::begin(srv_resource_), std::end(srv_resource_), nullptr);
@@ -9593,12 +9057,11 @@ bool Renderer::read_back(int which, std::vector<std::uint16_t>& pixels, std::uin
     const SeamTool seam_tool(seam_tool_);  // (not the warp's reads - see seam_report)
     static const PrivateId kWhich[] = {kPBackbuffer, kPOutput, kPScene, kPDepth, kPMotion, kPObject, kPMask, kPHudScore, kPWorld, kPFill,
                                        kPStashColor, kPStashDepth, kPStashMotion, kPFlowB, kPStashHudless, kPStash2Color, kPStash2Hudless,
-                                       kPStash2Depth, kPStash2Motion, kPHudless, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPUi, kPWarpMask, kPRetLayer, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPMem0, kPCount, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPCount, kPCount, kPRetCells, kPOwnMove, kPToPrev, kPCount, kPFit, kPPrevious};
+                                       kPStash2Depth, kPStash2Motion, kPHudless, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPUi, kPWarpMask, kPRetLayer, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPCount, kPCount, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPCount, kPCount, kPRetCells, kPOwnMove, kPToPrev, kPCount, kPFit, kPPrevious};
     // (kPCount: a number no longer in use - the others keep theirs)
     if (which < 0 || which >= int(std::size(kWhich)) || kWhich[which] == kPCount) return false;
     // (the sight reticles' layer: the history texture written last)
-    // (the background memory: the one written last)
-    auto& p = kWhich[which] == kPRetLayer ? private_[ret_latest_] : kWhich[which] == kPMem0 ? private_[kPMem0 + std::max(shown_.mem, 0)]
+    auto& p = kWhich[which] == kPRetLayer ? private_[ret_latest_]
             : split_ && shown_id(kWhich[which]) ? front_[kWhich[which]] : private_[kWhich[which]];
     if (kWhich[which] == kPObject && !object_valid_) return false;
     if (!p.texture) return false;
@@ -9717,10 +9180,9 @@ bool Renderer::write_back(int which, const std::vector<std::uint16_t>& pixels, s
     const SeamTool seam_tool(seam_tool_);  // (not the warp's reads - see seam_report)
     static const PrivateId kWhich[] = {kPBackbuffer, kPOutput, kPScene, kPDepth, kPMotion, kPObject, kPMask, kPHudScore, kPWorld, kPFill,
                                        kPStashColor, kPStashDepth, kPStashMotion, kPFlowB, kPStashHudless, kPStash2Color, kPStash2Hudless,
-                                       kPStash2Depth, kPStash2Motion, kPHudless, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPUi, kPWarpMask, kPRetLayer, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPMem0, kPCount, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPCount, kPCount, kPRetCells, kPOwnMove, kPToPrev, kPCount, kPFit, kPPrevious};
+                                       kPStash2Depth, kPStash2Motion, kPHudless, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPUi, kPWarpMask, kPRetLayer, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPCount, kPCount, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPCount, kPCount, kPRetCells, kPOwnMove, kPToPrev, kPCount, kPFit, kPPrevious};
     if (which < 0 || which >= int(std::size(kWhich)) || kWhich[which] == kPCount || pixels.size() < std::size_t(w) * h * 4) return false;
-    auto& p = kWhich[which] == kPMem0 ? private_[kPMem0 + std::max(shown_.mem, 0)]
-            : split_ && shown_id(kWhich[which]) ? front_[kWhich[which]] : private_[kWhich[which]];
+    auto& p = split_ && shown_id(kWhich[which]) ? front_[kWhich[which]] : private_[kWhich[which]];
     if (!p.texture) return false;
     const auto desc = p.texture->GetDesc();
     if (desc.Width != w || desc.Height != h) return false;
