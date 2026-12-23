@@ -71,83 +71,6 @@ std::uint32_t to_dxgi_color_space(color_space cs) {
     }
 }
 
-// (development, [FrameWarp] InProcessPresenter=1 in ReShade.ini, Direct3D 12 games: the whole presenter inside the game -
-// FrameWarpPresenter.dll on a thread of the add-on, on the game's own device. Taking frames in got cheaper (Armored Core
-// VI, Show original 51 -> ~63 fps), but the warp lost its realtime priority over the game - one process: its presents
-// missed refreshes and the game's frames queued (Cyberpunk 2077, 2026-10-27: ~60 pictures a second on screen, the camera
-// ~100 ms behind, against ~0 out of process). The intake alone inside the game, beside the exe's warp (ShadowIntake=1),
-// cost more than the exe's own: ~8.5 ms a game frame under the warp's interruptions, AC6 38.5 -> 29 fps - the cost is
-// sharing the GPU with the realtime warp, not the second process.
-// Once per game run: when it ends, or did not start, FrameWarpPresenter.exe takes over)
-std::atomic<bool> g_in_process_running{false}, g_in_process_used{false};
-// (the intake in the game, dev/PLAN_intake_in_game.md 2c - [FrameWarp] IntakeInGame=1, development: FrameWarpPresenter.dll inside the
-// game takes the frames in on the game's own queue beside FrameWarpPresenter.exe, which then only warps; the DLL is handed the queue
-// the game presents on at each present)
-using GameQueueFn = void (*)(ID3D12CommandQueue*);
-std::atomic<GameQueueFn> g_game_queue_fn{nullptr};
-bool launch_in_process(const std::wstring& dir) {
-    char value[8] = {};
-    size_t size = sizeof(value);
-    bool game_intake = false;
-    if (reshade::get_config_value(nullptr, "FrameWarp", "IntakeInGame", value, &size) && value[0] == '1') game_intake = true;
-    size = sizeof(value);
-    // (development, the hybrid's gate - ShadowIntake=1: the presenter's intake alone inside the game beside the exe, which
-    // starts as usual - see App::shadow in the presenter)
-    bool shadow = false;
-    if (reshade::get_config_value(nullptr, "FrameWarp", "ShadowIntake", value, &size) && value[0] == '1') shadow = true;
-    size = sizeof(value);
-    if (!shadow && !game_intake && (!reshade::get_config_value(nullptr, "FrameWarp", "InProcessPresenter", value, &size) || value[0] != '1')) return false;
-    ID3D12Device* device = g_producer ? g_producer->game_d3d12_device() : nullptr;
-    if (!device || g_in_process_used.exchange(true)) return false;
-    // (RivaTuner's overlay hooks every present in the game's process, ours too, and broke on the presenter's first one -
-    // Armored Core VI at its title screen, 2026-10-27: the exe while it is there)
-    // (not for the intake in the game: it never presents)
-    if (!game_intake && GetModuleHandleW(L"RTSSHooks64.dll")) {
-        g_producer->log_line("FrameWarp: RivaTuner's overlay is hooked into the game - FrameWarpPresenter.exe instead of the presenter inside the game");
-        return false;
-    }
-    HMODULE dll = LoadLibraryW((dir + L"\\FrameWarpPresenter.dll").c_str());
-    using RunFn = int (*)(DWORD, ID3D12Device*, const wchar_t*);
-    auto run = dll ? reinterpret_cast<RunFn>(GetProcAddress(dll, "fw_presenter_run")) : nullptr;
-    if (!run) {
-        g_producer->log_line("FrameWarp: FrameWarpPresenter.dll not found next to the presenter - FrameWarpPresenter.exe instead");
-        return false;
-    }
-    device->AddRef();
-    if (game_intake && !shadow) {
-        g_game_queue_fn = reinterpret_cast<GameQueueFn>(GetProcAddress(dll, "fw_presenter_game_queue"));
-        if (!g_game_queue_fn.load()) { device->Release(); g_producer->log_line("FrameWarp: the intake in the game needs a newer FrameWarpPresenter.dll"); return false; }
-        SetEnvironmentVariableW(L"FW_GAME_INTAKE", L"1");
-        {  // (development, IntakeAtPresent=1: the intake's work sent at the game's present - see Renderer::set_intake_at_present)
-            char at[8] = {};
-            size_t at_size = sizeof(at);
-            const bool at_present = reshade::get_config_value(nullptr, "FrameWarp", "IntakeAtPresent", at, &at_size) && at[0] == '1';
-            SetEnvironmentVariableW(L"FW_INTAKE_AT_PRESENT", at_present ? L"1" : nullptr);
-        }
-        g_producer->log_line("FrameWarp: the intake in the game (IntakeInGame=1): FrameWarpPresenter.dll takes the frames in on the game's queue, the exe warps");
-        std::thread([run, device, dir]() {
-            run(GetCurrentProcessId(), device, dir.c_str());
-            device->Release();
-            g_game_queue_fn = nullptr;
-        }).detach();
-        return false;  // (the exe as usual - it warps only while the DLL hands sets over)
-    }
-    if (shadow) {
-        SetEnvironmentVariableW(L"FW_SHADOW_INTAKE", L"1");
-        std::thread([run, device, dir]() { run(GetCurrentProcessId(), device, dir.c_str()); device->Release(); }).detach();
-        return false;  // (the exe as usual)
-    }
-    g_in_process_running = true;
-    std::thread([run, device, dir]() {
-        const int result = run(GetCurrentProcessId(), device, dir.c_str());
-        device->Release();
-        if (result != 0) g_producer->log_line("FrameWarp: the presenter did not start inside the game - FrameWarpPresenter.exe instead");
-        g_presenter_launched = false;  // (the exe on the next frame, if reprojection is still on)
-        g_in_process_running = false;
-    }).detach();
-    return true;
-}
-
 // The game's environment for the presenter without Steam's variables (Steam*, the Vulkan overlay layer's switch): the Steam
 // overlay follows a game's child processes and, taking the presenter for the game, hooked its Present - and blocked there
 // for good, AC6 twice on 2026-11-11 (see the presenter's give_up). Its log says whether the overlay is still in it.
@@ -314,7 +237,6 @@ void launch_presenter() {
         if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
         std::wstring cmd = L"\"" + path + L"\"" + args;
         const std::wstring dir = path.substr(0, path.find_last_of(L"\\/"));
-        if (launch_in_process(dir)) return;
         fw::output_effects::prepare(g_producer ? g_producer->shared() : nullptr, dir);  // (ReShade for the presenter's own picture)
         if (!g_explorer_failed && !game_elevated() && launch_through_explorer(path, args + env_args, dir)) {
             g_explorer_tick = GetTickCount64();
@@ -338,7 +260,6 @@ void launch_presenter() {
 }
 
 bool presenter_running() {
-    if (g_in_process_running) return true;
     if (g_presenter_process && WaitForSingleObject(g_presenter_process, 0) == WAIT_TIMEOUT) return true;
     // Started some other way (e.g. by hand): adopt the presenter that registered in shared memory.
     const LONG pid = g_producer && g_producer->shared() ? g_producer->shared()->presenter.pid : 0;
@@ -895,9 +816,6 @@ void on_execute_command_list(command_queue*, command_list* cmd) {
     if (g_producer && cmd) g_producer->on_execute(cmd->get_native());
 }
 void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*, uint32_t, const rect*) {
-    // (the intake in the game: the queue the game presents on, for FrameWarpPresenter.dll - see g_game_queue_fn)
-    if (const GameQueueFn fn = g_game_queue_fn.load(); fn && queue && queue->get_device()->get_api() == device_api::d3d12)
-        fn(reinterpret_cast<ID3D12CommandQueue*>(queue->get_native()));
     // (a swap chain made after the followed one presents: it is the game's now - see g_waiting_chain)
     if (chain && chain == g_waiting_chain.load()) {
         fw::diag_log(reshade::log::level::info, "XPAR: the newer swap chain presents: followed from now on");
@@ -1006,7 +924,7 @@ void on_reshade_present(effect_runtime* runtime) {
     // (the game's ReShade effects on the presenter's picture: its preset handed over, its own effects off while the presenter draws them)
     {
         fw::game_cost::Scope cost(fw::game_cost::kOutputEffects);
-        fw::output_effects::after_present(runtime, g_producer->shared(), presenter_running(), g_in_process_running);
+        fw::output_effects::after_present(runtime, g_producer->shared(), presenter_running());
     }
     if (queue->get_device()->get_api() == device_api::vulkan) {
         if (!g_producer->shared()->game_vulkan) InterlockedExchange(&g_producer->shared()->game_vulkan, 1);

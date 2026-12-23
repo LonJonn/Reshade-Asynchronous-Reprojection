@@ -73,8 +73,6 @@ public:
     bool attach_d3d11(reshade::api::device* device);
     void detach_d3d11();
     bool d3d11() const { return d11_ != nullptr; }
-    // The game's own D3D12 device (not for D3D11 or Vulkan games: their device is the add-on's own) - see InProcessPresenter
-    ID3D12Device* game_d3d12_device() const { return d11_ || vk_ ? nullptr : device_.Get(); }
     // The game's motion (found, or a candidate) at the depth's size, every channel in half floats: 66 MB for the four slots at 1080p, against 265 MB for a
     // G-buffer target at 4K as it is - which took the background memory out of the budget of an 8 GB card. One format for all candidates: no new textures while searching.
     // Direct3D 12: the target as the game finished writing it - its own barrier from writing to reading tells when, and the state - copied in the game's
