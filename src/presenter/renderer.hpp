@@ -184,25 +184,20 @@ public:
     std::uint32_t take_submissions() { const auto s = submissions_; submissions_ = {}; return s; }
     // The work on each game frame after its textures are taken in, pass by pass (GPU timestamps): pass_stamp(p)
     // marks the end of pass p (kPassStart its beginning); each pass's time is from the stamp before it.
-    // The warp of each refresh likewise (own_warp): kPassWarpStart its beginning, then moving objects' splat, the claims
-    // (forward splat), the lean 2x2 pass, the rest (or the full warp) and the moving objects' fix.
     // (kPassIngest: the intake itself - stamped by the replay only, dev/seq_replay FW_TIMES)
-    enum IntakePass { kPassStart, kPassIngest, kPassAnalyze, kPassObjects, kPassHud, kPassCharacter, kPassMask, kPassMemory,
-                      kPassWarpStart, kPassWarpObjects, kPassWarpClaim, kPassWarpLean, kPassWarpRest, kPassWarpFix,
+    enum IntakePass { kPassStart, kPassIngest, kPassAnalyze, kPassHud, kPassCharacter, kPassMask,
                       // (XPAR's own motion estimate by part - stamped only with set_flow_stamps, dev/warp_replay FW_FLOW_TIMES)
                       kPassFlowStart, kPassFlowPyramid, kPassFlowSolve, kPassFlowFill, kPassFlowOut,
                       // (the motion analysis and the follow share apart - stamped only with set_share_stamps, dev/seq_replay FW_TIMES:
                       // kPassAnalyzeOnly ends analyze_motion, kPassShareOnly the share before its own-motion part, then kPassAnalyze)
                       kPassAnalyzeOnly, kPassShareOnly,
                       kPassKinds };
-    struct PassTimes { double ms[kPassKinds] = {}; std::uint32_t frames = 0, warps = 0; };
+    struct PassTimes { double ms[kPassKinds] = {}; std::uint32_t frames = 0; };
     void pass_stamp(IntakePass pass);
     PassTimes take_pass_times() { const PassTimes t = pass_times_; pass_times_ = {}; return t; }
     // Debug: tints the no-warp mask and the HUD score onto the warped output (call after Latewarp).
     void tint_mask();
-    // Video memory short (the presenter's memory guard, main.cpp): the sight reticle layers and the background memory let
-    // go of - made again when they are used again (the layers once a sight's window is seen again). Safe at any time: the
-    // warp reads neither once its textures are gone, and the GPU is done with them before they are freed (retire).
+    // Reset sight window detection when reticle holding is disabled.
     void release_reticle_layers();
     // Signalled value that completes all realtime-queue work recorded so far.
     std::uint64_t submitted_value() const { return fence_value_; }
@@ -254,7 +249,6 @@ public:
     // The motion analysis holds what stays on screen only where the camera rig carries it (see cs_analyze, flag 2048):
     // not objects the player follows by turning.
     void set_rig_check(bool on) { rig_check_ = on; }
-    void set_chars_carried(bool on) { chars_carried_ = on; }  // (characters carried as one by the turn - see cs_share_final)
     // (what the analysis finds attached and the share measures under the scenery's follows none of the turn - see cs_share_up)
     void set_attached_carried(bool on) { attached_carried_ = on; }
     // (the share's spread: 0 as before - kept apart by kind; 1 by distance alone; 2 also not across a depth step; 3 as 2,
@@ -265,7 +259,6 @@ public:
     // A HUD layer taken from the frame and the HUD-less picture for a game that sends no layer (see cs_hudless_ui) - with the
     // option that splits them ("Keep HUD still"), else the HUD where the two differ, held, as before.
     void set_ui_from_hudless(bool on) { ui_from_hudless_ = on; }
-    void set_colour_unblend(bool on) { colour_unblend_ = on; }
     void set_unblend_exact(bool on) { unblend_exact_ = on; }  // (dev: the scenery under a colour layer kept unclamped - see cs_layer_unblend)
     bool blend_linear() const { return blend_linear_; }
     bool layer_linear() const { return layer_linear_; }
@@ -275,24 +268,12 @@ public:
     void set_attached_estimated(bool on) { attached_est_ = on; }
     // (the share measured against the camera's whole motion - see share_measure_at, flag 256)
     void set_share_whole(bool on) { share_whole_ = on; }
-    void set_layer_faint_est(int k) { layer_faint_est_ = k; }  // (dev: faint panels seen through with the estimate - 0 never, 1 when it left the HUD out, 2 always)
-    void set_flow_ui_off(bool on) { flow_ui_off_ = on; }  // (dev: the motion estimate not leaving the HUD layer out - see fl_under_hud)
-    void set_att_smooth(bool on) { att_smooth_ = on; }  // (the attached rule by a running average of the frames - see cs_att_hist)
-    // (the attached rule's cut: 0 - 0.75 of the band's share, 1 - 0.5, 2 - 0.3, default: what measures under it is held as
-    // attached. 0.75 held RE Requiem's Leon lagging a turn's start - his edges flickered, seq_1 +10% over e89f586; 0.3 +3%,
-    // the synthetic gun and characters' gains kept; the synthetic orbit_start's lagging character worse, +10..+78%)
-    void set_att_cut(int k) { att_cut_ = k; }
-    void set_outline_scenery(bool on) { outline_scenery_ = on; }  // (outlines held only on what the share counts as scenery)
     // (this frame's projection differs from the one before - a zoom: what the camera carries learns nothing from it, see
-    // share_measure_at's flag 1024; zoom_freeze on by default - Cyberpunk seq_2: the gun leaving aim while walking held whole
+    // share_measure_at's flag 1024; history frozen while zooming - Cyberpunk seq_2: the gun leaving aim while walking held whole
     // instead of torn, error -0.4%, false edges -1.2%)
     void set_projection_changed(bool on) { projection_changed_ = on; }
-    void set_zoom_freeze(bool on) { zoom_freeze_ = on; }
     void set_flow_stamps(bool on) { flow_stamps_ = on; }  // (development: see kPassFlowStart)
     void set_share_stamps(bool on) { share_stamps_ = on; }  // (development: see kPassAnalyzeOnly)
-    void set_ui8_force(bool on) { ui8_force_ = on; }  // (development: the HUD-less picture's layer in 8 bits whatever the picture)
-    void set_orbit_kind(bool on) { orbit_kind_ = on; }  // (under the orbit, carried by the analysis too - on by default: see cs_share_up, flag 64)
-    void set_orbit_centre_turn(bool on) { orbit_centre_turn_ = on; }  // (the orbit's centre measured against the turn: see share_measure_at, flag 512)
     void set_ret_cells_old(bool on) { ret_cells_old_ = on; }  // (development: the sight cells by the loop - see cs_ret_cells_flat)
     // Development: the no-warp mask's boundaries smoothed - see cs_mask_smooth.
     void set_mask_smooth(bool on) { mask_smooth_ = on; }
@@ -305,12 +286,11 @@ public:
     // The motion estimate's textures released (once the game gives its own motion vectors; made again if needed).
     void release_own_motion() { for (const PrivateId id : {kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB}) if (private_[id].texture) retire(id); }
     void set_outline_wide(bool on) { outline_wide_ = on; }  // (the held outline two render pixels wide)
-    void set_carried_edge(bool on) { carried_edge_ = on; }  // (held carried pixels beside a slightly moving carried one: not held)
     // The viewmodel mask (Settings::viewmodel_mask): the first-person models by their exact outline - the add-on's coverage
     // (Tex kViewmodel) and their depth range (SlotMeta::fp_depth), taken in as kPVmCover (take_viewmodel): Latewarp's no-warp mask
     // (viewmodel_cover_mask). It is also the character source (viewmodel_character, character_source() 2): the motion analysis'
     // attached pixels near the camera are the first-person depth slice, so what is held and the follow share have their outline.
-    void set_viewmodel(bool on, int view) { viewmodel_ = on; viewmodel_view_ = view; }
+    void set_viewmodel(bool on) { viewmodel_ = on; }
     bool viewmodel_usable() const { return viewmodel_; }
     // (each pass's work only where it can change its result - the halo of the blend's movers, the mask away from the HUD and the
     // carried: groups that provably write a constant write it and stop. The same output bit for bit; off for the A/B - the feature test)
@@ -352,7 +332,6 @@ public:
     void set_share_diag(bool on, std::uint64_t frame) { share_diag_ = on; share_diag_frame_ = frame; }
     std::vector<ShareDiag> take_share_diags() { std::vector<ShareDiag> d; d.swap(share_diags_); return d; }
     std::uint32_t grow_cells() const { return grow_cells_; }
-    void set_grow_cells(std::uint32_t n) { grow_cells_ = n; }  // (replay: no frame ring to read the count back)
     bool learning_stalled() const { return learning_stalled_; }
     // Whole characters held (option), once per game frame after analyze_motion: what has stayed in place on screen lately
     // while the camera moved (cs_still) is attached, and so is what moves on its own, touches it at about the same distance
@@ -398,12 +377,9 @@ public:
     // output when the source has it; attached: the motion analysis knows which pixels move with the
     // camera (the motion-vector scale is known); keep_attached: keep those unwarped (third-person
     // character, first-person weapon); combined: with the upscaler's output, HUD only where the pixels do
-    // not follow the world while the camera moves (needs the previous colour); fill: with the upscaler's
-    // output, also predict the scene behind the HUD for the own warp. Returns the R8 mask at output
-    // resolution, kept for the frame's outputs.
+    // not follow the world while the camera moves. Returns the output-resolution R8 mask.
     ID3D12Resource* build_no_warp_mask(const IngestedSource& src, const float clip_to_prev_clip[16], bool hud, bool attached,
-                                       bool keep_attached, bool depth_inverted = true, bool combined = false, bool fill = false,  // fill, stretch: unused, only so main.cpp still compiles
-                                       int stretch = 0,
+                                       bool keep_attached, bool depth_inverted = true, bool combined = false,
                                        bool reticles = false, bool share = false);  // sight reticles drawn without depth: held inside a sight's window (option, see cs_ret_enclose)
     // Camera estimation (games without a camera): motion vector (raw) and depth on a grid over the render
     // rect, 4 floats per sample (mv.x, mv.y, depth, valid). Submits the frame's work so far and waits.
@@ -444,8 +420,7 @@ public:
     // which: 0 the game's frame, 1 the warped output, 2 the upscaler's output (scene before HUD).
     // (10-12: the picture, depth and motion vectors kept by stash_source; 13: own motion estimation's displacements;
     // 14: the HUD-less picture kept; 15-18: the second kept set's picture, HUD-less picture, depth and motion vectors;
-    // 19: the game's HUD-less picture; 29-31: XPAR frame generation's motion, claims of this frame (last image) and on
-    // the previous frame)
+    // 19: HUD-less picture, 26: UI, 52: previous colour. Retired indices stay reserved.
     bool read_back(int which, std::vector<std::uint16_t>& pixels, std::uint32_t& w, std::uint32_t& h);
     // Development (warp_replay): the reverse - half-float RGBA written into texture `which` (read_back's numbering) of the
     // same size, in its own format (R8 / R16 / RGBA16 unorm or float). A capture's mask and share replayed as the game had them.
@@ -467,6 +442,7 @@ private:
     };
     enum PrivateId { kPBackbuffer, kPHudless, kPUi, kPDepth, kPMotion, kPZeroUi, kPOutput, kPObject, kPObjKindA, kPObjKindB, kPPrevious, kPHudScore, kPMask, kPScene, kPAttached, kPWorld, kPRamp, kPHudKind, kPStashColor, kPStashDepth, kPStashMotion, kPStashHudless, kPStash2Color, kPStash2Hudless, kPStash2Depth, kPStash2Motion, kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB, kPRetCells, kPRetEncl, kPHudLearned, kPHudTiles, kPStill, kPGrowA, kPGrowB, kPProbe, kPProbeTilesA, kPProbeTilesB, kPShareA, kPShareB, kPShareT, kPShare, kPShareT2, kPShareHalf, kPRecColour, kPRecUi, kPShareSeam, kPAttHist, kPMaskRaw, kPGunMove, kPMotionProbe, kPMotionGame, kPStencil, kPStenCellsA, kPStenCellsB, kPStenMask, kPStenGrowA, kPStenGrowB, kPStenAge, kPStenLumaA, kPStenLumaB, kPStenElig, kPStenFringeA, kPStenFringeB, kPDepthVA, kPDepthVB, kPShareSm, kPShareSmA, kPProbeFoot, kPLayerPrev, kPVmCover, kPCount };
 
+    static const PrivateId kCapture[];
     bool create_pipelines(std::string& error);
     std::string shader_report_;
     // The format a private copy of a game colour image is kept in: the game's own 4-byte format when it
@@ -540,7 +516,6 @@ private:
     bool ensure_hud_gate();
     ComPtr<ID3D12PipelineState> cs_hudless_clear_, cs_hudless_count_, cs_hudless_score_, cs_layer_hud_, cs_layer_check_clear_, cs_layer_check_, cs_layer_keep_, cs_obj_join_init_, cs_obj_join_, cs_obj_join_final_, cs_still_, cs_hold_fill_, cs_grow_init_, cs_grow_clear_, cs_grow_, cs_grow_final_;
     bool viewmodel_ = false;  // set_viewmodel
-    int viewmodel_view_ = 0;
     float vm_range_[2] = {0, 0};  // (the first-person depth range of the frame last taken in - take_viewmodel)
     bool vm_character_ = false;   // (the last analysis took the viewmodel mask as the character - viewmodel_character)
     bool object_valid_ = false;   // (E036B: kPObject was written by the last analyze_motion; false on fit-only)
@@ -554,22 +529,20 @@ private:
     // from of the last 300; stalled (fewer than a tenth, and before the first 300) - no confirmation.
     std::uint32_t learn_frames_ = 0, learn_learned_ = 0;
     int share_spread_ = 0;
-    int att_cut_ = 2;
-    int layer_faint_est_ = 1;
-    bool flow_ui_ = false, flow_ui_masked_ = false, flow_ui_off_ = false;  // (the motion estimate this frame: the HUD layer given / left out - fl_under_hud)
-    bool ui_synth_last_ = false, colour_unblend_ = true, unblend_exact_ = false;  // (kPUi holds the layer cs_hudless_ui made from the last frame)
-    bool share_whole_ = false, att_smooth_ = true, att_hist_valid_ = false, ui_from_hudless_ = true, share_seam_ = false, hud_keep_check_ = false, attached_est_ = false, attached_carried_ = true, chars_carried_ = false, outline_scenery_ = false, carried_edge_ = true, outline_wide_ = false, game_vectors_ = false;
+    bool flow_ui_ = false, flow_ui_masked_ = false;  // (the motion estimate this frame: the HUD layer given / left out - fl_under_hud)
+    bool ui_synth_last_ = false, unblend_exact_ = false;  // (kPUi holds the layer cs_hudless_ui made from the last frame)
+    bool share_whole_ = false, att_hist_valid_ = false, ui_from_hudless_ = true, share_seam_ = false, hud_keep_check_ = false, attached_est_ = false, attached_carried_ = true, outline_wide_ = false, game_vectors_ = false;
     bool ret_cells_old_ = false;
     bool mask_smooth_ = false;
     bool att_absolute_ = false, motion_ref_ = false, ref_built_ = false, ref_frac_built_ = false;
     bool share_scenery_ = true;
     std::uint32_t motion_channels_ = 0, srv_motion_channels_ = 0;  // (SlotMeta::motion_channels now, and in the view made)
     bool progressive_exact_ = true, flow_light_ = false;
-    bool orbit_centre_turn_ = false, orbit_kind_ = true, share_orbit_ = false, projection_changed_ = false, zoom_freeze_ = true, ui8_force_ = false, flow_stamps_ = false, share_stamps_ = false;
+    bool share_orbit_ = false, projection_changed_ = false, flow_stamps_ = false, share_stamps_ = false;
     bool pass_limits_ = true;
     std::uint32_t hud_sparse_turn_ = 0;
     bool hud_marks_valid_ = false;  // (see cs_hud_count's flag 4096)
-    int hud_sparse_ = true, hud_full_left_ = 16;  // (8 x 2, 4 x 3 - see set_tether_schedule)
+    int hud_sparse_ = true, hud_full_left_ = 16;
     struct RecSlot {
         ComPtr<ID3D12Resource> buffer[5];  // colour, depth, motion, coverage, stencil
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT foot[5] = {};

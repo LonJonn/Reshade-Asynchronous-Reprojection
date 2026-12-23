@@ -186,7 +186,7 @@ int main() {
         EXPECT(renderer.shader_report().find(" 0 from the cache, 0 compiled") != std::string::npos, "all shaders built in");
         EXPECT(renderer.open_session(sh.producer_pid, sh.session, error), "open_session A: %s", error.c_str());
 
-        renderer.set_viewmodel(true, 0);
+        renderer.set_viewmodel(true);
         renderer.set_ui_from_hudless(true);
 
         // 1. Game-agnostic / missing-adapter frame (no kViewmodel, no kHudless).
@@ -244,7 +244,7 @@ int main() {
         std::string error;
         EXPECT(renderer.init(sh.adapter, window, W, H, kColour, 0, error), "renderer init B: %s", error.c_str());
         EXPECT(renderer.open_session(sh.producer_pid, sh.session, error), "open_session B: %s", error.c_str());
-        renderer.set_viewmodel(true, 0);
+        renderer.set_viewmodel(true);
         renderer.set_ui_from_hudless(true);
 
         const int slot_b1 = publish(true, true);

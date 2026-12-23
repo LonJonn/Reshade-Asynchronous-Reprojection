@@ -611,7 +611,7 @@ int main(int argc, char** argv) {
             IngestedSource s = renderer.ingest(sh, s_slot);
             renderer.analyze_motion(s, analyze_cam->clip_to_prev_clip, 1.0f, 1.0f, true, true, near_rule, turn_rule);
             if (probe_score) renderer.score_hud_probe(s, moving_cam.clip_to_prev_clip, false);  // (before the mask, as main does)
-            renderer.build_no_warp_mask(s, moving_cam.clip_to_prev_clip, hud, weapon, weapon, true, combined_hud, false, 0, true);  // (sight reticles on: must not disturb the masks)
+            renderer.build_no_warp_mask(s, moving_cam.clip_to_prev_clip, hud, weapon, weapon, true, combined_hud, true);  // (sight reticles on: must not disturb the masks)
             renderer.finish_frame(false, 0);
             renderer.wait_idle();
             // (FW_MASKHASH: every mask this builds, hashed - to check an optimisation changes nothing)
@@ -1010,7 +1010,6 @@ int main(int argc, char** argv) {
                 renderer.pass_stamp(Renderer::kPassStart);
                 renderer.analyze_motion(s, moving_cam.clip_to_prev_clip, 1.0f, 1.0f, true);
                 renderer.pass_stamp(Renderer::kPassAnalyze);
-                renderer.pass_stamp(Renderer::kPassObjects);
                 renderer.build_no_warp_mask(s, moving_cam.clip_to_prev_clip, true, true, true);
                 renderer.submit_work();
                 renderer.wait_idle();
@@ -1045,7 +1044,6 @@ int main(int argc, char** argv) {
                     renderer.pass_stamp(Renderer::kPassStart);
                     renderer.analyze_motion(s, moving_cam.clip_to_prev_clip, 1.0f, 1.0f, true);
                     renderer.pass_stamp(Renderer::kPassAnalyze);
-                    renderer.pass_stamp(Renderer::kPassObjects);
                     renderer.build_no_warp_mask(s, moving_cam.clip_to_prev_clip, true, true, true, true, true);
                     renderer.submit_work();
                     renderer.wait_idle();
@@ -1397,7 +1395,7 @@ int main(int argc, char** argv) {
             // (the range as the add-on sets it from the adapter, written straight into the published slot)
             SlotMeta& vm = const_cast<SlotMeta&>(sh.slots[vs]);
             auto vm_run = [&](bool on, double yaw_, std::vector<std::uint16_t>& out) {  // (returns whether there was a mask)
-                renderer.set_viewmodel(on, 0);
+                renderer.set_viewmodel(on);
                 auto* l = renderer.begin_frame();
                 const IngestedSource src = renderer.ingest(sh, vs);
                 const CameraBasis target = apply_rotation(source, {0, 0, 1}, yaw_, 0, source.pos);
@@ -1485,7 +1483,7 @@ int main(int argc, char** argv) {
                     float still[16] = {};
                     for (int i = 0; i < 16; i += 5) still[i] = 1.0f;
                     for (const bool on : {false, true}) {
-                        renderer.set_viewmodel(on, 0);
+                        renderer.set_viewmodel(on);
                         renderer.begin_frame();
                         const IngestedSource src = renderer.ingest(sh, vs2);
                         EXPECT(src.has_motion && src.has_viewmodel == on, "frame taken in with motion, the viewmodel's coverage %s", on ? "in" : "not asked for");
@@ -1496,7 +1494,7 @@ int main(int argc, char** argv) {
                         renderer.finish_frame(false, 0);
                         renderer.wait_idle();
                     }
-                    renderer.set_viewmodel(false, 0);
+                    renderer.set_viewmodel(false);
                 }
             }
         }
@@ -1613,7 +1611,7 @@ int main(int argc, char** argv) {
             std::uint32_t obj_w = 0, obj_h = 0;
 
             // 1. Absence of adapter (no kViewmodel), fit-only: kPObject stays unallocated, fit computed.
-            fit_r.set_viewmodel(false, 0);
+            fit_r.set_viewmodel(false);
             fit_r.begin_frame();
             const IngestedSource src_no_vm = fit_r.ingest(sh, s_no_vm);
             EXPECT(src_no_vm.has_depth && src_no_vm.has_motion && !src_no_vm.has_viewmodel, "E036B: no-adapter frame ingested");
@@ -1628,7 +1626,7 @@ int main(int argc, char** argv) {
                    "E036B: no-adapter fit-only returned non-trivial fit (samples=%.0f moving=%.0f)", fit_no_adapter.samples, fit_no_adapter.moving);
 
             // 2. With adapter, fit-only: kPObject still unallocated, viewmodel_character skipped.
-            fit_r.set_viewmodel(true, 0);
+            fit_r.set_viewmodel(true);
             fit_r.begin_frame();
             const IngestedSource src_vm = fit_r.ingest(sh, s_with_vm);
             EXPECT(src_vm.has_depth && src_vm.has_motion && src_vm.has_viewmodel, "E036B: adapter frame ingested");
