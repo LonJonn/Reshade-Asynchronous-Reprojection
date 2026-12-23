@@ -215,7 +215,7 @@ void prepare(Shared* sh, const std::wstring& dir) {
     diag_log(reshade::log::level::info, text);
 }
 
-void after_present(effect_runtime* runtime, Shared* sh, bool presenter_alive, bool in_process) {
+void after_present(effect_runtime* runtime, Shared* sh, bool presenter_alive) {
     if (!runtime || !sh || reinterpret_cast<std::uint64_t>(runtime->get_hwnd()) != sh->game_hwnd) return;
     if (g.runtime != runtime) {
         if (g.runtime && g.off_by_us) g.runtime->set_effects_state(g.user_on);  // (a swap chain made again: the old one's back as it was)
@@ -246,7 +246,7 @@ void after_present(effect_runtime* runtime, Shared* sh, bool presenter_alive, bo
     // XPAR.fx with its feed running (an ordinary effect: switched off with the rest).
     // (2 s: the presenter presents nothing new while neither the camera nor the game's picture changes; hidden, it says so at once)
     const bool drawing = sh->presenter.reshade_state == 3 && now - sh->presenter.reshade_drawn_qpc < sh->qpc_frequency * 2;
-    const bool off = setting && presenter_alive && !in_process && drawing && g.active && !sh->overlay_open && !feed_needs_user_effects(runtime);
+    const bool off = setting && presenter_alive && drawing && g.active && !sh->overlay_open && !feed_needs_user_effects(runtime);
     if (off != g.off_by_us) {
         g.off_by_us = off;
         runtime->set_effects_state(off ? false : g.user_on);

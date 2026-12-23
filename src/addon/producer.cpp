@@ -11,7 +11,6 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <thread>
 
 namespace fw {
 static DXGI_FORMAT typed_format(DXGI_FORMAT f);
@@ -37,47 +36,38 @@ DXGI_FORMAT copy_format(DXGI_FORMAT f) {
 void default_settings(Settings& s) {
     s = Settings{};
     s.enabled = 1; s.use_mouse = 1; s.use_ui_tags = 1;
-    s.warp_engine = 1;  // XPAR's own engine (NVIDIA Latewarp is the alternative)
+    // (left at 0 by the reset above, the fields of XPAR's own warp engine, which is gone: warp_engine - 0 is NVIDIA Latewarp, the only
+    // warp - warp_splat, floor_release, overscan_pct, edge_fill, hud_fill, stretch_width, background_memory, memory_resolution,
+    // object_interp, whole_pixels, viewmodel_view)
     s.rotation_extrapolation = 1.0f;
     s.max_horizon_ms = 100.0f;
     s.prediction_ms = -16.0f;  // manual value, used when auto is off
     s.present_lead_ms = 6.0f;  // manual value, used when the automatic lead is off
     s.present_lead_auto = 1;
     s.frame_cap = 1;  // prevent GPU queueing, standing aside while the game's Reflex is on
-    s.floor_release = 1;  // the ground around the character moves with a measured orbit (acts only while one is in use)
     s.hold_reticles = 1;  // sight reticles drawn without depth move with the gun (acts only inside a sight's window)
     s.game_hud_layers = 1;  // the HUD from the game's own HUD layer / final picture where found
-    s.warp_splat = 0;  // the XPAR warp by the search; 1: by forward splat (off by default since 2026-11-10: +28-38% of the warp's GPU time for scores within 0.5% on recordings)
     s.hold_characters = 1;  // whole characters held
     s.hud_learn = 1;  // learn where the game draws its HUD
     s.follow_share = 1;  // the character/weapon by the share of the turn it follows
     s.share_from_input = 1;  // ...of the turn the input explains
     s.edge_unlimited = 1;  // Auto latency 5 ("Newest camera input possible"): always the input up to now, no edge limit (user 2026-11-27)
     s.edge_limit_pct = 0.0f;  // camera as of now: no more of the edge uncovered than Auto's
-    s.overscan_pct = 0.0f;  // off: the game's frame shown whole
-    s.edge_fill = 2;  // dithered (the frame as it is past the edge, a dithered band inside it - user, 2026-10-21); soft and extended edge pixels are the options
     s.no_warp_mask = 1;   // HUD detection in games without HUD layers
     s.keep_attached = 1;  // character / first-person weapon detection, every game
     s.near_camera_rule = 1;
-    s.hud_fill = 1;  // fill behind the HUD from the upscaler's output (XPAR engine)
-    s.turn_rule = 1;
-    s.stretch_width = 1;
-    s.background_memory = 1;  // what the warp uncovers comes from the scenery last seen there (XPAR engine)  // hold what stays nearly still on screen while the camera turns (orbit cameras)
+    s.turn_rule = 1;  // hold what stays nearly still on screen while the camera turns (orbit cameras)
     s.fps_counter = 2;  // the frame counter on, top right (user 2026-11-11: the Steam overlay's is hidden under the presenter)
     s.fps_counter_scale = 1;  // (1 .. 4 times its size)
     s.ui_scale = 1.0f;        // (the panel, 1 .. 4 times)
     s.latency_counter = 0;    // (the latency rows under the frame counter: off by default, user 2026-11-14)
-    s.object_interp = 2;  // what moves on its own shown between game frames, the two frames blended (on since 2026-11-13; 0 off)
-    s.reshade_on_output = 1;  // the game's ReShade effects on XPAR's picture (user 2026-11-12: on every path - HUD-less picture, frame generation - at their cost each refresh)
-    s.memory_resolution = 2;  // (the background memory at a quarter of the picture's resolution: with the continuous warp it fills only
-                              // the screen edges and behind the HUD - no difference seen against 1/2 or full, Requiem; full ~16x the video memory)
+    s.reshade_on_output = 1;  // the game's ReShade effects on XPAR's picture (user 2026-11-12: on every path, the HUD-less picture's too - at their cost each refresh)
     s.hud_from_scene = 2;  // HUD from the upscaler's output + camera-motion check (learned HUD without an upscaler output)
     s.auto_prediction = 6;     // default: Balanced mode (clean edges) - now .. one game frame back; 3: Auto - 1/2 game frame, 1/4 in games
                                // without HUD layers (shorter warps hide mask misses), 1 without DLSS/FSR (XPAR's own motion); 1: full, 2: half, 4: quarter
     s.manual_gain_x = s.manual_gain_y = 0.0f; s.manual_delay_ms = 0.0f;
     s.use_controller = 1;  // the right stick drives rotation too
     s.even_pacing = 1;     // the stick's turn shown evenly (PoseSettings::input_paced)
-    s.whole_pixels = 1;    // the warp's picture from whole game pixels (Renderer::set_whole_pixels)
     s.movement_frames = fw::kMovementNoLimit;  // walking and strafing glide over the whole game frame
     s.predict_strength = 1.0f;  // (the predictive view, when on: the whole forecast, auto horizon)
     // (viewmodel_mask: automatic - the add-on sets it at each present while the game adapter offers first-person draws)
@@ -85,7 +75,6 @@ void default_settings(Settings& s) {
 
 Producer::Producer() {
     const DWORD pid = GetCurrentProcessId();
-    marker_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     mapping_ = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(Shared), map_name(pid).c_str());
     if (!mapping_) return;
     shared_ = static_cast<Shared*>(MapViewOfFile(mapping_, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Shared)));
@@ -103,8 +92,6 @@ Producer::Producer() {
 }
 
 Producer::~Producer() {
-    stop_markers_ = true;  // (the marker thread ends by itself; at process exit it is gone already)
-    SetEvent(marker_event_);
     detach_vulkan();
     for (auto& slot : textures_)
         for (auto& t : slot) if (t.handle) CloseHandle(t.handle);
@@ -131,13 +118,8 @@ bool Producer::attach(ID3D12Device* device) {
         release_textures();
         if (fence_handle_) CloseHandle(fence_handle_);
         fence_handle_ = nullptr; fence_.Reset(); device_.Reset(); fence_value_ = 0;
-        // (frame generation's marker buffer belongs to the old device too: its GPU address on the new device's lists would be
-        // another device's memory. Made again on the next generated frame - see ensure_markers; frames waiting on it dropped)
-        if (markers_) { markers_->Unmap(0, nullptr); markers_.Reset(); }
-        marker_values_ = nullptr;
-        pending_publish_.clear(); pending_count_ = 0;
-        // (and every other object made on it - the HUD, learned-point and motion passes with their heaps and copies, the timestamps,
-        // the stencil's: kept, the new device's lists were handed the old device's. Each made again where it is first needed)
+        // (and every other object made on it - the HUD, learned-point and motion passes with their heaps and copies, the timestamps:
+        // kept, the new device's lists were handed the old device's. Each made again where it is first needed)
         if (ts_readback_ && ts_mapped_) ts_readback_->Unmap(0, nullptr);
         ts_heap_.Reset(); ts_readback_.Reset(); ts_mapped_ = nullptr; ts_next_ = 0; ts_failed_ = false;
         ui_pending_.Reset(); ui_pending_valid_ = false; hudless_pending_.Reset(); hudless_age_ = 2;
@@ -146,7 +128,6 @@ bool Producer::attach(ID3D12Device* device) {
         probe_root_.Reset(); probe_pso_.Reset(); probe_heap_.Reset(); probe_ring_ = 0; probe_failed_ = false;
         motion_pending_.Reset(); motion_small_.Reset(); motion_root_.Reset(); motion_pso_.Reset(); motion_heap_.Reset();
         motion_ring_ = 0; motion_failed_ = false; motion_taken_ = 0; motion_age_ = 8;
-        stencil_reads_.clear(); stencil_stage_.Reset(); stencil_stage_bytes_ = 0; stencil_staged_ = false;
         for (auto& m : shared_->slots) { m.state = kFree; m.frame_id = 0; }
         shared_->latest_ready_frame = 0;
         shared_->session = static_cast<std::uint64_t>(qpc_now());
@@ -206,139 +187,7 @@ int Producer::slot_for_frame(std::uint64_t frame, bool create) {
     return -1;
 }
 
-void Producer::stencil_dump(std::uint64_t frame, std::uint32_t k, ID3D12Resource* source, D3D12_RESOURCE_STATES state, ID3D12GraphicsCommandList* list) {
-    if (stencil_dumps_ >= 160) return;
-    const auto desc = source->GetDesc();
-    const DXGI_FORMAT f = desc.Format;
-    stencil_format_ = unsigned(f);
-    if (f != DXGI_FORMAT_R32G8X24_TYPELESS && f != DXGI_FORMAT_D32_FLOAT_S8X24_UINT && f != DXGI_FORMAT_R24G8_TYPELESS && f != DXGI_FORMAT_D24_UNORM_S8_UINT) return;
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
-    UINT rows = 0; UINT64 row_bytes = 0, total = 0;
-    device_->GetCopyableFootprints(&desc, 1, 1, 0, &fp, &rows, &row_bytes, &total);  // (subresource 1: the stencil plane)
-    if (!total || total == UINT64_MAX) return;
-    D3D12_HEAP_PROPERTIES rb{}; rb.Type = D3D12_HEAP_TYPE_READBACK;
-    D3D12_RESOURCE_DESC bd{};
-    bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = total; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
-    bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    StencilRead r;
-    if (FAILED(device_->CreateCommittedResource(&rb, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&r.buffer)))) return;
-    D3D12_RESOURCE_BARRIER b{};
-    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    b.Transition = {source, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, state, D3D12_RESOURCE_STATE_COPY_SOURCE};
-    if (state != D3D12_RESOURCE_STATE_COPY_SOURCE) list->ResourceBarrier(1, &b);
-    D3D12_TEXTURE_COPY_LOCATION dst{r.buffer.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
-    dst.PlacedFootprint = fp;
-    D3D12_TEXTURE_COPY_LOCATION src{source, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
-    src.SubresourceIndex = 1;
-    list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-    std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
-    if (state != D3D12_RESOURCE_STATE_COPY_SOURCE) list->ResourceBarrier(1, &b);
-    r.after = fence_value_ + 2; r.frame = frame; r.k = k; r.w = fp.Footprint.Width; r.h = fp.Footprint.Height; r.pitch = fp.Footprint.RowPitch; r.offset = fp.Offset;
-    stencil_reads_.push_back(std::move(r));
-    ++stencil_dumps_;
-}
-
-void Producer::stencil_collect() {
-    if (!fence_ || stencil_reads_.empty()) return;
-    const auto done = fence_->GetCompletedValue();
-    for (auto it = stencil_reads_.begin(); it != stencil_reads_.end();) {
-        if (it->after > done) { ++it; continue; }
-        void* data = nullptr;
-        // (the whole buffer: its last row is only as long as the row, not the pitch - a range of pitch x rows ran past its end and every Map was refused)
-        if (FAILED(it->buffer->Map(0, nullptr, &data)) || !data) ++stencil_failed_;
-        else {
-            // (beside the game's exe: an add-on loaded from a copy elsewhere - Requiem's _storage_ - has no logs folder beside it)
-            wchar_t exe[MAX_PATH]{};
-            GetModuleFileNameW(nullptr, exe, MAX_PATH);
-            std::wstring path = exe;
-            path = path.substr(0, path.find_last_of(L"\\/")) + L"\\FrameWarp\\logs\\stencil_" + std::to_wstring(it->frame) + L"_" + std::to_wstring(it->k) + L".bin";
-            if (FILE* f = _wfopen(path.c_str(), L"wb")) {
-                const std::uint32_t head[2] = {it->w, it->h};
-                std::fwrite(head, sizeof(head), 1, f);
-                const auto* bytes = static_cast<const std::uint8_t*>(data) + it->offset;
-                for (std::uint32_t y = 0; y < it->h; ++y) std::fwrite(bytes + std::uint64_t(y) * it->pitch, 1, it->w, f);
-                std::fclose(f);
-                ++stencil_written_;
-            }
-            D3D12_RANGE none{0, 0};
-            it->buffer->Unmap(0, &none);
-        }
-        it = stencil_reads_.erase(it);
-    }
-}
-
-// StencilMask=1: the stencil plane (subresource 1) of a depth-stencil the game just stopped drawing into, in the depth-write state it was
-// bound in, into stencil_stage_ (a buffer in its placed footprint - copies between the planes and other textures are not certain on every
-// driver; into a buffer is how the dumps read it). The latest copy before the depth tag is the one handed over (stencil_hand).
-void Producer::stencil_stage(ID3D12Resource* source, ID3D12GraphicsCommandList* list) {
-    if (!ready() || !source || !list || vk_ || d11_) return;
-    const auto desc = source->GetDesc();
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
-    UINT rows = 0; UINT64 row_bytes = 0, total = 0;
-    device_->GetCopyableFootprints(&desc, 1, 1, 0, &fp, &rows, &row_bytes, &total);
-    if (!total || total == UINT64_MAX) return;
-    if (!stencil_stage_ || stencil_stage_bytes_ < total) {
-        if (stencil_stage_) retired_.push_back({stencil_stage_, nullptr, fence_value_ + 1, {}, {}});
-        stencil_stage_.Reset();
-        D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-        D3D12_RESOURCE_DESC bd{};
-        bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = total; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
-        bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&stencil_stage_)))) {
-            stencil_stage_.Reset(); stencil_stage_bytes_ = 0; return;
-        }
-        stencil_stage_bytes_ = total;
-    }
-    D3D12_RESOURCE_BARRIER b[2]{};
-    b[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    b[0].Transition = {source, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE};
-    list->ResourceBarrier(1, b);
-    D3D12_TEXTURE_COPY_LOCATION dst{stencil_stage_.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
-    dst.PlacedFootprint = fp;
-    D3D12_TEXTURE_COPY_LOCATION src{source, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
-    src.SubresourceIndex = 1;
-    list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-    std::swap(b[0].Transition.StateBefore, b[0].Transition.StateAfter);
-    // (the buffer back to common from the copy-destination state it was promoted to: the depth tag's copy reads it, maybe on this list)
-    b[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    b[1].Transition = {stencil_stage_.Get(), 0, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON};
-    list->ResourceBarrier(2, b);
-    stencil_fp_ = fp;
-    stencil_staged_ = true;
-}
-
-// The stencil staged since the last depth tag into the slot's kStencil (R8): only at the depth's own size - the presenter reads it on the
-// depth's grid.
-void Producer::stencil_hand(int slot, ID3D12GraphicsCommandList* list, const D3D12_RESOURCE_DESC& depth) {
-    stencil_staged_ = false;
-    if (!stencil_stage_ || stencil_fp_.Footprint.Width != depth.Width || stencil_fp_.Footprint.Height != depth.Height) return;
-    D3D12_RESOURCE_DESC d = depth;
-    d.Format = DXGI_FORMAT_R8_UNORM;
-    if (!ensure_texture(slot, kStencil, d)) return;
-    auto& t = textures_[slot][kStencil];
-    D3D12_RESOURCE_BARRIER b[2]{};
-    b[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    b[0].Transition = {t.resource.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST};
-    list->ResourceBarrier(1, b);
-    D3D12_TEXTURE_COPY_LOCATION dst{t.resource.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
-    dst.SubresourceIndex = 0;
-    D3D12_TEXTURE_COPY_LOCATION src{stencil_stage_.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
-    src.PlacedFootprint = stencil_fp_;
-    src.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8_UNORM;
-    list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-    std::swap(b[0].Transition.StateBefore, b[0].Transition.StateAfter);
-    b[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    b[1].Transition = {stencil_stage_.Get(), 0, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON};
-    list->ResourceBarrier(2, b);
-    auto& info = shared_->slots[slot].tex[kStencil];
-    info.width = static_cast<std::uint32_t>(t.desc.Width); info.height = t.desc.Height;
-    info.format = t.desc.Format; info.generation = t.generation;
-    info.ext_x = info.ext_y = 0; info.ext_w = info.width; info.ext_h = info.height;
-    info.valid = 1;
-}
-
 void Producer::collect_retired() {
-    stencil_collect();
     if (!fence_) return;
     const auto done = fence_->GetCompletedValue();
     for (auto it = retired_.begin(); it != retired_.end();) {
@@ -602,21 +451,6 @@ void Producer::set_present_matrices(const MatrixCandidate* matrices, std::uint32
     std::lock_guard lock(mutex_);
     present_matrix_count_ = std::min(count, kMatrixCandidates);
     std::copy(matrices, matrices + present_matrix_count_, present_matrices_);
-    // The game's frame generation: the presents are its own and publish nothing (on_present). The game renders a frame, then
-    // presents it - frame generation makes its images there (on_generated) and presents them: the first present after that
-    // carries what was found while the frame was rendered. Its values go with that frame, while it is still being written.
-    if (matrices_frame_) {
-        const int slot = slot_for_frame(matrices_frame_, false);
-        if (slot >= 0) {
-            auto& m = shared_->slots[slot];
-            if (m.state == kWriting && m.camera.estimated && !m.matrices) {
-                std::copy(present_matrices_, present_matrices_ + present_matrix_count_, m.matrix);
-                m.matrices = present_matrix_count_;
-            }
-        }
-        matrices_frame_ = 0;
-        present_matrix_count_ = 0;
-    }
 }
 
 void Producer::set_motion_meta(std::uint64_t frame, std::uint32_t candidate, std::uint32_t channels) {
@@ -657,7 +491,6 @@ void Producer::on_tag(std::uint64_t frame, Tex kind, ID3D12Resource* source, D3D
     const int timed = time_begin(list, kind == kDepth ? kTDepth : kind == kMotion ? kTMotion : kTOtherTag);
     copy_into(list, source, state, t.resource.Get());
     time_end(list, timed);
-    if (kind == kDepth && stencil_staged_) stencil_hand(slot, list, desc);  // (StencilMask=1, development)
     tl_tagging = false;
     slot_list_[slot] = tl_tag_list ? tl_tag_list : reinterpret_cast<std::uint64_t>(list);
     auto& info = shared_->slots[slot].tex[kind];
@@ -671,32 +504,8 @@ void Producer::on_tag(std::uint64_t frame, Tex kind, ID3D12Resource* source, D3D
     push_event(shared_, kEvTag, frame, static_cast<std::uint64_t>(kind) | (static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(source)) << 8));
 }
 
-void Producer::release_generated_if_idle() {
-    const std::int64_t last = generated_qpc_.load();
-    if (!last || qpc_now() - last < shared_->qpc_frequency * 3) return;
-    for (int slot = 0; slot < kSlots; ++slot)
-        for (int i = 0; i < kMaxGenerated; ++i) {
-            auto& t = textures_[slot][kGen0 + i];
-            if (!t.resource) continue;
-            retired_.push_back({t.resource, t.handle, fence_value_ + 1, t.vk, t.d11});
-            const std::uint32_t generation = t.generation;  // (a new one gets a new name: the old may still be open)
-            t = Texture{};
-            t.generation = generation;
-            if (shared_->slots[slot].state == kWriting) shared_->slots[slot].tex[kGen0 + i].valid = 0;
-        }
-    generated_qpc_ = 0;
-}
-
 int Producer::present_slot() {
-    release_generated_if_idle();
     InterlockedIncrement(&shared_->presents_total);
-    // Frame generation's own presents (generated and real images, from its own thread): the frames are
-    // published where their images are generated (on_generated).
-    if (generation_active()) {
-        InterlockedExchange(&shared_->presents_without_frame, 0);
-        push_event(shared_, kEvPresent, pending_present_frame_, 0);
-        return -1;
-    }
     // Which frame is being presented: the PCL present-start marker when the game sends it; otherwise the newest frame
     // whose data the GPU was given before this present (the command list its tags were recorded on submitted) - a game
     // that records the next frame ahead (DOOM Eternal) has not submitted that one yet, a game that does not (Hi-Fi
@@ -1885,182 +1694,6 @@ void Producer::publish(int slot, ID3D12CommandQueue* queue) {
     InterlockedExchange64(&shared_->latest_ready_frame, static_cast<LONG64>(m.frame_id));
     ++shared_->hooks.frames_published;
     push_event(shared_, kEvPublished, m.frame_id, fence_value_);
-}
-
-// Frame generation: the command list a frame's generated images are copied on is the game's frame generation's
-// own, submitted wherever it submits it. At its end the frame's marker value is written into a small buffer the
-// CPU reads (WriteBufferImmediate, written once everything before it on the list has completed); a thread
-// watches for it and publishes the frame (the shared fence signalled from the CPU) as soon as it is there.
-bool Producer::ensure_markers() {
-    if (markers_) return true;
-    D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_READBACK;
-    D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = kMarkers * 4; bd.Height = 1;
-    bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&markers_)))) return false;
-    void* mapped = nullptr;
-    if (FAILED(markers_->Map(0, nullptr, &mapped))) { markers_.Reset(); return false; }
-    marker_values_ = static_cast<volatile std::uint32_t*>(mapped);
-    for (int i = 0; i < kMarkers; ++i) marker_values_[i] = 0;
-    if (!marker_thread_started_) {
-        marker_thread_started_ = true;
-        std::thread([this]() {
-            HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-            while (!stop_markers_.load()) {
-                if (pending_count_.load() == 0) { WaitForSingleObject(marker_event_, 100); continue; }
-                poll_markers();
-                LARGE_INTEGER due; due.QuadPart = -2500;  // 0.25 ms
-                if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, 5);
-                else Sleep(1);
-            }
-            if (timer) CloseHandle(timer);
-        }).detach();
-    }
-    return true;
-}
-
-void Producer::poll_markers() {
-    if (pending_count_.load() == 0) return;
-    std::lock_guard lock(mutex_);
-    if (!fence_ || !marker_values_) return;
-    // (the same fence the presents signal on the GPU: a value set from here while one of theirs is still queued would mark that
-    // frame's copy done before it is - and the queued signal then set the fence back. Only once every signal sent is in: the
-    // moment frame generation comes on, the present before it may still be on its way - a quarter of a millisecond later)
-    if (fence_->GetCompletedValue() < fence_value_) return;
-    for (auto it = pending_publish_.begin(); it != pending_publish_.end();) {
-        if (marker_values_[it->marker % kMarkers] == it->marker) {
-            const int slot = slot_for_frame(it->frame, false);
-            if (slot >= 0 && SUCCEEDED(fence_->Signal(++fence_value_))) {
-                auto& m = shared_->slots[slot];
-                m.fence_value = fence_value_;
-                InterlockedExchange(&m.state, kReady);
-                InterlockedExchange64(&shared_->latest_ready_frame, static_cast<LONG64>(m.frame_id));
-                ++shared_->hooks.frames_published;
-                push_event(shared_, kEvPublished, m.frame_id, fence_value_);
-            }
-            it = pending_publish_.erase(it);
-        } else if (qpc_now() - it->qpc > shared_->qpc_frequency / 4) {
-            push_event(shared_, kEvFrameGen, it->frame, 0x200);  // (diagnostics: never completed)
-            it = pending_publish_.erase(it);
-        } else ++it;
-    }
-    pending_count_ = static_cast<int>(pending_publish_.size());
-}
-
-void Producer::on_generated(std::uint64_t frame, std::uint32_t index, std::uint32_t per_frame, ID3D12Resource* image, D3D12_RESOURCE_STATES image_state,
-                            ID3D12Resource* real, D3D12_RESOURCE_STATES real_state, ID3D12GraphicsCommandList* list,
-                            ID3D12Resource* hudless, D3D12_RESOURCE_STATES hudless_state) {
-    std::lock_guard lock(mutex_);
-    // (diagnostics: why an image is not taken)
-    auto skip = [&](GenSkip reason) { push_event(shared_, kEvFrameGen, frame, 0x300 | (static_cast<std::uint64_t>(reason) << 16)); };
-    if (!shared_) return;
-    if (!generation_wanted()) return skip(kGenSkipNotWanted);
-    // The game is calling its frame generation and its images are wanted: the presents stop publishing frames
-    // right away - not only once an image has been taken. (FSR in Cyberpunk 2077 generates a frame's images
-    // after that frame's present: with the presents publishing, the frame was already gone each time, no
-    // image could ever be taken, and the presents never stopped.)
-    generated_qpc_ = qpc_now();
-    if (!ready() || !image || !list || !fence_ || !ensure_markers()) return skip(kGenSkipNotReady);
-    if (!frame || slot_for_frame(frame, false) < 0) {
-        // The frame whose present the game started last - or the next one: frame generation for a frame may
-        // also run just before the game's present marker for it (FSR), so when the frame the marker names has
-        // all its images already (or is published), these are the next frame's.
-        frame = pending_present_frame_;
-        if (frame) {
-            const int named = slot_for_frame(frame, false);
-            if (named < 0 || (shared_->slots[named].gen_last && shared_->slots[named].gen_last >= shared_->slots[named].per_frame)) ++frame;
-        } else {
-            // A game that sends no present markers (Streamline 1.x - Returnal): the newest frame the GPU was given, from the
-            // last second, as the presents pick theirs without markers (on_present). The frame stayed 0 and no image was ever
-            // taken: once frame generation ran, no frame was published again.
-            int newest = -1;
-            for (int i = 0; i < kSlots; ++i)
-                if (shared_->slots[i].state == kWriting && shared_->slots[i].camera.valid && slot_submitted_[i] &&
-                    qpc_now() - shared_->slots[i].qpc_constants < shared_->qpc_frequency &&
-                    !(shared_->slots[i].gen_last && shared_->slots[i].gen_last >= shared_->slots[i].per_frame) &&  // (its images all in)
-                    (newest < 0 || shared_->slots[i].frame_id > shared_->slots[newest].frame_id)) newest = i;
-            if (newest >= 0) frame = shared_->slots[newest].frame_id;
-        }
-    }
-    const int slot = slot_for_frame(frame, false);
-    if (slot < 0) return skip(kGenSkipNoSlot);
-    auto& m = shared_->slots[slot];
-    if (!m.camera.valid) return skip(kGenSkipNoCamera);
-    per_frame = std::max<std::uint32_t>(per_frame, 1);
-    if (!index) index = m.gen_last + 1;
-    if (index > per_frame || index <= m.gen_last) return skip(kGenSkipOrder);
-    m.per_frame = per_frame;
-    m.gen_last = index;
-    // (the camera search's values for it come with the next present - see set_present_matrices)
-    if (m.camera.estimated && !m.matrices) matrices_frame_ = m.frame_id;
-    const bool last = index == per_frame;
-    // More than kMaxGenerated per frame (6x: 5): the first, the last and evenly in between (1, 3, 5).
-    bool wanted = per_frame <= static_cast<std::uint32_t>(kMaxGenerated);
-    constexpr std::uint32_t gaps = kMaxGenerated - 1;
-    for (std::uint32_t k = 0; k < static_cast<std::uint32_t>(kMaxGenerated) && !wanted; ++k)
-        wanted = index == 1 + (2 * k * (per_frame - 1) + gaps) / (2 * gaps);
-    const bool take = wanted && m.generated < static_cast<std::uint32_t>(kMaxGenerated);
-    if (!take && !(last && m.generated)) return skip(kGenSkipNotKept);
-    ComPtr<ID3D12GraphicsCommandList2> list2;
-    if (FAILED(list->QueryInterface(IID_PPV_ARGS(&list2)))) return skip(kGenSkipNoList2);
-    // (a compute list - frame generation on async compute - cannot leave graphics-only states)
-    const auto graphics_only = D3D12_RESOURCE_STATE_RENDER_TARGET | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_DEPTH_WRITE |
-                               D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_INDEX_BUFFER;
-    const bool compute = list->GetType() == D3D12_COMMAND_LIST_TYPE_COMPUTE;
-    if (compute && (image_state & graphics_only)) { ++shared_->hooks.copies_failed; return skip(kGenSkipComputeState); }
-    if (compute && (real_state & graphics_only)) real = nullptr;
-    if (compute && (hudless_state & graphics_only)) hudless = nullptr;
-    collect_retired();
-    auto set_info = [&](Tex k) {
-        const auto& t = textures_[slot][k];
-        auto& info = m.tex[k];
-        info.width = static_cast<std::uint32_t>(t.desc.Width); info.height = t.desc.Height; info.format = t.desc.Format;
-        info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = info.width; info.ext_h = info.height;
-        info.valid = 1;
-    };
-    if (take) {
-        const Tex kind = static_cast<Tex>(kGen0 + m.generated);
-        const auto desc = image->GetDesc();
-        if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1 || !ensure_texture(slot, kind, desc)) {
-            ++shared_->hooks.copies_failed; return skip(kGenSkipTexture);
-        }
-        copy_into(list, image, image_state, textures_[slot][kind].resource.Get());
-        set_info(kind);
-    }
-    if (take && m.generated == 0 && real) {
-        const auto rd = real->GetDesc();
-        if (rd.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && rd.SampleDesc.Count == 1 && ensure_texture(slot, kBackbuffer, rd)) {
-            copy_into(list, real, real_state, textures_[slot][kBackbuffer].resource.Get());
-            set_info(kBackbuffer);
-            m.qpc_present = qpc_now();
-        }
-        if (hudless && !m.tex[kHudless].valid) {
-            const auto hd = hudless->GetDesc();
-            if (hd.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && hd.SampleDesc.Count == 1 && hd.Width == rd.Width && hd.Height == rd.Height &&
-                ensure_texture(slot, kHudless, hd)) {
-                const int timed = time_begin(list, kTHudlessSlot);
-                copy_into(list, hudless, hudless_state, textures_[slot][kHudless].resource.Get());
-                time_end(list, timed);
-                set_info(kHudless);
-            }
-        }
-        // (HUD learning's comparison and the learned point's HUD are not handed over here: tried 2026-11-13 on frame
-        // generation's own command list - Returnal froze twice within minutes, its GPU queue waiting for good, then crashed.
-        // With frame generation on, HUD learning has nothing to score and the learned point gives nothing - see hud_learn)
-    }
-    if (take) m.gen_index[m.generated++] = index;
-    generated_qpc_ = qpc_now();
-    // (diagnostics: 0x100 | image number << 16 | per frame << 24 | taken << 32)
-    push_event(shared_, kEvFrameGen, frame, 0x100 | (static_cast<std::uint64_t>(index) << 16) | (static_cast<std::uint64_t>(per_frame) << 24) |
-                                                (static_cast<std::uint64_t>(take) << 32));
-    if (last && m.generated && m.tex[kBackbuffer].valid) {
-        const std::uint32_t marker = ++marker_counter_ ? marker_counter_ : ++marker_counter_;  // (never 0: the buffer starts at 0)
-        D3D12_WRITEBUFFERIMMEDIATE_PARAMETER write{markers_->GetGPUVirtualAddress() + (marker % kMarkers) * 4, marker};
-        const D3D12_WRITEBUFFERIMMEDIATE_MODE mode = D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT;
-        list2->WriteBufferImmediate(1, &write, &mode);
-        pending_publish_.push_back({frame, marker, qpc_now()});
-        pending_count_ = static_cast<int>(pending_publish_.size());
-        SetEvent(marker_event_);
-    }
 }
 
 bool Producer::attach_vulkan(reshade::api::device* device) {

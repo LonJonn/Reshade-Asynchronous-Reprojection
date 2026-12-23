@@ -72,7 +72,6 @@ enum Cat : std::uint8_t {
     kDiagProbeEvents,
     kDiagProbePresent,
     kDiagLog,
-    kDiagStencil,
     kOverlay,
     // other
     kResourceEvents,
@@ -134,7 +133,6 @@ inline constexpr CatInfo kInfo[kCount] = {
     {"diag_probe_events", "diagnostics", Kind::kCompute, Hook::kDraw, false},
     {"diag_probe_present", "diagnostics", Kind::kCompute, Hook::kInner, false},
     {"diag_log", "diagnostics", Kind::kCompute, Hook::kInner, false},
-    {"diag_stencil", "diagnostics", Kind::kCompute, Hook::kPresent, false},
     {"overlay", "diagnostics", Kind::kCompute, Hook::kPresent, false},
     {"resource_events", "other", Kind::kCompute, Hook::kResource, false},
     {"shader_scan", "other", Kind::kCompute, Hook::kResource, false},

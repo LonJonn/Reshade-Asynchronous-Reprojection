@@ -510,7 +510,7 @@ static void test_forecast_report() {
         const bool ok = fw::view_target(f, s, false, true, now, now - 2 * ms, freq, unread, target, reason, &u) && reason == kFeedOn;
         bool predicted = false;
         for (int a = 0; a < 2; ++a) {
-            t[a] = x::axis_turn(target[a], u.forecast[a], gain, 1.0, 0.0);
+            t[a] = x::axis_turn(target[a], u.forecast[a], gain);
             predicted |= t[a].forecast != 0;
         }
         EXPECT(ok, "view target (reason %ld)", long(reason));
@@ -531,18 +531,8 @@ static void test_forecast_report() {
            "no forecast to apply: the measured counts on both axes alone (the internal late fallback)");
     s.predict_strength = 1;
     // The cap and rounding: what the capped turn adds beyond the capped measured counts (limit 500 at 0.001).
-    EXPECT(x::axis_turn(700, 100, 0.001, 1, 0).forecast == 0 && x::axis_turn(700, 100, 0.001, 1, 0).counts == 500, "both capped");
-    EXPECT(x::axis_turn(550, 100, 0.001, 1, 0).forecast == 50 && x::axis_turn(-550, -100, 0.001, 1, 0).forecast == -50, "forecast capped");
-    const auto margin = x::axis_turn(550, 100, 0.001, 1, 0.9);  // (overscan absorbs 52.6 counts)
-    EXPECT(margin.counts == 497 && margin.forecast == 47 && std::fabs(margin.target - 497.4) < 0.1, "margin then rounding (%ld)", margin.counts);
-    // Overscan before forecasting, automatic (E020): only a crop the presenter shows now (state 1) with a real margin.
-    EXPECT(forecast_margin_shown(1, 0.9f) == 0.9f, "active overscan: its margin is taken before forecasting");
-    EXPECT(forecast_margin_shown(2, 0.9f) == 0.0f && forecast_margin_shown(0, 0.9f) == 0.0f, "asked for but not in use, or off: no margin");
-    EXPECT(forecast_margin_shown(1, 1.0f) == 0.0f && forecast_margin_shown(1, 0.0f) == 0.0f && forecast_margin_shown(1, -0.5f) == 0.0f &&
-           forecast_margin_shown(1, NAN) == 0.0f, "no margin from a whole frame or an invalid share");
-    // With the margin, measured input is never cut and a forecast inside the margin is not applied at all.
-    const auto inside = x::axis_turn(137, 100, 0.001, 1, forecast_margin_shown(1, 0.8f));  // (margin 110.7 counts)
-    EXPECT(inside.counts == 37 && inside.forecast == 0, "a forecast within the margin: the measured counts alone (%ld)", inside.counts);
+    EXPECT(x::axis_turn(700, 100, 0.001).forecast == 0 && x::axis_turn(700, 100, 0.001).counts == 500, "both capped");
+    EXPECT(x::axis_turn(550, 100, 0.001).forecast == 50 && x::axis_turn(-550, -100, 0.001).forecast == -50, "forecast capped");
 }
 
 // Saved CameraUpdate values (ReShade.ini) to the panel's choice: 2 stays the predictive view; Late view (1), the retired legacy
@@ -679,8 +669,6 @@ static void test_camera_update() {
     std::printf("camera pair: 54 cases, max axis error %.9g\n", worst);
     EXPECT(worst < 3e-7, "recover actual game orientation across sensitivity changes");
     EXPECT(!x::valid_view({}), "degenerate camera rejected");
-    EXPECT(x::beyond_margin(10, 0.001, 1, 0.9) == 0 && x::beyond_margin(-120, 0.001, 1, 0.9) < -60 &&
-           x::beyond_margin(120, 0.001, 1, 0) == 120, "only active overscan can reduce forecast");
     static Shared sh{};
     LARGE_INTEGER frequency{};
     QueryPerformanceFrequency(&frequency);
@@ -744,20 +732,15 @@ static void test_camera_update() {
     input_feed::end_view();
     EXPECT(input_feed::stats().late_frames == 1 && input_feed::stats().predicted_frames == 1,
            "late-only turns stay separate from forecasts in predictive mode");
-    // Overscan before forecasting follows the presenter: its margin while a crop is shown, none otherwise.
+    // The report times are always used (E020), and no margin is taken from the forecast.
     {
         CameraUpdate v{};
         v.requested = kCameraPredict;
         v.render_qpc = qpc_now();
         v.read_qpc = v.render_qpc - sh.qpc_frequency / 500;
         double target[2];
-        sh.presenter.overscan_state = 1; sh.presenter.overscan_shown = 0.9f;
         input_feed::view_target(v, target);
-        EXPECT(v.overscan_shown == 0.9f && v.report_times == 1, "active overscan used automatically, report times always");
-        sh.presenter.overscan_state = 2;
-        input_feed::view_target(v, target);
-        EXPECT(v.overscan_shown == 0.0f, "overscan asked for but not in use: no margin");
-        sh.presenter.overscan_state = 0; sh.presenter.overscan_shown = 0;
+        EXPECT(v.overscan_shown == 0.0f && v.report_times == 1, "report times always, no margin");
     }
     // A value the panel can no longer choose (an unmigrated 3, the legacy mouse input) selects nothing and feeds nothing.
     s.predict_camera = 3;

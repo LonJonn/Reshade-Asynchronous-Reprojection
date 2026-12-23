@@ -137,22 +137,14 @@ int main() {
 
     // 5. Explorer-safe single-digit dev keys reject arbitrary strings and survive Explorer forwarding.
     {
-        const DevKey* hybrid_key = nullptr;
         const DevKey* premul_key = nullptr;
         for (const auto& k : kDevKeys) {
-            if (std::strcmp(k.ini, "NvidiaHybrid") == 0) hybrid_key = &k;
             if (std::strcmp(k.ini, "NvidiaHybridUiPremul") == 0) premul_key = &k;
         }
-        EXPECT(hybrid_key != nullptr && std::strcmp(hybrid_key->env, "FW_NVIDIA_HYBRID") == 0,
-               "NvidiaHybrid present in kDevKeys");
+        for (const char* gone : {"NvidiaHybrid", "AlwaysWarp", "FlowLight", "MaskSmooth", "MotionReference", "AttachedEstimated", "AttachedAbsolute"})
+            for (const auto& k : kDevKeys) EXPECT(std::strcmp(k.ini, gone) != 0, "%s is no key any more", gone);
         EXPECT(premul_key != nullptr && std::strcmp(premul_key->env, "FW_NVIDIA_HYBRID_UI_PREMUL") == 0,
                "NvidiaHybridUiPremul present in kDevKeys");
-        if (hybrid_key) {
-            EXPECT(dev_key_value(*hybrid_key, '1') == '1', "NvidiaHybrid accepts 1");
-            EXPECT(dev_key_value(*hybrid_key, '0') == 0, "NvidiaHybrid treats 0 as unset");
-            EXPECT(dev_key_value(*hybrid_key, '2') == 0 && dev_key_value(*hybrid_key, '"') == 0,
-                   "NvidiaHybrid rejects arbitrary chars");
-        }
         if (premul_key) {
             EXPECT(dev_key_value(*premul_key, '0') == '0' && dev_key_value(*premul_key, '1') == '1',
                    "NvidiaHybridUiPremul accepts 0 and 1");

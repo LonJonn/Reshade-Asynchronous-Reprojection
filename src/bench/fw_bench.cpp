@@ -35,13 +35,10 @@ struct Config {
     const char* name;
     std::uint32_t enabled, show_original, dev_off;
 };
-// (the configurations: XPAR off, the warp off with the intake on, everything on, and each picture category off on its own)
+// (the configurations: XPAR off, the warp off with the intake on, everything on, and each category off on its own)
 const Config kOff{"xpar_off", 0, 0, 0}, kWarpOff{"warp_off_intake_on", 1, 1, 0}, kOn{"all_on", 1, 0, 0};
 const std::vector<Config> kFeatures = {
-    {"off_continuous_warp", 1, 0, fw::kDevTether},     {"off_no_stretch", 1, 0, fw::kDevTetherDither},
-    {"off_background_memory", 1, 0, fw::kDevMemory},   {"off_between_frames", 1, 0, fw::kDevBetween},
-    {"off_carried_weapon", 1, 0, fw::kDevCarried},     {"off_hud_still", 1, 0, fw::kDevHud},
-    {"off_dithered_edges", 1, 0, fw::kDevEdges},       {"off_blend_near_movers", 1, 0, fw::kDevBlendNear},
+    {"off_carried_weapon", 1, 0, fw::kDevCarried}, {"off_hud_still", 1, 0, fw::kDevHud}, {"off_direct_camera", 1, 0, fw::kDevDirectCamera},
 };
 
 // One camera routine: phases of a constant yaw speed (mouse counts per ms) or stillness. Net zero over the routine.

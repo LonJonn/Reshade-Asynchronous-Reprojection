@@ -136,7 +136,7 @@ void try_turn(void* self, CameraUpdate& u, const xray_input::Reads& reads) {
     bool predicted = false;
     for (int a = 0; a < 2; ++a) {
         if (!gain[a]->following() || gain[a]->gain() == 0.0) { u.forecast[a] = 0; continue; }
-        const AxisTurn turn = axis_turn(target[a], u.forecast[a], gain[a]->gain(), std::fabs(at(kProjection).m[a][a]), u.overscan_shown);
+        const AxisTurn turn = axis_turn(target[a], u.forecast[a], gain[a]->gain());
         counts[a] = turn.counts;
         target[a] = turn.target;
         if (a && std::fabs(pitch + turn.angle) > 89.0 * kRadians) { u.forecast[a] = 0; continue; }

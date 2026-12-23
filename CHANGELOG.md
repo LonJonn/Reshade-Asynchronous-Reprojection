@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+**NVIDIA Latewarp is the only warp.** Where it is not available the game is shown unwarped, and the panel says why.
+
+* Removed with XPAR's own warp engine, their saved values in ReShade.ini ignored: Warp engine, Forward-splat warp, XPAR
+  Frame Generation, Background memory and its resolution, Uncovered screen edges, Whole pixels, Overscan, Stretch around
+  character/weapon, Fill behind the HUD, Let the ground around the character move with the orbit, Weapon outline view.
+* The game's own frame generation pauses XPAR; its generated images are no longer taken.
+* Removed experiments that were off by default: FlowLight, MaskSmooth, AttachedEstimated, AttachedAbsolute, MotionReference
+  and AlwaysWarp.
+* Removed development keys: QueueLoad; InProcessPresenter, ShadowIntake, IntakeInGame and IntakeAtPresent; StencilDump and
+  StencilMask; ClaimsReuse, BesideMoved, MemoryTwoLayers, CarriedFree, MemoryPositions, ClaimsBesideHeld, EdgeDitherNoBand,
+  DitherHoles, IntakeBetweenWarps, FieldBlocksBySpeed, TetherLimit, TetherWidth, TetherDetail, TetherFill, TetherOutline,
+  ContinuousWarp and NvidiaHybrid (always on now).
+
 ## 2.5.0
 
 **The continuous warp no longer distorts scenery around moving objects**: the scenery beside the weapon, a character
