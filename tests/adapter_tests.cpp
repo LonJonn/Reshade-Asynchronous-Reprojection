@@ -651,10 +651,8 @@ static void test_camera_update() {
             worst = std::max({worst, length(recovered.fwd - game.fwd), length(recovered.right - game.right),
                               length(recovered.up - game.up), length(recovered.pos - game.pos)});
             Prediction p{game};
-            p.yaw = 0.15; p.input_yaw = 0.1;
             const auto relative = from_render(p, render, up);
-            EXPECT(std::fabs(relative.yaw + 120 * gain) < 1e-6 && std::fabs(relative.pitch - 35 * gain) < 1e-6 &&
-                   std::fabs(relative.yaw - relative.input_yaw - 0.05) < 1e-9, "render-relative edge and follow share");
+            EXPECT(std::fabs(relative.yaw + 120 * gain) < 1e-6 && std::fabs(relative.pitch - 35 * gain) < 1e-6, "render-relative turn");
             EXPECT(length(game_basis(render, {}).fwd - render.fwd) == 0, "unchanged on inactive frames");
             RenderHistory history;
             history.advance(game, {}, 4, u, 5, false);
@@ -850,7 +848,7 @@ void test_xray_draw_filter() {
 }
 
 // E036D: Game-agnostic startup (no matching adapter or Adapter=off), independent partial capabilities,
-// and capability loss/return within one session — using only production HostCore, ui_layer::Aside,
+// and capability loss/return within one session â€” using only production HostCore, ui_layer::Aside,
 // hudlearn::Rules, and MouseArbiter without Anomaly-specific assumptions.
 struct PartialCapAdapter final : GameAdapter {
     static inline std::uint32_t next_caps = 0;

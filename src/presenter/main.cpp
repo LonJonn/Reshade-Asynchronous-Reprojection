@@ -1321,7 +1321,7 @@ void render_thread() {
                 feed_reason_was = -1;
             }
         }
-        const bool memory_aside = memory_guard.level >= 3;
+        const bool memory_aside = memory_guard.aside();
         // Latewarp given up on: let go of here, where no command list is open, once the GPU is past it.
         if (latewarp_state.pending_release() != LatewarpState::kKeep && now_seconds() >= latewarp_release_next) {
             exit_if_device_lost();
@@ -1342,7 +1342,7 @@ void render_thread() {
             set_status("%s", latewarp_state.panel_text(now_seconds()).c_str());
             sh.presenter.heartbeat_qpc = qpc_now();
         }
-        sh.presenter.memory_guard = static_cast<std::uint32_t>(memory_guard.level);
+        sh.presenter.memory_guard = memory_guard.status();
         apply_gpu_priority(settings.gpu_priority);
         // The game's frame generation is on: step aside, its own picture shows.
         auto generation_aside = [&]() { return frame_generation; };
