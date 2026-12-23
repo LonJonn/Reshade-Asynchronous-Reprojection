@@ -1,47 +1,8 @@
 // FrameWarpPresenter: presents the game's latest frame at display rate, reprojected with NVIDIA
 // Latewarp to the camera predicted from raw mouse input and the game's own camera history.
-#include "presenter/pose.hpp"
-#include "presenter/camera_update.hpp"
-#include "presenter/camera_estimator.hpp"
-#include "presenter/motion_search.hpp"
-#include "presenter/frame_clock.hpp"
-#include "presenter/camera_search.hpp"
-#include "presenter/direct_camera_gate.hpp"
-#include "presenter/renderer.hpp"
-#include "presenter/latewarp_state.hpp"
-#include "presenter/nvidia_hybrid.hpp"
-#include "presenter/nvidia_presenter.hpp"
-#include "presenter/output_effects.hpp"
-#include "presenter/memory_guard.hpp"
-#include "presenter/mouse_arbiter.hpp"
-#include "shared/camera_check.hpp"
-#include "shared/game_input.hpp"
-#include "shared/input_feed.hpp"
-#include "shared/test_bench.hpp"
-#include <shellapi.h>
-#include <compressapi.h>
-#include <winternl.h>  // NTSTATUS for d3dkmthk.h
-#include <d3dkmthk.h>
-#include <dxgi1_4.h>
-#include <pdh.h>
-#include <Xinput.h>
-#include <wrl/client.h>
-#include <atomic>
-#include <condition_variable>
-#include <cstdarg>
-#include <mutex>
-#include <deque>
-#include <cstring>
-#include <share.h>
-#include <cstdio>
-#include <filesystem>
-#include <fstream>
-#include <sstream>
-#include <string>
-#include <thread>
+#include "presenter/loop_state.hpp"
 
-namespace fw {
-namespace {
+namespace fw::presenter {
 
 double g_qpc_to_seconds = 0;
 std::int64_t g_qpc_frequency = 10000000;
@@ -49,322 +10,11 @@ char g_gpu_priority[32] = "normal";
 double seconds(std::int64_t qpc) { return double(qpc) * g_qpc_to_seconds; }
 double now_seconds() { return seconds(qpc_now()); }
 
-struct App {
-    DWORD pid = 0;
-    std::atomic<bool> start_failed{false};
-    HANDLE game_process = nullptr;
-    HANDLE mapping = nullptr;
-    Shared* shared = nullptr;
-    HWND overlay = nullptr;
-    HWND game = nullptr;
-    std::atomic<bool> running{true};
-    std::atomic<bool> visible{false};     // game window in front and reprojection enabled
-    std::atomic<bool> has_frames{false};  // presenter has something valid to show
-    std::atomic<std::uint32_t> client_w{0}, client_h{0};
-    // The refresh rate of the display the game is on, from its current mode (0: not known); read by the window
-    // thread (see follow_game_window), used by the render thread's vblank clock.
-    std::atomic<double> display_mode_hz{0.0};
-    HMONITOR display_monitor = nullptr;
-    double display_checked = 0;
-    PoseModel model;
-    std::filesystem::path base_dir, profile_path;
-    std::filesystem::path data_dir;  // logs, calibration, captures: base_dir, or %LOCALAPPDATA%\FrameWarp\<game folder> when that is read-only
-    FILE* log = nullptr;
-    // Analysis logs (all times are raw QPC ticks, same clock in both processes).
-    FILE* csv_events = nullptr;   // game-side timeline
-    FILE* csv_mouse = nullptr;    // raw input
-    FILE* csv_stick = nullptr;    // controller right stick (on change)
-    FILE* csv_hooks = nullptr;    // the add-on's call counters (Streamline, NGX, FSR, frame generation), cumulative, once a second
-    FILE* csv_upscaler = nullptr; // what the game hands its upscaler (DLSS / FSR inputs: sizes, formats, motion vector scale, jitter), once a second
-    std::atomic<bool> controller{false};  // an XInput controller is connected and read
-    FILE* csv_motion = nullptr;   // per game frame: agreement of the motion vectors with depth + camera
-    FILE* csv_sources = nullptr;  // ingested frames + camera
-    FILE* csv_outputs = nullptr;  // presented frames + applied warp
-    FILE* csv_probe = nullptr;    // per probed game frame: HUD learning's numbers (hud_learn_rules.hpp; replayed by hud_learn_tests)
-    FILE* csv_share = nullptr;    // per game frame: what the near-camera spots learn their follow share from (Renderer::ShareDiag)
-    std::int64_t events_read = 0;
-    bool mark_was_down = false, dump_was_down = false, record_was_down = false;
-};
-// (never destroyed, nor g_rec and g_files: inside the game - FrameWarpPresenter.dll - the process ends under the presenter's
-// threads, and a std::thread still running when its owner is destroyed aborts the game on exit; the add-on keeps its
-// producer the same way)
+// These process-lifetime objects are also used by background threads.
 App& g_app = *new App;
-
-// Sequence recording (development, Ctrl+Shift+F8 with "Record detailed diagnostics" ticked): every game frame the presenter
-// takes in - its picture shrunk to about 1080 lines, depth, motion vectors, the HUD layer's coverage - and per frame the
-// camera and what the presenter decided (frames.txt), for dev/seq_replay.cpp: the pipeline run over the whole clip as in
-// the game, each frame's warp scored against the game's next real frame. The render thread only queues the GPU's copies
-// (Renderer::record_frame); a collector thread at a low priority takes them into memory as they finish - nothing is
-// written while the game runs the clip (compressing and writing alongside, at the presenter's high priority, took the
-// game's CPU: Armored Core VI at 9 fps) - and once the clip ends, writes them out at the lowest priority, uncompressed
-// (XPRESS saved 17%), to %LOCALAPPDATA%\FrameWarp\recordings\<game exe>\seq_N. A clip ends when the key is pressed
-// again, after kRecMaxSeconds, or when kRecMaxBytes are held (~27 MB a frame: ~4 s at 50 fps).
-void logf(const char* format, ...);
-
-// Development (dev key TestBench=1 -> FW_TESTBENCH; src/shared/test_bench.hpp, dev/testgame): every refresh handed to the XPAR
-// test game's scorer - the picture presented (a copy of the back buffer into a ring of shared textures, made in finish_frame) and
-// what it was drawn from. Off: nothing of it runs.
-struct BenchDoor {
-    bool on = false;
-    HANDLE mapping = nullptr;
-    bench::Header* h = nullptr;
-    Microsoft::WRL::ComPtr<ID3D12Resource> tex[bench::kSlots];
-    HANDLE tex_handle[bench::kSlots]{};
-    Microsoft::WRL::ComPtr<ID3D12Fence> fence;
-    HANDLE fence_handle = nullptr;
-    UINT64 value = 0;
-    std::uint32_t w = 0, hgt = 0;
-    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
-    ID3D12Device* device = nullptr;
-    int next_slot = 0;
-    std::int64_t written = 0;
-    struct FrameQpc { std::uint64_t frame; std::int64_t qpc; };
-    FrameQpc frames[64]{};
-    int frame_pos = 0;
-
-    void note_frame(std::uint64_t frame, std::int64_t qpc_present) {
-        if (!on) return;
-        frames[frame_pos] = {frame, qpc_present};
-        frame_pos = (frame_pos + 1) % 64;
-    }
-    std::int64_t frame_qpc(std::uint64_t frame) const {
-        for (const auto& f : frames) if (f.frame == frame && f.qpc) return f.qpc;
-        return 0;
-    }
-    bool ensure(DWORD pid, Renderer& r) {
-        if (!h) {
-            const std::wstring name = L"Local\\XPAR_Bench_" + std::to_wstring(pid);
-            mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(bench::Header), name.c_str());
-            if (!mapping) { on = false; return false; }
-            h = static_cast<bench::Header*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(bench::Header)));
-            if (!h) { on = false; return false; }
-            std::memset(h, 0, sizeof(bench::Header));
-            h->magic = bench::kMagic; h->version = bench::kVersion;
-            logf("test bench: refreshes handed to the test game's scorer (%ls)", name.c_str());
-        }
-        if (!r.device() || !r.width() || !r.height()) return false;
-        const DXGI_FORMAT f = r.swap_format();
-        if (tex[0] && r.width() == w && r.height() == hgt && f == format && r.device() == device) return true;
-        device = r.device(); w = r.width(); hgt = r.height(); format = f;
-        for (int i = 0; i < bench::kSlots; ++i) {
-            tex[i].Reset();
-            if (tex_handle[i]) { CloseHandle(tex_handle[i]); tex_handle[i] = nullptr; }
-            D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
-            D3D12_RESOURCE_DESC d{};
-            d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.Width = w; d.Height = hgt; d.DepthOrArraySize = 1; d.MipLevels = 1;
-            d.Format = f; d.SampleDesc.Count = 1;
-            if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_SHARED, &d, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&tex[i]))) ||
-                FAILED(device->CreateSharedHandle(tex[i].Get(), nullptr, GENERIC_ALL,
-                                                  (L"Local\\XPAR_Bench_" + std::to_wstring(pid) + L"_tex" + std::to_wstring(i)).c_str(), &tex_handle[i]))) {
-                logf("test bench: shared texture %d failed", i);
-                tex[0].Reset();
-                return false;
-            }
-        }
-        if (!fence) {
-            if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fence))) ||
-                FAILED(device->CreateSharedHandle(fence.Get(), nullptr, GENERIC_ALL, (L"Local\\XPAR_Bench_" + std::to_wstring(pid) + L"_fence").c_str(), &fence_handle))) {
-                logf("test bench: shared fence failed");
-                tex[0].Reset();
-                return false;
-            }
-        }
-        for (auto& b : h->slot_busy) b = 0;
-        h->width = w; h->height = hgt; h->format = std::uint32_t(f);
-        InterlockedIncrement(reinterpret_cast<volatile LONG*>(&h->generation));
-        logf("test bench: %ux%u, format %u", w, hgt, unsigned(f));
-        return true;
-    }
-    // A free slot for this refresh's picture, the renderer's copy armed (-1: none free - the scorer is behind or not there).
-    int arm(DWORD pid, Renderer& r) {
-        if (!on || !ensure(pid, r)) return -1;
-        for (int k = 0; k < bench::kSlots; ++k) {
-            const int s = (next_slot + k) % bench::kSlots;
-            if (h->slot_busy[s] == 0) {
-                h->slot_busy[s] = 1;
-                next_slot = (s + 1) % bench::kSlots;
-                r.set_bench_copy(tex[s].Get(), fence.Get(), ++value);
-                return s;
-            }
-        }
-        return -1;
-    }
-    void publish(bench::Refresh e) {
-        if (!on || !h) return;
-        ++written;
-        e.serial = std::uint64_t(written);
-        h->ring[(written - 1) % bench::kRing] = e;
-        MemoryBarrier();
-        h->written = written;
-    }
-};
 BenchDoor g_bench;
 std::atomic<bool> g_bench_input_owned{false};  // (TestBench: the test game's script drives the mouse - bench_input_thread)
-bool game_in_foreground();  // (the game's window is the foreground window - with the foreground mouse thread)
-struct SequenceRecorder {
-    static constexpr double kRecMaxSeconds = 10.0;
-    static constexpr std::size_t kRecMaxBytes = std::size_t(6) << 30;
-    std::atomic<bool> active{false};      // frames being recorded
-    std::atomic<bool> collecting{false};  // the collector still takes frames from the renderer
-    std::atomic<bool> busy{false};        // a clip being collected or written
-    std::filesystem::path dir;
-    double started = 0;
-    std::atomic<std::uint64_t> dropped{0};
-    std::mutex mu;
-    std::map<std::uint64_t, std::string> lines;  // per game frame: its frames.txt line, until the frame comes back
-    std::string header;
-
-    void note(std::uint64_t frame, std::string line) {
-        std::lock_guard<std::mutex> lock(mu);
-        lines[frame] = std::move(line);
-    }
-    void start(Renderer& renderer, const std::filesystem::path& root, const std::string& settings_line) {
-        std::error_code ec;
-        std::filesystem::create_directories(root, ec);
-        int n = 0;
-        for (const auto& e : std::filesystem::directory_iterator(root, ec)) {
-            const std::wstring name = e.path().filename().wstring();
-            if (name.rfind(L"seq_", 0) == 0) n = std::max(n, _wtoi(name.c_str() + 4));
-        }
-        dir = root / (L"seq_" + std::to_wstring(n + 1));
-        header = settings_line;
-        dropped = 0;
-        {
-            std::lock_guard<std::mutex> lock(mu);
-            lines.clear();
-        }
-        started = now_seconds();
-        busy = true; collecting = true; active = true;
-        std::thread([this, &renderer]() { run(renderer); }).detach();
-    }
-    void run(Renderer& renderer) {
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-        std::vector<std::pair<std::string, RecordedFrame>> clip;
-        std::size_t bytes = 0;
-        for (;;) {
-            RecordedFrame f;
-            if (renderer.take_recorded(f)) {
-                std::string line;
-                {
-                    std::lock_guard<std::mutex> lock(mu);
-                    const auto it = lines.find(f.tag);
-                    if (it != lines.end()) { line = std::move(it->second); lines.erase(lines.begin(), std::next(it)); }
-                }
-                if (line.empty()) continue;
-                bytes += f.colour.size() + f.depth.size() + f.motion.size() + f.ui.size();
-                clip.emplace_back(std::move(line), std::move(f));
-                if (bytes > kRecMaxBytes) active = false;
-                continue;
-            }
-            if (!active && !renderer.recording_in_flight()) break;
-            Sleep(1);
-        }
-        collecting = false;
-        const double secs = now_seconds() - started;
-        // Written out once the clip is over, in Windows' background mode: the lowest CPU, disk and memory priority. (At the
-        // lowest CPU priority alone the 6 GB going to the game's own SSD still took Armored Core VI from 30 to 16-18 fps for
-        // ~15 s: its own reads waited, and the file cache filled with the clip pushed the game's data out.)
-        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
-        std::error_code ec;
-        std::filesystem::create_directories(dir, ec);
-        FILE* index = nullptr;
-        if (_wfopen_s(&index, (dir / L"frames.txt").c_str(), L"w") == 0 && index) {
-            std::fprintf(index, "%s", header.c_str());
-            for (std::size_t i = 0; i < clip.size(); ++i) std::fprintf(index, "index %zu %s\n", i, clip[i].first.c_str());
-            std::fclose(index);
-        }
-        std::uint64_t written = 0;
-        for (std::size_t i = 0; i < clip.size(); ++i) {
-            const RecordedFrame& f = clip[i].second;
-            FILE* out = nullptr;
-            if (_wfopen_s(&out, (dir / (L"frame_" + std::to_wstring(i) + L".bin")).c_str(), L"wb") == 0 && out) {
-                // header: "FWRF", version 1, tag (2 words), cw, ch, dw, dh, then per block (colour, depth, motion, coverage) its
-                // size twice (stored as it is), then the blocks
-                const std::uint32_t head[8] = {0x46525746u, 1u, std::uint32_t(f.tag), std::uint32_t(f.tag >> 32), f.cw, f.ch, f.dw, f.dh};
-                const std::vector<std::uint8_t>* blocks[4] = {&f.colour, &f.depth, &f.motion, &f.ui};
-                std::uint64_t sizes[8];
-                for (int k = 0; k < 4; ++k) sizes[k * 2] = sizes[k * 2 + 1] = blocks[k]->size();
-                std::fwrite(head, sizeof(head), 1, out);
-                std::fwrite(sizes, sizeof(sizes), 1, out);
-                for (int k = 0; k < 4; ++k) if (!blocks[k]->empty()) std::fwrite(blocks[k]->data(), 1, blocks[k]->size(), out);
-                std::fclose(out);
-                written += sizeof(head) + sizeof(sizes) + sizes[0] + sizes[2] + sizes[4] + sizes[6];
-            }
-            clip[i].second = RecordedFrame{};  // (its memory back as soon as it is written)
-        }
-        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
-        logf("sequence recording written: %zu frames over %.1f s (%llu not recorded: slots full - the clip has gaps there), %.2f GB in %.0f s: %ls",
-             clip.size(), secs, static_cast<unsigned long long>(dropped.load()), double(written) / 1e9, now_seconds() - started - secs, dir.c_str());
-        busy = false;
-    }
-};
 SequenceRecorder& g_rec = *new SequenceRecorder;
-
-// Files (the log and the recordings) are written by a background thread. A disk write can take several
-// ms (a slow or busy drive, antivirus), and the refresh loop must never wait for one: written in place, a
-// full 64 KB recording buffer went to disk on the refresh thread about once a second and cost a refresh
-// each time. Text is handed over here and written out a few times a second.
-class FileWriter {
-public:
-    void write(FILE* f, const char* text, std::size_t n) {
-        if (!f || !n) return;
-        std::lock_guard lock(mutex_);
-        for (auto& p : pending_) if (p.first == f) { p.second.append(text, n); return; }
-        pending_.emplace_back(f, std::string(text, n));
-    }
-    void vprintf(FILE* f, const char* format, va_list args) {
-        char buffer[1024];
-        const int n = std::vsnprintf(buffer, sizeof(buffer), format, args);
-        if (n > 0) write(f, buffer, std::min<std::size_t>(std::size_t(n), sizeof(buffer) - 1));
-    }
-    // A whole small file to (re)write (the camera profile); the newest text for a path wins.
-    void replace(const std::filesystem::path& path, std::string text) {
-        std::lock_guard lock(mutex_);
-        for (auto& r : replace_) if (r.first == path) { r.second = std::move(text); return; }
-        replace_.emplace_back(path, std::move(text));
-    }
-    // Writes everything handed over so far, on the calling thread (exit, device loss).
-    void flush_now() {
-        std::lock_guard io(io_mutex_);
-        std::vector<std::pair<FILE*, std::string>> batch;
-        std::vector<std::pair<std::filesystem::path, std::string>> files;
-        { std::lock_guard lock(mutex_); batch.swap(pending_); files.swap(replace_); }
-        for (auto& [f, text] : batch) { std::fwrite(text.data(), 1, text.size(), f); std::fflush(f); }
-        for (auto& [path, text] : files) {
-            std::error_code ec;
-            std::filesystem::create_directories(path.parent_path(), ec);
-            std::ofstream out(path, std::ios::binary);
-            out << text;
-        }
-    }
-    void start() {
-        if (thread_.joinable()) return;
-        thread_ = std::thread([this] {
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-            for (;;) {
-                {
-                    std::unique_lock lock(stop_mutex_);
-                    if (wake_.wait_for(lock, std::chrono::milliseconds(250), [this] { return stop_; })) return;
-                }
-                flush_now();
-            }
-        });
-    }
-    void stop() {
-        if (!thread_.joinable()) return;
-        { std::lock_guard lock(stop_mutex_); stop_ = true; }
-        wake_.notify_one();
-        thread_.join();
-        flush_now();
-    }
-private:
-    std::mutex mutex_, io_mutex_, stop_mutex_;
-    std::condition_variable wake_;
-    bool stop_ = false;
-    std::vector<std::pair<FILE*, std::string>> pending_;
-    std::vector<std::pair<std::filesystem::path, std::string>> replace_;
-    std::thread thread_;
-};
 FileWriter& g_files = *new FileWriter;
 void wr(FILE* f, const char* format, ...) {
     if (!f) return;
@@ -561,72 +211,6 @@ void set_status(const char* format, ...) {
 }
 
 
-// Video memory, logged when it moves: the adapter's total dedicated usage (all processes, via the
-// "GPU Adapter Memory" counters) and the presenter's own usage and budget.
-struct VramMonitor {
-    PDH_HQUERY query = nullptr;
-    PDH_HCOUNTER counter = nullptr;
-    Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter;
-    wchar_t luid_tag[64]{};
-    double last_log = 0, logged_total = -1, last_poll = 0;
-    // (the latest reading, every 2 s; pressure_until: the warning holds 10 s past the last tight reading)
-    double total_mb = -1, size_mb = 0, own_mb = 0, budget_mb = 0, pressure_until = -1;
-    void init(const LUID& luid) {
-        Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
-        if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter));
-        DXGI_ADAPTER_DESC1 desc{};
-        if (adapter && SUCCEEDED(adapter->GetDesc1(&desc))) size_mb = double(desc.DedicatedVideoMemory) / 1048576.0;
-        std::swprintf(luid_tag, 64, L"luid_0x%08lX_0x%08lX", static_cast<unsigned long>(luid.HighPart), luid.LowPart);
-        if (PdhOpenQueryW(nullptr, 0, &query) == ERROR_SUCCESS &&
-            PdhAddEnglishCounterW(query, L"\\GPU Adapter Memory(*)\\Dedicated Usage", 0, &counter) == ERROR_SUCCESS)
-            PdhCollectQueryData(query);
-        else counter = nullptr;
-    }
-    double adapter_total_mb() {
-        if (!counter || PdhCollectQueryData(query) != ERROR_SUCCESS) return -1;
-        DWORD size = 0, count = 0;
-        PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &size, &count, nullptr);
-        if (!size) return -1;
-        std::vector<unsigned char> buffer(size);
-        auto* items = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buffer.data());
-        if (PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &size, &count, items) != ERROR_SUCCESS) return -1;
-        double total = 0;
-        for (DWORD i = 0; i < count; ++i)
-            if (_wcsnicmp(items[i].szName, luid_tag, wcslen(luid_tag)) == 0) total += items[i].FmtValue.doubleValue;
-        return total / (1024.0 * 1024.0);
-    }
-    // (inside the game the process's use and budget are the game's and XPAR's together - the right ones for the guard:
-    // its steps free XPAR's part of them)
-    static const char* who() { return "presenter"; }
-    // (fast: every 0.25 s instead of 2 - while the memory guard has let something go, so it comes back as soon as there is room)
-    void poll(double now, const char* reason = nullptr, bool fast = false) {
-        if (!reason && now - last_poll < (fast ? 0.25 : 2.0)) return;
-        last_poll = now;
-        const double total = adapter_total_mb();
-        DXGI_QUERY_VIDEO_MEMORY_INFO own{};
-        if (adapter) adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &own);
-        total_mb = total; own_mb = own.CurrentUsage / 1048576.0; budget_mb = own.Budget / 1048576.0;
-        // Windows shrinks a process's budget when the GPU's memory runs out: less than a quarter of headroom
-        // left means the game and XPAR together no longer fit (they start to stutter and drop frames). So does
-        // the card itself being 95% full, whatever XPAR's own budget says (DOOM Eternal at 4K on an 8 GB card:
-        // 7.7 of 8 GB in use, XPAR's budget briefly tight and then roomier again - the warning came and went
-        // within 10 s while both kept stuttering, at 10 game fps).
-        const bool own_tight = own.Budget && double(own.Budget) < double(own.CurrentUsage) * 1.25;
-        const bool card_full = size_mb > 0 && total > 0 && total >= 0.95 * size_mb;
-        if (own_tight || card_full) {
-            if (pressure_until < now) logf("vram nearly full: %s %.0f MB of a %.0f MB budget, adapter %.0f of %.0f MB in use", who(), own_mb, budget_mb,
-                                           total, size_mb);
-            pressure_until = now + 30.0;
-        }
-        if (!reason && std::abs(total - logged_total) < 100 && now - last_log < 30.0) return;
-        logf("vram%s%s: adapter %.0f MB used (all processes) | %s %.0f MB, budget %.0f MB", reason ? " at " : "", reason ? reason : "",
-             total, who(), own.CurrentUsage / 1048576.0, own.Budget / 1048576.0);
-        logged_total = total; last_log = now;
-    }
-};
-
-// Video memory guard: presenter/memory_guard.hpp (fw::MemoryGuard - read with VramMonitor's readings below).
-
 // Feature test (development - Settings::dev_features_off, the panel's "Feature test", shown with ShowAllSettings=1): each
 // category of work switched off over the settings by what it does in the picture, so that a game shows what each costs and
 // what it gives. Each change first writes the GPU lines of the time before it (main loop, g_feature_flush), then the new state.
@@ -666,101 +250,6 @@ void apply_feature_test(Settings& s, Renderer& renderer) {
     g_feature_flush = true;
 }
 
-// Scale that maps the game's motion vectors to uv (per axis), measured against the camera-only motion of
-// every pixel. Only frames that fit almost perfectly count (cuts, camera animations and large moving
-// areas do not), and the scale locks once several agree. Motion vectors in render pixels (Unreal) are
-// recognised and then follow the render resolution, so DLSS preset changes need no relearning.
-struct MotionVectorScale {
-    double quality = 0, moving_fraction = 0;
-    bool valid = false, pixel_units = false;
-    double locked[2] = {};     // uv per unit (generic) or +-1 per render pixel (pixel units)
-    double candidate[2] = {};
-    bool candidate_pixels = false;
-    int agree = 0;
-    // Returns true when the locked value changed.
-    bool add(const MotionFit& f, double render_w, double render_h) {
-        if (f.samples < 1000) return false;
-        moving_fraction = f.moving / f.samples;
-        if ((f.cc[0] + f.cc[1]) / f.samples < 1e-8) return false;  // camera nearly still: no information
-        double scale[2], q = 1;
-        for (int k = 0; k < 2; ++k) {
-            if (f.gg[k] <= 0 || f.cc[k] <= 0) return false;
-            scale[k] = f.gc[k] / f.gg[k];
-            const double residual = scale[k] * scale[k] * f.gg[k] - 2 * scale[k] * f.gc[k] + f.cc[k];
-            q = std::min(q, 1.0 - residual / f.cc[k]);
-        }
-        quality = q;
-        if (q < 0.97) return false;
-        const double px = scale[0] * render_w, py = scale[1] * render_h;
-        const bool pixels = std::fabs(std::fabs(px) - 1) < 0.03 && std::fabs(std::fabs(py) - 1) < 0.03;
-        double value[2] = {pixels ? (px > 0 ? 1.0 : -1.0) : scale[0], pixels ? (py > 0 ? 1.0 : -1.0) : scale[1]};
-        // Other common conventions: motion vectors already in uv (scale 1, RE Engine) or in NDC (0.5).
-        if (!pixels)
-            for (const double unit : {1.0, 0.5})
-                if (std::fabs(std::fabs(scale[0]) / unit - 1) < 0.05 && std::fabs(std::fabs(scale[1]) / unit - 1) < 0.05) {
-                    value[0] = scale[0] > 0 ? unit : -unit;
-                    value[1] = scale[1] > 0 ? unit : -unit;
-                    break;
-                }
-        const bool same = candidate[0] != 0 && pixels == candidate_pixels &&
-                          std::fabs(value[0] / candidate[0] - 1) < 0.05 && std::fabs(value[1] / candidate[1] - 1) < 0.05;
-        agree = same ? agree + 1 : 1;
-        if (!same) { candidate[0] = value[0]; candidate[1] = value[1]; candidate_pixels = pixels; }
-        // Compared in uv units: the same scale can come out as "render pixels" in one window and as a
-        // slightly different custom value in the next; only a real change (> 5%) relocks, or an exact
-        // render-pixel match replacing a custom value.
-        const double uv_new[2] = {pixels ? value[0] / render_w : value[0], pixels ? value[1] / render_h : value[1]};
-        const double uv_old[2] = {pixel_units ? locked[0] / render_w : locked[0], pixel_units ? locked[1] / render_h : locked[1]};
-        const bool differs = !valid || (pixels && !pixel_units) || std::fabs(uv_new[0] / uv_old[0] - 1) > 0.05 ||
-                             std::fabs(uv_new[1] / uv_old[1] - 1) > 0.05;
-        if (differs && agree >= (valid ? 10 : 3)) {
-            locked[0] = candidate[0]; locked[1] = candidate[1]; pixel_units = candidate_pixels; valid = true;
-            return true;
-        }
-        return false;
-    }
-    double scale(int axis, double render_size) const { return pixel_units ? locked[axis] / render_size : locked[axis]; }
-};
-
-// The camera search on a thread of its own, one pair of frames at a time: they go together, so a frame it is busy for costs nothing but that frame.
-struct CameraSearchWorker {
-    std::atomic<bool> busy{false};
-    std::vector<CameraSearch::Point> points;
-    std::vector<MatrixCandidate> before2, before, now;
-    double w = 1, h = 1;
-    CameraSearch search;
-    std::atomic<std::uint32_t> places[CameraSearch::kPlaces] = {};
-    std::atomic<bool> turned{false}, ahead{false};
-    std::atomic<int> held_state{0};
-    std::atomic<bool> forget{false};  // (set on a change of source: what was learned is dropped before the next judgement)
-    HANDLE wake = nullptr;
-    void start() {
-        busy.store(true, std::memory_order_release);
-        if (!wake) {
-            wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-            std::thread([this] {
-                for (;;) {
-                    WaitForSingleObject(wake, INFINITE);
-                    if (forget.exchange(false, std::memory_order_acq_rel)) search = CameraSearch{};
-                    search.judge(before2, before, now, points, w, h);
-                    const auto best = search.places();
-                    turned.store(search.depth_turned(), std::memory_order_release);
-                    ahead.store(search.ahead(), std::memory_order_release);
-                    held_state.store(search.held_state(), std::memory_order_release);
-                    for (std::size_t k = 0; k < CameraSearch::kPlaces; ++k) places[k].store(k < best.size() ? best[k] : 0, std::memory_order_release);
-                    if (search.judged() % 300 == 0) {
-                        const CameraSearch::Seen s = search.seen();
-                        logf("camera search: %d pairs of frames judged, %zu places win%s; of the last %d: a frame's best value %.2f (median), %d reached %.2f; places in both frames %.0f, pairs tried %.0f (medians); this frame's values better than the frame before's by %+.2f (summed), wins this frame's %lld, the frame before's %lld",
-                             search.judged(), best.size(), search.ahead() ? " (values a frame ahead)" : "", s.frames, s.top, s.winning, CameraSearch::kWin, s.paired, s.tried, search.lead(), search.wins(0), search.wins(1));
-                    }
-                    busy.store(false, std::memory_order_release);
-                }
-            }).detach();
-        }
-        SetEvent(wake);
-    }
-};
-
 CameraBasis to_basis(const Camera& c) {
     auto v = [](const float* f) { return Vec3{f[0], f[1], f[2]}; };
     return {v(c.pos), normalize(v(c.right)), normalize(v(c.up)), normalize(v(c.fwd))};
@@ -792,52 +281,11 @@ void save_profile() {
     g_files.replace(g_app.profile_path, out.str());  // (written by the file thread: see FileWriter)
 }
 
-// Predicts vblanks from DXGI frame statistics of our own swapchain (the display it is shown on).
-struct VblankClock {
-    std::int64_t ref_qpc = 0;
-    UINT ref_count = 0;
-    double period = 0;  // QPC ticks per refresh
-    // The display's refresh rate from its current mode (set_display_hz): the period is that, exactly, and our
-    // presents only tell when the refreshes happen. (Measured from the presents alone, a first estimate taken
-    // from stale statistics could lock the period to a wrong rate until the next pause.)
-    double display_period = 0;
-    void set_display_hz(double hz) {
-        const double p = hz > 1.0 ? double(g_qpc_frequency) / hz : 0.0;
-        if (p > 0 && (display_period <= 0 || std::fabs(p / display_period - 1.0) > 1e-4)) period = p;
-        display_period = p;
-    }
-    void update(const Renderer::PresentStats& st) {
-        if (st.hr != S_OK || !st.sync_qpc || !st.sync_refresh) return;
-        if (display_period > 0) {
-            period = display_period;
-            ref_qpc = st.sync_qpc; ref_count = st.sync_refresh;  // (a real refresh time: the phase)
-            return;
-        }
-        if (!ref_qpc || st.sync_refresh < ref_count) { ref_qpc = st.sync_qpc; ref_count = st.sync_refresh; return; }
-        const UINT refreshes = st.sync_refresh - ref_count;
-        if (refreshes >= 60) {  // measure over >= half a second, then move the reference forward
-            const double p = double(st.sync_qpc - ref_qpc) / double(refreshes);
-            // Stale statistics (e.g. while the window was hidden) can pair an old timestamp with a new
-            // refresh count: ignore measurements that disagree with the estimate by more than 2%.
-            if (p > 0 && p < 0.1 * g_qpc_frequency && (period <= 0 || std::fabs(p / period - 1.0) < 0.02))
-                period = period > 0 ? period + (p - period) * 0.2 : p;
-            ref_qpc = st.sync_qpc; ref_count = st.sync_refresh;
-        } else if (period <= 0 && refreshes >= 2) {
-            period = double(st.sync_qpc - ref_qpc) / double(refreshes);
-        }
-    }
-    bool valid() const { return ref_qpc && period > 0; }
-    std::int64_t next_after(std::int64_t t) const {
-        const double k = std::ceil(double(t - ref_qpc) / period);
-        return ref_qpc + static_cast<std::int64_t>(k * period);
-    }
-};
-
 // Sleeps until an absolute QPC time with a high-resolution waitable timer (+ short spin).
 // One timer per thread: a timer shared between threads is re-armed by each caller, waking the others early or
 // late (the render thread's refresh schedule must not depend on any other thread's waits). precise: the last
 // 0.5 ms spun (the render thread's pacing); other threads just wait.
-void sleep_until(std::int64_t target, bool precise = true) {
+void sleep_until(std::int64_t target, bool precise) {
     static thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     const std::int64_t spin = precise ? g_qpc_frequency / 2000 : 0;
     const std::int64_t now = qpc_now();
@@ -937,10 +385,28 @@ std::uint32_t hardware_scheduling(const LUID& adapter) {
 }
 
 void render_thread() {
-    auto& sh = *g_app.shared;
-    OutputEffects fx;  // (before the renderer: it outlives it - see Renderer::set_output_effects)
-    Renderer renderer;
-    std::string error;
+    LoopState loop;
+    loop.run();
+}
+
+    // A lost device: nothing on it ever completes. Checked every half second, stepped aside for Latewarp too (its evaluations are the
+    // first to fail then).
+void LoopState::exit_if_device_lost() {
+    const HRESULT removed = renderer.device_removed_reason();
+    if (removed == S_OK || device_loss_logged) return;
+    logf("GPU DEVICE LOST: reason 0x%08lX - presenter exits; use 'Start presenter' in the ReShade panel",
+         static_cast<unsigned long>(removed));
+    device_loss_logged = true;
+    set_status("The GPU device was lost (0x%08lX): the presenter ended, the game's own picture is shown", static_cast<unsigned long>(removed));
+    // Nothing on a lost device ever completes: release the game's frames and leave without
+    // touching the GPU again (device/NGX teardown can block on a lost device).
+    for (const auto& entry : held) InterlockedCompareExchange(&sh.slots[entry.slot].state, kFree, kReading);
+    sh.presenter.pid = 0;
+    g_files.flush_now();
+    ExitProcess(0);
+}
+
+void LoopState::run() {
     const std::uint32_t w = sh.backbuffer_width, h = sh.backbuffer_height;
     Renderer::set_shader_cache((g_app.data_dir / L"shadercache").wstring());
     if (!renderer.init(sh.adapter, g_app.overlay, w, h, static_cast<DXGI_FORMAT>(sh.backbuffer_format), sh.color_space, error)) {
@@ -951,8 +417,7 @@ void render_thread() {
     logf("renderer ready %ux%u, queue priority %s; %s", w, h, renderer.queue_priority(), renderer.shader_report().c_str());
     // The game's ReShade effects on the picture (Settings::reshade_on_output, output_effects.hpp) - as the setting is at the start; not
     // inside the game (its own ReShade is there).
-    std::uint32_t fx_state = 0;
-    LONG fx_serial = sh.reshade_preset_serial;
+    fx_serial = sh.reshade_preset_serial;
     if (sh.settings.reshade_on_output) {
         if (fx.load(g_app.base_dir.wstring()) && renderer.set_output_effects(&fx)) {
             fx_state = 2;
@@ -964,7 +429,6 @@ void render_thread() {
         std::snprintf(sh.presenter.reshade_note, sizeof(sh.presenter.reshade_note), "%s", fx.note().c_str());
     }
     sh.presenter.reshade_state = fx_state;
-    bool fx_drawing = false;
     {
         const auto env_on = [](const wchar_t* name) { wchar_t v[4]{}; return GetEnvironmentVariableW(name, v, 4) && v[0] == L'1'; };
         {   // (on by default since 2026-11-29: UiTagHdr=0 lays an 8-bit UI layer on an HDR picture as stored, as before)
@@ -983,22 +447,15 @@ void render_thread() {
         }
         if (env_on(L"FW_TESTBENCH")) { g_bench.on = true; logf("test bench on: every refresh handed to the XPAR test game's scorer (development: TestBench)"); }
     }
-    VramMonitor vram;
     vram.init(sh.adapter);
     vram.poll(now_seconds(), "start");
-    fw::MemoryGuard memory_guard;
     memory_guard.log = logf;
     {   // (VramRetryOnToggle, on by default - dev/PLAN_vram_retry.md: reprojection off and on again retries at once; =0 off)
         wchar_t v[4]{};
         memory_guard.retry_on_toggle = !(GetEnvironmentVariableW(L"FW_VRAM_RETRY", v, 4) && v[0] == L'0');
         if (!memory_guard.retry_on_toggle) logf("video memory guard: reprojection off and on again does not retry - the guard's own timer only (development: VramRetryOnToggle=0)");
     }
-    bool guard_was_enabled = sh.settings.enabled != 0;
-    Latewarp12 latewarp;
-    // NVIDIA Latewarp 310.7 or later is the only warp (E038): found, checked on disk, loaded, checked again. Where any of it fails the
-    // presenter steps aside and the game's own picture shows - see latewarp_state.hpp.
-    LatewarpState latewarp_state;
-    int hybrid_ui_premul = -1;
+    guard_was_enabled = sh.settings.enabled != 0;
     {
         wchar_t v[8]{};
         if (GetEnvironmentVariableW(L"FW_NVIDIA_HYBRID_UI_PREMUL", v, 8) > 0) {
@@ -1006,9 +463,6 @@ void render_thread() {
             else if (v[0] == L'1') hybrid_ui_premul = 1;
         }
     }
-    bool hybrid_module_logged = false;
-    NvidiaHybridLogState hybrid_log_state{};
-    ModuleExpectation hybrid_expect{};
     {
         std::filesystem::path env_dir;
         {
@@ -1046,220 +500,13 @@ void render_thread() {
         if (!line.empty()) logf("%s", line.c_str());
     }
 
-    struct Held { int slot; std::uint64_t release_value; };
-    std::vector<Held> held;
-    IngestedSource source{};
-    Camera source_camera{};
-    CameraBasis source_basis{};
-    CameraUpdate source_update{};
-    RenderHistory render_history;
-    double source_time = 0;
-    FrameClock frame_clock;
-    std::uint64_t source_frame = 0;
-    bool first_eval = false;
-    std::uint32_t last_reset = sh.settings.reset_calibration;
-    double stat_start = now_seconds(), last_profile_save = stat_start;
-    std::uint32_t stat_frames = 0, stat_sources = 0;
-    VblankClock vblank;
-    std::int64_t wake_qpc = 0;
-    std::int64_t last_target_vblank = 0;
-    bool pacing_paused = false;
-    bool device_loss_logged = false;
-    MotionVectorScale mv_scale;
-    bool dump_requested = false;
-    int dump_stage = 0;              // Ctrl+Shift+D: 1, 2 = frames kept so far; written on the game frame after dump_after
-    std::uint64_t dump_after = 0;
-    struct DumpFrame { std::uint64_t frame = 0; double time = 0; Camera cam{}; IngestedSource s; double mv[2] = {}; bool mv_valid = false; };
-    DumpFrame dump_frames[3];        // (oldest first)
-    std::deque<std::pair<std::uint64_t, double>> frame_times;  // game frame -> its time (source_time), recent ones
-    std::uint64_t shown_frame = 0;
-    bool source_has_sim = false;     // (the frame says when it was simulated, not only when it was presented)
-    bool was_enabled = false;        // ("Enable reprojection", for the frame generation message)
-    double last_pause_log = 0;
-    // The picture presented last, when it was a frame shown as it is (0: anything else): the same again is
-    // not drawn (see skip_frame).
-    std::uint64_t as_is_frame = 0;
-    std::uint32_t as_is_w = 0, as_is_h = 0;
-    bool presented_last = true, paced_last = false;
-    double enabled_since = 0;
-    CameraCheck camera_check;        // the game's own camera against its motion vectors
-    int poor_estimate_windows = 0;   // ...and, once it was found unusable, whether the estimate does any better
-    bool have_source_kind = false, source_was_estimated = false, source_motion_estimated = false;
-    // Turns predicted around the measured orbit pivot (PoseModel::orbit), automatically, while the camera is the game's own - handed over, or
-    // found in its buffers by the camera search and agreeing within the last half second (a stopgap span; flipping per frame would switch the
-    // pivot on and off) - and, within PoseModel, only while the turns agree on one pivot. Estimated cameras: never - the pivot wandered.
-    // Never on Vulkan games (the user, 2026-11-06): Enshrouded's character juddered in turns with the pivot on whatever was tried that day -
-    // its camera exact, a gate on the pivot's miss against the cost of holding the character (the pivot 0.01% off and it still juddered) -
-    // as it had before orbit went off by default on 2026-10-22.
-    // OFF in every game since 2.2 (the user, 2026-11-06, after all seven games): Dark Souls looked pristine without it - with it the
-    // camera's distance changes and the character judders when the pivot is wrong. kMeasuredOrbit = true restores the rule above.
-    constexpr bool kMeasuredOrbit = false;
-    double game_camera_t = -1.0;
-    auto measured_orbit = [&]() { return kMeasuredOrbit && !sh.game_vulkan && have_source_kind && game_camera_t >= 0.0 && now_seconds() - game_camera_t < 0.5; };
-    double last_usage_log = 0;
-    bool game_has_hud_layers = false, mask_logged = false, source_masked = false, hudless_hud_logged = false, reticles_logged = false;
-    bool layer_hud_logged = false;
-    std::uint32_t hud_source_counts[8] = {}, hud_source_frames = 0, hud_with_ui = 0, hud_with_hudless = 0;
-    CameraEstimator estimator;
-    MotionSearch motion_search;      // the game's own motion vectors among its render targets
-    std::vector<MotionSearch::Sample> search_samples;
-    LONG motion_restarts_seen = 0;
-    int search_frames = 0;           // (game frames of the motion search without a find)
-    int overlay_settle = 0;          // (game frames after the ReShade menu closed that are not learned from yet - see take_in_finish)
-    bool scale_from_search = false;  // (the motion scale is the search's)
-    // Whether the estimated camera can be learned from: the frame itself was explained, and so were most of the last 60.
-    std::deque<bool> estimate_rejects;
-    bool estimate_trusted = true, estimate_was_trusted = true;
-    bool estimator_logged = false, fov_logged = false;
-    bool fsr_logged = false;
-    int logged_fov_mode = 0;
-    double estimator_ms_sum = 0, flush_ms_sum = 0;
-    int estimator_runs = 0, mask_builds = 0;
-    std::vector<float> raw_samples;
-    double intake_wait_ms = 0;  // how long the refresh loop had to wait for motion samples (camera estimation)
-    double intake_cpu_ms = 0;   // CPU time of the first step of the frame being taken in
-    // A game frame taken in over two steps (see take_in_start / take_in_finish below).
-    struct Intake { int slot = -1; IngestedSource s; bool sampled = false; DirectCameraGate::Frame direct; };
-    Intake intake;
-    // E030: the engine's own camera handed with the frame (direct_camera_gate.hpp) - proven, followed without the camera search or the fit
-    DirectCameraGate direct_gate;
-    std::uint64_t direct_logged_frames = 0;
+    last_reset = sh.settings.reset_calibration;
+    stat_start = last_profile_save = now_seconds();
     InterlockedExchange(&g_app.shared->direct.verdict, kDirectChecking);  // (a presenter starting again proves it again)
-    std::uint64_t intake_fence = 0;  // submission carrying the motion samples of the frame in `intake`
-    std::vector<MotionSample> motion_samples;
-    CameraSearchWorker camera_worker;
     // (on by default since 2.2: off only when CameraUse=0 passes "0")
-    const bool camera_use = [] { wchar_t v[4] = {}; return !(GetEnvironmentVariableW(L"FW_CAMERA_USE", v, 4) && v[0] == L'0'); }();
-    const bool camera_dump = GetEnvironmentVariableW(L"FW_CAMERA_DUMP", nullptr, 0) != 0;
-    bool camera_dumped = false;
-    std::vector<std::uint8_t> camera_bytes;
-    std::vector<MatrixCandidate> camera_previous;  // (last frame's)
-    std::vector<MatrixCandidate> camera_previous2;  // (the frame's before that, when the frames follow: for values a frame ahead - CameraSearch::judge)
-    std::vector<MatrixCandidate> camera_cur;  // (the values that came with this frame)
-    std::uint64_t camera_last_frame = 0, camera_used = 0, camera_used_before = 0, camera_moving = 0, camera_none = 0, camera_capped = 0, camera_used_ahead = 0;
-    std::map<std::uint32_t, int> camera_from;  // (the places the used frames came from, for the log)
-    bool camera_found = false, camera_have_last = false;
-    bool camera_followed_now = false;  // (this frame's camera is the game's own, found: the scenery's motion can come from it - Renderer::fill_from_camera)
-    // (this frame's held camera agrees with the motion - also on a frame that does not move, where it is not followed: what keeps
-    // measured_orbit on. By camera_followed_now alone it went off after half a second without turning, and each turn then began
-    // without the pivot and took it up a frame or two in: Enshrouded on the ReShade feed, the orbit 0 <-> ~300 every few seconds)
-    bool camera_agrees_now = false;
-    MatrixCandidate camera_last{};  // (the value the camera was found in last frame)
-    std::vector<float> camera_errors_now;
-    CameraSearch::Motion camera_motion{};
-    double camera_ms_sum = 0;
-    std::uint64_t camera_followed = 0;
-    // (CameraUse=1: whether the camera in use agreed with the last frame that moved - 1 yes, 2 no, 0 not known. What tells the add-on to search whole frames: the search's own
-    // score of the place held fell under kWin on 100-210 frames of 300 in Enshrouded, against motion estimated from the pictures, while the camera used agreed on 282 of 300 -
-    // a whole frame searched each time at 4-6.5 ms in the hooks, for nothing)
-    LONG camera_use_state = 0;
-    std::vector<CameraSearch::Point> camera_points, camera_some;
-    std::vector<float> camera_errors;
-    double intake_ms = 4.0;  // how long taking in a new game frame takes (GPU span, smoothed)
-    // Frame generation detection: presented images vs rendered frames per half-second window.
-    bool frame_generation = false;
-    int fg_votes = 0;
-    LONG fg_presents = 0, fg_frames = 0, fg_calls = 0;
-    std::int64_t fg_window_start = 0;
-    // The frame counter's "WITH FG:" row (the game's frames a second plus these): the images the game's frame generation
-    // makes a second, per window - the larger of
-    // the presents beyond the rendered frames and the frames times the images the game makes for each (per_frame of a frame
-    // taken in, kept 1 s; where ReShade sees only the rendered frames' presents). Not known (blank): neither gives any.
-    std::uint32_t fg_per_frame = 0;
-    double fg_per_frame_t = -1e9, fg_gen_per_s = 0;
-    bool fg_gen_known = false;
-    std::uint64_t waiting_frame = 0;  // newest game frame seen while waiting for a refresh, and since when
-    std::int64_t waiting_since = 0;
-    std::uint64_t intakes = 0;
-    // Where the refresh loop is held (per status window, and per 5 s for the log): the swapchain wait (the GPU
-    // still busy with earlier refreshes) and the Present call (a frame rate cap of the graphics driver holds
-    // the presents there). Output well below the refresh rate with the presents held: a cap from outside.
-    double swap_wait_ms = 0, present_call_ms = 0, log_swap_wait_ms = 0, log_present_call_ms = 0, log_present_call_max = 0;
-    // Latency breakdown: per present, the displayed camera's time and the present's time (by present count), matched
-    // with the swapchain's statistics (the refresh that showed it); medians over 5 s.
-    struct ShownPresent { UINT count = 0; double present_t = 0, camera_t = 0; bool done = true; std::int64_t target = 0; };
-    ShownPresent shown_presents[64];
-    std::vector<double> lat_behind, lat_display, lat_age, lat_queued;
-    // The XPAR row under the frame counter (Settings::latency_counter; the FT row above it is the game's frame time), per
-    // picture shown that was warped and whose time on screen the swap chain's statistics give: the shown camera's age on
-    // screen minus what the game's frame alone would take - the game's input to finished frame (PoseModel::latency_median)
-    // and the present to the screen (taken the same as XPAR's). That is present_t - camera_t - game latency: the wait before
-    // XPAR presents, less how far ahead of the game's frame the camera is shown. Median of the last second, every half
-    // second (a picture is presented for the counter when it changes); blank with none.
-    struct LatencyRows {
-        std::deque<std::array<double, 2>> samples;  // (time, XPAR in ms)
-        double next = 0;
-        bool known = false;
-        float xpar = 0;
-        void add(double t, double xpar_ms) {
-            samples.push_back({t, xpar_ms});
-            while (samples.size() > 2048) samples.pop_front();
-        }
-        void update(double now) {
-            if (now < next) return;
-            next = now + 0.5;
-            while (!samples.empty() && samples.front()[0] < now - 1.0) samples.pop_front();
-            known = !samples.empty();
-            if (!known) return;
-            std::vector<double> v;
-            v.reserve(samples.size());
-            for (const auto& e : samples) v.push_back(e[1]);
-            std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
-            xpar = float(v[v.size() / 2]);
-        }
-    } latency_rows;
-    // Automatic present lead: as late as the warp still makes its refresh. Per warped frame, the time from the
-    // planned wake-up to its GPU work finished (ready, a window of them), and the refreshes from its target vblank
-    // to the screen: the usual count (the most common of a window) or more (late: missed its refresh).
-    // target = p99 of ready + margin; the margin grows with late frames and shrinks slowly while there are none.
-    // The lead in use glides towards the target a little each refresh (a jump would move the camera's time by
-    // as much in one refresh: a visible hitch).
-    struct AutoLead {
-        double lead_ms = 3.0, target_ms = 3.0, margin_ms = 0.75;
-        std::vector<double> ready;
-        int refreshes[8] = {}, matched = 0, late = 0, usual = -1;
-        int late_logged = 0, matched_logged = 0, prev_r = -1;
-        UINT prev_count = 0, stat_count = 0, stat_refresh = 0;
-    } auto_lead;
-    struct PlannedFrame { std::int64_t submit = 0, tick = 0; };
-    PlannedFrame planned[16];
-    int planned_at = 0;
-    std::int64_t frame_tick = 0, frame_vblank = 0, timing_seen = 0;
-    std::deque<std::pair<double, double>> paced_allowed;  // (Auto latency 6 with even pacing: the allowed times of the last second)
-    std::uint64_t log_paced = 0;  // (presents whose turn even pacing made, since the last log line)
-    // Auto latency "camera as of now": the time ahead of Auto's camera in use (s).
-    double now_ahead = 0;
-    // The predictive view (input_feed.hpp): the forecast's horizon, how far past its frame's input cutoff each refresh's camera is
-    // (the auto horizon); the log every 5 s.
-    FeedHorizon feed_horizon;
-    double feed_logged = 0;
-    LONG feed_reason_was = -1;
-    // Auto latency 7 (XPAR adds no latency): the shown camera's time against the planned wake-up (s, followed gently), and the
-    // wait from the planned wake-up to the present - the XPAR row counts from the present (the last 120 warped presents).
-    double zero_offset = 0;
-    bool zero_offset_set = false;
-    double planned_camera_t = 0;
-    std::deque<double> present_waits;
-    std::uint32_t log_presents = 0, capped_windows = 0;
-    double log_since = now_seconds();
-
-    // A lost device: nothing on it ever completes. Checked every half second, stepped aside for Latewarp too (its evaluations are the
-    // first to fail then).
-    auto exit_if_device_lost = [&]() {
-        const HRESULT removed = renderer.device_removed_reason();
-        if (removed == S_OK || device_loss_logged) return;
-        logf("GPU DEVICE LOST: reason 0x%08lX - presenter exits; use 'Start presenter' in the ReShade panel",
-             static_cast<unsigned long>(removed));
-        device_loss_logged = true;
-        set_status("The GPU device was lost (0x%08lX): the presenter ended, the game's own picture is shown", static_cast<unsigned long>(removed));
-        // Nothing on a lost device ever completes: release the game's frames and leave without
-        // touching the GPU again (device/NGX teardown can block on a lost device).
-        for (const auto& entry : held) InterlockedCompareExchange(&sh.slots[entry.slot].state, kFree, kReading);
-        sh.presenter.pid = 0;
-        g_files.flush_now();
-        ExitProcess(0);
-    };
-    double latewarp_release_next = 0, latewarp_told = 0;
+    camera_use = [] { wchar_t v[4] = {}; return !(GetEnvironmentVariableW(L"FW_CAMERA_USE", v, 4) && v[0] == L'0'); }();
+    camera_dump = GetEnvironmentVariableW(L"FW_CAMERA_DUMP", nullptr, 0) != 0;
+    log_since = now_seconds();
 
     while (g_app.running) {
         // (the swapchain frees a buffer only after a present: after a refresh with nothing new to show, none
@@ -3472,11 +2719,11 @@ bool open_shared(DWORD pid) {
     return g_app.shared->game_hwnd && g_app.shared->backbuffer_width;
 }
 
-}  // namespace
-}  // namespace fw
+}  // namespace fw::presenter
 
 static int presenter_main(HINSTANCE instance, DWORD pid, const std::filesystem::path& base_dir) {
     using namespace fw;
+    using namespace fw::presenter;
     LARGE_INTEGER f; QueryPerformanceFrequency(&f); g_qpc_to_seconds = 1.0 / double(f.QuadPart); g_qpc_frequency = f.QuadPart;
     g_app.pid = pid;
     g_app.base_dir = base_dir;
