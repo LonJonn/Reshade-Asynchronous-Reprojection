@@ -66,7 +66,13 @@ file(WRITE "${CMAKE_BINARY_DIR}/shaders.rc" "FW_SHADERS RCDATA \"${FW_SHADER_PAC
 set_source_files_properties("${CMAKE_BINARY_DIR}/shaders.rc" PROPERTIES OBJECT_DEPENDS "${FW_SHADER_PACK}")
 add_custom_target(shader_pack DEPENDS "${FW_SHADER_PACK}")  # (one target: two would run the bake at once on the same file)
 
-add_executable(FrameWarpPresenter WIN32 src/presenter/main.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
+add_executable(FrameWarpPresenter WIN32 src/presenter/main.cpp
+               src/presenter/intake.cpp
+               src/presenter/pacing.cpp
+               src/presenter/predict_step.cpp
+               src/presenter/status_log.cpp
+               src/presenter/capture_keys.cpp
+               src/presenter/latewarp_session.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
 target_link_libraries(FrameWarpPresenter PRIVATE fw_presenter_core user32 pdh xinput cabinet)
 add_dependencies(FrameWarpPresenter shader_pack)
 set_target_properties(FrameWarpPresenter PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL"
