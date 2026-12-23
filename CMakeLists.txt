@@ -67,6 +67,7 @@ set_source_files_properties("${CMAKE_BINARY_DIR}/shaders.rc" PROPERTIES OBJECT_D
 add_custom_target(shader_pack DEPENDS "${FW_SHADER_PACK}")  # (one target: two would run the bake at once on the same file)
 
 add_executable(FrameWarpPresenter WIN32 src/presenter/main.cpp
+               src/presenter/intake.cpp
                src/presenter/latewarp_session.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
 target_link_libraries(FrameWarpPresenter PRIVATE fw_presenter_core user32 pdh xinput cabinet)
 add_dependencies(FrameWarpPresenter shader_pack)

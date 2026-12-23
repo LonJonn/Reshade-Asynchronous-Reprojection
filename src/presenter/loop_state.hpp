@@ -208,6 +208,11 @@ struct VblankClock {
 struct LoopState {
     void run();
     void exit_if_device_lost();
+    void learn_from_fit(const MotionFit& fit);
+    bool take_in(int newest, const Settings& settings);
+    bool take_in_finish(const Settings& settings);
+    bool take_in_start(int newest, const Settings& settings);
+    int find_newest();
     bool service_latewarp();
     WarpResult evaluate_latewarp(ID3D12GraphicsCommandList* list, const Settings& settings, const Prediction& p, double now);
 
