@@ -293,10 +293,6 @@ public:
     // The motion analysis holds what stays on screen only where the camera rig carries it (see cs_analyze, flag 2048):
     // not objects the player follows by turning.
     void set_rig_check(bool on) { rig_check_ = on; }
-    // Characters carried on along their own motion (see cs_share_resid / ow_own): game frames past the shown frame the warp
-    // shows (0: not carried on)
-    void set_warp_ahead(float frames) { warp_ahead_ = frames; }
-    void set_own_smooth(int cells) { own_smooth_ = cells; }  // (the own motion spread over each character: taps this many cells apart; 0 not - 3 by default)
     void set_chars_carried(bool on) { chars_carried_ = on; }  // (characters carried as one by the turn - see cs_share_final)
     // (what the analysis finds attached and the share measures under the scenery's follows none of the turn - see cs_share_up)
     void set_attached_carried(bool on) { attached_carried_ = on; }
@@ -326,7 +322,6 @@ public:
     // the synthetic gun and characters' gains kept; the synthetic orbit_start's lagging character worse, +10..+78%)
     void set_att_cut(int k) { att_cut_ = k; }
     void set_share_full_mask(bool on) { share_full_mask_ = on; }  // (dev: the warp mask at output resolution with the share, as 2.0.0)
-    void set_own_carried_only(bool on) { own_carried_only_ = on; }  // (own motion only where the share carries)
     void set_outline_scenery(bool on) { outline_scenery_ = on; }  // (outlines held only on what the share counts as scenery)
     // (this frame's projection differs from the one before - a zoom: what the camera carries learns nothing from it, see
     // share_measure_at's flag 1024; zoom_freeze on by default - Cyberpunk seq_2: the gun leaving aim while walking held whole
@@ -344,40 +339,9 @@ public:
     // Development: the attached rule by the share a spot takes (its band's times its own), not its own against its band - cs_share_up.
     void set_att_absolute(bool on) { att_absolute_ = on; }
     void set_share_scenery(bool on) { share_scenery_ = on; }  // (see cs_share_up, flag 262144)
-    // The held weapon and hand shown where they were frames_back game frames before the shown frame (0..1), along their own
-    // motion - the moment the camera's position is shown for (PoseModel::position_frames_back); off: as the frame has them.
-    void set_held_between(bool on, float frames_back) { held_between_ = on; held_back_ = frames_back; }
-    // (E030: the weapon's motion between frames - cs_gun_check, cs_gun_motion, kPGunMove - made only for a frame whose warps can read
-    // it. With split queues it is decided once the frame's mask is built (build_no_warp_mask): the two frames blended along each
-    // pixel's own motion (set_objects_between 2, with the frame's own motion made, no generated images of the game's own) show the
-    // weapon by that motion, and the warp never reads kPGunMove then - see own_warp. The same passes with the same inputs when it is made: the output is the same to the bit.
-    // Off - FW_GUN_EAGER=1, development: made at every analysis, as before. One queue: always made at the analysis)
-    void set_gun_on_demand(bool on) { gun_on_demand_ = on; }
-    bool gun_on_demand() const { return gun_on_demand_; }
-    // Object interpolation (Settings::object_interp, A/B): whatever the analysis finds not scenery - a third-person character,
-    // other things moving on their own - at the same moment too: each spot back along what its motion has over the shares the
-    // warp applies (cs_share_resid, spread over the thing and read per rendered pixel: ow_own - the passes of set_warp_ahead,
-    // which carried it on past the frame; here back between the frame before and this one). Not what set_held_between shifts
-    // already (the near weapon and hands, each pixel by its own vector). On: the residual passes run at every intake.
-    // mode 1 (shift): drawn from the shown frame alone, the scenery ahead of a mover stretched into the strip it leaves.
-    // mode 2 (blend): the shown frame and the one before it blended along each pixel's motion to the previous frame (kPToPrev,
-    // cs_to_prev), the strip a mover leaves taken from the frame before - see ow_two_frames. The frame before: with split
-    // queues the set the intake writes next, read in place until it does (back_valid_); otherwise copies made as the next
-    // frame is taken in (kPPrevCol, kPPrevTo).
-    void set_objects_between(int mode, float frames_back) { objects_between_ = mode != 0; objects_blend_ = mode == 2; objects_back_ = frames_back; }
-    // (whether the frame taken in next follows the one before it with none left out - set before ingest; mode 2 blends only then)
-    void set_frames_consecutive(bool on) { frames_consecutive_ = on; }
-    // (whether the shown frame has what set_objects_between draws from: made only with the game's own motion vectors)
-    bool objects_ready() const { return objects_between_ && shown(kPOwnMove).texture != nullptr; }
     // MotionReference (development, FW_MOTION_REF): what moves with the screen, not the world, by the game's vectors against the
     // camera alone - kept off the camera's warp and shown along its own motion between game frames (cs_ref_pick)
     void set_motion_reference(bool on) { motion_ref_ = on; }
-    // (for the log: warps since the last call, of them with the weapon moved, the frames back on those, and why not otherwise)
-    // (E030 - set_gun_on_demand: skipped, game frames whose weapon motion was not made - no warp of theirs reads it; not_made, warps that
-    // would have shifted the weapon but the shown frame's motion was not made - a mode switched between the intake and the warp: the
-    // weapon as the frame has it there, never an older frame's motion)
-    struct HeldStats { unsigned warps = 0, shifted = 0, off = 0, no_texture = 0, no_mask = 0, at_zero = 0, sums = 0, skipped = 0, not_made = 0; double back = 0; };
-    HeldStats take_held_stats() { const HeldStats s = held_stats_; held_stats_ = {}; return s; }
     // The motion estimate's textures released (once the game gives its own motion vectors; made again if needed).
     void release_own_motion() { for (const PrivateId id : {kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB}) if (private_[id].texture) retire(id); }
     void set_outline_wide(bool on) { outline_wide_ = on; }  // (the held outline two render pixels wide)
@@ -391,9 +355,6 @@ public:
     // (each pass's work only where it can change its result - the halo of the blend's movers, the mask away from the HUD and the
     // carried: groups that provably write a constant write it and stop. The same output bit for bit; off for the A/B - the feature test)
     void set_pass_limits(bool on) { pass_limits_ = on; }
-    // (a variant - the feature test: the frame before mixed in only where something moves on its own within reach; needs the pass
-    // limits' tiles - see cs_to_prev)
-    void set_blend_near_movers(bool on) { blend_near_movers_ = on; }
     // (the learned HUD detection alone: where nothing is learned, one pixel of each 2x2 a frame, turning - see cs_hud_count; on by
     // default, FW_HUD_SPARSE_OFF in seq_replay)
     void set_hud_sparse(bool on) { hud_sparse_ = on; }
@@ -413,7 +374,6 @@ public:
     // camera's motion - the estimate's kept where it moves on its own, see cs_camera_fill flag 1)
     void set_camera_scenery(bool on, float gate_px = 2.0f, bool by_confidence = false) { camera_scenery_ = on; camera_scenery_gate_ = gate_px; camera_scenery_conf_ = by_confidence; }
     void set_flow_light(bool on) { flow_light_ = on; }  // (XPAR's own motion estimate with fewer refinements - see estimate_flow; off by default since 2026-11-25: dev key FlowLight=1)
-    void set_own_depth_blind(bool on) { own_depth_blind_ = on; }  // (own motion spread over a character at any distance)
     // Sequence recording (development, see record_frame): queue the frame just taken in; collect finished ones.
     static constexpr int kRecSlots = 16;  // (with frame generation up to 5 a game frame: the frame, 3 generated images, a display)
     bool record_frame(std::uint64_t tag, bool ui);
@@ -426,8 +386,6 @@ public:
     void follow_share(const IngestedSource& src, const float clip_to_prev_clip[16], bool scale_valid, bool depth_inverted, bool whole_motion,
                       int share_mode = 0);
     void reset_share() { share_reset_ = true; }
-    // (replay: the sight reticle layers made up front, as once a sight's window has been seen - see ret_layers_ready)
-    void prepare_ret_layers(std::uint32_t w, std::uint32_t h);
     // Diagnostics (recorded diagnostics: share.csv): per game frame, what the near-camera spots (first-person weapon, a car's
     // interior) learn their share from - see cs_share_measure's [288, 300). frame: the game frame being measured.
     struct ShareDiag { std::uint64_t frame = 0; int mode = 0; std::int32_t v[12] = {}; float band_a[12] = {}, band_b[12] = {}; };
@@ -486,7 +444,7 @@ public:
     ID3D12Resource* build_no_warp_mask(const IngestedSource& src, const float clip_to_prev_clip[16], bool hud, bool attached,
                                        bool keep_attached, bool depth_inverted = true, bool combined = false, bool fill = false,
                                        int stretch = 0,  // render px the scenery around the character/weapon stretches over (0: off)
-                                       bool reticles = false, bool share = false);  // sight reticles drawn without depth: their layer for the warp (option, see cs_ret_layer)
+                                       bool reticles = false, bool share = false);  // sight reticles drawn without depth: held inside a sight's window (option, see cs_ret_enclose)
     // Camera estimation (games without a camera): motion vector (raw) and depth on a grid over the render
     // rect, 4 floats per sample (mv.x, mv.y, depth, valid). Submits the frame's work so far and waits.
     bool sample_motion(const IngestedSource& src, std::uint32_t grid_w, std::uint32_t grid_h, std::vector<float>& out);
@@ -601,21 +559,17 @@ private:
         DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
         D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     };
-    enum PrivateId { kPBackbuffer, kPHudless, kPUi, kPDepth, kPMotion, kPZeroUi, kPOutput, kPObject, kPObjKindA, kPObjKindB, kPPrevious, kPHudScore, kPMask, kPScene, kPAttached, kPWorld, kPFill, kPRampRows, kPRamp, kPWarpMask, kPHudKind, kPStashColor, kPStashDepth, kPStashMotion, kPStashHudless, kPStash2Color, kPStash2Hudless, kPStash2Depth, kPStash2Motion, kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB, kPRetCells, kPRetEncl, kPRetA, kPRetB, kPRetLayer, kPHudLearned, kPHudTiles, kPStill, kPGrowA, kPGrowB, kPProbe, kPProbeTilesA, kPProbeTilesB, kPShareA, kPShareB, kPShareT, kPShare, kPRetDirtyA, kPRetDirtyB, kPShareT2, kPShareHalf, kPRecColour, kPRecUi, kPShareResid, kPOwnMove, kPShareSeam, kPAttHist, kPMaskRaw, kPGunMove, kPMotionProbe, kPMotionGame, kPStencil, kPStenCellsA, kPStenCellsB, kPStenMask, kPStenGrowA, kPStenGrowB, kPStenAge, kPStenLumaA, kPStenLumaB, kPStenElig, kPStenFringeA, kPStenFringeB, kPDepthVA, kPDepthVB, kPShareSm, kPShareSmA, kPGunFlag, kPOwnT, kPToPrev, kPPrevCol, kPPrevTo, kPFitPart, kPFit, kPOwnTiles, kPProbeFoot, kPLayerPrev, kPVmCover, kPCount };
+    enum PrivateId { kPBackbuffer, kPHudless, kPUi, kPDepth, kPMotion, kPZeroUi, kPOutput, kPObject, kPObjKindA, kPObjKindB, kPPrevious, kPHudScore, kPMask, kPScene, kPAttached, kPWorld, kPFill, kPRampRows, kPRamp, kPWarpMask, kPHudKind, kPStashColor, kPStashDepth, kPStashMotion, kPStashHudless, kPStash2Color, kPStash2Hudless, kPStash2Depth, kPStash2Motion, kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB, kPRetCells, kPRetEncl, kPHudLearned, kPHudTiles, kPStill, kPGrowA, kPGrowB, kPProbe, kPProbeTilesA, kPProbeTilesB, kPShareA, kPShareB, kPShareT, kPShare, kPShareT2, kPShareHalf, kPRecColour, kPRecUi, kPShareSeam, kPAttHist, kPMaskRaw, kPGunMove, kPMotionProbe, kPMotionGame, kPStencil, kPStenCellsA, kPStenCellsB, kPStenMask, kPStenGrowA, kPStenGrowB, kPStenAge, kPStenLumaA, kPStenLumaB, kPStenElig, kPStenFringeA, kPStenFringeB, kPDepthVA, kPDepthVB, kPShareSm, kPShareSmA, kPProbeFoot, kPLayerPrev, kPVmCover, kPCount };
 
     // What the warp reads of a frame taken in besides its textures (the intake in the game, step 2a): with split queues
     // the shown frame's, made by the intake and handed over with the set (show_intake, set_split); the single queue reads
     // the intake's own values where it has no shown_ field. One block, so the exe can be handed it with the set.
     struct FrameMeta {
-        bool mask = false, fill = false, stretch = false, share_mask = false, layer = false;
-        PrivateId ret = kPRetA;
+        bool mask = false, fill = false, stretch = false, share_mask = false;
         bool game_vectors = false, flow_ui_masked = false, share_orbit = false;
         // (the layer's verdicts read back from the intake - see begin)
         bool blend_linear = false, layer_linear = false, layer_full = false;
         int layer_trust = 0;
-        // (E030: the weapon's motion between frames not made for this frame - set_gun_on_demand. Last, and 0 for made: a set
-        // handed over by a build without it reads as before)
-        bool gun_skipped = false;
     };
     FrameMeta shown_;
     FrameMeta made_meta() const;  // the intake's values for the frame it took in last (what show_intake hands over)
@@ -630,8 +584,7 @@ private:
     bool rotate_previous_colour(PrivateId from);
     // The textures the warp reads, kept twice with split queues (front_: the shown set).
     static bool shown_id(PrivateId id) {
-        return id == kPBackbuffer || id == kPHudless || id == kPUi || id == kPDepth || id == kPMask || id == kPFill || id == kPWarpMask || id == kPShare || id == kPOwnMove || id == kPToPrev ||
-               id == kPRetLayer || id == kPGunMove;
+        return id == kPBackbuffer || id == kPHudless || id == kPUi || id == kPDepth || id == kPMask || id == kPFill || id == kPWarpMask || id == kPShare || id == kPGunMove;
     }
     const Private& shown(PrivateId id) const { return split_ && shown_id(id) ? front_[id] : private_[id]; }
     void swap_shown(bool rotate = false);  // exchanges the two sets (and the per-texture descriptors); rotate: the three (three_sets_)
@@ -666,7 +619,7 @@ private:
     bool made_here_[kPCount] = {};
     std::uint32_t handoff_missing_[kPCount] = {};
     static bool handed_id(PrivateId id) {
-        return shown_id(id) || id == kPRetA || id == kPRetB;
+        return shown_id(id);
     }  // (read_back, write_back, the stash and the recorder: diagnostics, not counted)
     struct SeamTool { bool& on; explicit SeamTool(bool& b) : on(b) { on = true; } ~SeamTool() { on = false; } };
     ID3D12Resource* shared_texture(int slot, int kind, std::uint32_t generation);
@@ -781,50 +734,26 @@ private:
     // The learned HUD detection learning here (combined detection's confirmation, see build_no_warp_mask): frames learned
     // from of the last 300; stalled (fewer than a tenth, and before the first 300) - no confirmation.
     std::uint32_t learn_frames_ = 0, learn_learned_ = 0;
-    float warp_ahead_ = 0;
-    int own_smooth_ = 3;
     int share_spread_ = 0;
     int att_cut_ = 2;
     int layer_faint_est_ = 1;
     bool flow_ui_ = false, flow_ui_masked_ = false, flow_ui_off_ = false;  // (the motion estimate this frame: the HUD layer given / left out - fl_under_hud)
     bool ui_synth_last_ = false, colour_unblend_ = true, unblend_exact_ = false;  // (kPUi holds the layer cs_hudless_ui made from the last frame)
-    bool share_whole_ = false, att_smooth_ = true, att_hist_valid_ = false, share_full_mask_ = false, ui_from_hudless_ = true, share_seam_ = false, hud_keep_check_ = false, attached_est_ = false, attached_carried_ = true, chars_carried_ = false, own_carried_only_ = false, own_depth_blind_ = false, outline_scenery_ = false, carried_edge_ = true, outline_wide_ = false, game_vectors_ = false;
+    bool share_whole_ = false, att_smooth_ = true, att_hist_valid_ = false, share_full_mask_ = false, ui_from_hudless_ = true, share_seam_ = false, hud_keep_check_ = false, attached_est_ = false, attached_carried_ = true, chars_carried_ = false, outline_scenery_ = false, carried_edge_ = true, outline_wide_ = false, game_vectors_ = false;
     std::uint64_t shown_serial_ = 0;
     bool ret_cells_old_ = false;
     bool mask_smooth_ = false;
-    bool att_absolute_ = false, held_between_ = false, gun_built_ = false, motion_ref_ = false, ref_built_ = false, ref_frac_built_ = false;
-    float held_back_ = 0;
-    // (E030 - set_gun_on_demand: the weapon's motion between frames recorded at the analysis - its constants, the follow share's sums
-    // of the frame before and whether they are checked against - and made once it is known a warp reads it: make_gun_motion)
-    bool gun_on_demand_ = true, gun_pending_ = false, gun_skipped_ = false, gun_check_ = false, own_built_ = false;
-    PrivateId gun_before_ = kPShareA;
-    ID3D12Resource* gun_before_res_ = nullptr;
-    std::uint32_t gun_constants_[32] = {};  // (XConstants)
-    std::uint32_t gun_report_[3] = {};      // (intake_gate_report: made, not needed, warps without it)
-    bool gun_deferred() const;
-    void make_gun_motion();
-    void resolve_gun_motion(bool generated);
-    bool objects_between_ = false;  // set_objects_between
-    bool objects_blend_ = false;    // (mode 2: the two frames blended)
-    bool frames_consecutive_ = false;
+    bool att_absolute_ = false, motion_ref_ = false, ref_built_ = false, ref_frac_built_ = false;
     // (what each set of shown textures holds - swapped with them: the frame's count, whether it follows the one before, and the
     // count kPToPrev was written at)
-    struct SetInfo { std::uint64_t serial = 0, to_prev = ~0ull; bool consecutive = false; };
-    SetInfo info_p_, info_f_, info_prev_, info_b_;  // (private_, front_, the copies' - single queue - and back_)
-    bool colour_remade_ = false;  // (this intake made the picture's texture anew - see ingest)
-    std::array<std::uint32_t, 6> consecutive_area_{};  // (the depth's rendered area and size of the frame taken in before - see ingest)
+    struct SetInfo { std::uint64_t serial = 0; };
+    SetInfo info_p_, info_f_, info_b_;  // (private_, front_ and back_)
     std::uint64_t ingest_serial_ = 0;
-    bool back_valid_ = false;       // (split queues: the set the intake writes next still holds the frame shown before - whole)
-    bool warp_read_back_ = false;   // (the warp being recorded reads it: the intake waits for it - see signal)
-    PrivateId warp_colour_ = kPBackbuffer, prev_colour_ = kPCount;  // (the picture the warp read last; the one kPPrevCol copies)
-    void keep_previous_frame();
-    float objects_back_ = 0;
     bool share_scenery_ = true;
     std::uint32_t motion_channels_ = 0, srv_motion_channels_ = 0;  // (SlotMeta::motion_channels now, and in the view made)
-    HeldStats held_stats_;
     bool progressive_exact_ = true, flow_light_ = false;
     bool orbit_centre_turn_ = false, orbit_kind_ = true, share_orbit_ = false, projection_changed_ = false, zoom_freeze_ = true, ui8_force_ = false, flow_stamps_ = false, share_stamps_ = false;
-    bool pass_limits_ = true, blend_near_movers_ = true;
+    bool pass_limits_ = true;
     std::uint32_t hud_sparse_turn_ = 0;
     bool hud_marks_valid_ = false;  // (see cs_hud_count's flag 4096)
     int hud_sparse_ = true, hud_full_left_ = 16;  // (8 x 2, 4 x 3 - see set_tether_schedule)
@@ -845,14 +774,11 @@ private:
     bool learning_stalled_ = true;
     std::uint32_t detection_idle_ = 0;  // game frames since the HUD was last detected (build_no_warp_mask)
     std::uint32_t scene_idle_ = 0;      // game frames since the upscaler's output last came (ingest)
-    ComPtr<ID3D12PipelineState> cs_attached_, cs_ref_pick_, cs_ref_frac_, cs_depth_vec_, cs_share_weights_, cs_ref_raw_, cs_share_rows_, cs_share_cols_, cs_analyze_, cs_reduce_, cs_hud_, cs_mask_, cs_clear_score_, cs_hud_count_, cs_clear_counts_, cs_hud_apply_, cs_hud_gate_, cs_sample_, cs_tint_, cs_hud_tiles_, cs_hud_spread_, cs_scene_clear_, cs_scene_accum_, cs_scene_finish_, cs_scene_tiles_, cs_scene_hud_, cs_scene_fill_, cs_scene_grey_, cs_scene_grey_finish_, cs_scene_wash_, cs_scene_wash_finish_, cs_mask_smooth_, cs_gun_motion_, cs_gun_check_, cs_hudless_ui_, cs_hudless_keep_, cs_layer_unblend_, cs_layer_seam_clear_, cs_ramp_rows_, cs_ramp_, cs_flow_luma_, cs_flow_feat_, cs_flow_search_, cs_flow_search_par_, cs_flow_lk_, cs_flow_median_, cs_flow_motion_, cs_flow_fill_, cs_camera_fill_, cs_probe_tiles_, cs_probe_clear_, cs_probe_score_, cs_share_measure_, cs_share_blur_, cs_share_bins_, cs_share_final_, cs_share_up_, cs_share_seam_, cs_att_hist_, cs_rec_down_, cs_share_resid_, cs_resid_blur_, cs_own_up_, cs_own_halo_h_, cs_own_halo_v_, cs_to_prev_, cs_fit_sums_, cs_fit_total_, cs_vm_character_;
+    ComPtr<ID3D12PipelineState> cs_attached_, cs_ref_pick_, cs_ref_frac_, cs_depth_vec_, cs_share_weights_, cs_ref_raw_, cs_share_rows_, cs_share_cols_, cs_analyze_, cs_reduce_, cs_hud_, cs_mask_, cs_clear_score_, cs_hud_count_, cs_clear_counts_, cs_hud_apply_, cs_hud_gate_, cs_sample_, cs_tint_, cs_hud_tiles_, cs_hud_spread_, cs_scene_clear_, cs_scene_accum_, cs_scene_finish_, cs_scene_tiles_, cs_scene_hud_, cs_scene_fill_, cs_scene_grey_, cs_scene_grey_finish_, cs_scene_wash_, cs_scene_wash_finish_, cs_mask_smooth_, cs_hudless_ui_, cs_hudless_keep_, cs_layer_unblend_, cs_layer_seam_clear_, cs_ramp_rows_, cs_ramp_, cs_flow_luma_, cs_flow_feat_, cs_flow_search_, cs_flow_search_par_, cs_flow_lk_, cs_flow_median_, cs_flow_motion_, cs_flow_fill_, cs_camera_fill_, cs_probe_tiles_, cs_probe_clear_, cs_probe_score_, cs_share_measure_, cs_share_blur_, cs_share_bins_, cs_share_final_, cs_share_up_, cs_share_seam_, cs_att_hist_, cs_rec_down_, cs_vm_character_;
     ComPtr<ID3D12PipelineState> cs_sten_clear_, cs_sten_hist_, cs_sten_cells_, cs_sten_flood_, cs_sten_apply_, cs_sten_count_, cs_sten_grow_init_, cs_sten_grow_, cs_sten_age_, cs_sten_close_, cs_sten_comp_clear_, cs_sten_comp_count_, cs_sten_comp_max_, cs_sten_prune_, cs_sten_luma_, cs_sten_elig_, cs_sten_fringe_, cs_sten_fringe_apply_;
-    // Sight reticles (option): the passes, which history texture holds the latest layer, and whether the layer was
-    // built for the frame taken in last / the shown one (see cs_ret_layer).
-    ComPtr<ID3D12PipelineState> cs_ret_cells_, cs_ret_cells_flat_, cs_ret_enclose_, cs_ret_layer_, cs_ret_align_, cs_ret_pick_, cs_ret_args_, cs_ret_shift_;
-    ComPtr<ID3D12Resource> ret_buf_;  // the reticle's tracking sums and the shift chosen (cs_ret_align)
-    bool ret_flip_ = false, layer_built_ = false;
-    PrivateId ret_latest_ = kPRetA;  // the sight reticles' layer the intake wrote last (shown_.ret: the shown frame's)
+    // Sight reticles (option): where a sight's window is (see cs_ret_enclose).
+    ComPtr<ID3D12PipelineState> cs_ret_cells_, cs_ret_cells_flat_, cs_ret_enclose_, cs_ret_args_, cs_ret_connect_;
+    ComPtr<ID3D12Resource> ret_buf_;  // the window cells counted (cs_ret_enclose)
     ComPtr<ID3D12Resource> samples_, samples_readback_;
     UINT samples_count_ = 0;
     float last_flush_ms_ = 0;
@@ -892,32 +818,21 @@ private:
     std::FILE* probe_csv_ = nullptr;
     std::uint64_t probe_csv_row_ = 0;
     ComPtr<ID3D12CommandSignature> dispatch_sig_;
-    ComPtr<ID3D12Resource> ret_args_;
+    ComPtr<ID3D12Resource> ret_args_;  // (sight reticles: the count to be read back, cs_ret_args)
     ComPtr<ID3D12Resource> share_bins_;  // (follow_share: the depth bands, see cs_share_bins)
     static constexpr UINT kShareDiagBytes = 60 * 4;  // (share_bins_ from [240]: the bands' shares, then the diagnostics)
     ComPtr<ID3D12Resource> share_readback_;
     bool share_diag_ = false, share_diag_pending_[kRing] = {};
     std::uint64_t share_diag_frame_ = 0;
     ShareDiag share_diag_meta_[kRing];
-    std::vector<ShareDiag> share_diags_;  // (sight reticles: the dispatches of the passes over the whole screen, cs_ret_args)
-    bool ret_ran_ = false;             // (...the reticle passes ran last game frame)
-    bool ret_restart_ = false;         // (...the layer to be made again from nothing: no sight's window seen for a while - see build_no_warp_mask)
-    // The sight reticle layers (kPRetA/B, 64 MB each at 4K) only once a sight's window has been seen (cs_ret_args' dispatch
-    // read back), created on a thread of their own - never on the intake or the refresh - and kept from then on. 128 MB
-    // less in a session without sights.
-    struct RetCreate { std::mutex mutex; ComPtr<ID3D12Resource> a, b; std::uint32_t w = 0, h = 0; std::atomic<bool> done{false}; bool failed = false; };
-    std::shared_ptr<RetCreate> ret_create_;
+    std::vector<ShareDiag> share_diags_;
     ComPtr<ID3D12Resource> ret_args_readback_;
     bool ret_args_pending_[kRing] = {};
     bool ret_window_seen_ = false;
-    // (...made only once a window was seen in 12 of the last 16 game frames - a bit each, newest lowest; 4 cells or more:
-    // a sight is aimed with steadily (the synthetic one: 1000 cells every frame); what a third-person character encloses
-    // at the centre comes and goes - RE2 in 2 of 8 frames sampled, Armored Core VI's mech in 10 of 24. Kept wide on
-    // purpose: a missed sight doubles its reticle, a layer made for nothing only costs memory (the guard frees it))
+    // (ret_window_seen_: a window in 12 of the last 16 game frames - a bit each, newest lowest; 4 cells or more: a sight is
+    // aimed with steadily (the synthetic one: 1000 cells every frame); what a third-person character encloses at the centre
+    // comes and goes - RE2 in 2 of 8 frames sampled, Armored Core VI's mech in 10 of 24)
     std::uint64_t ret_seen_bits_ = 0;
-    bool ret_layers_ready(std::uint32_t w, std::uint32_t h);
-    // (...their game frames counted, and the one each layer texture - A, B - was last written in: see cs_ret_layer)
-    std::uint32_t ret_frame_ = 0, ret_written_[2] = {};
     bool layer_pending_[kRing] = {};
     bool seam_pending_[kRing] = {};
     double seam_stored_ = 0, seam_linear_ = 0;  // (the blend space's misfit each way - see cs_layer_unblend)
