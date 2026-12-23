@@ -1750,13 +1750,6 @@ bool hh_differs(uint2 p) {
     const bool matches = hh_counts_u.Load(8) * 2 < out_size.x * out_size.y;
     hud_score_u[id.xy] = matches && hh_differs(id.xy) ? 1.0 : 0.0;
 }
-Texture2D<float4> hh_fill_from_t : register(t0);  // (the fill pass: the HUD-less picture, then the score)
-Texture2D<float> hh_score_t : register(t1);
-RWTexture2D<float4> hh_fill_u : register(u0);
-[numthreads(8, 8, 1)] void cs_hudless_fill(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= out_size)) return;
-    hh_fill_u[id.xy] = float4(hh_fill_from_t.Load(int3(id.xy, 0)).rgb, hh_score_t.Load(int3(id.xy, 0)) > 0.5 ? 1.0 : 0.0);
-}
 // A HUD layer from the HUD-less picture, for a game that sends it without one (The Blood of Dawnwalker): the HUD the frame
 // shows over the HUD-less picture as a layer - its coverage the least that explains the frame per channel (a darker frame:
 // the HUD at most black over it; a brighter one: at most white - or the frame's own value above 1, HDR), its colour
@@ -2288,52 +2281,19 @@ RWTexture2D<float4> rs_encl_u : register(u0);
     rs_encl_u[id.xy] = e;
 }
 
-// Stretch around the character/weapon (option, XPAR engine): how far each render pixel is from the
-// camera-attached ones, as a share of the stretch width mv_size.x (render px, up to 32): 0 next to them,
-// 1 from the width on. Two passes: the distance along rows (px / 255), then the Euclidean one.
-Texture2D<unorm float> ramp_att_t : register(t0);
-Texture2D<unorm float> ramp_row_t : register(t0);
-RWTexture2D<unorm float> ramp_u : register(u0);
-[numthreads(8, 8, 1)] void cs_ramp_rows(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= rect.zw)) return;
-    const int2 pr = int2(rect.xy + id.xy);
-    const int b = int(clamp(mv_size.x, 1u, 32u));
-    int best = b;
-    [loop] for (int x = -b; x <= b; ++x) {
-        const int px = pr.x + x;
-        if (px >= int(rect.x) && px < int(rect.x + rect.z) && abs(x) < best && ramp_att_t.Load(int3(px, pr.y, 0)) > 0.5)
-            best = abs(x);
-    }
-    ramp_u[pr] = float(best) / 255.0;
-}
-[numthreads(8, 8, 1)] void cs_ramp(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= rect.zw)) return;
-    const int2 pr = int2(rect.xy + id.xy);
-    const int b = int(clamp(mv_size.x, 1u, 32u));
-    float best = float(b * b);
-    [loop] for (int y = -b; y <= b; ++y) {
-        const int py = pr.y + y;
-        if (py < int(rect.y) || py >= int(rect.y + rect.w)) continue;
-        const float dx = round(ramp_row_t.Load(int3(pr.x, py, 0)) * 255.0);
-        best = min(best, dx * dx + float(y * y));
-    }
-    ramp_u[pr] = saturate(sqrt(best) / float(b));
-}
 
 // No-warp mask (output resolution, R8): HUD (score, widened by 1 px for anti-aliased edges) and
-// camera-attached pixels (widened by 1 render px, see cs_attached). A second one for the XPAR warp (u1):
-// 1 held; elsewhere 0.9 * (1 - the share of the warp's motion applied there) - with the stretch (flag
-// 128, t3 the distance share from cs_ramp) less and less towards the character/weapon, otherwise all.
+// camera-attached pixels (widened by 1 render px, see cs_attached).
 Texture2D<float> mask_score_t : register(t0);
 Texture2D<float> mask_attached_t : register(t1);
 Texture2D<float> mask_world_t : register(t2);  // combined HUD detection (flag 64): see cs_hud_world
-// (t3: the stretch's distance share - flag 128, R8, in x - or, with the share, the sight windows - flag 2048, see mask_in_sight)
-Texture2D<float4> mask_ramp_t : register(t3);
+// (t3: with the share, the sight windows - flag 2048, see mask_in_sight)
+Texture2D<float4> mask_sight_t : register(t3);
 Texture2D<unorm float> mask_tiles_t : register(t4);  // (flag 256) tiles of HUD the learned map confirms (cs_hud_spread)
 // (flag 512: t5, the shares of the input's turn and of the rest each render pixel follows, Renderer::follow_share - bilinear
 // at uv)
 Texture2D<float4> mask_share_t : register(t5);
-// (flag 2048, with the share: t3 - mask_ramp_t - the sight windows found this frame, cs_ret_enclose, per cell of groups_x render px)
+// (flag 2048, with the share: t3 - mask_sight_t - the sight windows found this frame, cs_ret_enclose, per cell of groups_x render px)
 // Inside a sight's window - within 2 cells of one - what this frame's analysis finds attached (widened by a render pixel,
 // t1): a reticle drawn small on the glass (S.T.A.L.K.E.R. 2's red dot: the gun's motion at its centre, the scenery's motion
 // and distance in its glow and ring) takes the scenery's share where the share is spread at that distance - it moved
@@ -2346,13 +2306,13 @@ float mask_near(float w);
 bool mask_in_sight(int2 pr) {
     if (!(flags & 2048) || !(flags & 8) || mask_attached_t.Load(int3(pr, 0)) < 0.5) return false;
     uint cw, ch;
-    mask_ramp_t.GetDimensions(cw, ch);
+    mask_sight_t.GetDimensions(cw, ch);
     const int2 c = (pr - int2(rect.xy)) / int(max(groups_x, 1u));
     const float near = mask_near(mask_share_t.Load(int3(pr, 0)).w);
     [loop] for (int dy = -2; dy <= 2; ++dy)
         [loop] for (int dx = -2; dx <= 2; ++dx) {
             const int2 q = clamp(c + int2(dx, dy), int2(0, 0), int2(cw, ch) - 1);
-            const float4 e = mask_ramp_t.Load(int3(q, 0));
+            const float4 e = mask_sight_t.Load(int3(q, 0));
             if (e.z > 0.5 && near < e.w - 0.15 / 32.0) return true;
         }
     return false;
@@ -2393,9 +2353,8 @@ bool mask_follows_world(int3 q) {
     return world_part(v) >= 0.5 && persist_part(v) < float(out_size.x) / 12.0;
 }
 RWTexture2D<unorm float> mask_u : register(u0);
-RWTexture2D<unorm float4> warp_mask_u : register(u1);  // (x as above; y the share of the rest of the warp's turn, z of the camera's movement - see ow_lands)
 groupshared uint mask_hud_gs[10 * 10];  // the group's pixels and a 1 px border: HUD kept there (see cs_mask)
-// (flag 268435456 - set_pass_limits, with the share and the mask alone (512, 1024): a group whose rendered pixels, 2 around
+// (flag 268435456 - set_pass_limits, with the share (512): a group whose rendered pixels, 2 around
 // them too, hold nothing carried (w 0.5 and up), nothing following under a tenth of the turn (x under 0.1 - what an outline
 // borders) and no camera-attached pixel (with flag 8) has no sight, no outline, nothing carried: each pixel is the HUD or 0,
 // as the full test below gives it - worked out once a group, not at every output pixel)
@@ -2423,7 +2382,7 @@ bool mask_group_plain(uint3 gid, uint gi) {
 }
 [numthreads(8, 8, 1)] void cs_mask(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex, uint3 gid : SV_GroupID) {
     bool plain = false;
-    if ((flags & 268435456u) && (flags & 512) && (flags & 1024)) plain = mask_group_plain(gid, gi);
+    if ((flags & 268435456u) && (flags & 512)) plain = mask_group_plain(gid, gi);
     // Whether the HUD is kept at each pixel of the group and its 1 px border, worked out once per pixel
     // (positions clamped to the screen, as the 3x3 test below reads them).
     if (flags & 4) {
@@ -2482,7 +2441,6 @@ bool mask_group_plain(uint3 gid, uint gi) {
             sight = !hud && mask_in_sight(pr);
             outline = !hud && !sight && share.x >= 0.1 && (!(flags & 4096) || !mask_carried(pr)) && mask_next_to_carried(pr);
         }
-        const bool held = sight || outline;
         // (flag 8192, default: 0.73 - carried, held by the warp - share under 1/60, see ow_mask_at - beside a carried render
         // pixel it moves a little: not held, see ow_held. Held, it stayed where the frame had it while the part beside it moved
         // a few pixels with its share - a crack with the floor behind, RE2 Claire's hair and hands while turning; scored
@@ -2498,7 +2456,6 @@ bool mask_group_plain(uint3 gid, uint gi) {
             }
         }
         mask_u[id.xy] = hud ? 1.0 : sight ? 0.96 : outline ? 0.95 : carried;
-        if (!(flags & 1024)) warp_mask_u[id.xy] = (hud || held) ? float4(1, 0, 0, 0) : float4(0.9 * (1.0 - share.x), share.y, share.z, 0);
         return;
     }
     // (flag 32768 - set_motion_reference: t1 is what moves on its own, cs_ref_pick - not held, every pixel carried along its
@@ -2508,8 +2465,6 @@ bool mask_group_plain(uint3 gid, uint gi) {
     // (1 the HUD, 0.75 the character/weapon: held alike - above 0.5 - except by XPAR frame generation, which keeps
     // only the HUD where it is)
     mask_u[id.xy] = hud ? 1.0 : keep ? 0.75 : 0.0;
-    const float follow = (flags & 128) ? mask_ramp_t.Load(int3(pr, 0)).x : 1.0;
-    warp_mask_u[id.xy] = keep ? float4(1, 0, 0, 0) : float4(0.9 * (1.0 - follow), follow, follow, 0);
 }
 
 // HUD from the upscaler's output (opt-in). The upscaler's output is the scene before post-processing
@@ -2801,31 +2756,6 @@ void sh_tile_ab(uint2 id, out float3 a, out float3 b) {
     if (found) InterlockedAdd(sc_hud_pixels, found);
     GroupMemoryBarrierWithGroupSync();
     if (gi == 0 && sc_hud_pixels) sc_fit_u.InterlockedAdd(kHudCount, sc_hud_pixels);
-}
-// Fill behind the HUD (opt-in): where the HUD was found, the same prediction - the scene the HUD covers,
-// in the frame's colours - for the warp to show where the HUD moves away from (instead of stretching the
-// surroundings). Effects the game adds after upscaling (bloom, grain) are only there as far as the
-// colour model holds them.
-Texture2D<float> sc_score_t : register(t2);
-RWTexture2D<float4> sc_fill_u : register(u0);
-// The HUD as the mask holds it: found here or next to it (the mask widens the HUD by 1 px, cs_mask).
-bool hud_near(Texture2D<float> score, int2 p) {
-    bool near = false;
-    [unroll] for (int y = -1; y <= 1; ++y)
-        [unroll] for (int x = -1; x <= 1; ++x)
-            near = near || score.Load(int3(clamp(p + int2(x, y), int2(0, 0), int2(out_size) - 1), 0)) > 0.5;
-    return near;
-}
-[numthreads(8, 8, 1)] void cs_scene_fill(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
-    sh_load(gid.xy * 8, gi);
-    GroupMemoryBarrierWithGroupSync();
-    if (any(id.xy >= out_size)) return;
-    // Every pixel is written (alpha 1: filled here), so the warp needs nothing but this texture.
-    if (!hud_near(sc_score_t, int2(id.xy))) { sc_fill_u[id.xy] = float4(0, 0, 0, 0); return; }
-    float3 a, b;
-    sh_tile_ab(id.xy, a, b);
-    const float3 scene = max(sc_scene_t.Load(int3(id.xy, 0)).rgb, 0);
-    sc_fill_u[id.xy] = float4(max(a * sh_predictor(scene) + b, 0), 1);
 }
 
 SamplerState ow_linear : register(s0);  // bilinear, clamped to the edge
@@ -3631,8 +3561,7 @@ constexpr UINT kXRetCellsSrv = kX + 18, kXRetCellsUav = kX + 24, kXRetConnectUav
 constexpr UINT kXHudSrv = kX + 32, kXHudUav = kX + 38, kXMaskSrv = kX + 40, kXMaskUav = kX + 46, kXSampleSrv = kX + 48, kXSampleUav = kX + 54;
 constexpr UINT kXTintSrv = kX + 56, kXTintUav = kX + 62, kXSceneSrv = kX + 64, kXSceneUav = kX + 70;
 constexpr UINT kXHudlessSrv = kX + 72, kXHudlessUav = kX + 78;
-constexpr UINT kXAttSrv = kX + 80, kXAttUav = kX + 86, kXWorldUav = kX + 88, kXFillSrv = kX + 90, kXFillUav = kX + 96;
-constexpr UINT kXRowsSrv = kX + 106, kXRowsUav = kX + 112;
+constexpr UINT kXAttSrv = kX + 80, kXAttUav = kX + 86, kXWorldUav = kX + 88;
 constexpr UINT kXRampSrv = kX + 114, kXRampUav = kX + 120;
 constexpr UINT kXRetEnclSrv = kX + 122, kXRetEnclUav = kX + 128;
 // Own motion estimation: one table of 6 SRVs + 2 UAVs per pass and direction (see estimate_motion).
@@ -4317,12 +4246,12 @@ bool Renderer::create_pipelines(std::string& error) {
     struct { const char* entry; ComPtr<ID3D12PipelineState>* pso; } xs[] = {
         {"cs_analyze", &cs_analyze_}, {"cs_reduce", &cs_reduce_},
         {"cs_hud", &cs_hud_}, {"cs_mask", &cs_mask_}, {"cs_mask_smooth", &cs_mask_smooth_}, {"cs_clear_score", &cs_clear_score_}, {"cs_hudless_clear", &cs_hudless_clear_}, {"cs_hudless_count", &cs_hudless_count_},
-        {"cs_hudless_score", &cs_hudless_score_}, {"cs_hudless_fill", &cs_hudless_fill_}, {"cs_layer_hud", &cs_layer_hud_}, {"cs_layer_check_clear", &cs_layer_check_clear_}, {"cs_layer_check", &cs_layer_check_}, {"cs_layer_keep", &cs_layer_keep_},
+        {"cs_hudless_score", &cs_hudless_score_}, {"cs_layer_hud", &cs_layer_hud_}, {"cs_layer_check_clear", &cs_layer_check_clear_}, {"cs_layer_check", &cs_layer_check_}, {"cs_layer_keep", &cs_layer_keep_},
         {"cs_hud_count", &cs_hud_count_}, {"cs_clear_counts", &cs_clear_counts_}, {"cs_hud_apply", &cs_hud_apply_}, {"cs_hud_gate", &cs_hud_gate_}, {"cs_sample", &cs_sample_}, {"cs_camera_fill", &cs_camera_fill_}, {"cs_tint", &cs_tint_}, {"cs_rec_down", &cs_rec_down_}, {"cs_hud_tiles", &cs_hud_tiles_}, {"cs_hud_spread", &cs_hud_spread_},
         {"cs_scene_clear", &cs_scene_clear_}, {"cs_scene_accum", &cs_scene_accum_}, {"cs_scene_finish", &cs_scene_finish_},
-        {"cs_scene_tiles", &cs_scene_tiles_}, {"cs_scene_hud", &cs_scene_hud_}, {"cs_scene_fill", &cs_scene_fill_}, {"cs_scene_grey", &cs_scene_grey_},
+        {"cs_scene_tiles", &cs_scene_tiles_}, {"cs_scene_hud", &cs_scene_hud_}, {"cs_scene_grey", &cs_scene_grey_},
         {"cs_scene_grey_finish", &cs_scene_grey_finish_}, {"cs_scene_wash", &cs_scene_wash_}, {"cs_scene_wash_finish", &cs_scene_wash_finish_},
-        {"cs_attached", &cs_attached_}, {"cs_probe_tiles", &cs_probe_tiles_}, {"cs_probe_clear", &cs_probe_clear_}, {"cs_probe_score", &cs_probe_score_}, {"cs_vm_character", &cs_vm_character_},{"cs_ref_pick", &cs_ref_pick_}, {"cs_ref_frac", &cs_ref_frac_}, {"cs_depth_vec", &cs_depth_vec_}, {"cs_share_weights", &cs_share_weights_}, {"cs_ref_raw", &cs_ref_raw_}, {"cs_share_rows", &cs_share_rows_}, {"cs_share_cols", &cs_share_cols_}, {"cs_hudless_ui", &cs_hudless_ui_}, {"cs_hudless_keep", &cs_hudless_keep_}, {"cs_layer_unblend", &cs_layer_unblend_}, {"cs_layer_seam_clear", &cs_layer_seam_clear_}, {"cs_ramp_rows", &cs_ramp_rows_}, {"cs_ramp", &cs_ramp_},
+        {"cs_attached", &cs_attached_}, {"cs_probe_tiles", &cs_probe_tiles_}, {"cs_probe_clear", &cs_probe_clear_}, {"cs_probe_score", &cs_probe_score_}, {"cs_vm_character", &cs_vm_character_},{"cs_ref_pick", &cs_ref_pick_}, {"cs_ref_frac", &cs_ref_frac_}, {"cs_depth_vec", &cs_depth_vec_}, {"cs_share_weights", &cs_share_weights_}, {"cs_ref_raw", &cs_ref_raw_}, {"cs_share_rows", &cs_share_rows_}, {"cs_share_cols", &cs_share_cols_}, {"cs_hudless_ui", &cs_hudless_ui_}, {"cs_hudless_keep", &cs_hudless_keep_}, {"cs_layer_unblend", &cs_layer_unblend_}, {"cs_layer_seam_clear", &cs_layer_seam_clear_}, 
         {"cs_flow_luma", &cs_flow_luma_}, {"cs_flow_feat", &cs_flow_feat_}, {"cs_flow_search", &cs_flow_search_}, {"cs_flow_search_par", &cs_flow_search_par_},{"cs_flow_lk", &cs_flow_lk_},
         {"cs_flow_median", &cs_flow_median_}, {"cs_flow_motion", &cs_flow_motion_}, {"cs_flow_fill", &cs_flow_fill_},
         {"cs_ret_cells", &cs_ret_cells_}, {"cs_ret_cells_flat", &cs_ret_cells_flat_}, {"cs_ret_enclose", &cs_ret_enclose_}, 
@@ -5275,7 +5204,7 @@ void Renderer::follow_share(const IngestedSource& src, const float clip_to_prev_
 // (development, FW_HUD_EDGES_FIRST: hud_classify with both edges read before anything is decided, as before 2026-11-11)
 static bool hud_edges_first() { static const bool on = std::getenv("FW_HUD_EDGES_FIRST") != nullptr; return on; }
 ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const float clip_to_prev_clip[16], bool hud, bool attached,
-                                             bool keep_attached, bool depth_inverted, bool combined, bool fill, int stretch, bool reticles,
+                                             bool keep_attached, bool depth_inverted, bool combined, bool /*fill*/, int /*stretch*/, bool reticles,
                                              bool share) {
     if (!src.has_depth || !object_valid_ || !private_[kPObject].texture) return nullptr;
     const UINT ow = private_[kPBackbuffer].width, oh = private_[kPBackbuffer].height;
@@ -5301,7 +5230,6 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
         for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXHudSrv + i, kPBackbuffer);
         x_dispatch(cs_clear_score_.Get(), &z, kXHudSrv, kXHudUav, (ow + 7) / 8, (oh + 7) / 8);
     }
-    fill_ready_ = false;
     hud_ref_ = 0;  // (set below by the path that learns: see score_hud_probe)
     // A HUD-less picture without a UI layer: the HUD is where the frame differs from it (see cs_hudless_*).
     const bool from_hudless = hud && src.has_hudless && !src.has_ui && private_[kPHudless].texture && private_[kPHudless].width == ow &&
@@ -5408,22 +5336,10 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
         list_->ResourceBarrier(1, &counts);
         x_dispatch(cs_hudless_score_.Get(), &h, kXHudlessSrv, kXHudlessUav, (ow + 7) / 8, (oh + 7) / 8);
         transition(private_[kPHudScore], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        const DXGI_FORMAT fill_format = private_[kPBackbuffer].format == DXGI_FORMAT_R11G11B10_FLOAT ? DXGI_FORMAT_R16G16B16A16_FLOAT
-                                                                                                    : private_[kPBackbuffer].format;
-        if (fill && ensure_private(kPFill, ow, oh, fill_format)) {
-            set_x_srv(kXFillSrv + 0, kPHudless);
-            set_x_srv(kXFillSrv + 1, kPHudScore);
-            for (UINT i = 2; i < kXSrvCount; ++i) set_x_srv(kXFillSrv + i, kPHudless);
-            set_x_uav(kXFillUav + 0, kPFill); set_x_uav(kXFillUav + 1, kPFill);
-            transition(private_[kPFill], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            x_dispatch(cs_hudless_fill_.Get(), &h, kXFillSrv, kXFillUav, (ow + 7) / 8, (oh + 7) / 8);
-            transition(private_[kPFill], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            fill_ready_ = true;
-        }
     } else if (from_layer) {
         hud_from_scene_ = true;  // (the learned map starts over when this stops)
         // (the check first: the upscaler-output detection into a texture of its own - kPWorld, unused without detection)
-        const bool checking = check && ensure_private(kPWorld, ow, oh, DXGI_FORMAT_R32_FLOAT) && detect_hud_from_scene(c, false, kPWorld);
+        const bool checking = check && ensure_private(kPWorld, ow, oh, DXGI_FORMAT_R32_FLOAT) && detect_hud_from_scene(c, kPWorld);
         for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXHudlessSrv + i, kPUi);
         set_x_uav(kXHudlessUav + 0, kPHudScore); set_x_uav(kXHudlessUav + 1, kPHudScore);
         transition(private_[kPHudScore], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -5467,7 +5383,7 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
         transition(private_[kPHudScore], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     } else if (from_scene) {
         hud_from_scene_ = true;
-        detect_hud_from_scene(c, fill);
+        detect_hud_from_scene(c);
     } else if (hud_from_scene_) {
         // The upscaler's output stopped coming: the learned map starts over.
         hud_from_scene_ = false;
@@ -5735,57 +5651,26 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
             transition(private_[kPRetEncl], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         }
     }
-    // The stretch around them (option): the distance share, in two passes.
-    // (set_motion_reference: the follow texture is every pixel's share of the camera's motion, written with the analysis - cs_ref_frac)
-    const bool ref_follow = motion_ref_ && ref_frac_built_ && keep_att && !shared && private_[kPRamp].width == w && private_[kPRamp].height == h;
-    const bool ramp = ref_follow || (!motion_ref_ && keep_att && !shared && stretch > 0 && ensure_private(kPRampRows, w, h, DXGI_FORMAT_R8_UNORM) &&
-                                     ensure_private(kPRamp, w, h, DXGI_FORMAT_R8_UNORM));
-    if (ramp && !ref_follow) {
-        XConstants a = c;
-        a.mv_size[0] = static_cast<std::uint32_t>(std::clamp(stretch, 1, 32));
-        for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXRowsSrv + i, kPAttached);
-        set_x_uav(kXRowsUav + 0, kPRampRows); set_x_uav(kXRowsUav + 1, kPRampRows);
-        transition(private_[kPRampRows], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        x_dispatch(cs_ramp_rows_.Get(), &a, kXRowsSrv, kXRowsUav, (c.rect[2] + 7) / 8, (c.rect[3] + 7) / 8);
-        transition(private_[kPRampRows], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXRampSrv + i, kPRampRows);
-        set_x_uav(kXRampUav + 0, kPRamp); set_x_uav(kXRampUav + 1, kPRamp);
-        transition(private_[kPRamp], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        x_dispatch(cs_ramp_.Get(), &a, kXRampSrv, kXRampUav, (c.rect[2] + 7) / 8, (c.rect[3] + 7) / 8);
-        transition(private_[kPRamp], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    }
     pass_stamp(kPassCharacter);
-    // (16 bits: the follow share moves pixels by up to hundreds of px; x, y the turn's shares, z the movement's - see cs_mask.
-    // Not with the share: the warp reads the shares and the HUD themselves - see ow_mask_at)
-    // (dev, set_share_full_mask: with the share too - as 2.0.0 - the warp mask at output resolution, the warp reading it)
-    const bool direct = shared && !share_full_mask_;
-    if (direct) {
-        if (private_[kPWarpMask].texture) retire(kPWarpMask);
-    } else if (!ensure_private(kPWarpMask, ow, oh, DXGI_FORMAT_R16G16B16A16_UNORM)) {
-        return nullptr;
-    }
     set_x_srv(kXMaskSrv + 0, kPHudScore);
     set_x_srv(kXMaskSrv + 1, keep_att ? kPAttached : kPHudScore);
     set_x_srv(kXMaskSrv + 2, world ? kPWorld : kPHudScore);
-    set_x_srv(kXMaskSrv + 3, ramp ? kPRamp : shared && sight_cell ? kPRetEncl : kPHudScore);
+    set_x_srv(kXMaskSrv + 3, shared && sight_cell ? kPRetEncl : kPHudScore);
     for (UINT i = 4; i < kXSrvCount; ++i) set_x_srv(kXMaskSrv + i, kPHudScore);
     if (confirmed_tiles) set_x_srv(kXMaskSrv + 4, kPHudTiles);
     if (shared) set_x_srv(kXMaskSrv + 5, kPShare);  // (t5: the two shares, see cs_mask)
-    // (set_mask_smooth: cs_mask into a scratch texture, cs_mask_smooth from there into the mask - the warp mask stays as it is)
-    const bool smooth = mask_smooth_ && direct && shared && ensure_private(kPMaskRaw, ow, oh, DXGI_FORMAT_R8_UNORM);
+    // (set_mask_smooth: cs_mask into a scratch texture, cs_mask_smooth from there into the mask)
+    const bool smooth = mask_smooth_ && shared && ensure_private(kPMaskRaw, ow, oh, DXGI_FORMAT_R8_UNORM);
     const PrivateId mask_out = smooth ? kPMaskRaw : kPMask;
-    set_x_uav(kXMaskUav + 0, mask_out); set_x_uav(kXMaskUav + 1, direct ? mask_out : kPWarpMask);
-    c.flags = (hud ? 4u : 0u) | (keep_att ? 8u : 0u) | (world ? 64u : 0u) | (world && world_half ? 65536u : 0u) | (ramp ? 128u : 0u) | (confirmed_tiles ? 256u : 0u) |
-              (shared ? 512u : 0u) | (direct ? 1024u : 0u) | (shared && sight_cell ? 2048u : 0u) | (outline_scenery_ ? 4096u : 0u) | (carried_edge_ ? 8192u : 0u) | (outline_wide_ ? 16384u : 0u) |
+    set_x_uav(kXMaskUav + 0, mask_out); set_x_uav(kXMaskUav + 1, mask_out);
+    c.flags = (hud ? 4u : 0u) | (keep_att ? 8u : 0u) | (world ? 64u : 0u) | (world && world_half ? 65536u : 0u) | (confirmed_tiles ? 256u : 0u) |
+              (shared ? 512u : 0u) | (shared && sight_cell ? 2048u : 0u) | (outline_scenery_ ? 4096u : 0u) | (carried_edge_ ? 8192u : 0u) | (outline_wide_ ? 16384u : 0u) |
               (motion_ref_ && ref_built_ && !shared ? 32768u : 0u);
     c.groups_x = sight_cell;
     if (pass_limits_) c.flags |= 268435456u;  // (groups with nothing carried around them: the HUD alone - see cs_mask)
     if (progressive_exact_) c.flags |= 536870912u;  // (each test's reads only where the one before passed - see cs_mask)
     if (shared && sight_cell) transition(private_[kPRetEncl], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    stretch_built_ = ramp || shared;  // (the warp's follow share: flag 128)
-    share_mask_built_ = direct;
     transition(private_[mask_out], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    if (!direct) transition(private_[kPWarpMask], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     x_dispatch(cs_mask_.Get(), &c, kXMaskSrv, kXMaskUav, (ow + 7) / 8, (oh + 7) / 8);
     transition(private_[mask_out], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     if (smooth) {
@@ -5797,14 +5682,13 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
     } else if (private_[kPMaskRaw].texture) {
         retire(kPMaskRaw);
     }
-    if (!direct) transition(private_[kPWarpMask], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     mask_ready_ = true;
     built_mask_ = true;
     pass_stamp(kPassMask);
     return private_[kPMask].texture.Get();
 }
 
-bool Renderer::detect_hud_from_scene(const XConstants& base, bool fill, PrivateId out) {
+bool Renderer::detect_hud_from_scene(const XConstants& base, PrivateId out) {
     const UINT ow = private_[kPBackbuffer].width, oh = private_[kPBackbuffer].height;
     XConstants c = base;
     c.grid[0] = (ow + kSceneTile - 1) / kSceneTile; c.grid[1] = (oh + kSceneTile - 1) / kSceneTile;
@@ -5850,23 +5734,6 @@ bool Renderer::detect_hud_from_scene(const XConstants& base, bool fill, PrivateI
     run(cs_scene_wash_finish_.Get(), 0, 1, 0, 1, 1);
     run(cs_scene_tiles_.Get(), 2, 1, 2, c.grid[0], c.grid[1]);  // tile set 1 over predictor 2
     run(cs_scene_hud_.Get(), 2, 1, 0, (ow + 15) / 16, (oh + 15) / 16);  // (2x2 pixels a thread - see cs_scene_hud)
-    // (alpha marks the filled pixels: the game's format when it has one, half-float otherwise)
-    const DXGI_FORMAT fill_format = private_[kPBackbuffer].format == DXGI_FORMAT_R11G11B10_FLOAT ? DXGI_FORMAT_R16G16B16A16_FLOAT
-                                                                                                : private_[kPBackbuffer].format;
-    if (fill && ensure_private(kPFill, ow, oh, fill_format)) {
-        transition(private_[kPHudScore], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        set_x_srv(kXFillSrv + 0, kPBackbuffer);
-        set_x_srv(kXFillSrv + 1, kPScene);
-        set_x_srv(kXFillSrv + 2, kPHudScore);
-        for (UINT i = 3; i < kXSrvCount; ++i) set_x_srv(kXFillSrv + i, kPScene);
-        set_x_uav(kXFillUav + 0, kPFill);
-        device_->CreateUnorderedAccessView(scene_fit_.Get(), nullptr, &raw, cpu(note_desc(kXFillUav + 1, scene_fit_.Get())));
-        transition(private_[kPFill], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        c.rect[0] = 2; c.rect[1] = 1; c.rect[2] = 0; c.rect[3] = 0;
-        x_dispatch(cs_scene_fill_.Get(), &c, kXFillSrv, kXFillUav, (ow + 7) / 8, (oh + 7) / 8);
-        transition(private_[kPFill], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        fill_ready_ = true;
-    }
     // The HUD pixel count and the passes' times go to the log - only while it is written (set_log_stamps).
     if (log_stamps_) {
         auto to_copy = transition_barrier(scene_fit_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -6146,11 +6013,11 @@ bool Renderer::set_split(bool on) {
     for (auto& b : back_) b = Private{};  // (the GPU is idle - see wait_idle above)
     info_b_ = SetInfo{};
     if (on) {
-        shown_.mask = mask_ready_; shown_.fill = fill_ready_; shown_.stretch = stretch_built_; shown_.share_mask = share_mask_built_;
+        shown_.mask = mask_ready_;
         shown_.game_vectors = game_vectors_; shown_.flow_ui_masked = flow_ui_masked_; shown_.share_orbit = share_orbit_;
         shown_.blend_linear = blend_linear_; shown_.layer_linear = layer_linear_; shown_.layer_full = layer_full_; shown_.layer_trust = layer_trust_;
     }
-    else { mask_ready_ = shown_.mask; fill_ready_ = shown_.fill; }
+    else { mask_ready_ = shown_.mask; }
     private_[kPPrevious] = Private{};  // (with split queues an alias of a shown texture)
     previous_valid_ = false;
     pending_show_ = 0; release_wait_ = 0;
@@ -6165,13 +6032,12 @@ ID3D12GraphicsCommandList* Renderer::begin_intake() {
     if (!split_) return begin_frame();
     std::fill(std::begin(seam_fresh_), std::end(seam_fresh_), false);
     built_mask_ = false;
-    fill_ready_ = false;
     return begin(1);
 }
 
 Renderer::FrameMeta Renderer::made_meta() const {
     FrameMeta m;
-    m.mask = built_mask_; m.fill = fill_ready_; m.stretch = stretch_built_; m.share_mask = share_mask_built_;
+    m.mask = built_mask_;
     m.game_vectors = game_vectors_; m.flow_ui_masked = flow_ui_masked_; m.share_orbit = share_orbit_;
     m.blend_linear = blend_linear_; m.layer_linear = layer_linear_; m.layer_full = layer_full_; m.layer_trust = layer_trust_;
     return m;
@@ -6280,7 +6146,7 @@ bool Renderer::rotate_previous_colour(PrivateId from) {
     return true;
 }
 
-static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "ObjKindA", "ObjKindB", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "Fill", "RampRows", "Ramp", "WarpMask", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "HudLearned", "HudTiles", "Still", "GrowA", "GrowB", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "ShareT2", "ShareHalf", "RecColour", "RecUi", "ShareSeam", "AttHist", "MaskRaw", "GunMove", "MotionProbe", "MotionGame", "Stencil", "StenCellsA", "StenCellsB", "StenMask", "StenGrowA", "StenGrowB", "StenAge", "StenLumaA", "StenLumaB", "StenElig", "StenFringeA", "StenFringeB", "DepthVA", "DepthVB", "ShareSm", "ShareSmA", "ProbeFoot", "LayerPrev", "VmCover"};
+static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "ObjKindA", "ObjKindB", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "Ramp", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "HudLearned", "HudTiles", "Still", "GrowA", "GrowB", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "ShareT2", "ShareHalf", "RecColour", "RecUi", "ShareSeam", "AttHist", "MaskRaw", "GunMove", "MotionProbe", "MotionGame", "Stencil", "StenCellsA", "StenCellsB", "StenMask", "StenGrowA", "StenGrowB", "StenAge", "StenLumaA", "StenLumaB", "StenElig", "StenFringeA", "StenFringeB", "DepthVA", "DepthVB", "ShareSm", "ShareSmA", "ProbeFoot", "LayerPrev", "VmCover"};
 
 UINT Renderer::note_desc(UINT index, ID3D12Resource* r) {
     if (seam_audit_) desc_res_[index] = r;
@@ -6376,7 +6242,7 @@ void Renderer::drop_sets() {
     }
     for (auto& [gen, opened] : opened_sets_) retire_texture(opened);
     opened_sets_.clear();
-    pending_show_ = 0; release_wait_ = 0; shown_.mask = shown_.fill = false;
+    pending_show_ = 0; release_wait_ = 0; shown_.mask = false;
     info_p_ = info_f_ = info_b_ = SetInfo{};
 }
 
@@ -6425,7 +6291,7 @@ void Renderer::transition(Private& p, D3D12_RESOURCE_STATES to) {
 
 bool Renderer::open_session(DWORD pid, std::uint64_t session, std::string& error) {
     wait_idle();
-    pending_show_ = 0; release_wait_ = 0; shown_.mask = shown_.fill = false;
+    pending_show_ = 0; release_wait_ = 0; shown_.mask = false;
     info_p_ = info_f_ = info_b_ = SetInfo{};
     fence_game_.Reset();
     for (auto& slot : shared_) for (auto& t : slot) t = SharedTex{};
@@ -7847,9 +7713,9 @@ std::string Renderer::memory_report() {
 
 bool Renderer::read_back(int which, std::vector<std::uint16_t>& pixels, std::uint32_t& w, std::uint32_t& h) {
     const SeamTool seam_tool(seam_tool_);  // (not the warp's reads - see seam_report)
-    static const PrivateId kWhich[] = {kPBackbuffer, kPOutput, kPScene, kPDepth, kPMotion, kPObject, kPMask, kPHudScore, kPWorld, kPFill,
+    static const PrivateId kWhich[] = {kPBackbuffer, kPOutput, kPScene, kPDepth, kPMotion, kPObject, kPMask, kPHudScore, kPWorld, kPCount,
                                        kPStashColor, kPStashDepth, kPStashMotion, kPFlowB, kPStashHudless, kPStash2Color, kPStash2Hudless,
-                                       kPStash2Depth, kPStash2Motion, kPHudless, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPUi, kPWarpMask, kPCount, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPCount, kPCount, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPCount, kPCount, kPRetCells, kPCount, kPCount, kPCount, kPCount, kPPrevious};
+                                       kPStash2Depth, kPStash2Motion, kPHudless, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPUi, kPCount, kPCount, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPCount, kPCount, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPCount, kPCount, kPRetCells, kPCount, kPCount, kPCount, kPCount, kPPrevious};
     // (kPCount: a number no longer in use - the others keep theirs)
     if (which < 0 || which >= int(std::size(kWhich)) || kWhich[which] == kPCount) return false;
     auto& p = split_ && shown_id(kWhich[which]) ? front_[kWhich[which]] : private_[kWhich[which]];
@@ -7968,9 +7834,9 @@ bool Renderer::read_back_previous(std::vector<std::uint16_t>& pixels, std::uint3
 
 bool Renderer::write_back(int which, const std::vector<std::uint16_t>& pixels, std::uint32_t w, std::uint32_t h) {
     const SeamTool seam_tool(seam_tool_);  // (not the warp's reads - see seam_report)
-    static const PrivateId kWhich[] = {kPBackbuffer, kPOutput, kPScene, kPDepth, kPMotion, kPObject, kPMask, kPHudScore, kPWorld, kPFill,
+    static const PrivateId kWhich[] = {kPBackbuffer, kPOutput, kPScene, kPDepth, kPMotion, kPObject, kPMask, kPHudScore, kPWorld, kPCount,
                                        kPStashColor, kPStashDepth, kPStashMotion, kPFlowB, kPStashHudless, kPStash2Color, kPStash2Hudless,
-                                       kPStash2Depth, kPStash2Motion, kPHudless, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPUi, kPWarpMask, kPCount, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPCount, kPCount, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPCount, kPCount, kPRetCells, kPCount, kPCount, kPCount, kPCount, kPPrevious};
+                                       kPStash2Depth, kPStash2Motion, kPHudless, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPUi, kPCount, kPCount, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPCount, kPCount, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPCount, kPCount, kPRetCells, kPCount, kPCount, kPCount, kPCount, kPPrevious};
     if (which < 0 || which >= int(std::size(kWhich)) || kWhich[which] == kPCount || pixels.size() < std::size_t(w) * h * 4) return false;
     auto& p = split_ && shown_id(kWhich[which]) ? front_[kWhich[which]] : private_[kWhich[which]];
     if (!p.texture) return false;

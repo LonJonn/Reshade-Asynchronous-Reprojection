@@ -321,7 +321,6 @@ public:
     // attached. 0.75 held RE Requiem's Leon lagging a turn's start - his edges flickered, seq_1 +10% over e89f586; 0.3 +3%,
     // the synthetic gun and characters' gains kept; the synthetic orbit_start's lagging character worse, +10..+78%)
     void set_att_cut(int k) { att_cut_ = k; }
-    void set_share_full_mask(bool on) { share_full_mask_ = on; }  // (dev: the warp mask at output resolution with the share, as 2.0.0)
     void set_outline_scenery(bool on) { outline_scenery_ = on; }  // (outlines held only on what the share counts as scenery)
     // (this frame's projection differs from the one before - a zoom: what the camera carries learns nothing from it, see
     // share_measure_at's flag 1024; zoom_freeze on by default - Cyberpunk seq_2: the gun leaving aim while walking held whole
@@ -442,8 +441,8 @@ public:
     // output, also predict the scene behind the HUD for the own warp. Returns the R8 mask at output
     // resolution, kept for the frame's outputs.
     ID3D12Resource* build_no_warp_mask(const IngestedSource& src, const float clip_to_prev_clip[16], bool hud, bool attached,
-                                       bool keep_attached, bool depth_inverted = true, bool combined = false, bool fill = false,
-                                       int stretch = 0,  // render px the scenery around the character/weapon stretches over (0: off)
+                                       bool keep_attached, bool depth_inverted = true, bool combined = false, bool fill = false,  // fill, stretch: unused, only so main.cpp still compiles
+                                       int stretch = 0,
                                        bool reticles = false, bool share = false);  // sight reticles drawn without depth: held inside a sight's window (option, see cs_ret_enclose)
     // Camera estimation (games without a camera): motion vector (raw) and depth on a grid over the render
     // rect, 4 floats per sample (mv.x, mv.y, depth, valid). Submits the frame's work so far and waits.
@@ -559,13 +558,13 @@ private:
         DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
         D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     };
-    enum PrivateId { kPBackbuffer, kPHudless, kPUi, kPDepth, kPMotion, kPZeroUi, kPOutput, kPObject, kPObjKindA, kPObjKindB, kPPrevious, kPHudScore, kPMask, kPScene, kPAttached, kPWorld, kPFill, kPRampRows, kPRamp, kPWarpMask, kPHudKind, kPStashColor, kPStashDepth, kPStashMotion, kPStashHudless, kPStash2Color, kPStash2Hudless, kPStash2Depth, kPStash2Motion, kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB, kPRetCells, kPRetEncl, kPHudLearned, kPHudTiles, kPStill, kPGrowA, kPGrowB, kPProbe, kPProbeTilesA, kPProbeTilesB, kPShareA, kPShareB, kPShareT, kPShare, kPShareT2, kPShareHalf, kPRecColour, kPRecUi, kPShareSeam, kPAttHist, kPMaskRaw, kPGunMove, kPMotionProbe, kPMotionGame, kPStencil, kPStenCellsA, kPStenCellsB, kPStenMask, kPStenGrowA, kPStenGrowB, kPStenAge, kPStenLumaA, kPStenLumaB, kPStenElig, kPStenFringeA, kPStenFringeB, kPDepthVA, kPDepthVB, kPShareSm, kPShareSmA, kPProbeFoot, kPLayerPrev, kPVmCover, kPCount };
+    enum PrivateId { kPBackbuffer, kPHudless, kPUi, kPDepth, kPMotion, kPZeroUi, kPOutput, kPObject, kPObjKindA, kPObjKindB, kPPrevious, kPHudScore, kPMask, kPScene, kPAttached, kPWorld, kPRamp, kPHudKind, kPStashColor, kPStashDepth, kPStashMotion, kPStashHudless, kPStash2Color, kPStash2Hudless, kPStash2Depth, kPStash2Motion, kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB, kPRetCells, kPRetEncl, kPHudLearned, kPHudTiles, kPStill, kPGrowA, kPGrowB, kPProbe, kPProbeTilesA, kPProbeTilesB, kPShareA, kPShareB, kPShareT, kPShare, kPShareT2, kPShareHalf, kPRecColour, kPRecUi, kPShareSeam, kPAttHist, kPMaskRaw, kPGunMove, kPMotionProbe, kPMotionGame, kPStencil, kPStenCellsA, kPStenCellsB, kPStenMask, kPStenGrowA, kPStenGrowB, kPStenAge, kPStenLumaA, kPStenLumaB, kPStenElig, kPStenFringeA, kPStenFringeB, kPDepthVA, kPDepthVB, kPShareSm, kPShareSmA, kPProbeFoot, kPLayerPrev, kPVmCover, kPCount };
 
     // What the warp reads of a frame taken in besides its textures (the intake in the game, step 2a): with split queues
     // the shown frame's, made by the intake and handed over with the set (show_intake, set_split); the single queue reads
     // the intake's own values where it has no shown_ field. One block, so the exe can be handed it with the set.
     struct FrameMeta {
-        bool mask = false, fill = false, stretch = false, share_mask = false;
+        bool mask = false;
         bool game_vectors = false, flow_ui_masked = false, share_orbit = false;
         // (the layer's verdicts read back from the intake - see begin)
         bool blend_linear = false, layer_linear = false, layer_full = false;
@@ -584,7 +583,7 @@ private:
     bool rotate_previous_colour(PrivateId from);
     // The textures the warp reads, kept twice with split queues (front_: the shown set).
     static bool shown_id(PrivateId id) {
-        return id == kPBackbuffer || id == kPHudless || id == kPUi || id == kPDepth || id == kPMask || id == kPFill || id == kPWarpMask || id == kPShare || id == kPGunMove;
+        return id == kPBackbuffer || id == kPHudless || id == kPUi || id == kPDepth || id == kPMask || id == kPShare || id == kPGunMove;
     }
     const Private& shown(PrivateId id) const { return split_ && shown_id(id) ? front_[id] : private_[id]; }
     void swap_shown(bool rotate = false);  // exchanges the two sets (and the per-texture descriptors); rotate: the three (three_sets_)
@@ -630,7 +629,7 @@ private:
                  std::uint32_t source_w = 0, std::uint32_t source_h = 0);
     void create_swapchain_views();
     // HUD in this frame from the upscaler's output (into the HUD score texture, 1 = HUD).
-    bool detect_hud_from_scene(const struct XConstants& base, bool fill, PrivateId out = kPHudScore);
+    bool detect_hud_from_scene(const struct XConstants& base, PrivateId out = kPHudScore);
     bool take_viewmodel(const SlotMeta& m, ID3D12Resource* source, int slot, const Rect2& depth_rect, std::uint32_t w, std::uint32_t h);
     void viewmodel_character(const struct XConstants& analysis);
     void set_x_srv(UINT index, PrivateId id, bool from_shown = false);
@@ -682,8 +681,7 @@ private:
     bool split_ = false;
     std::uint64_t pending_show_ = 0;   // intake fence value after which the written set can be shown
     std::uint64_t release_wait_ = 0;   // realtime fence value the intake waits for before rewriting (swap)
-    bool built_mask_ = false, stretch_built_ = false;
-    bool share_mask_built_ = false;  // (the warp reads the shares and the HUD mask, no warp mask - ow_mask_at)
+    bool built_mask_ = false;
     // Own motion estimation (games that give depth but no motion vectors): fills the motion texture from
     // the picture of this game frame and the previous one. Called by ingest, between the depth and the
     // motion samples.
@@ -719,7 +717,7 @@ private:
     // Passes with the second constant block and 10 SRVs (the XPAR warp and the moving objects).
     void w_dispatch(ID3D12PipelineState* pso, const void* constants, const float w[kWConstants], UINT table, UINT groups_x, UINT groups_y);
     bool ensure_hud_gate();
-    ComPtr<ID3D12PipelineState> cs_hudless_clear_, cs_hudless_count_, cs_hudless_score_, cs_hudless_fill_, cs_layer_hud_, cs_layer_check_clear_, cs_layer_check_, cs_layer_keep_, cs_obj_join_init_, cs_obj_join_, cs_obj_join_final_, cs_still_, cs_hold_fill_, cs_grow_init_, cs_grow_clear_, cs_grow_, cs_grow_final_, cs_copy4_;
+    ComPtr<ID3D12PipelineState> cs_hudless_clear_, cs_hudless_count_, cs_hudless_score_, cs_layer_hud_, cs_layer_check_clear_, cs_layer_check_, cs_layer_keep_, cs_obj_join_init_, cs_obj_join_, cs_obj_join_final_, cs_still_, cs_hold_fill_, cs_grow_init_, cs_grow_clear_, cs_grow_, cs_grow_final_, cs_copy4_;
     bool viewmodel_ = false;  // set_viewmodel
     int viewmodel_view_ = 0;
     float vm_range_[2] = {0, 0};  // (the first-person depth range of the frame last taken in - take_viewmodel)
@@ -739,7 +737,7 @@ private:
     int layer_faint_est_ = 1;
     bool flow_ui_ = false, flow_ui_masked_ = false, flow_ui_off_ = false;  // (the motion estimate this frame: the HUD layer given / left out - fl_under_hud)
     bool ui_synth_last_ = false, colour_unblend_ = true, unblend_exact_ = false;  // (kPUi holds the layer cs_hudless_ui made from the last frame)
-    bool share_whole_ = false, att_smooth_ = true, att_hist_valid_ = false, share_full_mask_ = false, ui_from_hudless_ = true, share_seam_ = false, hud_keep_check_ = false, attached_est_ = false, attached_carried_ = true, chars_carried_ = false, outline_scenery_ = false, carried_edge_ = true, outline_wide_ = false, game_vectors_ = false;
+    bool share_whole_ = false, att_smooth_ = true, att_hist_valid_ = false, ui_from_hudless_ = true, share_seam_ = false, hud_keep_check_ = false, attached_est_ = false, attached_carried_ = true, chars_carried_ = false, outline_scenery_ = false, carried_edge_ = true, outline_wide_ = false, game_vectors_ = false;
     std::uint64_t shown_serial_ = 0;
     bool ret_cells_old_ = false;
     bool mask_smooth_ = false;
@@ -774,7 +772,7 @@ private:
     bool learning_stalled_ = true;
     std::uint32_t detection_idle_ = 0;  // game frames since the HUD was last detected (build_no_warp_mask)
     std::uint32_t scene_idle_ = 0;      // game frames since the upscaler's output last came (ingest)
-    ComPtr<ID3D12PipelineState> cs_attached_, cs_ref_pick_, cs_ref_frac_, cs_depth_vec_, cs_share_weights_, cs_ref_raw_, cs_share_rows_, cs_share_cols_, cs_analyze_, cs_reduce_, cs_hud_, cs_mask_, cs_clear_score_, cs_hud_count_, cs_clear_counts_, cs_hud_apply_, cs_hud_gate_, cs_sample_, cs_tint_, cs_hud_tiles_, cs_hud_spread_, cs_scene_clear_, cs_scene_accum_, cs_scene_finish_, cs_scene_tiles_, cs_scene_hud_, cs_scene_fill_, cs_scene_grey_, cs_scene_grey_finish_, cs_scene_wash_, cs_scene_wash_finish_, cs_mask_smooth_, cs_hudless_ui_, cs_hudless_keep_, cs_layer_unblend_, cs_layer_seam_clear_, cs_ramp_rows_, cs_ramp_, cs_flow_luma_, cs_flow_feat_, cs_flow_search_, cs_flow_search_par_, cs_flow_lk_, cs_flow_median_, cs_flow_motion_, cs_flow_fill_, cs_camera_fill_, cs_probe_tiles_, cs_probe_clear_, cs_probe_score_, cs_share_measure_, cs_share_blur_, cs_share_bins_, cs_share_final_, cs_share_up_, cs_share_seam_, cs_att_hist_, cs_rec_down_, cs_vm_character_;
+    ComPtr<ID3D12PipelineState> cs_attached_, cs_ref_pick_, cs_ref_frac_, cs_depth_vec_, cs_share_weights_, cs_ref_raw_, cs_share_rows_, cs_share_cols_, cs_analyze_, cs_reduce_, cs_hud_, cs_mask_, cs_clear_score_, cs_hud_count_, cs_clear_counts_, cs_hud_apply_, cs_hud_gate_, cs_sample_, cs_tint_, cs_hud_tiles_, cs_hud_spread_, cs_scene_clear_, cs_scene_accum_, cs_scene_finish_, cs_scene_tiles_, cs_scene_hud_, cs_scene_grey_, cs_scene_grey_finish_, cs_scene_wash_, cs_scene_wash_finish_, cs_mask_smooth_, cs_hudless_ui_, cs_hudless_keep_, cs_layer_unblend_, cs_layer_seam_clear_, cs_flow_luma_, cs_flow_feat_, cs_flow_search_, cs_flow_search_par_, cs_flow_lk_, cs_flow_median_, cs_flow_motion_, cs_flow_fill_, cs_camera_fill_, cs_probe_tiles_, cs_probe_clear_, cs_probe_score_, cs_share_measure_, cs_share_blur_, cs_share_bins_, cs_share_final_, cs_share_up_, cs_share_seam_, cs_att_hist_, cs_rec_down_, cs_vm_character_;
     ComPtr<ID3D12PipelineState> cs_sten_clear_, cs_sten_hist_, cs_sten_cells_, cs_sten_flood_, cs_sten_apply_, cs_sten_count_, cs_sten_grow_init_, cs_sten_grow_, cs_sten_age_, cs_sten_close_, cs_sten_comp_clear_, cs_sten_comp_count_, cs_sten_comp_max_, cs_sten_prune_, cs_sten_luma_, cs_sten_elig_, cs_sten_fringe_, cs_sten_fringe_apply_;
     // Sight reticles (option): where a sight's window is (see cs_ret_enclose).
     ComPtr<ID3D12PipelineState> cs_ret_cells_, cs_ret_cells_flat_, cs_ret_enclose_, cs_ret_args_, cs_ret_connect_;
@@ -871,7 +869,6 @@ private:
     double hud_scene_pixels_ = 1;
     HudStats hud_stats_;
     bool mask_ready_ = false, reset_hud_ = false;
-    bool fill_ready_ = false;  // the scene behind the HUD was predicted for the current source (own warp)
     ComPtr<ID3D12Resource> partials_, sums_, fit_readback_;
     UINT partial_groups_ = 0;
     bool fit_pending_[kRing] = {};

@@ -618,7 +618,7 @@ int main(int argc, char** argv) {
             if (std::getenv("FW_MASKHASH")) {
                 static int built = 0;
                 ++built;
-                for (const int which : {6, 7, 8, 9, 27}) {
+                for (const int which : {6, 7, 8}) {
                     std::vector<std::uint16_t> data;
                     std::uint32_t dw = 0, dh = 0;
                     std::uint64_t hash = 1469598103934665603ull;
