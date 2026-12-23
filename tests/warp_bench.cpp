@@ -8,8 +8,12 @@
 //   size <w> <h> <render w> <render h>                       once, first
 //   mask <jitter sign> <margin> | mask none                  for the frames after it (as shipped: 1 1; before 227070a: 0 0)
 //   set <option> <value>                                     see apply_option
+//   (a prefix without a frame.f16: a frame without HUD)
 //   frame <path prefix> <camera file> <which> <basis: 12>    a new game frame; which: prev2 | prev | current (the camera file's names);
 //                                                            basis: position, right, up, forward
+//   crop <x> <y> <w> <h>                                     only this part of the warped pictures is written (w 0: all)
+//   dump <name> <n>                                          Renderer::read_back's texture n written
+//   cost <label>                                             GPU time per warp and per frame taken in since the last one
 //   warp <name> <yaw> <pitch> [<right> <ahead>] [discard]    one refresh of it: radians and units; discard: timed, not written
 #include "addon/adapters/plane_source.hpp"
 #include "addon/adapters/stalker2_first_person.hpp"
@@ -22,6 +26,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -53,11 +58,22 @@ void save(const fs::path& path, const std::vector<std::uint16_t>& px, std::uint3
     f.write(reinterpret_cast<const char*>(px.data()), std::streamsize(px.size() * 2));
     need(bool(f), "writing a picture");
 }
-float half(std::uint16_t h) {
+float half_slow(std::uint16_t h) {
     const int e = h >> 10 & 31, m = h & 1023;
     const float v = e == 0 ? std::ldexp(float(m), -24) : std::ldexp(float(m + 1024), e - 25);
     return h & 0x8000 ? -v : v;
 }
+float half(std::uint16_t h) {
+    static const std::vector<float> all = [] { std::vector<float> t(65536); for (unsigned i = 0; i < 65536; ++i) t[i] = half_slow(std::uint16_t(i)); return t; }();
+    return all[h];
+}
+struct Lap {  // where the time goes
+    std::map<std::string, double> ms;
+    std::int64_t at = 0;
+    void start() { LARGE_INTEGER t; QueryPerformanceCounter(&t); at = t.QuadPart; }
+    void end(const char* what) { const auto was = at; start(); LARGE_INTEGER f; QueryPerformanceFrequency(&f); ms[what] += double(at - was) * 1000 / double(f.QuadPart); }
+    void print() const { for (const auto& [k, v] : ms) std::printf("time %s %.1f s\n", k.c_str(), v / 1000); }
+} g_lap;
 
 struct Gpu {  // the game's device
     ComPtr<ID3D12Device> device;
@@ -129,7 +145,12 @@ struct Gpu {  // the game's device
 };
 ComPtr<ID3D12Resource> upload_picture(Gpu& g, const Half4& p) {  // R10G10B10A2, as S.T.A.L.K.E.R. 2's
     std::vector<std::uint32_t> v(std::size_t(p.w) * p.h);
-    auto unorm = [](std::uint16_t x) { return std::uint32_t(std::clamp(half(x), 0.0f, 1.0f) * 1023.0f + 0.5f); };
+    static const std::vector<std::uint16_t> table = [] {
+        std::vector<std::uint16_t> t(65536);
+        for (unsigned i = 0; i < 65536; ++i) { const float x = half(std::uint16_t(i)); t[i] = std::uint16_t((x > 0 ? std::min(x, 1.0f) : 0.0f) * 1023.0f + 0.5f); }
+        return t;
+    }();
+    auto unorm = [](std::uint16_t x) { return std::uint32_t(table[x]); };
     for (std::size_t i = 0; i < v.size(); ++i) v[i] = unorm(p.v[i * 4]) | unorm(p.v[i * 4 + 1]) << 10 | unorm(p.v[i * 4 + 2]) << 20 | 3u << 30;
     return g.upload(v.data(), p.w, p.h, 4, DXGI_FORMAT_R10G10B10A2_UNORM);
 }
@@ -215,12 +236,14 @@ public:
         renderer_.set_viewmodel(true);
     }
     void mask(bool on, int sign, float margin) { mask_.on = on; mask_.sign = sign; mask_.margin = margin; }
-    bool apply_option(const std::string&, double) { return false; }
+    bool apply_option(const std::string&, double) { return false; }  // (for what is tried out)
 
     void frame(const std::string& prefix, const std::string& cameras, const std::string& which, const double (&b)[12]) {
-        const Half4 picture = load(prefix + "frame.f16"), hudless = load(prefix + "hudless.f16"), depth = load(prefix + "depth.f16"), motion = load(prefix + "motion.f16");
+        g_lap.start();
+        const Half4 hudless = load(prefix + "hudless.f16"), picture = fs::exists(prefix + "frame.f16") ? load(prefix + "frame.f16") : hudless, depth = load(prefix + "depth.f16"), motion = load(prefix + "motion.f16");
         need(picture.w == w_ && picture.h == h_ && hudless.w == w_ && hudless.h == h_ && depth.w == dw_ && depth.h == dh_ && motion.w == dw_ && motion.h == dh_, "the frame's sizes");
-        auto pt = upload_picture(g_, picture), ht = upload_picture(g_, hudless);
+        g_lap.end("reading");
+        auto ht = upload_picture(g_, hudless), pt = fs::exists(prefix + "frame.f16") ? upload_picture(g_, picture) : ht;
         auto dt = upload_floats<float, 1>(g_, depth, DXGI_FORMAT_R32_FLOAT, half);
         auto mt = upload_floats<std::uint16_t, 2>(g_, motion, DXGI_FORMAT_R16G16_FLOAT, [](std::uint16_t v) { return v; });
         const GameCamera c = read_camera(cameras, which);
@@ -235,6 +258,7 @@ public:
         for (int i = 0; i < 3; ++i) { cam.pos[i] = float(b[i]); cam.right[i] = float(b[3 + i]); cam.up[i] = float(b[6 + i]); cam.fwd[i] = float(b[9 + i]); }
         cam.fov = 2 * std::atan(1 / c.proj[0]); cam.aspect = float(w_) / float(h_);
 
+        g_lap.end("uploading");
         float limit = 0;
         ID3D12Resource* cover = nullptr;
         if (mask_.on) {
@@ -247,6 +271,7 @@ public:
             cover = mask_.make(g_, f, limit);
         }
 
+        g_lap.end("mask");
         const std::uint64_t id = ++frame_id_;
         ID3D12GraphicsCommandList* l = g_.list.Get();
         const auto common = D3D12_RESOURCE_STATE_COMMON;
@@ -282,10 +307,12 @@ public:
         for (auto& s : sh.slots) InterlockedCompareExchange(&s.state, kFree, kReading);
         std::memcpy(projection_.data(), c.proj, 64);
         first_ = true;
+        g_lap.end("taking in");
         std::printf("frame %s: mask %d, intake %.3f ms GPU\n", prefix.c_str(), int(source_.has_viewmodel), renderer_.last_intake_gpu_ms());
     }
 
     void warp(const std::string& name, double yaw, double pitch, double side, double ahead, bool keep) {
+        g_lap.start();
         auto* list = renderer_.begin_frame();
         LatewarpInputs in = renderer_.latewarp_inputs(source_, true, true);
         in.depth_inverted = true;
@@ -303,13 +330,21 @@ public:
         first_ = false;
         renderer_.finish_frame(true, 0, true);
         need(renderer_.wait_idle(), "the GPU");
+        g_lap.end("warping");
         if (!keep) return;
         std::vector<std::uint16_t> px;
         std::uint32_t w = 0, h = 0;
         need(renderer_.read_back(1, px, w, h), "the output");
+        if (crop_.w) {
+            std::vector<std::uint16_t> part(std::size_t(crop_.w) * crop_.h * 4);
+            for (std::uint32_t y = 0; y < crop_.h; ++y) std::memcpy(&part[std::size_t(y) * crop_.w * 4], &px[(std::size_t(crop_.y + y) * w + crop_.x) * 4], std::size_t(crop_.w) * 8);
+            px.swap(part); w = crop_.w; h = crop_.h;
+        }
+        g_lap.end("reading back");
         save(out_ / (name + ".f16"), px, w, h);
-        std::printf("warp %s\n", name.c_str());
+        g_lap.end("writing");
     }
+    void crop(const Rect2& r) { need(r.x + r.w <= w_ && r.y + r.h <= h_, "the crop"); crop_ = r; }
     // A texture of the renderer's written out (read_back's numbers: 19 the HUD-less picture, 26 the UI layer).
     void dump(const std::string& name, int which) {
         std::vector<std::uint16_t> px;
@@ -335,6 +370,7 @@ private:
     Mask mask_;
     NvidiaHybridLogState log_{};
     IngestedSource source_{};
+    Rect2 crop_{};
     CameraBasis basis_{};
     Mat4 projection_{};
     std::uint64_t frame_id_ = 100;
@@ -378,11 +414,13 @@ int wmain(int argc, wchar_t** argv) {
             s >> b;
             if (ok) bench->warp(a, yaw, pitch, side, ahead, b != "discard");
         } else if (what == "dump") { int which = 0; ok = bool(s >> a >> which); if (ok) bench->dump(a, which); }
+        else if (what == "crop") { Rect2 r; ok = bool(s >> r.x >> r.y >> r.w >> r.h); if (ok) bench->crop(r); }
         else if (what == "cost") { s >> a; bench->cost(a.c_str()); }
         else ok = false;
         if (!ok) die("job line: " + line);
     }
     bench->end();
+    g_lap.print();
     std::printf("DONE\n");
     std::fflush(stdout);
     std::_Exit(0);  // (the window, NGX and the shared memory go with the process)
