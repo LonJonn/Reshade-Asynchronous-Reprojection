@@ -17,6 +17,7 @@
 #include "presenter/latewarp12.hpp"
 #include "presenter/nvidia_presenter.hpp"
 #include "presenter/pose.hpp"
+#include "clip_matrices.hpp"
 #include "presenter/renderer.hpp"
 #include <d3dcompiler.h>
 #include <algorithm>
@@ -69,12 +70,6 @@ std::set<std::string> g_missing;  // optional Renderer calls this build no longe
 FW_OPTIONAL(set_log_stamps)
 FW_OPTIONAL(set_camera_scenery)
 FW_OPTIONAL(set_ui_from_hudless)
-FW_OPTIONAL(set_mem_resolution)
-FW_OPTIONAL(set_frames_consecutive)
-FW_OPTIONAL(set_intake_piece)
-FW_OPTIONAL(mark_intake_complete)
-FW_OPTIONAL(intake_break)
-FW_OPTIONAL(set_motion_reference)
 FW_OPTIONAL(set_rig_check)
 FW_OPTIONAL(set_share_whole)
 FW_OPTIONAL(set_projection_changed)
@@ -647,21 +642,17 @@ private:
     }
     void take_in_paced(std::uint64_t id) {
         renderer_.begin_intake();
-        opt_set_intake_piece(renderer_, 0);
         const bool taken = take_in_start(id);
         if (taken && sampled_) {
             renderer_.submit_work();
             const std::uint64_t fence = renderer_.intake_submitted();
             renderer_.wait_for_intake(fence);
             renderer_.begin_intake();
-            opt_set_intake_piece(renderer_, 1);
-            const bool valid = take_in_finish();
+            take_in_finish();
             renderer_.submit_work(true);
-            if (valid) opt_mark_intake_complete(renderer_);
         } else {
-            const bool valid = taken && take_in_finish();
+            if (taken) take_in_finish();
             renderer_.submit_work();
-            if (valid) opt_mark_intake_complete(renderer_);
         }
         renderer_.wait_idle();  // (here only: the results read back frames later come at the same frame every run)
     }
@@ -675,10 +666,7 @@ private:
         const bool hud_from_output = st.hud_from_scene == 1 && m.tex[kScene].valid;
         renderer_.set_keep_previous_colour((st.no_warp_mask != 0 && !game_has_hud_layers_ && !hud_from_output) || (st.hold_reticles != 0 && st.keep_attached != 0));
         opt_set_ui_from_hudless(renderer_, st.use_ui_tags != 0);
-        opt_set_mem_resolution(renderer_, 2u);
-        renderer_.set_viewmodel(viewmodel, 0);  // EDIT (main:1683; the view is a debug picture of XPAR's own warp)
-        opt_set_frames_consecutive(renderer_, m.frame_id == taken_before_ + 1);
-        taken_before_ = m.frame_id;
+        renderer_.set_viewmodel(viewmodel);
         sampled_ = false;
         const bool wants_samples = m.camera.estimated != 0;
         s_ = renderer_.ingest(sh, slot_, [&](const IngestedSource& early) {
@@ -695,7 +683,7 @@ private:
         std::string note = format("\"valid\":%d,\"hudless\":%d,\"ui\":%d,\"depth\":%d,\"scene\":%d,\"ui_from_hudless\":%d,\"derived\":%d,\"motion\":%d,\"estimated\":%d,\"viewmodel\":%d,\"learned\":%u,\"probe\":%u",
                                   s.valid, s.has_hudless, s.has_ui, s.has_depth, s.has_scene, s.ui_from_hudless, s.scene_derived, s.has_motion, s.motion_estimated, s.has_viewmodel,
                                   s.hud_learned, s.hud_candidate);
-        note += format(",\"generated\":%u", m.generated);
+        note += format(",\"generated\":%u", unsigned(s.generated));
         if (!s.valid) { event("intake", note); return false; }
         Camera cam = m.camera;
         if (have_kind_ && ((cam.estimated != 0) != was_estimated_ || s.motion_estimated != was_own_motion_)) {  // main:1821-1836
@@ -735,7 +723,6 @@ private:
         const bool attached_mask = !skip_generic && st.keep_attached && s.has_depth && s.has_motion;         // main:2194
         const bool mask = hud_mask || attached_mask;
         const bool fit_only = skip_generic && module_logged_ && !mask;                                       // main:2199
-        opt_set_motion_reference(renderer_, false);
         opt_set_rig_check(renderer_, true);
         renderer_.analyze_motion(s, cam.clip_to_prev_clip, sx, sy, scale_.valid, inverted, st.near_camera_rule != 0, st.turn_rule != 0, m.frame_id, 0.0f, fit_only);  // EDIT (main:2221)
         renderer_.score_hud_probe(s, cam.clip_to_prev_clip, cam.reset != 0);                                 // main:2266
@@ -755,13 +742,12 @@ private:
             renderer_.hold_characters(s, cam.clip_to_prev_clip, cam.view_to_clip, scale_.valid, inverted);
         }
         was_holding_ = holding;
-        opt_intake_break(renderer_, 2);                                                                      // main:2340
         if (mask) {                                                                                          // main:2341-2351
             IngestedSource for_mask = s;
             if (!st.hud_from_scene) for_mask.has_scene = false;
             if (!st.game_hud_layers) renderer_.reset_layer_trust();
             renderer_.build_no_warp_mask(for_mask, cam.clip_to_prev_clip, hud_mask, s.has_motion && scale_.valid, attached_mask, inverted, st.hud_from_scene == 2,
-                                         false /* fill: own warp */, 0 /* stretch: own warp */, st.hold_reticles != 0, follow_share);  // EDIT
+                                         st.hold_reticles != 0, follow_share);  // EDIT
             sh.presenter.layer_trust = std::uint32_t(std::max(0.0, get_layer_trust(renderer_)));             // main:2407
         }
         note += format(",\"mask\":%d,\"hud_mask\":%d,\"fit_only\":%d,\"scale\":%d,\"character\":%.0f,\"trust\":%.0f,\"pick\":%.0f,\"fail\":%.0f,\"stalled\":%.0f,\"fits\":%.0f,\"linear\":%.0f",
@@ -824,7 +810,6 @@ private:
                 [] { return Latewarp12::inspect_loaded_module(); });
             warped = sub.warped;
             module_logged_ = sub.module_logged;
-            if (sub.module_rejected) module_ok_ = false;
             EXPECT(warped, "%s: not warped: %s %s", stem.c_str(), latewarp_.status().c_str(), sub.reject_reason.c_str());
             if (warped) first_eval_ = false;
         }
@@ -915,10 +900,10 @@ private:
     IngestedSource s_{}, source_{};
     Camera camera_{};
     std::vector<float> raw_;
-    std::uint64_t source_frame_ = 0, taken_before_ = 0;
+    std::uint64_t source_frame_ = 0;
     int slot_ = -1;
     float prev_px_ = 0, prev_py_ = 0;
-    bool module_logged_ = false, module_ok_ = true, sampled_ = false, masked_ = false, first_eval_ = true, game_has_hud_layers_ = false;
+    bool module_logged_ = false, sampled_ = false, masked_ = false, first_eval_ = true, game_has_hud_layers_ = false;
     bool have_kind_ = false, was_estimated_ = false, was_own_motion_ = false, was_sharing_ = false, was_holding_ = false;
 };
 
