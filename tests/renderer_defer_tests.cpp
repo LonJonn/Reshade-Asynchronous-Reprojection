@@ -1,16 +1,8 @@
-// E035B dedicated renderer deferral test (GPU):
-// Verifies game-agnostic and adapter-optional XPAR texture/dispatch deferral invariants:
-//   1. Renderer::init() loads built-in shaders cleanly and leaves kPViewmodel and kPUiTiles unallocated.
-//   2. Missing-adapter / no-coverage frame (game-agnostic): no kViewmodel, kPVmCover not returned, kPViewmodel stays
-//      unallocated, own_warp succeeds cleanly with viewmodel_warps() == 0.
-//   3. Single-queue NVIDIA-hybrid intake with kHudless + kViewmodel: kPVmCover available via viewmodel_cover_mask(),
-//      while kPViewmodel and kPUiTiles stay deferred until own_warp() demand.
-//   4. Live switch/fallback to own_warp() on same device & frame: materializes kPViewmodel and kPUiTiles on demand
-//      without hitching (PSOs kept eager at init); second refresh reuses cleanly.
-//   5. Viewmodel loss and recovery: frame without kViewmodel never binds stale kPViewmodel (viewmodel_warps unchanged);
-//      subsequent frame with kViewmodel recovers cleanly and rebuilds kPViewmodel.
-//   6. Switching to split queues (set_split(true)) BEFORE any own_warp() on a fresh Renderer, split-queue eager intake,
-//      and set_split(false) preserving already-built valid shown resources into single-queue own_warp().
+// Renderer capability loss/recovery and history rotation (GPU):
+//   A. No adapter (no coverage, no HUD-less picture), then a frame with both, the coverage lost and back: viewmodel_cover_mask
+//      is there exactly for the frames that have it.
+//   B. Single queue -> split queues -> single queue: refused under split queues, back on one queue.
+//   C. E036A: the previous colour rotated instead of copied, checked by its pixels.
 #include "addon/producer.hpp"
 #include "presenter/pose.hpp"
 #include "presenter/renderer.hpp"
@@ -192,8 +184,6 @@ int main() {
         EXPECT(renderer.init(sh.adapter, window, W, H, kColour, 0, error), "renderer init A: %s", error.c_str());
         std::printf("shader_report: %s\n", renderer.shader_report().c_str());
         EXPECT(renderer.shader_report().find(" 0 from the cache, 0 compiled") != std::string::npos, "all shaders built in");
-        EXPECT(!renderer.viewmodel_side_allocated(), "kPViewmodel unallocated at init");
-        EXPECT(!renderer.ui_tiles_allocated(), "kPUiTiles unallocated at init");
         EXPECT(renderer.open_session(sh.producer_pid, sh.session, error), "open_session A: %s", error.c_str());
 
         renderer.set_viewmodel(true, 0);
@@ -207,8 +197,6 @@ int main() {
             EXPECT(src0.valid && src0.has_depth && !src0.has_viewmodel && !src0.has_ui,
                    "plain frame ingest (valid=%d depth=%d vm=%d ui=%d)", src0.valid, src0.has_depth, src0.has_viewmodel, src0.has_ui);
             EXPECT(renderer.viewmodel_cover_mask(src0) == nullptr, "no coverage mask when adapter absent");
-            EXPECT(!renderer.viewmodel_side_allocated(), "kPViewmodel unallocated without coverage");
-            EXPECT(!renderer.ui_tiles_allocated(), "kPUiTiles unallocated without UI");
             renderer.finish_frame(false, 0);
             renderer.wait_idle();
         }
@@ -223,66 +211,34 @@ int main() {
                    "hybrid ingest (valid=%d depth=%d hudless=%d ui=%d vm=%d)",
                    src1.valid, src1.has_depth, src1.has_hudless, src1.has_ui, src1.has_viewmodel);
             EXPECT(renderer.viewmodel_cover_mask(src1) != nullptr, "exact R8 kPVmCover available for NVIDIA hybrid");
-            EXPECT(!renderer.viewmodel_side_allocated(), "kPViewmodel still deferred after single-queue ingest");
-            EXPECT(!renderer.ui_tiles_allocated(), "kPUiTiles still deferred after single-queue ingest");
             renderer.finish_frame(false, 0);
             renderer.wait_idle();
         }
 
-        // 3. Live switch / fallback to own_warp() on same device & same frame (measure PSO materialization CPU time).
-        renderer.begin_frame();
-        const auto t0 = std::chrono::steady_clock::now();
-        const bool warped1 = renderer.own_warp(src1, true, false, identity, true);
-        const double ms_first = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        EXPECT(warped1, "first live own_warp succeeded on same device");
-        EXPECT(renderer.viewmodel_side_allocated(), "kPViewmodel materialized on first own_warp demand");
-        EXPECT(renderer.ui_tiles_allocated(), "kPUiTiles materialized on first own_warp demand");
-        EXPECT(renderer.viewmodel_warps() == 1, "viewmodel_warps == 1 after first own_warp (%u)", renderer.viewmodel_warps());
-        renderer.finish_frame(warped1, 0);
-        renderer.wait_idle();
-
-        // 4. Second refresh on same ingested frame: reuses without churn.
-        renderer.begin_frame();
-        const auto t1 = std::chrono::steady_clock::now();
-        const bool warped2 = renderer.own_warp(src1, true, false, identity, true);
-        const double ms_second = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
-        std::printf("own_warp CPU record time: first (with lazy vm/ui-tiles) %.2f ms, second (warm reuse) %.2f ms\n",
-                    ms_first, ms_second);
-        EXPECT(warped2, "second own_warp on same frame succeeded");
-        EXPECT(renderer.viewmodel_warps() == 2, "viewmodel_warps == 2 after second own_warp (%u)", renderer.viewmodel_warps());
-        renderer.finish_frame(warped2, 0);
-        renderer.wait_idle();
-
-        // 5. Viewmodel loss (e.g. holstered weapon / menu): must NOT bind stale kPViewmodel.
+        // 3. Viewmodel loss (e.g. holstered weapon / menu): no stale coverage.
         const int slot_loss = publish(true, false);
         if (slot_loss >= 0) {
             renderer.begin_frame();
             const IngestedSource src_loss = renderer.ingest(sh, slot_loss);
             EXPECT(src_loss.valid && !src_loss.has_viewmodel, "loss frame has_viewmodel == false");
             EXPECT(renderer.viewmodel_cover_mask(src_loss) == nullptr, "viewmodel_cover_mask null on loss");
-            const bool w_loss = renderer.own_warp(src_loss, true, false, identity, true);
-            EXPECT(w_loss, "own_warp succeeded on viewmodel loss");
-            EXPECT(renderer.viewmodel_warps() == 2, "viewmodel_warps unchanged on loss (%u)", renderer.viewmodel_warps());
-            renderer.finish_frame(w_loss, 0);
+            renderer.finish_frame(false, 0);
             renderer.wait_idle();
         }
 
-        // 6. Viewmodel recovery: rebuilds kPViewmodel for new frame and increments viewmodel_warps.
+        // 4. Viewmodel recovery: the coverage is back with the next frame that has it.
         const int slot_rec = publish(true, true);
         if (slot_rec >= 0) {
             renderer.begin_frame();
             const IngestedSource src_rec = renderer.ingest(sh, slot_rec);
             EXPECT(src_rec.valid && src_rec.has_viewmodel, "recovery frame has_viewmodel == true");
             EXPECT(renderer.viewmodel_cover_mask(src_rec) != nullptr, "viewmodel_cover_mask restored on recovery");
-            const bool w_rec = renderer.own_warp(src_rec, true, false, identity, true);
-            EXPECT(w_rec, "own_warp succeeded on viewmodel recovery");
-            EXPECT(renderer.viewmodel_warps() == 3, "viewmodel_warps incremented on recovery (%u)", renderer.viewmodel_warps());
-            renderer.finish_frame(w_rec, 0);
+            renderer.finish_frame(false, 0);
             renderer.wait_idle();
         }
     }
 
-    // === Case B: Fresh Renderer switches to split BEFORE any own_warp(), then split -> single preserves shown ===
+    // === Case B: single -> split -> single: the exact coverage is refused under split queues and back on one queue ===
     {
         Renderer renderer;
         std::string error;
@@ -291,51 +247,48 @@ int main() {
         renderer.set_viewmodel(true, 0);
         renderer.set_ui_from_hudless(true);
 
-        // Single-queue ingest (deferred), then switch to split BEFORE any own_warp().
+        // Single-queue ingest, then switch to split.
         const int slot_b1 = publish(true, true);
         IngestedSource src_b1{};
         if (slot_b1 >= 0) {
             renderer.begin_frame();
             src_b1 = renderer.ingest(sh, slot_b1);
             EXPECT(src_b1.valid && src_b1.has_viewmodel && src_b1.has_ui, "B: initial single-queue ingest valid");
-            EXPECT(!renderer.viewmodel_side_allocated() && !renderer.ui_tiles_allocated(),
-                   "B: deferred before set_split(true)");
+            EXPECT(renderer.viewmodel_cover_mask(src_b1) != nullptr, "B: coverage on one queue");
             renderer.finish_frame(false, 0);
             renderer.wait_idle();
         }
 
-        EXPECT(renderer.set_split(true), "B: set_split(true) before any own_warp");
-        // Transition frame in split mode: own_warp runs cleanly (no stale textures).
+        EXPECT(renderer.set_split(true), "B: set_split(true)");
+        EXPECT(renderer.viewmodel_cover_mask(src_b1) == nullptr, "B: no coverage handed over under split queues");
         renderer.begin_frame();
-        const bool w_b1 = renderer.own_warp(src_b1, true, false, identity, true);
-        EXPECT(w_b1, "B: own_warp after single->split transition succeeded");
-        EXPECT(renderer.viewmodel_warps() == 0, "B: unbuilt deferred kPViewmodel not spuriously bound (%u)", renderer.viewmodel_warps());
-        renderer.finish_frame(w_b1, 0);
+        renderer.finish_frame(false, 0);
         renderer.wait_idle();
 
-        // Split-queue intake builds kPViewmodel and kPUiTiles eagerly, then show_intake() swaps them into front_.
+        // Split-queue intake, then show_intake() swaps the set into front_.
         const int slot_b2 = publish(true, true);
         IngestedSource src_b2{};
         if (slot_b2 >= 0) {
             renderer.begin_intake();
             src_b2 = renderer.ingest(sh, slot_b2);
             EXPECT(src_b2.valid && src_b2.has_viewmodel && src_b2.has_ui, "B: split-queue ingest valid");
-            EXPECT(renderer.viewmodel_side_allocated() && renderer.ui_tiles_allocated(),
-                   "B: split-queue ingest built kPViewmodel and kPUiTiles eagerly");
             renderer.submit_work();
             renderer.mark_intake_complete();
             renderer.wait_idle();
             EXPECT(renderer.show_intake(), "B: show_intake promoted split-queue set");
         }
 
-        // Switch split -> single: must preserve already-built valid shown kPViewmodel and kPUiTiles!
+        // Switch split -> single: the next frame taken in has its coverage again.
         EXPECT(renderer.set_split(false), "B: set_split(false) succeeded");
-        renderer.begin_frame();
-        const bool w_b2 = renderer.own_warp(src_b2, true, false, identity, true);
-        EXPECT(w_b2, "B: single-queue own_warp after split->single succeeded");
-        EXPECT(renderer.viewmodel_warps() == 1, "B: preserved valid shown kPViewmodel across split->single (%u)",
-               renderer.viewmodel_warps());
-        renderer.finish_frame(w_b2, 0);
+        const int slot_b3 = publish(true, true);
+        if (slot_b3 >= 0) {
+            renderer.begin_frame();
+            const IngestedSource src_b3 = renderer.ingest(sh, slot_b3);
+            EXPECT(src_b3.valid && src_b3.has_viewmodel && src_b3.has_ui, "B: single-queue ingest after split valid");
+            EXPECT(renderer.viewmodel_cover_mask(src_b3) != nullptr, "B: coverage back on one queue");
+            renderer.finish_frame(false, 0);
+        }
+        EXPECT(renderer.device_removed_reason() == S_OK, "B: device survived the queue changes");
         renderer.wait_idle();
     }
 
@@ -450,7 +403,7 @@ int main() {
         std::vector<std::uint16_t> px_prev, px_cur;
         std::uint32_t pw = 0, ph = 0, cw = 0, ch = 0;
 
-        // C1: Missing-adapter steady backbuffer frames (Red -> Green -> Blue with XPAR warp)
+        // C1: Missing-adapter steady backbuffer frames (Red -> Green -> Blue)
         {
             const int s0 = publish_colored(false, false, false, kRed, kDark);
             renderer.begin_frame();
@@ -480,12 +433,11 @@ int main() {
             const IngestedSource src2 = renderer.ingest(sh, s2);
             renderer.analyze_motion(src2, identity, 1.0f, 1.0f, true, true);
             renderer.build_no_warp_mask(src2, identity, true, false, false, true);
-            const bool w2 = renderer.own_warp(src2, true, true, identity, true);
-            EXPECT(w2, "C1 frame 2: XPAR own_warp succeeded after rotation");
+            EXPECT(renderer.no_warp_mask() == nullptr, "C1 frame 2: no generic mask without motion vectors");
             EXPECT(renderer.previous_colour_rotations() == 2 && renderer.previous_colour_copies() == 0,
                    "C1 frame 2: rotated with 0 copies (rot=%u copy=%u)",
                    renderer.previous_colour_rotations(), renderer.previous_colour_copies());
-            renderer.finish_frame(w2, 0);
+            renderer.finish_frame(false, 0);
             renderer.wait_idle();
             EXPECT(renderer.read_back_previous(px_prev, pw, ph) && pixel_matches(px_prev, pw, ph, 0, 1, 0),
                    "C1 frame 2: kPPrevious pixels match Frame 1 (Green)");
