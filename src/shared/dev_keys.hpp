@@ -29,9 +29,7 @@ inline constexpr DevKey kDevKeys[] = {
     {"CameraUse", "FW_CAMERA_USE", L"FW_CAMERA_USE", '1', true},
     {"IntakeBetweenWarps", "FW_INTAKE_GATE", L"FW_INTAKE_GATE", '1', true},  // (on by default: IntakeBetweenWarps=0 lets the intake run alongside the warps, as before - Renderer::set_intake_gate)  // (on by default since 2.2: CameraUse=0 turns it off)
     {"CameraDump", "FW_CAMERA_DUMP", L"FW_CAMERA_DUMP", '2', false},  // (2: object matrices too, every frame searched - see camera_search.cpp g_dump)
-    {"StencilDump", "FW_STENCIL_DUMP", L"FW_STENCIL_DUMP", '1', false},
     {"MotionReference", "FW_MOTION_REF", L"FW_MOTION_REF", '1', false},  // (what moves with the screen by the game's vectors - Renderer::set_motion_reference)
-    {"StencilMask", "FW_STENCIL_MASK", L"FW_STENCIL_MASK", '1', false},
     // (2026-11-25, split out of the Feature test's "Progressive work": FieldBlocksBySpeed on by default - =0: the field's blocks by
     // the render size alone; FlowLight off by default - =1: XPAR's own motion estimate with fewer refinements, which moved edges in
     // the synthetic scenes without game vectors (orbit_est, 30 fps: a pillar's edge ~25 px off). Both still need "Progressive work" ticked)

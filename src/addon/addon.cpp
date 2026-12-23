@@ -231,7 +231,6 @@ void launch_presenter() {
         const DWORD n = GetEnvironmentVariableW(L"FW_DEV_OFF", v, 16);
         if (n > 0 && n < 16) env_args += L" --env FW_DEV_OFF=" + std::wstring(v);
     }
-    fw::register_stencil_dump_events();  // (StencilDump/StencilMask: hooked only when one is on - see reshade_feed.cpp)
     DWORD error = ERROR_FILE_NOT_FOUND;
     for (const auto& path : candidates) {
         if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
@@ -2010,7 +2009,6 @@ void register_callbacks() {
     reshade::register_event<reshade::addon_event::reshade_reloaded_effects>(FW_TIMED(kOther, fw::on_reshade_reloaded_effects));
     fw::output_effects::register_events();
     fw::register_depth_choice_events();
-    fw::register_stencil_dump_events();
     fw::ui_probe::init();
     fw::mv_probe::init();
     fw::camera_search::init();
@@ -2107,7 +2105,6 @@ void unregister_callbacks() {
     reshade::unregister_event<reshade::addon_event::finish_present>(FW_TIMED(kFinishPresent, on_finish_present));
     fw::frame_cap_shutdown();
     fw::unregister_depth_choice_events();
-    fw::unregister_stencil_dump_events();
     fw::camera_search::shutdown();
     fw::mv_probe::shutdown();
     fw::ui_probe::shutdown();
