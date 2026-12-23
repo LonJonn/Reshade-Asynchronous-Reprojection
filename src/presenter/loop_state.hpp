@@ -218,6 +218,11 @@ struct LoopState {
     void update_latency_and_lead(const Settings& settings, bool same_picture, bool warped, const Prediction& applied, double now);
     void configure_pose(const Settings& settings);
     Prediction predict_target_camera(const Settings& settings, double now);
+    void update_viewmodel_status(const Settings& settings);
+    void write_output_csv(const Settings& settings, bool same_picture, bool warped, const Prediction& applied,
+                          const HybridDecision& hybrid_decision, bool hybrid_vm_used, int mark);
+    void poll_renderer_notes_and_fit(double now);
+    void publish_periodic_status(const Settings& settings, bool warped, const HybridDecision& hybrid_decision, double now);
     bool service_latewarp();
     WarpResult evaluate_latewarp(ID3D12GraphicsCommandList* list, const Settings& settings, const Prediction& p, double now);
 
