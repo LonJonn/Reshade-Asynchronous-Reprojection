@@ -99,6 +99,10 @@ as they were, so aiming never sees the turn.
 - **When not.** Another view target than the player's pawn, a camera away from the aim, a cut, a scope moving, no first-person body, or a
   part about to be made again: that view is not turned. The log and the panel give the reason.
 
+**Exact mouse timing (E056).** Turned or not, each image is told when the mouse was last read into its aim (`CameraUpdate::aim_qpc`),
+the turn per count, and how far its camera's pitch lags the aim. The presenter times the image by that read instead of when it
+came (`EngineClock`). `ExactFrameTime=0` in `[FrameWarp]`, or the checkbox under the predictive view, goes back. Not yet tried in play.
+
 `stalker2_turn_tests` runs the real hooks on a made-up game. With a recorded `stalker2_view.csv` as argument it also checks the gain on it.
 
 ## Writing one for another game
