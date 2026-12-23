@@ -1437,14 +1437,14 @@ int main(int argc, char** argv) {
             // 3. The scenery is not dragged along with the gun: the blue bar moves with the turn beside the gun's rows and above them, as
             // without the mask. (Beside the held gun Latewarp fills what the turn uncovers with copies of the scenery, some rows past
             // the gun's top too - its own doing, printed: the picture is compared in the upper half above the gun, and the bar where it lands.
-            // From row 48: Latewarp's top rows, 5 to about 30, differ between two runs alike, mask or not)
+            // From row 48 to H - 48: Latewarp's top and bottom border rows (5..30 from either edge) differ between two runs alike, mask or not)
             constexpr UINT top = 48;
             const float away = max_diff(on_r, off_r, 0, top, w, gy0 / 2);
             UINT infill_top = gy0;
             while (infill_top > 0 && max_diff(on_r, off_r, 0, infill_top - 1, w, infill_top) > 2.0f / 255.0f) --infill_top;
             EXPECT(away < 1.0f / 255.0f, "viewmodel mask: the scenery away from the gun as without it (%.4f)", away);
             const LONG landed = LONG(double(bx) - s);
-            const float bar_diff = max_diff(on_r, off_r, UINT(landed) - 8, top, UINT(landed) + 8, H);
+            const float bar_diff = max_diff(on_r, off_r, UINT(landed) - 8, top, UINT(landed) + 8, H - top);
             std::printf("viewmodel mask, turn +5 deg: off the picture without it by %.4f away from the gun, %.4f at the blue bar (x %ld, unturned %ld); "
                         "Latewarp's fill reaches %u rows above the gun\n", away, bar_diff, landed, bx, gy0 - infill_top);
             EXPECT(at(off_r, UINT(landed), ymid, 2) > 0.9f && at(on_r, UINT(landed), ymid, 2) > 0.9f && bar_diff < 2.0f / 255.0f,
