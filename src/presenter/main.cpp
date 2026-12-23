@@ -666,8 +666,6 @@ void apply_feature_test(Settings& s, Renderer& renderer) {
     renderer.set_hud_sparse(!(off & kDevProgressive));
     renderer.set_progressive_exact(!(off & kDevProgressive));
     renderer.set_flow_light(g_flow_light_env && !(off & kDevProgressive));
-    renderer.set_quiet_skips(!(off & kDevFewerSubmits));
-    renderer.set_one_piece(!(off & kDevFewerSubmits));
     if (off == g_features_off) return;
     const std::uint32_t now_off = off & ~g_features_off;
     if (now_off & kDevCarried) renderer.release_reticle_layers();  // (made again once they are used again)
@@ -1070,9 +1068,6 @@ void render_thread() {
     FrameClock frame_clock;
     std::uint64_t source_frame = 0;
     bool first_eval = false;
-    // With split queues a frame taken in becomes the source the warp uses only once the GPU has finished
-    // it (Renderer::show_intake): until then the warp keeps the previous one, textures and camera together.
-    struct Incoming { IngestedSource s; Camera cam{}; CameraBasis basis{}; CameraUpdate update{}; bool masked = false; } incoming;
     std::uint32_t last_reset = sh.settings.reset_calibration;
     double stat_start = now_seconds(), last_profile_save = stat_start;
     std::uint32_t stat_frames = 0, stat_sources = 0;
@@ -1088,7 +1083,7 @@ void render_thread() {
     struct DumpFrame { std::uint64_t frame = 0; double time = 0; Camera cam{}; IngestedSource s; double mv[2] = {}; bool mv_valid = false; };
     DumpFrame dump_frames[3];        // (oldest first)
     std::deque<std::pair<std::uint64_t, double>> frame_times;  // game frame -> its time (source_time), recent ones
-    std::uint64_t shown_frame = 0;   // the game frame the warp shows (with split queues: after the one taken in last)
+    std::uint64_t shown_frame = 0;
     bool source_has_sim = false;     // (the frame says when it was simulated, not only when it was presented)
     bool was_enabled = false;        // ("Enable reprojection", for the frame generation message)
     double last_pause_log = 0;
@@ -1146,9 +1141,6 @@ void render_thread() {
     CameraSearchWorker camera_worker;
     // (on by default since 2.2: off only when CameraUse=0 passes "0")
     const bool camera_use = [] { wchar_t v[4] = {}; return !(GetEnvironmentVariableW(L"FW_CAMERA_USE", v, 4) && v[0] == L'0'); }();
-    // (the intake between the warps, on unless IntakeBetweenWarps=0 passes "0" - see Renderer::set_intake_gate)
-    renderer.set_intake_gate([] { wchar_t v[4] = {}; return !(GetEnvironmentVariableW(L"FW_INTAKE_GATE", v, 4) && v[0] == L'0'); }());
-    logf("intake between the warps: %s", renderer.intake_gate() ? "on" : "off (IntakeBetweenWarps=0)");
     const bool camera_dump = GetEnvironmentVariableW(L"FW_CAMERA_DUMP", nullptr, 0) != 0;
     bool camera_dumped = false;
     std::vector<std::uint8_t> camera_bytes;
@@ -1354,7 +1346,6 @@ void render_thread() {
         }
         if (latewarp_state.begin_try(now_seconds())) source.valid = false;  // (tried on a new game frame, not the one shown last)
         const bool latewarp_aside = latewarp_state.aside();
-        // (the intake in the game shares this status with the exe, which warps: the exe's to say)
         sh.presenter.latewarp = latewarp_state.ready() ? 2u : 1u;
         if (!latewarp_state.ready() && now_seconds() - latewarp_told >= 0.5) {  // (aside, nothing below the pause runs: said here)
             latewarp_told = now_seconds();
@@ -1423,18 +1414,6 @@ void render_thread() {
             });
             held.push_back({newest, renderer.intake_submitted() + 1});
             return true;
-        };
-        auto commit_incoming = [&]() {
-            source = incoming.s;
-            render_history.advance(source_basis, source_update, shown_frame, incoming.update, source_frame,
-                                   incoming.cam.reset || incoming.cam.position_epoch != source_camera.position_epoch);
-            source_update = incoming.update;
-            sh.presenter.update = source_update;
-            source_camera = incoming.cam;
-            source_basis = incoming.basis;
-            source_masked = incoming.masked;
-            first_eval = true;
-            shown_frame = source_frame;
         };
         auto take_in_finish = [&]() {  // true: a valid frame was taken in
             const int newest = intake.slot;
@@ -1860,10 +1839,8 @@ void render_thread() {
                     mv_scale.locked[0] = sh.motion_scale_x / s.depth_rect.w;
                     mv_scale.locked[1] = sh.motion_scale_y / s.depth_rect.h;
                 }
-                incoming.s = s;
-                incoming.cam = cam;
-                incoming.basis = to_basis(cam);
-                incoming.update = m.update;
+                const CameraBasis basis = to_basis(cam);
+                const CameraUpdate update = m.update;
                 // Frames that come without a simulation time and with an estimated camera (the ReShade path, its motion estimated or found;
                 // an upscaler's data alone): timed at the game's steady pace instead of when they were presented (see FrameClock).
                 const double presented = seconds(m.qpc_sim_start ? m.qpc_sim_start : m.qpc_constants);
@@ -1878,7 +1855,7 @@ void render_thread() {
                 if (!cam.estimated || camera_followed_now || camera_agrees_now) game_camera_t = now_seconds();  // (the game's camera: see measured_orbit)
                 camera_agrees_now = false;
                 if (!cam.estimated) sh.presenter.estimate_unreliable_pct = 0;
-                g_app.model.add_source(m.frame_id, source_time, seconds(qpc_now()), game_basis(incoming.basis, incoming.update), cam.reset != 0, now_seconds(),
+                g_app.model.add_source(m.frame_id, source_time, seconds(qpc_now()), game_basis(basis, update), cam.reset != 0, now_seconds(),
                                        cam.position_epoch);
                 if (rec(g_app.csv_sources)) {
                     const auto& c = cam;
@@ -1891,7 +1868,7 @@ void render_thread() {
                     // Projection and the game's frame-to-frame reprojection (same line, appended).
                     for (float v : c.view_to_clip) wr(g_app.csv_sources, ",%.7g", v);
                     for (float v : c.clip_to_prev_clip) wr(g_app.csv_sources, ",%.7g", v);
-                    const auto& u = incoming.update;
+                    const auto& u = update;
                     // (fed_x, fed_y: the retired legacy mouse input's columns, kept for the recordings' layout - always 0 since E020)
                     wr(g_app.csv_sources, ",0,0,%llu,%s,%s,%ld,%lld,%lld,%lld,%.0f,%.0f,%.0f,%.0f,%.8f,%.8f,%u,%.6f\n",
                        static_cast<unsigned long long>(sh.session),
@@ -1913,7 +1890,6 @@ void render_thread() {
                 renderer.set_motion_reference(motion_ref);
                 const bool attached_mask = !hybrid_skip_generic && (settings.keep_attached || motion_ref) && s.has_depth && s.has_motion;
                 const bool mask = hud_mask || attached_mask;
-                incoming.masked = mask;
                 // E036B: In single-queue verified NVIDIA hybrid with no generic mask or kPObject consumer on this frame,
                 // run fit-only motion analysis (no kPObject allocation/writes) while keeping all scale/camera fit math.
                 const bool analyze_fit_only = hybrid_skip_generic && hybrid_module_logged && !mask && !motion_ref && !stencil_mask &&
@@ -2042,7 +2018,6 @@ void render_thread() {
                     was_holding = holding;
                 }
                 renderer.pass_stamp(Renderer::kPassAnalyze);
-                renderer.intake_break(2);  // (HUD and mask a piece of their own - see set_intake_gate)
                 if (mask) {
                     // HUD from the upscaler's output only when chosen (opt-in: its colour model cannot be
                     // proven for every game); otherwise the learned HUD map, which works everywhere.
@@ -2144,7 +2119,16 @@ void render_thread() {
                 }
                 ++stat_sources;
                 if (s.per_frame > 0) { fg_per_frame = s.per_frame; fg_per_frame_t = now_seconds(); }
-                if (!renderer.split()) commit_incoming();
+                source = s;
+                render_history.advance(source_basis, source_update, shown_frame, update, source_frame,
+                                       cam.reset || cam.position_epoch != source_camera.position_epoch);
+                source_update = update;
+                sh.presenter.update = source_update;
+                source_camera = cam;
+                source_basis = basis;
+                source_masked = mask;
+                first_eval = true;
+                shown_frame = source_frame;
             }
             return s.valid;
         };
@@ -2219,49 +2203,37 @@ void render_thread() {
             // arrives too close to the refresh waits until just after it.
             const std::int64_t tick = v + compose - lead;
             frame_tick = tick; frame_vblank = v;
-            renderer.set_intake_window(tick, static_cast<std::int64_t>(vblank.period));  // (the intake between the warps - see set_intake_gate)
             const std::int64_t budget = static_cast<std::int64_t>((intake_ms + 1.0) * 1e-3 * f);
             const bool can_take_in = g_app.visible && !generation_aside() && !latewarp_aside && renderer.session_open(sh.session) &&
                                      sh.backbuffer_width == renderer.width() && sh.backbuffer_height == renderer.height();
             for (;;) {
                 const std::int64_t t = qpc_now();
-                // A frame taken in on the intake queue whose GPU work has finished: shown from now on.
-                if (renderer.intake_pending() && renderer.show_intake()) commit_incoming();
                 // A frame whose motion samples are on their way: finished as soon as the GPU has them, and
-                // before the refresh at the latest (with split queues after it, if not back by then: its
-                // work cannot delay the warp there).
+                // before the refresh at the latest.
                 if (intake.slot >= 0) {
-                    if (renderer.intake_completed(intake_fence) || (t >= tick && !renderer.split())) {
+                    if (renderer.intake_completed(intake_fence) || t >= tick) {
                         const double w0 = now_seconds();
                         renderer.wait_for_intake(intake_fence);
                         const double w1 = now_seconds();
                         intake_wait_ms += (w1 - w0) * 1000.0;
                         renderer.begin_intake();
-                        renderer.set_intake_piece(1);
-                        const bool valid = take_in_finish();
+                        take_in_finish();
                         renderer.submit_work(true);
-                        if (valid) renderer.mark_intake_complete();
                         const double sample_ms = intake_cpu_ms + (w1 - w0) * 1000.0 + (now_seconds() - w1) * 1000.0;
                         intake_ms = std::clamp(0.8 * intake_ms + 0.2 * std::max<double>(renderer.last_intake_gpu_ms(), sample_ms), 2.0, 12.0);
                         if (++intakes % 600 == 0) logf("game frames taken in between refreshes: %.1f ms each (smoothed)", intake_ms);
                         continue;
                     }
-                    if (t >= tick) break;
                     sleep_until(std::min(tick, t + static_cast<std::int64_t>(2.5e-4 * double(g_qpc_frequency))));
                     continue;
                 }
                 if (t >= tick) break;
-                // With split queues a new frame starts only once the previous one is shown (the intake
-                // writes the other set), and needs only CPU time before the refresh (its GPU work runs on
-                // its own queue).
-                const int newest = can_take_in && !renderer.intake_pending() ? find_newest() : -1;
+                const int newest = can_take_in ? find_newest() : -1;
                 if (newest >= 0 && sh.slots[newest].frame_id != waiting_frame) { waiting_frame = sh.slots[newest].frame_id; waiting_since = t; }
                 // ...unless it has already waited a whole refresh (taking in would never fit otherwise).
                 const bool overdue = newest >= 0 && t - waiting_since > static_cast<std::int64_t>(vblank.period);
-                const std::int64_t room = renderer.split() ? static_cast<std::int64_t>(2e-3 * f) : budget;
-                if (newest >= 0 && (t + room < tick || overdue)) {
+                if (newest >= 0 && (t + budget < tick || overdue)) {
                     renderer.begin_intake();
-                    renderer.set_intake_piece(0);
                     const double t0 = now_seconds();
                     const bool taken = take_in_start(newest);
                     if (taken && intake.sampled) {  // the rest once the samples are back (above)
@@ -2270,9 +2242,8 @@ void render_thread() {
                         intake_cpu_ms = (now_seconds() - t0) * 1000.0;
                         continue;
                     }
-                    const bool valid = taken && take_in_finish();
+                    if (taken) take_in_finish();
                     renderer.submit_work();
-                    if (valid) renderer.mark_intake_complete();
                     if (taken) {
                         intake_ms = std::clamp(0.8 * intake_ms + 0.2 * std::max<double>(renderer.last_intake_gpu_ms(), (now_seconds() - t0) * 1000.0), 2.0, 12.0);
                         if (++intakes % 600 == 0)
@@ -2286,9 +2257,8 @@ void render_thread() {
             last_target_vblank = 0;
         }
         wake_qpc = qpc_now();
-        if (renderer.intake_pending() && renderer.show_intake()) commit_incoming();
         if (!renderer.session_open(sh.session)) {
-            held.clear(); source = {}; source_frame = 0; intake.slot = -1; incoming = {};
+            held.clear(); source = {}; source_frame = 0; intake.slot = -1;
             if (!renderer.open_session(sh.producer_pid, sh.session, error)) {
                 set_status("Waiting for game: %s", error.c_str());
                 Sleep(100); continue;
@@ -2481,7 +2451,7 @@ void render_thread() {
         // Without pacing, the frame is taken in right here, in the refresh (paced loops take frames in
         // between refreshes, above).
         auto* list = renderer.begin_frame();
-        if (!paced && !renderer.split()) {
+        if (!paced) {
             const int newest = find_newest();
             if (newest >= 0) take_in(newest);
         }
@@ -2536,7 +2506,7 @@ void render_thread() {
             g_app.model.set_position_clock(t_camera);
             g_app.model.set_refresh_interval(vblank.period > 0 ? vblank.period / double(g_qpc_frequency) : 0.0);
             auto relative = [&](Prediction p) {
-                return view_mode(source_update.active) || (shown_frame != source_frame && view_mode(incoming.update.active))
+                return view_mode(source_update.active)
                     ? from_render(p, source_basis, g_app.model.world_up()) : p;
             };
             auto predict = [&](double t) { return relative(g_app.model.predict(t)); };
@@ -2578,7 +2548,7 @@ void render_thread() {
                 const double ahead = std::max(0.0, g_app.model.latency() - g_app.model.effective_prediction());
                 const double frame = g_app.model.frame_interval();
                 double previous[2] = {0, 0};
-                if (render_history.corrected || (shown_frame != source_frame && view_mode(incoming.update.active)))
+                if (render_history.corrected || (shown_frame != source_frame && view_mode(source_update.active)))
                     render_history.delta(source_basis, g_app.model.world_up(), previous);
                 else g_app.model.previous_source_delta(previous);
                 constexpr double kTolerance = 1e-3;  // radians (~0.06 degrees)
@@ -2660,57 +2630,55 @@ void render_thread() {
                 inputs.mask_rect = source.color_rect;
             }
             const double z_sign = view_z_sign(source_camera.view_to_clip);
-            if (!renderer.split()) {  // (split only while sets handed over from the game's process are shown: Latewarp does not read those)
-                const NvidiaFramePrepResult prep = prepare_nvidia_frame(
-                    inputs,
-                    NvidiaFramePrepInput{
-                        frame_generation,
-                        source.has_hudless && source.has_ui && settings.use_ui_tags != 0,
-                        settings.viewmodel_mask != 0,
-                        source_masked,
-                        source.ui_from_hudless,
-                        hybrid_ui_premul,
-                        renderer.viewmodel_cover_mask(source),
-                        source_masked ? renderer.no_warp_mask() : nullptr,
-                        source.color_rect,
-                    },
-                    hybrid_log_state);
-                hybrid_decision = prep.decision;
-                hybrid_vm_used = prep.hybrid_vm_used;
-                if (prep.state_changed) {
-                    logf("E033 NVIDIA hybrid state: active=%d, mode=%s", int(hybrid_decision.active), hybrid_decision.reason);
-                }
-                const NvidiaSubmitResult sub = submit_nvidia_frame(
-                    latewarp,
-                    NvidiaSubmitInput{
-                        list,
-                        &inputs,
-                        first_eval,
-                        view_matrix(p.camera, origin, z_sign),
-                        view_matrix(source_basis, origin, z_sign),
-                        projection,
-                        hybrid_module_logged,
-                        &hybrid_expect,
-                        &g_app.base_dir,
-                    });
-                warped = sub.warped;
-                hybrid_module_logged = sub.module_logged;
-                if (sub.module_inspected && sub.module_logged) {
-                    const auto& mi = sub.module_info;
-                    logf("latewarp loaded module: loaded=%d path=%s version=%s sha256=%s count=%u (eval_ok=%d)",
-                         int(mi.loaded), mi.path.u8string().c_str(), mi.version_string.c_str(), mi.sha256.c_str(),
-                         mi.module_count, int(sub.eval_ok));
-                }
-                if (sub.module_rejected) {
-                    // (marked only: the command list that used it is still open - let go of at the top of the loop)
-                    const std::string line = latewarp_state.unavailable(sub.reject_reason, true);
-                    if (!line.empty()) logf("%s", line.c_str());
-                } else if (sub.evaluated) {
-                    const std::string line = latewarp_state.evaluated(sub.eval_ok, latewarp.status(), now);
-                    if (!line.empty()) logf("%s", line.c_str());
-                }
-                if (warped && hybrid_vm_used) ++hybrid_vm_warps_total;
+            const NvidiaFramePrepResult prep = prepare_nvidia_frame(
+                inputs,
+                NvidiaFramePrepInput{
+                    frame_generation,
+                    source.has_hudless && source.has_ui && settings.use_ui_tags != 0,
+                    settings.viewmodel_mask != 0,
+                    source_masked,
+                    source.ui_from_hudless,
+                    hybrid_ui_premul,
+                    renderer.viewmodel_cover_mask(source),
+                    source_masked ? renderer.no_warp_mask() : nullptr,
+                    source.color_rect,
+                },
+                hybrid_log_state);
+            hybrid_decision = prep.decision;
+            hybrid_vm_used = prep.hybrid_vm_used;
+            if (prep.state_changed) {
+                logf("E033 NVIDIA hybrid state: active=%d, mode=%s", int(hybrid_decision.active), hybrid_decision.reason);
             }
+            const NvidiaSubmitResult sub = submit_nvidia_frame(
+                latewarp,
+                NvidiaSubmitInput{
+                    list,
+                    &inputs,
+                    first_eval,
+                    view_matrix(p.camera, origin, z_sign),
+                    view_matrix(source_basis, origin, z_sign),
+                    projection,
+                    hybrid_module_logged,
+                    &hybrid_expect,
+                    &g_app.base_dir,
+                });
+            warped = sub.warped;
+            hybrid_module_logged = sub.module_logged;
+            if (sub.module_inspected && sub.module_logged) {
+                const auto& mi = sub.module_info;
+                logf("latewarp loaded module: loaded=%d path=%s version=%s sha256=%s count=%u (eval_ok=%d)",
+                     int(mi.loaded), mi.path.u8string().c_str(), mi.version_string.c_str(), mi.sha256.c_str(),
+                     mi.module_count, int(sub.eval_ok));
+            }
+            if (sub.module_rejected) {
+                // (marked only: the command list that used it is still open - let go of at the top of the loop)
+                const std::string line = latewarp_state.unavailable(sub.reject_reason, true);
+                if (!line.empty()) logf("%s", line.c_str());
+            } else if (sub.evaluated) {
+                const std::string line = latewarp_state.evaluated(sub.eval_ok, latewarp.status(), now);
+                if (!line.empty()) logf("%s", line.c_str());
+            }
+            if (warped && hybrid_vm_used) ++hybrid_vm_warps_total;
             if (warped) first_eval = false;
             if (warped && settings.show_mask && inputs.no_warp_mask) renderer.tint_mask();
         }
@@ -2808,9 +2776,7 @@ void render_thread() {
             for (int k = 0; k < 2; ++k) d.mv[k] = mv_scale.scale(k, k ? source.depth_rect.h : source.depth_rect.w);
             return d;
         };
-        // (only while no newer frame is being taken in: with split queues its motion vectors would already be
-        // in place of the shown frame's)
-        const bool dump_now = source.valid && !renderer.intake_pending() && intake.slot < 0;
+        const bool dump_now = source.valid && intake.slot < 0;
         if (dump_down && !g_app.dump_was_down && !dump_stage) dump_requested = true;
         if (dump_requested && dump_now) {
             dump_requested = false;
@@ -3108,8 +3074,7 @@ void render_thread() {
                          pt.ms[Renderer::kPassMask] * k);
                 }
                 const auto subs = renderer.take_submissions();
-                const std::uint32_t quiet = renderer.take_quiet_skips();
-                if (span > 0) logf("GPU submissions: %.1f/s on the refresh queue, %.1f/s on the intake queue | refreshes with nothing new sent nothing: %.1f/s", subs[0] / span, subs[1] / span, quiet / span);
+                if (span > 0) logf("GPU submissions: %.1f/s on the refresh queue", subs[0] / span);
                 if (span > 0 && (u.intakes || u.warps)) {
                     const double n = std::max<double>(1, u.split);
                     logf("presenter GPU: %.0f%% of the time | game frames %.1f/s, %.2f ms each (reaching the game's textures %.2f, depth+motion %.2f, "
@@ -3129,7 +3094,6 @@ void render_thread() {
                             if (end > at) logf("HUD learning: %s%s", at ? "  " : "", learn.substr(at, end - at).c_str());
                             at = end + 3;
                         }
-                    if (renderer.intake_gate() && renderer.split()) logf("intake between the warps: %s", renderer.intake_gate_report().c_str());
                 }
                 if (g_feature_flush) {
                     logf("feature test: from now %s", feature_names(g_features_off).c_str());
