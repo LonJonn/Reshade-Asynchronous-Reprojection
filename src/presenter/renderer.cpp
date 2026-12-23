@@ -2134,7 +2134,6 @@ Texture2D<float2> ss_a_t : register(t0);
 // minus the layer) and adds the layer back where the gun shows it. Nothing is held: no mask edges.
 // Sizes are shares of the screen height (the values that worked at 4K, scaled): coarse cells of groups_x render px
 // (0.55% of the height; mv_size: their grid).
-static const int kRetTrack = 8, kRetTrackN = (2 * 8 + 1) * (2 * 8 + 1);  // (cs_ret_align's shifts)
 static const int2 kRetDirs[8] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(1, -1), int2(-1, 1), int2(-1, -1)};
 // Per cell: the held pixels' mean on-screen motion to the previous frame (output px), how many there are, and the nearest
 // one's nearness (32 steps per doubling of the distance, as the share's: flag 16 reversed depth).
@@ -2255,113 +2254,25 @@ RWByteAddressBuffer re_buf_u : register(u1);  // (the window cells counted: see 
             // they were - a wide scope's whole glass carries the layer)
             const float circle = 0.08 * float(rect.w) / float(max(groups_x, 1u));
             uint ignored;
-            if (length(float2(id.xy) + 0.5 - centre) <= circle) re_buf_u.InterlockedAdd(uint(kRetTrackN + 3) * 4, 1, ignored);
+            if (length(float2(id.xy) + 0.5 - centre) <= circle) re_buf_u.InterlockedAdd(0, 1, ignored);
         }
     }
     re_encl_u[id.xy] = r;
 }
-// Where the reticle went: it does not move with the sight's frame (projected to infinity, it follows where the gun
-// points, not the frame's sway and bob - measured at 4K: 0-4 px while the frame moved up to 11). The previous layer
-// is lined up with this frame: for each of 17 x 17 shifts within +-0.37% of the screen height (+-8 px at 4K), the
-// layer's weight times this frame's brightness where it would be now, summed (fixed point, one sum per shift, and
-// the weight in the last); cs_ret_pick takes the best, refined to a fraction of a step, and cs_ret_shift hands it to
-// the cells (xy: the motion to the previous frame).
-float ret_track_step() { return float(out_size.y) / 2160.0; }  // output px per shift step
-SamplerState ra_linear : register(s0);
-Texture2D<float4> ra_cur_t : register(t0);
-Texture2D<float4> ra_hist_t : register(t1);
-RWByteAddressBuffer ra_buf_u : register(u1);
-groupshared uint ra_sums[kRetTrackN + 1];
-groupshared uint ra_any;
-[numthreads(8, 8, 1)] void cs_ret_align(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
-    // every second pixel each way, where the previous layer has something - a group without any stops here (the layer
-    // is a sight's glass: nearly all of the screen has none, and each group cleared and summed its 290 counters anyway)
-    float w = 0;
-    if (all(id.xy < out_size) && ((id.x | id.y) & 1) == 0) {
-        const float4 l = ra_hist_t.Load(int3(id.xy, 0));
-        w = max(max(l.r, l.g), l.b);
-    }
-    if (gi == 0) ra_any = 0;
-    GroupMemoryBarrierWithGroupSync();
-    if (w > 0.05) InterlockedOr(ra_any, 1u);
-    GroupMemoryBarrierWithGroupSync();
-    if (ra_any == 0) return;
-    for (uint k = gi; k <= uint(kRetTrackN); k += 64) ra_sums[k] = 0;
-    GroupMemoryBarrierWithGroupSync();
-    {
-        if (w > 0.05) {
-            uint ignored;
-            InterlockedAdd(ra_sums[kRetTrackN], uint(w * 1024.0), ignored);
-            [loop] for (int dy = -kRetTrack; dy <= kRetTrack; ++dy)
-                [loop] for (int dx = -kRetTrack; dx <= kRetTrack; ++dx) {
-                    const float2 q = (float2(id.xy) + 0.5 + float2(dx, dy) * ret_track_step()) / float2(out_size);
-                    const float v = dot(seen(ra_cur_t.SampleLevel(ra_linear, q, 0).rgb), float3(0.299, 0.587, 0.114));
-                    InterlockedAdd(ra_sums[(dy + kRetTrack) * (2 * kRetTrack + 1) + dx + kRetTrack], uint(w * saturate(v) * 1024.0), ignored);
-                }
-        }
-    }
-    GroupMemoryBarrierWithGroupSync();
-    for (uint k2 = gi; k2 <= uint(kRetTrackN); k2 += 64) {
-        uint ignored;
-        if (ra_sums[k2] != 0) ra_buf_u.InterlockedAdd(k2 * 4, ra_sums[k2], ignored);
-    }
-}
-// The two passes over the whole screen (cs_ret_align, cs_ret_layer) only while a sight's window has been seen in the last 3
-// game frames (the layer's two textures take turns: both written once more with nothing in them, then left so): their
-// dispatches (u0, at 0 and 16) from the window cells cs_ret_enclose counted (u1 at kRetTrackN + 3; + 4: the frames
-// seen, a bit each). flags 4: run them anyway (just switched on - the textures may hold an old layer). At 28: this frame's
-// window cells, for the CPU (see ret_seen_bits_).
+// This frame's window cells (cs_ret_enclose counted them, u1), for the CPU: at 28 in what is read back (see ret_seen_bits_).
 RWByteAddressBuffer ry_args_u : register(u0);
 RWByteAddressBuffer ry_buf_u : register(u1);
 [numthreads(1, 1, 1)] void cs_ret_args(uint3 id : SV_DispatchThreadID) {
-    const uint seen = ((ry_buf_u.Load(uint(kRetTrackN + 4) * 4) << 1) | (ry_buf_u.Load(uint(kRetTrackN + 3) * 4) > 0 ? 1u : 0u)) & 7u;
-    ry_buf_u.Store(uint(kRetTrackN + 4) * 4, (flags & 4) ? 7u : seen);
-    ry_args_u.Store(28, ry_buf_u.Load(uint(kRetTrackN + 3) * 4));
-    ry_buf_u.Store(uint(kRetTrackN + 3) * 4, 0);
-    const uint3 groups = (seen != 0 || (flags & 4)) ? uint3((out_size + 7) / 8, 1) : uint3(0, 0, 0);
-    ry_args_u.Store3(0, groups);
-    ry_args_u.Store3(16, groups);
-}
-RWByteAddressBuffer rp_buf_u : register(u0);
-[numthreads(1, 1, 1)] void cs_ret_pick(uint3 id : SV_DispatchThreadID) {
-    const int n = 2 * kRetTrack + 1;
-    uint best = 0;
-    int at = (kRetTrackN - 1) / 2;
-    [loop] for (int k = 0; k < kRetTrackN; ++k) {
-        const uint v = rp_buf_u.Load(uint(k) * 4);
-        if (v > best) { best = v; at = k; }
-    }
-    float2 shift = 0;
-    // (a layer to line up: ~256 px of it at 4K, every fourth one sampled - fewer at lower resolutions)
-    const float step = ret_track_step();
-    const bool enough = float(rp_buf_u.Load(uint(kRetTrackN) * 4)) > max(64.0 * step * step, 8.0) * 1024.0;
-    if (enough) {
-        const int bx = at % n, by = at / n;
-        shift = float2(bx - kRetTrack, by - kRetTrack);
-        // a fraction of a pixel from the neighbours (parabola through three)
-        if (bx > 0 && bx < n - 1) {
-            const float l = rp_buf_u.Load(uint(at - 1) * 4), c = best, r = rp_buf_u.Load(uint(at + 1) * 4);
-            const float den = l - 2 * c + r;
-            if (den < 0) shift.x += clamp(0.5 * (l - r) / den, -0.5, 0.5);
-        }
-        if (by > 0 && by < n - 1) {
-            const float u = rp_buf_u.Load(uint(at - n) * 4), c = best, d = rp_buf_u.Load(uint(at + n) * 4);
-            const float den = u - 2 * c + d;
-            if (den < 0) shift.y += clamp(0.5 * (u - d) / den, -0.5, 0.5);
-        }
-    }
-    rp_buf_u.Store2(uint(kRetTrackN + 1) * 4, asuint(shift * step));
-    [loop] for (int k2 = 0; k2 <= kRetTrackN; ++k2) rp_buf_u.Store(uint(k2) * 4, 0);
+    ry_args_u.Store(28, ry_buf_u.Load(0));
+    ry_buf_u.Store(0, 0);
 }
 RWTexture2D<float4> rs_encl_u : register(u0);
-RWByteAddressBuffer rs_buf_u : register(u1);
-[numthreads(8, 8, 1)] void cs_ret_shift(uint3 id : SV_DispatchThreadID) {
+// Which window cells the mask holds a reticle in (cs_mask, z): only those joined to the screen's centre.
+[numthreads(8, 8, 1)] void cs_ret_connect(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= mv_size)) return;
-    const float2 shift = asfloat(rs_buf_u.Load2(uint(kRetTrackN + 1) * 4));
     float4 e = rs_encl_u[id.xy];
-    e.xy = -shift;  // (the motion to the previous frame)
     // (a sight's glass is one piece around the screen's centre: a cell with window cells all the way to it, the small circle of
-    // cs_ret_enclose. Cells that only passed that pass's box took a layer of their own from anything: stray gaps between the
+    // cs_ret_enclose. Cells that only passed that pass's box were taken for a sight's glass too: stray gaps between the
     // specks of RE2's character mask, blocks of old colour on the floor far from any sight, 2026-10-30)
     if (e.z > 0.5) {
         const float2 centre = float2(rect.zw) * 0.5 / float(max(groups_x, 1u));
@@ -2375,102 +2286,6 @@ RWByteAddressBuffer rs_buf_u : register(u1);
         }
     }
     rs_encl_u[id.xy] = e;
-}
-// The layer per output pixel (rgb; a: how well it has agreed lately), in this game frame's screen space. t0/t1:
-// this game frame's picture and the previous one's (both HUD-less when the previous one is), t2 depth, t3 the held
-// character/weapon (render px, widened), t4 the cells above, t5 the previous frame's layer. u0: the layer - the next
-// frame's history, and what the warp reads (the two take turns: the one written last is the frame's). Flag 2: no
-// history yet.
-// The residual - this frame minus the previous one where the scenery came from - is the layer plus what that
-// prediction got wrong (scenery just uncovered, blur, grain). The layer, carried along with the gun, takes in a
-// residual that agrees with it, and one that does not the less the longer it has agreed: a new reticle is learned
-// within a few frames, a one-frame error barely touches a learned one. Not where the scenery came from clearly more
-// layer than this pixel has (taking out the previous frame's reticle there, slightly off, left a copy of it one
-// scenery motion away - the same offset frame after frame in a steady turn, so it agreed and was learned: ghost
-// rings); the reticle's own pixels keep learning over its glow. Light added only (reticles and their glow).
-Texture2D<float4> rl_cur_t : register(t0);
-Texture2D<float4> rl_prev_t : register(t1);
-Texture2D<float> rl_depth_t : register(t2);
-Texture2D<unorm float> rl_att_t : register(t3);
-Texture2D<float4> rl_encl_t : register(t4);
-Texture2D<float4> rl_hist_t : register(t5);
-RWTexture2D<float4> rl_layer_u : register(u0);
-// (u1: per cell, the last game frame this texture held a layer there - mv_scale: asuint, x the game frame this texture was
-// last written in, y this one. A group of pixels whose cells - and their neighbours, as the test per pixel below - are
-// neither in a sight's window nor hold anything from that last time has nothing to do: all of the screen but a window.)
-RWTexture2D<uint> rl_dirty_u : register(u1);
-SamplerState rl_linear : register(s0);
-groupshared uint rl_needed;
-groupshared uint rl_marks[4];  // (the group's cells - 2 x 2 at most - that got a layer this frame: marked once each)
-void rl_store(uint2 pid, int2 cell_first);
-[numthreads(8, 8, 1)] void cs_ret_layer(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex, uint3 gid : SV_GroupID) {
-    if (gi == 0) { rl_needed = 0; rl_marks[0] = rl_marks[1] = rl_marks[2] = rl_marks[3] = 0; }
-    GroupMemoryBarrierWithGroupSync();
-    {
-        // (a cell each, up to 8 x 8 of them)
-        uint cw, ch;
-        rl_encl_t.GetDimensions(cw, ch);
-        const float2 to_render = float2(rect.zw) / float2(out_size);
-        const int2 c0 = max(int2(float2(gid.xy * 8) * to_render) / int(groups_x) - 1, int2(0, 0));
-        const int2 c1 = min(int2((float2(gid.xy * 8) + 8.0) * to_render) / int(groups_x) + 1, int2(cw, ch) - 1);
-        const int2 q = c0 + int2(gi & 7, gi >> 3);
-        if (all(q <= c1) && (rl_encl_t.Load(int3(q, 0)).z > 0.5 || rl_dirty_u[q] >= asuint(mv_scale.x))) rl_needed = 1;
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if (rl_needed == 0) return;
-    const int2 cell_first = int2(float2(gid.xy * 8) * float2(rect.zw) / float2(out_size)) / int(groups_x);
-    rl_store(id.xy, cell_first);
-    GroupMemoryBarrierWithGroupSync();
-    if (gi < 4 && rl_marks[gi] != 0) InterlockedMax(rl_dirty_u[cell_first + int2(gi & 1, gi >> 1)], asuint(mv_scale.y));
-}
-void rl_store(uint2 pid, int2 cell_first) {
-    const uint3 id = uint3(pid, 0);
-    if (any(id.xy >= out_size)) return;
-    const float2 uv = (float2(id.xy) + 0.5) / float2(out_size);
-    const int2 pr = int2(rect.xy) + int2(min(uint2(uv * float2(rect.zw)), rect.zw - 1));
-    const int2 cell = int2(uint2(pr - int2(rect.xy)) / groups_x);
-    float4 en = rl_encl_t.Load(int3(cell, 0));
-    // (the cells next to the window count too, where they are not gun themselves: reticle parts touching the gun - a
-    // chevron on the front post - are in cells the gun also reaches)
-    if (en.z < 0.5) {
-        uint cw, ch;
-        rl_encl_t.GetDimensions(cw, ch);
-        [unroll] for (uint i = 0; i < 8; ++i) {
-            const int2 q = clamp(cell + kRetDirs[i], int2(0, 0), int2(cw, ch) - 1);
-            if (rl_encl_t.Load(int3(q, 0)).z > 0.5) en.z = 1;
-        }
-    }
-    float4 L = 0;
-    if (en.z > 0.5 && rl_att_t.Load(int3(pr, 0)) < 0.5) {
-        // carried along with the reticle (en.xy: its motion to the previous frame, output px, see cs_ret_align)
-        if (!(flags & 2)) L = rl_hist_t.SampleLevel(rl_linear, uv + en.xy / float2(out_size), 0);
-        const float4 pv = mul(float4(uv.x * 2 - 1, 1 - uv.y * 2, rl_depth_t.Load(int3(pr, 0)), 1), clip_to_prev);
-        if (pv.w > 0) {
-            const float2 from = float2(pv.x / pv.w * 0.5 + 0.5, 0.5 - pv.y / pv.w * 0.5);  // where the scenery was
-            const int2 fr = int2(rect.xy) + int2(min(uint2(saturate(from) * float2(rect.zw)), rect.zw - 1));
-            // (not scenery that was behind the gun or off the screen: the previous frame does not show it)
-            const float3 before = (flags & 2) ? float3(0, 0, 0) : rl_hist_t.SampleLevel(rl_linear, from, 0).rgb;
-            const float here = max(max(L.r, L.g), L.b);
-            if (all(from > 0) && all(from < 1) && rl_att_t.Load(int3(fr, 0)) < 0.5 && max(max(before.r, before.g), before.b) < 0.03 + 0.5 * here) {
-                const float3 r = rl_cur_t.Load(int3(id.xy, 0)).rgb - (rl_prev_t.SampleLevel(rl_linear, from, 0).rgb - before);
-                const float3 d = r - L.rgb;
-                const float tol = 0.06 + 0.15 * max(max(abs(L.r), abs(L.g)), abs(L.b));
-                if (max(max(abs(d.r), abs(d.g)), abs(d.b)) < tol) {
-                    L.rgb += 0.5 * d;
-                    L.a = min(1.0, L.a + 0.2);
-                } else {
-                    L.rgb += (0.5 * (1.0 - L.a) * (1.0 - L.a) + 0.05) * d;
-                    L.a *= 0.7;
-                }
-                L.rgb = max(L.rgb, 0.0);
-            }
-        }
-    }
-    rl_layer_u[id.xy] = L;
-    if (any(L != 0)) {
-        const int2 k = clamp(cell - cell_first, int2(0, 0), int2(1, 1));
-        rl_marks[k.y * 2 + k.x] = 1;
-    }
 }
 
 // Stretch around the character/weapon (option, XPAR engine): how far each render pixel is from the
@@ -3812,16 +3627,14 @@ constexpr UINT kXSrvCount = 6;
 constexpr UINT kX = kPrivSrv + kPrivMax;  // first table
 constexpr UINT kXAnalyzeSrv = kX + 0, kXAnalyzeUav = kX + 6, kXReduceUav = kX + 8;
 constexpr UINT kXKindUav = kX + 10, kXHudAfterSrv = kX + 12;
-constexpr UINT kXRetCellsSrv = kX + 18, kXRetCellsUav = kX + 24, kXRetPickUav = kX + 26, kXRetShiftUav = kX + 28, kXRetArgsUav = kX + 30;
+constexpr UINT kXRetCellsSrv = kX + 18, kXRetCellsUav = kX + 24, kXRetConnectUav = kX + 28, kXRetArgsUav = kX + 30;
 constexpr UINT kXHudSrv = kX + 32, kXHudUav = kX + 38, kXMaskSrv = kX + 40, kXMaskUav = kX + 46, kXSampleSrv = kX + 48, kXSampleUav = kX + 54;
 constexpr UINT kXTintSrv = kX + 56, kXTintUav = kX + 62, kXSceneSrv = kX + 64, kXSceneUav = kX + 70;
 constexpr UINT kXHudlessSrv = kX + 72, kXHudlessUav = kX + 78;
 constexpr UINT kXAttSrv = kX + 80, kXAttUav = kX + 86, kXWorldUav = kX + 88, kXFillSrv = kX + 90, kXFillUav = kX + 96;
 constexpr UINT kXRowsSrv = kX + 106, kXRowsUav = kX + 112;
 constexpr UINT kXRampSrv = kX + 114, kXRampUav = kX + 120;
-constexpr UINT kXRetEnclSrv = kX + 122, kXRetEnclUav = kX + 128, kXRetSrv = kX + 130, kXRetUav = kX + 136;
-constexpr UINT kXRetAlignSrv = kX + 138, kXRetAlignUav = kX + 144;
-constexpr UINT kRetTrackN = 17 * 17;  // shifts tried by cs_ret_align (+-8 px)
+constexpr UINT kXRetEnclSrv = kX + 122, kXRetEnclUav = kX + 128;
 // Own motion estimation: one table of 6 SRVs + 2 UAVs per pass and direction (see estimate_motion).
 constexpr UINT kXFlow = kX + 146;
 enum FlowTable : UINT { kFlowLuma, kFlowFeat, kFlowSearch, kFlowMedianAB, kFlowMedianBA, kFlowLkAB, kFlowLkBA, kFlowMotion, kFlowFillAB, kFlowFillBA, kFlowTables };
@@ -4512,8 +4325,8 @@ bool Renderer::create_pipelines(std::string& error) {
         {"cs_attached", &cs_attached_}, {"cs_probe_tiles", &cs_probe_tiles_}, {"cs_probe_clear", &cs_probe_clear_}, {"cs_probe_score", &cs_probe_score_}, {"cs_vm_character", &cs_vm_character_},{"cs_ref_pick", &cs_ref_pick_}, {"cs_ref_frac", &cs_ref_frac_}, {"cs_depth_vec", &cs_depth_vec_}, {"cs_share_weights", &cs_share_weights_}, {"cs_ref_raw", &cs_ref_raw_}, {"cs_share_rows", &cs_share_rows_}, {"cs_share_cols", &cs_share_cols_}, {"cs_hudless_ui", &cs_hudless_ui_}, {"cs_hudless_keep", &cs_hudless_keep_}, {"cs_layer_unblend", &cs_layer_unblend_}, {"cs_layer_seam_clear", &cs_layer_seam_clear_}, {"cs_ramp_rows", &cs_ramp_rows_}, {"cs_ramp", &cs_ramp_},
         {"cs_flow_luma", &cs_flow_luma_}, {"cs_flow_feat", &cs_flow_feat_}, {"cs_flow_search", &cs_flow_search_}, {"cs_flow_search_par", &cs_flow_search_par_},{"cs_flow_lk", &cs_flow_lk_},
         {"cs_flow_median", &cs_flow_median_}, {"cs_flow_motion", &cs_flow_motion_}, {"cs_flow_fill", &cs_flow_fill_},
-        {"cs_ret_cells", &cs_ret_cells_}, {"cs_ret_cells_flat", &cs_ret_cells_flat_}, {"cs_ret_enclose", &cs_ret_enclose_}, {"cs_ret_layer", &cs_ret_layer_},
-        {"cs_ret_align", &cs_ret_align_}, {"cs_ret_pick", &cs_ret_pick_}, {"cs_ret_args", &cs_ret_args_}, {"cs_ret_shift", &cs_ret_shift_}};
+        {"cs_ret_cells", &cs_ret_cells_}, {"cs_ret_cells_flat", &cs_ret_cells_flat_}, {"cs_ret_enclose", &cs_ret_enclose_}, 
+        {"cs_ret_args", &cs_ret_args_}, {"cs_ret_connect", &cs_ret_connect_}};
     for (auto& x : xs) {
         auto code = compile(x.entry, "cs_5_0", error, kShadersX);
         if (!code) return false;
@@ -4573,17 +4386,17 @@ bool Renderer::create_pipelines(std::string& error) {
     if (FAILED(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&layer_counts_)))) {
         error = "HUD layer check buffer"; return false;
     }
-    bd.Width = (kRetTrackN + 8) * 4;  // sight reticles: a sum per shift tried, the weight, the shift chosen (cs_ret_align), the window cells (cs_ret_args)
+    bd.Width = 16;  // sight reticles: the window cells counted (cs_ret_enclose)
     if (FAILED(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&ret_buf_)))) {
-        error = "reticle tracking buffer"; return false;
+        error = "sight window count buffer"; return false;
     }
     bd.Width = 300 * 4;  // the follow share's depth bands (cs_share_bins), and its diagnostics
     if (FAILED(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&share_bins_)))) {
         error = "follow share bands buffer"; return false;
     }
-    bd.Width = 32;  // ...and the dispatches of its passes over the whole screen (cs_ret_args)
+    bd.Width = 32;  // the sight windows' count, to be read back (cs_ret_args)
     if (FAILED(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&ret_args_)))) {
-        error = "reticle dispatch buffer"; return false;
+        error = "sight window count copy"; return false;
     }
     if (!dispatch_sig_) {
         D3D12_INDIRECT_ARGUMENT_DESC arg{}; arg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
@@ -4628,7 +4441,7 @@ bool Renderer::create_pipelines(std::string& error) {
     }
     bd.Width = kRing * 32;
     if (FAILED(device_->CreateCommittedResource(&rbh, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&ret_args_readback_)))) {
-        error = "reticle dispatch readback"; return false;
+        error = "sight window count readback"; return false;
     }
     bd.Width = kRing * kShareDiagBytes;
     if (FAILED(device_->CreateCommittedResource(&rbh, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&share_readback_)))) {
@@ -5165,13 +4978,8 @@ void Renderer::stencil_character(const IngestedSource& src, const float view_to_
 }
 
 void Renderer::release_reticle_layers() {
-    if (ret_create_) {
-        while (!ret_create_->done.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        ret_create_.reset();
-    }
     ret_window_seen_ = false;
     ret_seen_bits_ = 0;
-    retire(kPRetA); retire(kPRetB);
 }
 
 void Renderer::hold_characters(const IngestedSource& src, const float clip_to_prev_clip[16], const float view_to_clip[16], bool scale_valid,
@@ -5864,14 +5672,10 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
         x_dispatch(cs_attached_.Get(), &ac, kXAttSrv, kXAttUav, (c.rect[2] + 7) / 8, (c.rect[3] + 7) / 8);
         transition(private_[kPAttached], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
-    // Sight reticles drawn without depth (option, see cs_ret_layer): with the character/weapon held and the previous
-    // game frame's picture to compare this one with (the HUD-less pictures when the previous one is HUD-less).
-    bool reticle = false;
+    // Sight reticles drawn without depth (option): where a sight's window is, for the mask to hold the reticle in it (cs_mask).
+    // With the character/weapon held and a previous game frame's picture (the HUD-less one when the previous one is HUD-less).
     UINT sight_cell = 0;  // (the sight windows found this frame: their cells' size - 0, none looked for)
-    // (the layer only while a sight's window was seen in the last 8 game frames - cs_ret_args' count, read back every frame. Used
-    // whenever it existed, it kept what it last held after the window had gone: a patch of an old one at the screen's centre,
-    // Requiem captures 2-3 (2026-11-09), drawn into every refresh with no sight anywhere - a dark streak on a wall. Seen again
-    // after a gap: made again from nothing - both textures, no history - so nothing older than the gap comes back)
+    // (a window in the last 8 game frames - cs_ret_args' count, read back every frame)
     const bool window_lately = (ret_seen_bits_ & 0xFFull) != 0;
     if (reticles && keep_att && previous_valid_ && private_[kPPrevious].texture && private_[kPPrevious].width == ow &&
         private_[kPPrevious].height == oh) {
@@ -5879,24 +5683,16 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
         // cells of 0.55% of the render height (4 px at 720p)
         const UINT cell = std::max(1u, static_cast<UINT>(std::lround(0.0055 * double(c.rect[3]))));
         const UINT cw = (c.rect[2] + cell - 1) / cell, ch = (c.rect[3] + cell - 1) / cell;
-        ID3D12Resource* const history_before = private_[kPRetA].texture.Get();
-        const bool layers = ret_layers_ready(ow, oh);
-        reticle = private_[current].texture && private_[current].width == ow && private_[current].height == oh &&
-                  ensure_private(kPRetCells, cw, ch, DXGI_FORMAT_R16G16B16A16_FLOAT) &&
-                  ensure_private(kPRetEncl, cw, ch, DXGI_FORMAT_R16G16B16A16_FLOAT);
-        ID3D12Resource* const dirty_before = private_[kPRetDirtyA].texture.Get();
-        reticle = reticle && ensure_private(kPRetDirtyA, cw, ch, DXGI_FORMAT_R32_UINT) && ensure_private(kPRetDirtyB, cw, ch, DXGI_FORMAT_R32_UINT);
-        if (reticle) {
+        if (private_[current].texture && private_[current].width == ow && private_[current].height == oh &&
+            ensure_private(kPRetCells, cw, ch, DXGI_FORMAT_R16G16B16A16_FLOAT) &&
+            ensure_private(kPRetEncl, cw, ch, DXGI_FORMAT_R16G16B16A16_FLOAT)) {
             sight_cell = cell;
-            const bool fresh = !layers || private_[kPRetA].texture.Get() != history_before;
-            // (new cell maps or new layers: nothing known of what the layers hold - every cell taken as holding something, once each)
-            if (private_[kPRetDirtyA].texture.Get() != dirty_before || fresh) ret_written_[0] = ret_written_[1] = 0;
             XConstants k = c;
             k.mv_size[0] = cw; k.mv_size[1] = ch;
             k.groups_x = cell;
             // reach: 25% of the screen height, in cells (sight windows of any size; the gun is needed in all 8 directions)
             k.threshold = std::ceil(0.25f * float(c.rect[3]) / float(cell));
-            k.flags = (fresh ? 2u : 0u) | (depth_inverted ? 16u : 0u) | (progressive_exact_ ? 1048576u : 0u);  // (16: cs_ret_cells' nearness; 1048576: see ret_out_of_reach)
+            k.flags = (depth_inverted ? 16u : 0u) | (progressive_exact_ ? 1048576u : 0u);  // (16: cs_ret_cells' nearness; 1048576: see ret_out_of_reach)
             for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXRetCellsSrv + i, i == 1 ? kPDepth : kPObject);
             set_x_uav(kXRetCellsUav + 0, kPRetCells); set_x_uav(kXRetCellsUav + 1, kPRetCells);
             transition(private_[kPRetCells], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -5906,27 +5702,21 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
             transition(private_[kPRetCells], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             D3D12_UNORDERED_ACCESS_VIEW_DESC raw{};
             raw.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; raw.Format = DXGI_FORMAT_R32_TYPELESS;
-            raw.Buffer.NumElements = kRetTrackN + 8; raw.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+            raw.Buffer.NumElements = 4; raw.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
             D3D12_RESOURCE_BARRIER buf{}; buf.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; buf.UAV.pResource = ret_buf_.Get();
             for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXRetEnclSrv + i, kPRetCells);
             set_x_uav(kXRetEnclUav + 0, kPRetEncl);
             device_->CreateUnorderedAccessView(ret_buf_.Get(), nullptr, &raw, cpu(note_desc(kXRetEnclUav + 1, ret_buf_.Get())));
             transition(private_[kPRetEncl], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             x_dispatch(cs_ret_enclose_.Get(), &k, kXRetEnclSrv, kXRetEnclUav, (cw + 7) / 8, (ch + 7) / 8);
-            // The passes over the whole screen only while a sight's window was seen lately (cs_ret_args): no cost elsewhere.
             list_->ResourceBarrier(1, &buf);
             raw.Buffer.NumElements = 8;
             device_->CreateUnorderedAccessView(ret_args_.Get(), nullptr, &raw, cpu(note_desc(kXRetArgsUav + 0, ret_args_.Get())));
-            raw.Buffer.NumElements = kRetTrackN + 8;
+            raw.Buffer.NumElements = 4;
             device_->CreateUnorderedAccessView(ret_buf_.Get(), nullptr, &raw, cpu(note_desc(kXRetArgsUav + 1, ret_buf_.Get())));
-            XConstants a = k;
-            // (flag 4 - run the full-screen passes anyway - clears what old layers hold; without layers there is nothing to
-            // clear, and it would read back as a window seen: the layers made in every game)
-            a.flags = ((ret_ran_ && !(ret_restart_ && window_lately)) || !layers) ? 0u : 4u;  // (4 too when made again after a gap)
-            x_dispatch(cs_ret_args_.Get(), &a, kXRetEnclSrv, kXRetArgsUav, 1, 1);
-            ret_ran_ = true;
+            x_dispatch(cs_ret_args_.Get(), &k, kXRetEnclSrv, kXRetArgsUav, 1, 1);
             list_->ResourceBarrier(1, &buf);
-            // (whether a sight's window shows, read back: the layers are made once it does - see ret_layers_ready - and used while it does)
+            // (whether a sight's window shows, read back - see ret_seen_bits_)
             {
                 auto to_copy = transition_barrier(ret_args_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
                 list_->ResourceBarrier(1, &to_copy);
@@ -5935,64 +5725,16 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
                 list_->ResourceBarrier(1, &to_copy);
                 ret_args_pending_[frame_index_] = true;
             }
-        }
-        reticle = reticle && layers;
-        if (reticle && !window_lately) ret_restart_ = true;
-        if (reticle && window_lately) {
-            const bool fresh = private_[kPRetA].texture.Get() != history_before || ret_restart_;
-            if (ret_restart_) { ret_written_[0] = ret_written_[1] = 0; ret_restart_ = false; }  // (every group rewrites both, in turn)
-            const PrivateId from = ret_flip_ ? kPRetB : kPRetA, to = ret_flip_ ? kPRetA : kPRetB;
-            XConstants k = c;
-            k.mv_size[0] = cw; k.mv_size[1] = ch;
-            k.groups_x = cell;
-            k.threshold = std::ceil(0.25f * float(c.rect[3]) / float(cell));
-            k.flags = fresh ? 2u : 0u;
-            D3D12_UNORDERED_ACCESS_VIEW_DESC raw{};
-            raw.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; raw.Format = DXGI_FORMAT_R32_TYPELESS;
-            raw.Buffer.NumElements = kRetTrackN + 8; raw.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-            D3D12_RESOURCE_BARRIER buf{}; buf.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; buf.UAV.pResource = ret_buf_.Get();
-            auto to_args = transition_barrier(ret_args_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
-            list_->ResourceBarrier(1, &to_args);
-            // Where the reticle went since the previous frame (cs_ret_align, cs_ret_pick), into the cells (cs_ret_shift).
-            if (!fresh) {
-                for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXRetAlignSrv + i, i == 1 ? from : current);
-                set_x_uav(kXRetAlignUav + 0, kPRetCells);
-                device_->CreateUnorderedAccessView(ret_buf_.Get(), nullptr, &raw, cpu(note_desc(kXRetAlignUav + 1, ret_buf_.Get())));
-                x_dispatch(cs_ret_align_.Get(), &k, kXRetAlignSrv, kXRetAlignUav, 0, 0, ret_args_.Get(), 0);
-                list_->ResourceBarrier(1, &buf);
+            // Once windows were seen steadily, and while one still is: only the cells joined to the screen's centre (cs_ret_connect).
+            if (ret_window_seen_ && window_lately) {
+                D3D12_RESOURCE_BARRIER encl{}; encl.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; encl.UAV.pResource = private_[kPRetEncl].texture.Get();
+                list_->ResourceBarrier(1, &encl);  // (the enclosure written above, read and rewritten here)
+                set_x_uav(kXRetConnectUav + 0, kPRetEncl); set_x_uav(kXRetConnectUav + 1, kPRetEncl);
+                x_dispatch(cs_ret_connect_.Get(), &k, kXRetEnclSrv, kXRetConnectUav, (cw + 7) / 8, (ch + 7) / 8);
             }
-            device_->CreateUnorderedAccessView(ret_buf_.Get(), nullptr, &raw, cpu(note_desc(kXRetPickUav + 0, ret_buf_.Get())));
-            device_->CreateUnorderedAccessView(ret_buf_.Get(), nullptr, &raw, cpu(note_desc(kXRetPickUav + 1, ret_buf_.Get())));
-            x_dispatch(cs_ret_pick_.Get(), &k, kXRetCellsSrv, kXRetPickUav, 1, 1);
-            list_->ResourceBarrier(1, &buf);
-            set_x_uav(kXRetShiftUav + 0, kPRetEncl);
-            device_->CreateUnorderedAccessView(ret_buf_.Get(), nullptr, &raw, cpu(note_desc(kXRetShiftUav + 1, ret_buf_.Get())));
-            D3D12_RESOURCE_BARRIER encl{}; encl.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; encl.UAV.pResource = private_[kPRetEncl].texture.Get();
-            list_->ResourceBarrier(1, &encl);  // (the enclosure written above, read and rewritten here)
-            x_dispatch(cs_ret_shift_.Get(), &k, kXRetEnclSrv, kXRetShiftUav, (cw + 7) / 8, (ch + 7) / 8);
             transition(private_[kPRetEncl], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            const PrivateId srvs[kXSrvCount] = {current, kPPrevious, kPDepth, kPAttached, kPRetEncl, from};
-            for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXRetSrv + i, srvs[i]);
-            const PrivateId dirty = to == kPRetA ? kPRetDirtyA : kPRetDirtyB;
-            set_x_uav(kXRetUav + 0, to); set_x_uav(kXRetUav + 1, dirty);
-            transition(private_[to], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            transition(private_[dirty], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            XConstants lk = k;
-            std::uint32_t& written = ret_written_[to == kPRetA ? 0 : 1];
-            const std::uint32_t frames[2] = {written, ++ret_frame_};
-            std::memcpy(lk.mv_scale, frames, sizeof(frames));
-            written = ret_frame_;
-            x_dispatch(cs_ret_layer_.Get(), &lk, kXRetSrv, kXRetUav, 0, 0, ret_args_.Get(), 16);
-            transition(private_[dirty], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            std::swap(to_args.Transition.StateBefore, to_args.Transition.StateAfter);
-            list_->ResourceBarrier(1, &to_args);
-            transition(private_[to], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            ret_flip_ = !ret_flip_;
-            ret_latest_ = to;
         }
     }
-    if (!reticle) ret_ran_ = false;
-    layer_built_ = reticle && window_lately;
     // The stretch around them (option): the distance share, in two passes.
     // (set_motion_reference: the follow texture is every pixel's share of the camera's motion, written with the analysis - cs_ref_frac)
     const bool ref_follow = motion_ref_ && ref_frac_built_ && keep_att && !shared && private_[kPRamp].width == w && private_[kPRamp].height == h;
@@ -6039,7 +5781,7 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
     c.groups_x = sight_cell;
     if (pass_limits_) c.flags |= 268435456u;  // (groups with nothing carried around them: the HUD alone - see cs_mask)
     if (progressive_exact_) c.flags |= 536870912u;  // (each test's reads only where the one before passed - see cs_mask)
-    if (shared && sight_cell) transition(private_[kPRetEncl], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);  // (no layers yet: left as written)
+    if (shared && sight_cell) transition(private_[kPRetEncl], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     stretch_built_ = ramp || shared;  // (the warp's follow share: flag 128)
     share_mask_built_ = direct;
     transition(private_[mask_out], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -6404,7 +6146,7 @@ bool Renderer::set_split(bool on) {
     for (auto& b : back_) b = Private{};  // (the GPU is idle - see wait_idle above)
     info_b_ = SetInfo{};
     if (on) {
-        shown_.mask = mask_ready_; shown_.fill = fill_ready_; shown_.stretch = stretch_built_; shown_.share_mask = share_mask_built_; shown_.layer = layer_built_; shown_.ret = ret_latest_;
+        shown_.mask = mask_ready_; shown_.fill = fill_ready_; shown_.stretch = stretch_built_; shown_.share_mask = share_mask_built_;
         shown_.game_vectors = game_vectors_; shown_.flow_ui_masked = flow_ui_masked_; shown_.share_orbit = share_orbit_;
         shown_.blend_linear = blend_linear_; shown_.layer_linear = layer_linear_; shown_.layer_full = layer_full_; shown_.layer_trust = layer_trust_;
     }
@@ -6429,8 +6171,7 @@ ID3D12GraphicsCommandList* Renderer::begin_intake() {
 
 Renderer::FrameMeta Renderer::made_meta() const {
     FrameMeta m;
-    m.mask = built_mask_; m.fill = fill_ready_; m.stretch = stretch_built_; m.share_mask = share_mask_built_; m.layer = layer_built_;
-    m.ret = ret_latest_;
+    m.mask = built_mask_; m.fill = fill_ready_; m.stretch = stretch_built_; m.share_mask = share_mask_built_;
     m.game_vectors = game_vectors_; m.flow_ui_masked = flow_ui_masked_; m.share_orbit = share_orbit_;
     m.blend_linear = blend_linear_; m.layer_linear = layer_linear_; m.layer_full = layer_full_; m.layer_trust = layer_trust_;
     return m;
@@ -6491,73 +6232,6 @@ DXGI_FORMAT Renderer::colour_format(DXGI_FORMAT source) {
     return compact;
 }
 
-void Renderer::prepare_ret_layers(std::uint32_t w, std::uint32_t h) {
-    ret_window_seen_ = true;
-    ret_layers_ready(w, h);
-    while (ret_create_ && !ret_create_->done.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-}
-
-bool Renderer::ret_layers_ready(std::uint32_t w, std::uint32_t h) {
-    auto& a = private_[kPRetA];
-    if (a.texture && a.width == w && a.height == h && private_[kPRetB].texture) return true;
-    if (a.texture) { retire(kPRetA); retire(kPRetB); }  // (another output size: made again, in the background)
-    if (ret_create_ && ret_create_->done.load()) {
-        // (taken out under the job's lock, the job let go of after it: its lock must not outlive it)
-        ComPtr<ID3D12Resource> made[2];
-        bool fits = false;
-        {
-            std::lock_guard lock(ret_create_->mutex);
-            fits = !ret_create_->failed && ret_create_->w == w && ret_create_->h == h;
-            made[0] = ret_create_->a; made[1] = ret_create_->b;
-        }
-        ret_create_.reset();
-        if (fits) {
-            const PrivateId ids[2] = {kPRetA, kPRetB};
-            for (int i = 0; i < 2; ++i) {
-                auto& p = private_[ids[i]];
-                p = Private{};
-                p.texture = made[i]; p.width = w; p.height = h; p.format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-                p.state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-                if (share_sets_) {  // (as ensure_private does for the set's textures)
-                    HANDLE handle = nullptr;
-                    const std::uint64_t gen = ++share_gen_;
-                    const std::wstring name = share_pid_ ? object_name(share_pid_, share_session_, L"set", -1, int(ids[i]), std::uint32_t(gen)) : std::wstring();
-                    if (SUCCEEDED(device_->CreateSharedHandle(p.texture.Get(), nullptr, GENERIC_ALL, name.empty() ? nullptr : name.c_str(), &handle)))
-                        share_entries_[p.texture.Get()] = {handle, gen};
-                }
-                made_here_[ids[i]] = true;
-                device_->CreateUnorderedAccessView(p.texture.Get(), nullptr, nullptr, cpu(note_desc(kPrivUav + ids[i], p.texture.Get())));
-                device_->CreateShaderResourceView(p.texture.Get(), nullptr, cpu(note_desc(kPrivSrv + ids[i], p.texture.Get())));
-            }
-            return true;
-        }
-    }
-    if (ret_window_seen_ && !ret_create_) {
-        auto job = std::make_shared<RetCreate>();
-        job->w = w; job->h = h;
-        ret_create_ = job;
-        ComPtr<ID3D12Device> device = device_;
-        const D3D12_HEAP_FLAGS flags = share_sets_ ? D3D12_HEAP_FLAG_SHARED : D3D12_HEAP_FLAG_NONE;  // (handed to the warp side - see export_shown)
-        std::thread([job, device, flags]() {
-            D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-            D3D12_RESOURCE_DESC d{};
-            d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.Width = job->w; d.Height = job->h; d.DepthOrArraySize = 1; d.MipLevels = 1;
-            d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; d.SampleDesc.Count = 1; d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-            ComPtr<ID3D12Resource> a, b;
-            const bool ok = SUCCEEDED(device->CreateCommittedResource(&heap, flags, &d, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                                                                      nullptr, IID_PPV_ARGS(&a))) &&
-                            SUCCEEDED(device->CreateCommittedResource(&heap, flags, &d, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                                                                      nullptr, IID_PPV_ARGS(&b)));
-            {
-                std::lock_guard lock(job->mutex);
-                job->a = a; job->b = b; job->failed = !ok;
-            }
-            job->done = true;
-        }).detach();
-    }
-    return false;
-}
-
 bool Renderer::ensure_private(PrivateId id, std::uint32_t w, std::uint32_t h, DXGI_FORMAT format) {
     auto& p = private_[id];
     if (p.texture && p.width == w && p.height == h && p.format == format) return true;
@@ -6606,7 +6280,7 @@ bool Renderer::rotate_previous_colour(PrivateId from) {
     return true;
 }
 
-static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "ObjKindA", "ObjKindB", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "Fill", "RampRows", "Ramp", "WarpMask", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "RetA", "RetB", "RetLayer", "HudLearned", "HudTiles", "Still", "GrowA", "GrowB", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "RetDirtyA", "RetDirtyB", "ShareT2", "ShareHalf", "RecColour", "RecUi", "ShareSeam", "AttHist", "MaskRaw", "GunMove", "MotionProbe", "MotionGame", "Stencil", "StenCellsA", "StenCellsB", "StenMask", "StenGrowA", "StenGrowB", "StenAge", "StenLumaA", "StenLumaB", "StenElig", "StenFringeA", "StenFringeB", "DepthVA", "DepthVB", "ShareSm", "ShareSmA", "ProbeFoot", "LayerPrev", "VmCover"};
+static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "ObjKindA", "ObjKindB", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "Fill", "RampRows", "Ramp", "WarpMask", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "HudLearned", "HudTiles", "Still", "GrowA", "GrowB", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "ShareT2", "ShareHalf", "RecColour", "RecUi", "ShareSeam", "AttHist", "MaskRaw", "GunMove", "MotionProbe", "MotionGame", "Stencil", "StenCellsA", "StenCellsB", "StenMask", "StenGrowA", "StenGrowB", "StenAge", "StenLumaA", "StenLumaB", "StenElig", "StenFringeA", "StenFringeB", "DepthVA", "DepthVB", "ShareSm", "ShareSmA", "ProbeFoot", "LayerPrev", "VmCover"};
 
 UINT Renderer::note_desc(UINT index, ID3D12Resource* r) {
     if (seam_audit_) desc_res_[index] = r;
@@ -6627,9 +6301,7 @@ void Renderer::seam_read(PrivateId id, bool front) {
     if (!split_ || seam_tool_) return;
     if (front) { if (context_ == 1) ++seam_intake_front_[id]; else if (!shown_fresh_[id] && front_[id].texture) ++seam_warp_stale_[id]; return; }
     if (!private_[id].texture) return;
-    // (the shown frame's sight layer: kept by index, two copies - the intake writes the other one)
-    const bool own_copy = id == shown_.ret;
-    if (context_ == 0 && (seam_written_[id] & 2) && !own_copy) ++seam_warp_reads_[id];
+    if (context_ == 0 && (seam_written_[id] & 2)) ++seam_warp_reads_[id];
     if (context_ == 1 && (seam_written_[id] & 1)) ++seam_intake_warpmade_[id];
     if (context_ == 1 && shown_id(id) && !seam_fresh_[id]) ++seam_stale_[id];
 }
@@ -6645,7 +6317,6 @@ bool Renderer::export_shown(SetExport& out) const {
     };
     for (int i = 0; i < kPCount; ++i)
         if (shown_id(static_cast<PrivateId>(i))) add(static_cast<PrivateId>(i), front_[i]);
-    add(shown_.ret, private_[shown_.ret]);
     static_assert(sizeof(FrameMeta) <= sizeof(out.meta) && sizeof(SetInfo) <= sizeof(out.info), "the set's metadata fits the export");
     static_assert(sizeof(FrameMeta) <= sizeof(HandoffSet::meta) && sizeof(SetInfo) <= sizeof(HandoffSet::info) && sizeof(IngestedSource) <= sizeof(HandoffSet::source) &&
                   int(kMaxSetTex) <= kHandoffTex, "the set's metadata fits the shared block");
@@ -6685,7 +6356,6 @@ bool Renderer::import_shown(const SetExport& in, DWORD pid, std::uint64_t sessio
     std::memcpy(&info_f_, in.info, sizeof(SetInfo));
     ++shown_serial_;
     // (what the metadata says is in use, handed over or not - a texture made outside ensure_private had no handle: the sight layers)
-    if (shown_.layer && !private_[shown_.ret].texture) ++handoff_missing_[shown_.ret];
     const Private& bb = front_[kPBackbuffer];
     if (bb.texture && !ensure_private(kPOutput, bb.width, bb.height, bb.format)) return false;
     return true;
@@ -6706,7 +6376,7 @@ void Renderer::drop_sets() {
     }
     for (auto& [gen, opened] : opened_sets_) retire_texture(opened);
     opened_sets_.clear();
-    pending_show_ = 0; release_wait_ = 0; shown_.mask = shown_.fill = shown_.layer = false;
+    pending_show_ = 0; release_wait_ = 0; shown_.mask = shown_.fill = false;
     info_p_ = info_f_ = info_b_ = SetInfo{};
 }
 
@@ -6755,7 +6425,7 @@ void Renderer::transition(Private& p, D3D12_RESOURCE_STATES to) {
 
 bool Renderer::open_session(DWORD pid, std::uint64_t session, std::string& error) {
     wait_idle();
-    pending_show_ = 0; release_wait_ = 0; shown_.mask = shown_.fill = shown_.layer = false;
+    pending_show_ = 0; release_wait_ = 0; shown_.mask = shown_.fill = false;
     info_p_ = info_f_ = info_b_ = SetInfo{};
     fence_game_.Reset();
     for (auto& slot : shared_) for (auto& t : slot) t = SharedTex{};
@@ -8179,12 +7849,10 @@ bool Renderer::read_back(int which, std::vector<std::uint16_t>& pixels, std::uin
     const SeamTool seam_tool(seam_tool_);  // (not the warp's reads - see seam_report)
     static const PrivateId kWhich[] = {kPBackbuffer, kPOutput, kPScene, kPDepth, kPMotion, kPObject, kPMask, kPHudScore, kPWorld, kPFill,
                                        kPStashColor, kPStashDepth, kPStashMotion, kPFlowB, kPStashHudless, kPStash2Color, kPStash2Hudless,
-                                       kPStash2Depth, kPStash2Motion, kPHudless, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPUi, kPWarpMask, kPRetLayer, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPCount, kPCount, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPCount, kPCount, kPRetCells, kPCount, kPCount, kPCount, kPCount, kPPrevious};
+                                       kPStash2Depth, kPStash2Motion, kPHudless, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPUi, kPWarpMask, kPCount, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPCount, kPCount, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPCount, kPCount, kPRetCells, kPCount, kPCount, kPCount, kPCount, kPPrevious};
     // (kPCount: a number no longer in use - the others keep theirs)
     if (which < 0 || which >= int(std::size(kWhich)) || kWhich[which] == kPCount) return false;
-    // (the sight reticles' layer: the history texture written last)
-    auto& p = kWhich[which] == kPRetLayer ? private_[ret_latest_]
-            : split_ && shown_id(kWhich[which]) ? front_[kWhich[which]] : private_[kWhich[which]];
+    auto& p = split_ && shown_id(kWhich[which]) ? front_[kWhich[which]] : private_[kWhich[which]];
     if (kWhich[which] == kPObject && !object_valid_) return false;
     if (!p.texture) return false;
     wait_idle();
@@ -8302,7 +7970,7 @@ bool Renderer::write_back(int which, const std::vector<std::uint16_t>& pixels, s
     const SeamTool seam_tool(seam_tool_);  // (not the warp's reads - see seam_report)
     static const PrivateId kWhich[] = {kPBackbuffer, kPOutput, kPScene, kPDepth, kPMotion, kPObject, kPMask, kPHudScore, kPWorld, kPFill,
                                        kPStashColor, kPStashDepth, kPStashMotion, kPFlowB, kPStashHudless, kPStash2Color, kPStash2Hudless,
-                                       kPStash2Depth, kPStash2Motion, kPHudless, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPUi, kPWarpMask, kPRetLayer, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPCount, kPCount, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPCount, kPCount, kPRetCells, kPCount, kPCount, kPCount, kPCount, kPPrevious};
+                                       kPStash2Depth, kPStash2Motion, kPHudless, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPUi, kPWarpMask, kPCount, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPCount, kPCount, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPCount, kPCount, kPRetCells, kPCount, kPCount, kPCount, kPCount, kPPrevious};
     if (which < 0 || which >= int(std::size(kWhich)) || kWhich[which] == kPCount || pixels.size() < std::size_t(w) * h * 4) return false;
     auto& p = split_ && shown_id(kWhich[which]) ? front_[kWhich[which]] : private_[kWhich[which]];
     if (!p.texture) return false;

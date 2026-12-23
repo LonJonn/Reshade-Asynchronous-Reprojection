@@ -386,8 +386,6 @@ public:
     void follow_share(const IngestedSource& src, const float clip_to_prev_clip[16], bool scale_valid, bool depth_inverted, bool whole_motion,
                       int share_mode = 0);
     void reset_share() { share_reset_ = true; }
-    // (replay: the sight reticle layers made up front, as once a sight's window has been seen - see ret_layers_ready)
-    void prepare_ret_layers(std::uint32_t w, std::uint32_t h);
     // Diagnostics (recorded diagnostics: share.csv): per game frame, what the near-camera spots (first-person weapon, a car's
     // interior) learn their share from - see cs_share_measure's [288, 300). frame: the game frame being measured.
     struct ShareDiag { std::uint64_t frame = 0; int mode = 0; std::int32_t v[12] = {}; float band_a[12] = {}, band_b[12] = {}; };
@@ -446,7 +444,7 @@ public:
     ID3D12Resource* build_no_warp_mask(const IngestedSource& src, const float clip_to_prev_clip[16], bool hud, bool attached,
                                        bool keep_attached, bool depth_inverted = true, bool combined = false, bool fill = false,
                                        int stretch = 0,  // render px the scenery around the character/weapon stretches over (0: off)
-                                       bool reticles = false, bool share = false);  // sight reticles drawn without depth: their layer for the warp (option, see cs_ret_layer)
+                                       bool reticles = false, bool share = false);  // sight reticles drawn without depth: held inside a sight's window (option, see cs_ret_enclose)
     // Camera estimation (games without a camera): motion vector (raw) and depth on a grid over the render
     // rect, 4 floats per sample (mv.x, mv.y, depth, valid). Submits the frame's work so far and waits.
     bool sample_motion(const IngestedSource& src, std::uint32_t grid_w, std::uint32_t grid_h, std::vector<float>& out);
@@ -561,14 +559,13 @@ private:
         DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
         D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     };
-    enum PrivateId { kPBackbuffer, kPHudless, kPUi, kPDepth, kPMotion, kPZeroUi, kPOutput, kPObject, kPObjKindA, kPObjKindB, kPPrevious, kPHudScore, kPMask, kPScene, kPAttached, kPWorld, kPFill, kPRampRows, kPRamp, kPWarpMask, kPHudKind, kPStashColor, kPStashDepth, kPStashMotion, kPStashHudless, kPStash2Color, kPStash2Hudless, kPStash2Depth, kPStash2Motion, kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB, kPRetCells, kPRetEncl, kPRetA, kPRetB, kPRetLayer, kPHudLearned, kPHudTiles, kPStill, kPGrowA, kPGrowB, kPProbe, kPProbeTilesA, kPProbeTilesB, kPShareA, kPShareB, kPShareT, kPShare, kPRetDirtyA, kPRetDirtyB, kPShareT2, kPShareHalf, kPRecColour, kPRecUi, kPShareSeam, kPAttHist, kPMaskRaw, kPGunMove, kPMotionProbe, kPMotionGame, kPStencil, kPStenCellsA, kPStenCellsB, kPStenMask, kPStenGrowA, kPStenGrowB, kPStenAge, kPStenLumaA, kPStenLumaB, kPStenElig, kPStenFringeA, kPStenFringeB, kPDepthVA, kPDepthVB, kPShareSm, kPShareSmA, kPProbeFoot, kPLayerPrev, kPVmCover, kPCount };
+    enum PrivateId { kPBackbuffer, kPHudless, kPUi, kPDepth, kPMotion, kPZeroUi, kPOutput, kPObject, kPObjKindA, kPObjKindB, kPPrevious, kPHudScore, kPMask, kPScene, kPAttached, kPWorld, kPFill, kPRampRows, kPRamp, kPWarpMask, kPHudKind, kPStashColor, kPStashDepth, kPStashMotion, kPStashHudless, kPStash2Color, kPStash2Hudless, kPStash2Depth, kPStash2Motion, kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB, kPRetCells, kPRetEncl, kPHudLearned, kPHudTiles, kPStill, kPGrowA, kPGrowB, kPProbe, kPProbeTilesA, kPProbeTilesB, kPShareA, kPShareB, kPShareT, kPShare, kPShareT2, kPShareHalf, kPRecColour, kPRecUi, kPShareSeam, kPAttHist, kPMaskRaw, kPGunMove, kPMotionProbe, kPMotionGame, kPStencil, kPStenCellsA, kPStenCellsB, kPStenMask, kPStenGrowA, kPStenGrowB, kPStenAge, kPStenLumaA, kPStenLumaB, kPStenElig, kPStenFringeA, kPStenFringeB, kPDepthVA, kPDepthVB, kPShareSm, kPShareSmA, kPProbeFoot, kPLayerPrev, kPVmCover, kPCount };
 
     // What the warp reads of a frame taken in besides its textures (the intake in the game, step 2a): with split queues
     // the shown frame's, made by the intake and handed over with the set (show_intake, set_split); the single queue reads
     // the intake's own values where it has no shown_ field. One block, so the exe can be handed it with the set.
     struct FrameMeta {
-        bool mask = false, fill = false, stretch = false, share_mask = false, layer = false;
-        PrivateId ret = kPRetA;
+        bool mask = false, fill = false, stretch = false, share_mask = false;
         bool game_vectors = false, flow_ui_masked = false, share_orbit = false;
         // (the layer's verdicts read back from the intake - see begin)
         bool blend_linear = false, layer_linear = false, layer_full = false;
@@ -587,8 +584,7 @@ private:
     bool rotate_previous_colour(PrivateId from);
     // The textures the warp reads, kept twice with split queues (front_: the shown set).
     static bool shown_id(PrivateId id) {
-        return id == kPBackbuffer || id == kPHudless || id == kPUi || id == kPDepth || id == kPMask || id == kPFill || id == kPWarpMask || id == kPShare ||
-               id == kPRetLayer || id == kPGunMove;
+        return id == kPBackbuffer || id == kPHudless || id == kPUi || id == kPDepth || id == kPMask || id == kPFill || id == kPWarpMask || id == kPShare || id == kPGunMove;
     }
     const Private& shown(PrivateId id) const { return split_ && shown_id(id) ? front_[id] : private_[id]; }
     void swap_shown(bool rotate = false);  // exchanges the two sets (and the per-texture descriptors); rotate: the three (three_sets_)
@@ -623,7 +619,7 @@ private:
     bool made_here_[kPCount] = {};
     std::uint32_t handoff_missing_[kPCount] = {};
     static bool handed_id(PrivateId id) {
-        return shown_id(id) || id == kPRetA || id == kPRetB;
+        return shown_id(id);
     }  // (read_back, write_back, the stash and the recorder: diagnostics, not counted)
     struct SeamTool { bool& on; explicit SeamTool(bool& b) : on(b) { on = true; } ~SeamTool() { on = false; } };
     ID3D12Resource* shared_texture(int slot, int kind, std::uint32_t generation);
@@ -780,12 +776,9 @@ private:
     std::uint32_t scene_idle_ = 0;      // game frames since the upscaler's output last came (ingest)
     ComPtr<ID3D12PipelineState> cs_attached_, cs_ref_pick_, cs_ref_frac_, cs_depth_vec_, cs_share_weights_, cs_ref_raw_, cs_share_rows_, cs_share_cols_, cs_analyze_, cs_reduce_, cs_hud_, cs_mask_, cs_clear_score_, cs_hud_count_, cs_clear_counts_, cs_hud_apply_, cs_hud_gate_, cs_sample_, cs_tint_, cs_hud_tiles_, cs_hud_spread_, cs_scene_clear_, cs_scene_accum_, cs_scene_finish_, cs_scene_tiles_, cs_scene_hud_, cs_scene_fill_, cs_scene_grey_, cs_scene_grey_finish_, cs_scene_wash_, cs_scene_wash_finish_, cs_mask_smooth_, cs_hudless_ui_, cs_hudless_keep_, cs_layer_unblend_, cs_layer_seam_clear_, cs_ramp_rows_, cs_ramp_, cs_flow_luma_, cs_flow_feat_, cs_flow_search_, cs_flow_search_par_, cs_flow_lk_, cs_flow_median_, cs_flow_motion_, cs_flow_fill_, cs_camera_fill_, cs_probe_tiles_, cs_probe_clear_, cs_probe_score_, cs_share_measure_, cs_share_blur_, cs_share_bins_, cs_share_final_, cs_share_up_, cs_share_seam_, cs_att_hist_, cs_rec_down_, cs_vm_character_;
     ComPtr<ID3D12PipelineState> cs_sten_clear_, cs_sten_hist_, cs_sten_cells_, cs_sten_flood_, cs_sten_apply_, cs_sten_count_, cs_sten_grow_init_, cs_sten_grow_, cs_sten_age_, cs_sten_close_, cs_sten_comp_clear_, cs_sten_comp_count_, cs_sten_comp_max_, cs_sten_prune_, cs_sten_luma_, cs_sten_elig_, cs_sten_fringe_, cs_sten_fringe_apply_;
-    // Sight reticles (option): the passes, which history texture holds the latest layer, and whether the layer was
-    // built for the frame taken in last / the shown one (see cs_ret_layer).
-    ComPtr<ID3D12PipelineState> cs_ret_cells_, cs_ret_cells_flat_, cs_ret_enclose_, cs_ret_layer_, cs_ret_align_, cs_ret_pick_, cs_ret_args_, cs_ret_shift_;
-    ComPtr<ID3D12Resource> ret_buf_;  // the reticle's tracking sums and the shift chosen (cs_ret_align)
-    bool ret_flip_ = false, layer_built_ = false;
-    PrivateId ret_latest_ = kPRetA;  // the sight reticles' layer the intake wrote last (shown_.ret: the shown frame's)
+    // Sight reticles (option): where a sight's window is (see cs_ret_enclose).
+    ComPtr<ID3D12PipelineState> cs_ret_cells_, cs_ret_cells_flat_, cs_ret_enclose_, cs_ret_args_, cs_ret_connect_;
+    ComPtr<ID3D12Resource> ret_buf_;  // the window cells counted (cs_ret_enclose)
     ComPtr<ID3D12Resource> samples_, samples_readback_;
     UINT samples_count_ = 0;
     float last_flush_ms_ = 0;
@@ -825,32 +818,21 @@ private:
     std::FILE* probe_csv_ = nullptr;
     std::uint64_t probe_csv_row_ = 0;
     ComPtr<ID3D12CommandSignature> dispatch_sig_;
-    ComPtr<ID3D12Resource> ret_args_;
+    ComPtr<ID3D12Resource> ret_args_;  // (sight reticles: the count to be read back, cs_ret_args)
     ComPtr<ID3D12Resource> share_bins_;  // (follow_share: the depth bands, see cs_share_bins)
     static constexpr UINT kShareDiagBytes = 60 * 4;  // (share_bins_ from [240]: the bands' shares, then the diagnostics)
     ComPtr<ID3D12Resource> share_readback_;
     bool share_diag_ = false, share_diag_pending_[kRing] = {};
     std::uint64_t share_diag_frame_ = 0;
     ShareDiag share_diag_meta_[kRing];
-    std::vector<ShareDiag> share_diags_;  // (sight reticles: the dispatches of the passes over the whole screen, cs_ret_args)
-    bool ret_ran_ = false;             // (...the reticle passes ran last game frame)
-    bool ret_restart_ = false;         // (...the layer to be made again from nothing: no sight's window seen for a while - see build_no_warp_mask)
-    // The sight reticle layers (kPRetA/B, 64 MB each at 4K) only once a sight's window has been seen (cs_ret_args' dispatch
-    // read back), created on a thread of their own - never on the intake or the refresh - and kept from then on. 128 MB
-    // less in a session without sights.
-    struct RetCreate { std::mutex mutex; ComPtr<ID3D12Resource> a, b; std::uint32_t w = 0, h = 0; std::atomic<bool> done{false}; bool failed = false; };
-    std::shared_ptr<RetCreate> ret_create_;
+    std::vector<ShareDiag> share_diags_;
     ComPtr<ID3D12Resource> ret_args_readback_;
     bool ret_args_pending_[kRing] = {};
     bool ret_window_seen_ = false;
-    // (...made only once a window was seen in 12 of the last 16 game frames - a bit each, newest lowest; 4 cells or more:
-    // a sight is aimed with steadily (the synthetic one: 1000 cells every frame); what a third-person character encloses
-    // at the centre comes and goes - RE2 in 2 of 8 frames sampled, Armored Core VI's mech in 10 of 24. Kept wide on
-    // purpose: a missed sight doubles its reticle, a layer made for nothing only costs memory (the guard frees it))
+    // (ret_window_seen_: a window in 12 of the last 16 game frames - a bit each, newest lowest; 4 cells or more: a sight is
+    // aimed with steadily (the synthetic one: 1000 cells every frame); what a third-person character encloses at the centre
+    // comes and goes - RE2 in 2 of 8 frames sampled, Armored Core VI's mech in 10 of 24)
     std::uint64_t ret_seen_bits_ = 0;
-    bool ret_layers_ready(std::uint32_t w, std::uint32_t h);
-    // (...their game frames counted, and the one each layer texture - A, B - was last written in: see cs_ret_layer)
-    std::uint32_t ret_frame_ = 0, ret_written_[2] = {};
     bool layer_pending_[kRing] = {};
     bool seam_pending_[kRing] = {};
     double seam_stored_ = 0, seam_linear_ = 0;  // (the blend space's misfit each way - see cs_layer_unblend)
