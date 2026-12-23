@@ -196,7 +196,10 @@ Prediction LoopState::predict_target_camera(const Settings& settings, double now
     {   // (the predicted camera's auto horizon: how far past its frame's input cutoff the camera shown is - median, ~2 s)
         const double cutoff = settings.manual_gain ? settings.manual_delay_ms / 1000.0 : g_app.model.params(0).delay;
         feed_horizon.add(p.horizon - cutoff);
-        feed_ahead.add(p.horizon);
+        // (not while the picture stands still - a loading screen, a hitch: the camera runs on past an old frame to the horizon's limit, and
+        // the first views after it were turned that far, up to 24 degrees - E053)
+        const double frame = g_app.model.frame_interval();
+        if (!(frame > 0) || t_camera - g_app.model.source_time() <= g_app.model.latency() + 2 * frame) feed_ahead.add(p.horizon);
     }
     if (g_app.model.paced_last()) ++log_paced;
     if (settings.invert_warp) p.camera = apply_rotation(source_basis, g_app.model.world_up(), -p.yaw, -p.pitch, source_basis.pos);

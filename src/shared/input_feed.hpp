@@ -10,6 +10,7 @@ namespace fw {
 
 constexpr double kFeedWindow = 0.016;   // the speed's span: the reports over this much before the read (s)
 constexpr double kFeedMaxHorizon = 0.1;
+constexpr float kEngineAheadMs = 40;    // (an engine view's automatic look-ahead at most; the slider goes further)
 constexpr double kFeedPitchLimit = 75.0 * 3.14159265358979 / 180.0;  // (pitch not fed past it: games clamp near straight up/down)
 
 // The raw counts in (now - window, now] (qpc), per axis.
@@ -66,7 +67,7 @@ inline bool report_speed(const PredictFeed& f, std::int64_t now, std::int64_t fr
 // constants) lies in both and cancels; horizon_ms adds it. Where it is 0 (Anomaly) the two are the same. In S.T.A.L.K.E.R. 2 it is
 // -40 to -50 ms: views were turned ~55 ms ahead and shown ~12 ms ahead (E048, session 3).
 inline double feed_horizon_seconds(const PredictFeed& f, const Settings& s, bool engine_view = false) {
-    const double ms = s.predict_horizon_ms > 0.0f ? double(s.predict_horizon_ms) : double(engine_view ? f.ahead_ms : f.horizon_ms);
+    const double ms = s.predict_horizon_ms > 0.0f ? double(s.predict_horizon_ms) : double(engine_view ? std::min(f.ahead_ms, kEngineAheadMs) : f.horizon_ms);
     return std::clamp(std::isfinite(ms) ? ms / 1000.0 : 0.0, 0.0, kFeedMaxHorizon);
 }
 

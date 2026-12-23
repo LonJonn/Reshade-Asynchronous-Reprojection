@@ -802,6 +802,9 @@ static void view_target_rules() {
     f.ahead_ms = 14.0f;  // (E048: a view read from the engine goes by how far the shown camera runs ahead of it)
     view_target(f, s, false, true, now, now - 4 * ms, freq, unread, t, reason, nullptr, false, true);
     EXPECT(std::fabs(t[0] - 220.0) < 5.0, "an engine view: unread + speed x (ahead - age): %.1f (220)", t[0]);
+    f.ahead_ms = 100;  // (a picture that stood still once made it so)
+    view_target(f, s, false, true, now, now - 4 * ms, freq, unread, t, reason, nullptr, false, true);
+    EXPECT(std::fabs(t[0] - 480.0) < 5.0, "never more than 40 ms by itself: %.1f (480)", t[0]);
     f.ahead_ms = 0;
     view_target(f, s, false, true, now, now - 4 * ms, freq, unread, t, reason, nullptr, false, true);
     EXPECT(std::fabs(t[0] - 120.0) < 1e-6, "shown at or behind its image: the unread counts alone (%.1f)", t[0]);

@@ -264,7 +264,7 @@ struct Game {
         Shared& s = *shared;
         s.qpc_frequency = live::qpc_frequency();
         s.settings.enabled = 1; s.settings.predict_camera = kCameraPredict; s.settings.predict_strength = 1;
-        s.feed.ok = 1; s.feed.pitch_ok = 1; s.feed.ahead_ms = 60; s.feed.horizon_ms = 0;  // (the engine view's own; the other is not for it)
+        s.feed.ok = 1; s.feed.pitch_ok = 1; s.feed.ahead_ms = 40; s.feed.horizon_ms = 0;  // (the engine view's own; the other is not for it)
         input_feed::set_shared(&s);
         input_feed::set_allowed(true);
         input_feed::set_view_allowed(true);
