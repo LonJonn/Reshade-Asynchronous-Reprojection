@@ -180,7 +180,28 @@ bool dispatch(AdapterEvent& event, ContextState* context = nullptr) {
 // the fault guard - never held while anything is recorded: that comes back here as events.
 std::unique_ptr<PlaneSource> g_plane;
 PlaneSignal g_plane_signal;                    // (as given at init; kTarget: what on_plane_barrier waits for)
-std::atomic<std::uint64_t> g_plane_target{0};  // (kTarget: the G-buffer target bound last in the signal's place)
+// (kTarget: the resources bound last in the signal's place. More than one: the engine's pool hands frames different ones, and the next
+// frame's passes are recorded beside this one's)
+constexpr unsigned kPlaneTargets = 4;
+std::atomic<std::uint64_t> g_plane_targets[kPlaneTargets];
+std::atomic<unsigned> g_plane_next{0};
+bool plane_target(std::uint64_t r) {
+    for (const auto& t : g_plane_targets) if (t.load(std::memory_order_relaxed) == r) return true;
+    return false;
+}
+void note_plane_target(device* dev, resource_view view) {
+    const std::uint64_t r = view.handle && dev->get_api() == device_api::d3d12 ? dev->get_resource_from_view(view).handle : 0;
+    if (r && !plane_target(r)) g_plane_targets[g_plane_next.fetch_add(1, std::memory_order_relaxed) % kPlaneTargets].store(r, std::memory_order_relaxed);
+}
+// (all threads recording, so nothing but a look at the count for nearly every bind; no lock)
+bool plane_bind(uint32_t count, resource_view dsv) { return dsv.handle && count >= g_plane_signal.min_targets && count > g_plane_signal.target; }
+void on_plane_bind(command_list* cmd, uint32_t count, const resource_view* rtvs, resource_view dsv) {
+    if (cmd && plane_bind(count, dsv)) note_plane_target(cmd->get_device(), rtvs[g_plane_signal.target]);
+}
+bool on_plane_pass(command_list* cmd, uint32_t count, const render_pass_render_target_desc* rts, const render_pass_depth_stencil_desc* ds, render_pass_flags) {
+    if (cmd && ds && plane_bind(count, ds->view)) note_plane_target(cmd->get_device(), rts[g_plane_signal.target].view);
+    return false;
+}
 bool run_locked(const std::function<void()>& call) {
     std::lock_guard lock(g_mutex);
     if (guarded([](void* f) { (*static_cast<const std::function<void()>*>(f))(); }, const_cast<std::function<void()>*>(&call))) return true;
@@ -191,14 +212,14 @@ bool run_locked(const std::function<void()>& call) {
 }
 // (kTarget only: registered with such a signal alone. The producer's own copies of a tag: not the game's)
 void on_plane_barrier(command_list* cmd, uint32_t n, const resource* resources, const resource_usage* before, const resource_usage* after) {
-    const std::uint64_t wanted = g_plane_target.load(std::memory_order_relaxed);
-    if (!wanted || tl_tagging || !cmd || cmd->get_device()->get_api() != device_api::d3d12) return;
+    if (tl_tagging || !cmd || cmd->get_device()->get_api() != device_api::d3d12) return;
     for (uint32_t i = 0; i < n; ++i) {
-        if (resources[i].handle != wanted || (before[i] & resource_usage::render_target) == 0 || (after[i] & resource_usage::render_target) != 0 ||
-            after[i] == resource_usage::undefined || (static_cast<uint32_t>(after[i]) & 0x80000000u)) continue;
+        // (to be read next: the pass is done. One going on to be written by a compute pass is a later use of it - E052: most of it gone by then)
+        if ((before[i] & resource_usage::render_target) == 0 || (after[i] & (resource_usage::render_target | resource_usage::unordered_access)) != 0 ||
+            !resources[i].handle || !plane_target(resources[i].handle) || after[i] == resource_usage::undefined || (static_cast<uint32_t>(after[i]) & 0x80000000u)) continue;
         PlaneSignal s;
         if (g_plane && g_plane->signal(s))
-            g_plane->written(streamline_current_frame() + s.frames_late, reinterpret_cast<ID3D12Resource*>(wanted), static_cast<D3D12_RESOURCE_STATES>(after[i]),
+            g_plane->written(streamline_current_frame() + s.frames_late, reinterpret_cast<ID3D12Resource*>(resources[i].handle), static_cast<D3D12_RESOURCE_STATES>(after[i]),
                              reinterpret_cast<ID3D12GraphicsCommandList*>(cmd->get_native()));
         return;
     }
@@ -278,8 +299,6 @@ void on_bind_targets(command_list* cmd, uint32_t count, const resource_view* rtv
     const uint32_t looked = details ? e.target_count : (e.target_count ? 1u : 0u);
     for (uint32_t i = 0; i < looked; ++i) e.targets[i] = target_of(dev, rtvs[i], details);
     e.depth = target_of(dev, dsv, details);
-    if (g_plane_signal.source == PlaneSignal::kTarget && dsv.handle && count >= g_plane_signal.min_targets && count > g_plane_signal.target)
-        g_plane_target.store(dev->get_resource_from_view(rtvs[g_plane_signal.target]).handle, std::memory_order_relaxed);
     dispatch(e, &context_state(e.context));
 }
 void on_viewports(command_list* cmd, uint32_t first, uint32_t count, const viewport* viewports) {
@@ -552,12 +571,20 @@ public:
         }
         reshade::register_event<reshade::addon_event::present>(FW_TIMED(kPresentAdapter, on_present));
         reshade::register_event<reshade::addon_event::init_swapchain>(FW_TIMED(kOther, on_init_swapchain));
-        if (g_plane_signal.source == PlaneSignal::kTarget) reshade::register_event<reshade::addon_event::barrier>(FW_TIMED(kAdapterEvents, on_plane_barrier));
+        if (g_plane_signal.source == PlaneSignal::kTarget) {
+            reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kAdapterEvents, on_plane_bind));
+            reshade::register_event<reshade::addon_event::begin_render_pass>(FW_TIMED(kAdapterEvents, on_plane_pass));
+            reshade::register_event<reshade::addon_event::barrier>(FW_TIMED(kAdapterEvents, on_plane_barrier));
+        }
         g_registered = true;
     }
     void unregister_events() override {
         if (!g_registered) return;
-        if (g_plane_signal.source == PlaneSignal::kTarget) reshade::unregister_event<reshade::addon_event::barrier>(FW_TIMED(kAdapterEvents, on_plane_barrier));
+        if (g_plane_signal.source == PlaneSignal::kTarget) {
+            reshade::unregister_event<reshade::addon_event::barrier>(FW_TIMED(kAdapterEvents, on_plane_barrier));
+            reshade::unregister_event<reshade::addon_event::begin_render_pass>(FW_TIMED(kAdapterEvents, on_plane_pass));
+            reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kAdapterEvents, on_plane_bind));
+        }
         reshade::unregister_event<reshade::addon_event::init_swapchain>(FW_TIMED(kOther, on_init_swapchain));
         reshade::unregister_event<reshade::addon_event::present>(FW_TIMED(kPresentAdapter, on_present));
         if (g_draw_events) {
@@ -621,7 +648,7 @@ void shutdown() {
     input_feed::set_shared(nullptr);
     g_core.shutdown();
     g_plane.reset();  // (the producer's tap is taken back before - addon.cpp)
-    g_plane_target = 0;
+    for (auto& t : g_plane_targets) t = 0;
     g_hud_sink = nullptr;
     g_vm_wanted = nullptr;
     g_vm_sink = nullptr;

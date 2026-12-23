@@ -85,9 +85,9 @@ inline const char* health_name(Health::State s) {
 
 // Whether any capability switched on needs the frame's draws, targets and pipelines. Otherwise only the present and a new swap
 // chain are listened to: a game recording on many threads is not made to take the host's lock at every bind for nothing.
-// (a first person told by the frame's depth or stencil needs none of its own; a G-buffer target is followed by its bind)
+// (a first person told by one of the frame's planes needs none of its own: host.cpp follows a G-buffer target by the wide binds alone)
 inline bool needs_draw_events(std::uint32_t enabled, PlaneSignal::Source plane = PlaneSignal::kNone) {
-    if (plane == PlaneSignal::kDepth || plane == PlaneSignal::kStencil) enabled &= ~std::uint32_t(kCapFirstPerson);
+    if (plane != PlaneSignal::kNone) enabled &= ~std::uint32_t(kCapFirstPerson);
     return (enabled & (kCapHud | kCapFirstPerson | kCapSceneBehind | kCapOverlays)) != 0;
 }
 

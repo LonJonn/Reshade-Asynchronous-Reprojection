@@ -192,7 +192,7 @@ void test_adapter() {
     PlaneSignal by;
     EXPECT(a->first_person_plane(by) && by.source == PlaneSignal::kDepth, "the hands by depth until the game's own mark is known");
     EXPECT(!needs_draw_events(a->capabilities(), PlaneSignal::kDepth) && !needs_draw_events(a->capabilities(), PlaneSignal::kStencil) &&
-           needs_draw_events(a->capabilities(), PlaneSignal::kTarget), "draw events only where a bound target has to be followed");
+           !needs_draw_events(a->capabilities(), PlaneSignal::kTarget), "no plane needs the draw events: a target is followed by its own two (E052)");
     EXPECT(needs_draw_events(kCapHud, PlaneSignal::kDepth) && needs_draw_events(kCapFirstPerson), "nor taken from the HUD, or a first person told by its draws");
 }
 
