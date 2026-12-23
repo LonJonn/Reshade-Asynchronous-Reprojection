@@ -1647,7 +1647,7 @@ int main(int argc, char** argv) {
 
     // E036B: fit-only motion analysis (single-queue verified hybrid with no kPObject consumers).
     // Verifies: (1) absence of adapter skips kPObject allocation while preserving exact MotionFit,
-    // (2) with adapter + stale held_between_, fit-only skips kPObject and viewmodel_character while preserving exact MotionFit,
+    // (2) with adapter, fit-only skips kPObject and viewmodel_character while preserving exact MotionFit,
     // (3) motion reference defensively forces full kPObject allocation even if fit_only=true,
     // (4) full analysis matches fit-only MotionFit and activates viewmodel_character + read_back(5),
     // (5) lost and recovered eligibility (full -> fit-only -> return to full) keeps kPObject allocated (no churn),
@@ -1770,14 +1770,13 @@ int main(int argc, char** argv) {
             EXPECT(fit_no_adapter.frame == 3101 && fit_no_adapter.samples > 0 && fit_no_adapter.moving > 0 && fit_no_adapter.gg[0] > 0,
                    "E036B: no-adapter fit-only returned non-trivial fit (samples=%.0f moving=%.0f)", fit_no_adapter.samples, fit_no_adapter.moving);
 
-            // 2. With adapter + stale held_between_, fit-only: kPObject still unallocated, viewmodel_character skipped.
+            // 2. With adapter, fit-only: kPObject still unallocated, viewmodel_character skipped.
             fit_r.set_viewmodel(true, 0);
-            fit_r.set_held_between(true, 0.5f);
             fit_r.begin_frame();
             const IngestedSource src_vm = fit_r.ingest(sh, s_with_vm);
             EXPECT(src_vm.has_depth && src_vm.has_motion && src_vm.has_viewmodel, "E036B: adapter frame ingested");
             fit_r.analyze_motion(src_vm, fit_cam.clip_to_prev_clip, 1.0f, 1.0f, true, true, true, false, 3102, 0.0f, true);
-            EXPECT(!fit_r.object_allocated() && !fit_r.object_valid(), "E036B: hybrid fit-only leaves kPObject unallocated even with adapter and held_between_");
+            EXPECT(!fit_r.object_allocated() && !fit_r.object_valid(), "E036B: hybrid fit-only leaves kPObject unallocated even with adapter");
             EXPECT(fit_r.character_source() == 0u, "E036B: hybrid fit-only skips viewmodel_character");
             fit_r.finish_frame(false, 0);
             fit_r.wait_idle();

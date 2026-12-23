@@ -995,472 +995,6 @@ RWTexture2D<unorm float4> ss_out_u : register(u0);
     }
     ss_out_u[pr] = float4(sum / wsum, c0.w);
 }
-// ...and what each spot of a character does on its own (cs_share_resid, after cs_share_up): its motion this frame less what
-// the shares the warp applies (kPShare: the input's turn, the rest's, the camera's movement) explain - render px towards the
-// previous frame, per cell; z 1 where the analysis finds it not scenery (attached to the camera or moving on its own), w its
-// depth. The warp carries it on past the frame (ow_own). Held by their share alone, a character walking or turning its body -
-// RE2's Claire, Armored Core VI's machine - stayed where the game frame had it until the next one: the parts of it the shares
-// moved apart from the rest, the gap where it had been filled with pieces of it.
-// (a spot's motion on screen to the frame before, render px, by the game's vector itself - t5, mv_scale/mv_size set; 0 where the
-// vector is unusable. Not the analysis' own motion plus the camera's again: near the plane the camera stood in a frame before -
-// a first-person gun walking backwards - the camera's part runs into the thousands of px and the two cancel; the own motion kept
-// in half floats lost the difference, or past 65504 px became infinite, and the gun carried on along it between game frames was
-// shredded - DOOM seq_5 2026-11-15, blend mode)
-Texture2D<float2> gv_motion_t : register(t5);
-float2 game_px(int2 pr) {
-    const float2 g = gv_motion_t.Load(int3(min(pr, int2(mv_size) - 1), 0));
-    return all(abs(g) < 1e4) ? g * mv_scale * float2(rect.zw) : float2(0, 0);
-}
-// (...and the part of it the shares sh explain - what the warp moves the spot by: the turn and the camera's movement each by its
-// share (flag 4: the whole motion by one). None where the spot was behind the camera a frame before - the warp moves none there
-// either - and no term whose share is 0: the camera's part can be enormous there)
-// (whether the spot was in front of the camera a frame before: behind it, where it was then means nothing to show it between
-// frames - by its vector, grass a third-person camera backs into went 1000+ px a game frame, Returnal seq_2 2026-11-16)
-// In front of the camera means past its near plane - the game's own clipping: depth 1 with the depth inverted (flag 16), 0
-// otherwise. A point between the camera and its near plane is never drawn, so where the camera alone puts it there is not
-// where it was: a gun at hand's length walking backwards - half of it behind the camera of the frame before, the other half
-// between it and its near plane, where the camera's part runs into thousands of px - carried on by it, 3,400 px median, up to
-// 70,000, and the solve dragged the whole gun 330 px off (DOOM seq_2 frame 56). Behind or in front of the near plane alike.
-bool past_near(float4 c) { return c.w > 0 && ((flags & 16) ? c.z <= c.w : c.z >= 0); }
-bool seen_before(float2 uv, float d) { return past_near(mul(float4(uv.x * 2 - 1, 1 - uv.y * 2, d, 1), clip_to_prev)); }
-float2 share_cam_px(float2 uv, float d, float4 sh) {
-    const float4 prev = mul(float4(uv.x * 2 - 1, 1 - uv.y * 2, d, 1), clip_to_prev);
-    const float4 far = mul(float4(uv.x * 2 - 1, 1 - uv.y * 2, (flags & 16) ? 0.0 : 1.0, 1), clip_to_prev);  // (infinitely far)
-    if (!past_near(prev) || far.w <= 0) return float2(0, 0);
-    const float2 cam_px = (float2(prev.x / prev.w * 0.5 + 0.5, 0.5 - prev.y / prev.w * 0.5) - uv) * float2(rect.zw);
-    const float2 turn_px = (float2(far.x / far.w * 0.5 + 0.5, 0.5 - far.y / far.w * 0.5) - uv) * float2(rect.zw);
-    // (flag 4 and no share of the movement - what is at hand's length, cs_share_up: the warp turns it and moves it none, so
-    // the turn alone. By the whole motion the gun's share of the turn took the camera's movement too - thousands of px there:
-    // the gun's top smeared and the scenery round it given infinite motion, DOOM seq_1 2026-11-16)
-    const float2 whole = (flags & 4) && sh.z > 0 ? cam_px : turn_px;
-    const float2 t = (flags & 4) ? float2(0, 0) : cam_px - turn_px;
-    const bool rest = (flags & 32) && !(flags & 64);
-    const float s = rest ? sh.y : sh.x;
-    const float2 r = (s > 0 ? whole * s : float2(0, 0)) + (sh.z > 0 ? t * sh.z : float2(0, 0));
-    return all(abs(r) < 1e5) ? r : float2(0, 0);  // (never anything infinite: it spreads to what is around)
-}
-Texture2D<float4> sr_object_t : register(t0);
-Texture2D<float> sr_depth_t : register(t1);
-Texture2D<float4> sr_share_t : register(t2);
-RWTexture2D<float4> sr_resid_u : register(u0);
-[numthreads(8, 8, 1)] void cs_share_resid(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= share_cells())) return;
-    const int2 pr = share_sample(id.xy);
-    const float4 o = sr_object_t.Load(int3(pr, 0));
-    const float d = sr_depth_t.Load(int3(pr, 0));
-    // (flag 512: only where the share carries it, too - kPShare.w over 0.5: XPAR's own motion estimate marks scenery
-    // edges moving during fast turns, and carried on they were shredded - RE2's desk)
-    // (flag 65536 - set_objects_between with set_held_between: not the weapon and hands near the camera, which cs_gun_motion
-    // shifts by their own vectors - gun_attached's rule: moved by both, they would go twice)
-    const bool own = o.w > 0.5 && (!(flags & 512) || sr_share_t.Load(int3(pr, 0)).w >= 0.5) &&
-                     !((flags & 65536) && o.w > 1.5 && o.z > 1.0 / 64.0);
-    float2 resid = 0;
-    if (own && (flags & 1)) {
-        const float2 uv = (float2(pr - int2(rect.xy)) + 0.5) / float2(rect.zw);
-        if (seen_before(uv, d)) resid = game_px(pr) - share_cam_px(uv, d, sr_share_t.Load(int3(pr, 0)));
-    }
-    sr_resid_u[id.xy] = float4(resid, own ? 1.0 : 0.0, d);
-}
-// ...then spread over the character's cells at about its own distance (cs_resid_blur: across, flag 1 down; 17 taps groups_x
-// cells apart, Gaussian; only cells that are characters themselves): measured cell by cell, a body's parts were carried on
-// by slightly different motions and pulled apart.
-Texture2D<float4> rb_in_t : register(t0);
-RWTexture2D<float4> rb_out_u : register(u0);
-[numthreads(8, 8, 1)] void cs_resid_blur(uint3 id : SV_DispatchThreadID) {
-    const uint2 cells = share_cells();
-    if (any(id.xy >= cells)) return;
-    const float4 c0 = rb_in_t.Load(int3(id.xy, 0));
-    const int2 dir = (flags & 1) ? int2(0, 1) : int2(1, 0);
-    const float l0 = log2(max(c0.w, 1e-9));
-    float2 sum = 0;
-    float wsum = 0, wall = 0;
-    [unroll] for (int k = -8; k <= 8; ++k) {
-        const int2 q = clamp(int2(id.xy) + dir * k * int(max(groups_x, 1u)), int2(0, 0), int2(cells) - 1);
-        const float4 v = rb_in_t.Load(int3(q, 0));
-        const float rel = log2(max(v.w, 1e-9)) - l0;
-        const float g = exp(-float(k * k) / 32.0 - ((flags & 2) ? 0.0 : rel * rel * 25.0));  // (flag 2: at any distance)
-        wall += g;
-        if (v.z < 0.5) continue;
-        sum += g * v.xy;
-        wsum += g;
-    }
-    // (a cell the analysis took for scenery, among a character's at its distance - mostly theirs - is the character's too:
-    // flat cloth it could not tell from the camera's motion this frame stayed behind while the rest of the body was carried
-    // on, and the cracks filled with what is behind it - dark specks through Claire's jacket)
-    if (c0.z < 0.5 && wsum <= 0.6 * wall) { rb_out_u[id.xy] = c0; return; }
-    rb_out_u[id.xy] = float4(sum / max(wsum, 1e-6), 1.0, c0.w);
-}
-// ...and per rendered pixel (cs_own_up): how far it is carried on per game frame, render px - from the four cells around it,
-// by their distance against its own, of a character only, faded in by how much of what is around at its distance is one
-// (smoothstep 0.25-0.75 of the weight), the nearest in distance where none matches (a fold, a strand of hair, an arm before
-// the body: carried on and left behind side by side, neighbours tore the body into specks). Once per game frame, for the
-// warp's every refresh to read with one sample (ow_own): worked out there, every rendered pixel's four cells cost the warp a
-// quarter more GPU time.
-Texture2D<float4> ou_resid_t : register(t0);
-Texture2D<float> ou_depth_t : register(t1);
-RWTexture2D<float4> ou_move_u : register(u0);
-// (flag 268435456 - set_pass_limits: each 8 x 8 group's tile, 1 if any of its pixels moves on its own - over 0.009 on either
-// axis, a hair under the halo's 0.01 so that its half-float rounding can never tell otherwise - for the halo passes to skip
-// where no mover is within their reach)
-RWTexture2D<uint> ou_tiles_u : register(u1);
-groupshared uint ou_moving;
-float2 own_up_pixel(uint2 id);
-[numthreads(8, 8, 1)] void cs_own_up(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
-    if (!(flags & 268435456u)) { if (all(id.xy < rect.zw)) own_up_pixel(id.xy); return; }
-    if (gi == 0) ou_moving = 0;
-    GroupMemoryBarrierWithGroupSync();
-    if (all(id.xy < rect.zw)) {
-        if (any(abs(own_up_pixel(id.xy)) > 0.009)) InterlockedOr(ou_moving, 1u);
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if (gi == 0) ou_tiles_u[gid.xy] = ou_moving;
-}
-float2 own_up_pixel(uint2 id) {
-    const int2 pr = int2(rect.xy + id.xy);
-    const uint2 cells = share_cells();
-    const float2 q = clamp(float2(id.xy) * 0.5, float2(0, 0), float2(cells) - 1.001);
-    const int2 i = int2(floor(q));
-    const float2 fq = q - floor(q);
-    const float l0 = log2(max(ou_depth_t.Load(int3(pr, 0)), 1e-9));
-    float2 sum = 0, nearest = 0;
-    float w_own = 0, w_all = 0, best = 1e9, nearest_own = 0;
-    [unroll] for (int k = 0; k < 4; ++k) {
-        const int2 o = int2(k & 1, k >> 1);
-        const float4 v = ou_resid_t.Load(int3(min(i + o, int2(cells) - 1), 0));
-        const float rel = log2(max(v.w, 1e-9)) - l0;
-        const float g = (o.x ? fq.x : 1.0 - fq.x) * (o.y ? fq.y : 1.0 - fq.y) * exp(-rel * rel * 25.0);
-        w_all += g;
-        if (v.z > 0.5) { sum += g * v.xy; w_own += g; }
-        if (abs(rel) < best) { best = abs(rel); nearest = v.xy; nearest_own = v.z; }
-    }
-    float2 move = 0;
-    if (w_all < 1e-3) move = -nearest * nearest_own;
-    else move = -(sum / max(w_own, 1e-6)) * smoothstep(0.25, 0.75, w_own / w_all);
-    ou_move_u[pr] = float4(move, 0, 0);
-    return move;
-}
-// ...and, to show them between game frames (set_objects_between), around each thing that moves on its own (cs_own_halo_h, then
-// _v; groups_x: the reach, rendered px): xy the motion of the mover a pixel belongs with, z how much of it the pixel takes, w 1
-// on the mover itself. Shown part of a frame back the mover leaves a strip at its front: the scenery ahead of it - not what is
-// clearly nearer, over 6 nearness steps - is stretched into it, the whole motion at its outline and none twice the motion away
-// (half a pixel a pixel, the continuous warp's limit). Beside and behind it the scenery takes none - z 0 - and keeps the
-// mover's motion only as where to look first (ow_between_guess): the mover covers it, the nearer of the two. In the blocks'
-// solve instead the mover's motion jumped at its outline by 2-5 rendered px, the search from either side ended on either,
-// row by row - a jagged outline - and the scenery around was dragged along in blocks (Cyberpunk, a walker at 30 fps).
-Texture2D<float4> oh_in_t : register(t0);
-Texture2D<float> oh_depth_t : register(t1);
-Texture2D<float4> oh_object_t : register(t2);
-Texture2D<float4> oh_share_t : register(t3);
-RWTexture2D<float4> oh_out_u : register(u0);
-float oh_near(int2 pr) {
-    const float d = oh_depth_t.Load(int3(pr, 0));
-    return 1.0 + saturate((log2(max((flags & 16) ? d : 1.0 - d, 1e-12)) + 30.0) / 32.0) * 1022.0;  // (ow_near)
-}
-// (each 8 x 8 group reads its rows' - _v: its columns' - strip once, reach to either side, into groupshared: every pixel read
-// up to 2 x 64 + 1 texels of it from memory itself, its neighbours the same ones - 7 + 4.4 ms a game frame at 1440p, Metro's
-// refreshes down to 80/s. The same values, the same comparisons in the same order: the same result, bit for bit)
-static const int kHaloSide = 8 + 2 * 64 + 1;  // (one more: a strip's start in a different bank from the next's)
-// (as halves, two to a uint: every value in it comes from a half-float texture - the nearness goes to one, so rounded the same -
-// so the same bits, in half the groupshared memory: twice the groups at once on a GPU core)
-groupshared uint2 oh_strip[8 * kHaloSide];
-uint2 oh_pack(float4 e) { return uint2(f32tof16(e.x) | (f32tof16(e.y) << 16), f32tof16(e.z) | (f32tof16(e.w) << 16)); }
-float4 oh_unpack(uint2 p) { return float4(f16tof32(p.x), f16tof32(p.x >> 16), f16tof32(p.y), f16tof32(p.y >> 16)); }
-groupshared uint oh_any[8];  // (each strip: anything in it moving - none, the search finds nothing there: not run)
-// (cs_own_halo_h keeps only what its search compares - each entry's twice its motion, a mover's; -1e30 none - and reads the
-// one it ends on again: half the groupshared memory of the whole entries, twice the groups at once on a GPU core, and each of
-// the search's 2 reach + 1 steps a single read with nothing to unpack. The search was nine tenths of the pass, the pass half
-// of what the two frames' blend costs a game frame (DOOM). The same values - through the same halves - compared in the
-// same order: the same result)
-groupshared float oh_key[8 * kHaloSide];
-// (flag 268435456 - set_pass_limits: cs_own_up's tiles, 1 where anything moves on its own. A group with none within its reach
-// writes what it would have found - nothing: (0, 0, 1e4, 0) here, (0, 0, 0, 0) from _v - and stops before its strip is read)
-Texture2D<uint> oh_tiles_t : register(t4);
-groupshared uint oh_live;
-bool oh_none_within(uint3 gid, uint gi, int reach, bool box) {
-    if (gi == 0) oh_live = 0;
-    GroupMemoryBarrierWithGroupSync();
-    uint tw, th;
-    oh_tiles_t.GetDimensions(tw, th);
-    const int r = (reach + 7) / 8, side = 2 * r + 1, n = box ? side * side : side;
-    for (int k = int(gi); k < n; k += 64) {
-        const int2 t = int2(gid.xy) + int2(k % side - r, box ? k / side - r : 0);
-        if (all(t >= 0) && all(t < int2(tw, th)) && oh_tiles_t.Load(int3(t, 0)) != 0) InterlockedOr(oh_live, 1u);
-    }
-    GroupMemoryBarrierWithGroupSync();
-    return oh_live == 0;
-}
-[numthreads(8, 8, 1)] void cs_own_halo_h(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gt : SV_GroupThreadID, uint gi : SV_GroupIndex) {
-    const int reach = int(groups_x);
-    const int side = 8 + 2 * reach;
-    const int x0 = int(gid.x) * 8 - reach;
-    bool skip = false;
-    if (flags & 268435456u) skip = oh_none_within(gid, gi, reach, false);
-    if (gi < 8) oh_any[gi] = 0;
-    GroupMemoryBarrierWithGroupSync();
-    // (xy the motion, z the nearness, w 1 where it moves - over 0.01 on either axis; outside the picture none)
-    if (!skip) for (int i = int(gi); i < 8 * side; i += 64) {
-        const int row = i / side, x = x0 + i % side, y = int(gid.y) * 8 + row;
-        float4 e = float4(0, 0, 0, 0);
-        if (x >= 0 && x < int(rect.z) && y < int(rect.w)) {
-            const int2 q = int2(rect.xy) + int2(x, y);
-            const float2 v = oh_in_t.Load(int3(q, 0)).xy;
-            // (blended: a mover pixel by its own verdict - see below)
-            if (any(abs(v) > 0.01)) { e = float4(v, 0, 1); oh_any[row] = 1; }
-        }
-        const float4 eh = oh_unpack(oh_pack(e));  // (as kept before: through the halves)
-        oh_key[row * kHaloSide + i % side] = eh.w > 0.5 ? 2.0 * length(eh.xy) : -1e30;
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if (any(id.xy >= rect.zw)) return;
-    if (skip) { oh_out_u[int2(rect.xy + id.xy)] = float4(0, 0, 1e4, 0); return; }
-    // (the mover in the row that reaches farthest past this pixel - twice its motion less the way to it: its motion, how far,
-    // its nearness. The nearest instead, a foot swung past the standing leg lost the floor beside it to the leg's ankle, hardly
-    // moving: its end cut off. A mover's own pixel keeps its own)
-    float4 best = float4(0, 0, 1e4, 0);
-    float most = -1e9;
-    float2 own = oh_in_t.Load(int3(int2(rect.xy + id.xy), 0)).xy;
-    if (any(abs(own) > 0.01)) {
-        // (alpha 2 - the two frames blended: the pixel's own motion by the game's vector, as cs_share_resid has a cell's, where
-        // the analysis has it moving - not the body's, spread over it. The frame before holds each limb where it was: shifted by
-        // the body's motion, a leg slower than the body went too far and the frame before's leg stood beside it in the strip)
-        if (alpha > 1.5 && (flags & 1)) {
-            const int2 pr = int2(rect.xy + id.xy);
-            const float4 o = oh_object_t.Load(int3(pr, 0));
-            const float d = oh_depth_t.Load(int3(pr, 0));
-            const float2 uv = (float2(id.xy) + 0.5) / float2(rect.zw);
-            if (o.w > 0.5 && seen_before(uv, d)) {
-                own = -(game_px(pr) - share_cam_px(uv, d, oh_share_t.Load(int3(pr, 0))));  // (see game_px)
-                if (!any(abs(own) > 0.01)) own = float2(0.011, 0);  // (still a mover's pixel)
-            }
-        }
-        oh_out_u[int2(rect.xy + id.xy)] = float4(own, 0, oh_near(int2(rect.xy + id.xy)));
-        return;
-    }
-    const int base = int(gt.y) * kHaloSide + int(gt.x) + reach;
-    int at = 0;
-    bool found = false;
-    if (oh_any[gt.y] != 0) [loop] for (int k = -reach; k <= reach; ++k) {
-        const float m = oh_key[base + k] - abs(float(k));
-        if (m > most) { most = m; at = k; found = true; }
-    }
-    if (found) {  // (the one it ended on, as kept before)
-        const int2 q = int2(rect.xy) + int2(int(id.x) + at, int(id.y));
-        const float4 e = oh_unpack(oh_pack(float4(oh_in_t.Load(int3(q, 0)).xy, oh_near(q), 1)));
-        best = float4(e.xy, at, e.z);
-    }
-    oh_out_u[int2(rect.xy + id.xy)] = best;
-}
-[numthreads(8, 8, 1)] void cs_own_halo_v(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gt : SV_GroupThreadID, uint gi : SV_GroupIndex) {
-    const int reach = int(groups_x);
-    const int side = 8 + 2 * reach;
-    const int y0 = int(gid.y) * 8 - reach;
-    // (its column strip holds _h's results, each from the movers within reach along its row: none within reach across and down)
-    bool skip = false;
-    if (flags & 268435456u) skip = oh_none_within(gid, gi, reach, true);
-    if (gi < 8) oh_any[gi] = 0;
-    GroupMemoryBarrierWithGroupSync();
-    // (the column strip as cs_own_halo_h wrote it; outside the picture z 2e3 - over 1e3: no mover, as skipped before)
-    if (!skip) for (int i = int(gi); i < 8 * side; i += 64) {
-        const int col = i % 8, yi = i / 8, y = y0 + yi, x = int(gid.x) * 8 + col;  // (a row of the group's 8 columns at a time)
-        float4 e = float4(0, 0, 2e3, 0);
-        if (y >= 0 && y < int(rect.w) && x < int(rect.z)) e = oh_in_t.Load(int3(int2(rect.xy) + int2(x, y), 0));
-        if (e.z <= 1e3) oh_any[col] = 1;
-        oh_strip[col * kHaloSide + yi] = oh_pack(e);
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if (any(id.xy >= rect.zw)) return;
-    if (skip) { oh_out_u[int2(rect.xy + id.xy)] = float4(0, 0, 0, 0); return; }
-    const int2 pr = int2(rect.xy + id.xy);
-    const float4 here = oh_in_t.Load(int3(pr, 0));
-    if (here.z == 0.0) { oh_out_u[pr] = float4(here.xy, 1, 1); return; }
-    const float n0 = oh_near(pr);
-    float2 v_take = 0, v_near = 0;
-    float take = 0, most = -1e9;
-    const int base = int(gt.x) * kHaloSide + int(gt.y) + reach;
-    if (oh_any[gt.x] != 0) [loop] for (int k = -reach; k <= reach; ++k) {
-        const float4 c = oh_unpack(oh_strip[base + k]);
-        if (c.z > 1e3 || n0 > c.w + 6.0) continue;
-        const float2 r = float2(c.z, k);  // (to the mover)
-        const float dist = length(r), vl = max(length(c.xy), 1e-3);
-        if (dist > float(reach)) continue;
-        if (vl - dist > most) { most = vl - dist; v_near = c.xy; }  // (the one reaching farthest past here)
-        if (alpha > 1.5) continue;  // (blended: v_near alone is used - see below)
-        const float f = saturate(1.0 - dist / min(2.0 * vl, float(reach))) * smoothstep(0.0, 0.5, dot(-r, c.xy) / (dist * vl));
-        if (f > take) { take = f; v_take = c.xy; }
-    }
-    // (alpha 2 - the two frames blended, ow_two_frames: nothing stretched - the strip the mover leaves comes from the frame before)
-    if (alpha > 1.5) { oh_out_u[pr] = float4(v_near, 0, 0); return; }
-    oh_out_u[pr] = take > 0 ? float4(v_take, take, 0) : float4(v_near, 0, 0);
-}
-// ...and, for the two frames blended (set_objects_between 2, ow_two_frames), where each rendered pixel was in the frame before
-// (cs_to_prev): xy its whole motion to it, rendered px - the camera's by its depth and what the game's vectors have over it;
-// z its nearness (ow_near), w 1 on what moves on its own (cs_own_halo_v's). Kept with the shown frame, and the frame before's
-// beside it: a spot is blended with the frame before only where that shows the same surface.
-Texture2D<float4> tp_object_t : register(t0);
-Texture2D<float> tp_depth_t : register(t1);
-Texture2D<float4> tp_own_t : register(t2);
-RWTexture2D<float4> tp_out_u : register(u0);
-// (2026-11-17: the camera's own error measured per frame - how far the game's vectors run off the camera's motion on
-// the scenery (the analysis' verdict): fitted per axis, least squares, as a + b cam.x + c cam.y + d x + e y - the camera's
-// motion and the place on the screen. Metro's estimated camera: mostly a constant sideways offset (-2.3 px, +4.5 px in a fast
-// turn) and a few percent of scale; what the fit leaves is 0.2 px median, under 1 px at the 99th percentile. cs_fit_sums per
-// 8x8 group of samples - one rendered pixel in 4 x 4: five numbers fitted from a quarter million or so, at a sixteenth of the cost
-// (all of them: 3.1 ms a game frame at 1440p) - the 15 sums of the normal matrix and the 10 of the right-hand sides, 7 texels side
-// by side - cs_fit_total the frame's, solved, into 3 texels: the 5 coefficients for x, then for y)
-float fit_x5(float2 cam, float2 uv, uint k) {  // (the k-th term, scaled to about 1)
-    return k == 0 ? 1.0 : k == 1 ? cam.x / 64.0 : k == 2 ? cam.y / 64.0 : k == 3 ? uv.x - 0.5 : uv.y - 0.5;
-}
-RWTexture2D<float4> fs_part_u : register(u0);
-groupshared float fs_sum[64][27];
-[numthreads(8, 8, 1)] void cs_fit_sums(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
-    float v[27];  // (and 25, 26: the squares of the gaps - what the fit leaves, see cs_fit_total)
-    [unroll] for (uint z = 0; z < 27; ++z) v[z] = 0;
-    const uint2 sp = id.xy * 4 + 1;  // (the sample's rendered pixel)
-    if (all(sp < rect.zw)) {
-        const int2 pr = int2(rect.xy + sp);
-        const float4 o = tp_object_t.Load(int3(pr, 0));
-        const float d = tp_depth_t.Load(int3(pr, 0));
-        const float2 uv = (float2(sp) + 0.5) / float2(rect.zw);
-        const float4 prev = mul(float4(uv.x * 2 - 1, 1 - uv.y * 2, d, 1), clip_to_prev);
-        if (o.w < 0.5 && past_near(prev)) {
-            const float2 cam = (float2(prev.x / prev.w * 0.5 + 0.5, 0.5 - prev.y / prev.w * 0.5) - uv) * float2(rect.zw);
-            const float2 r = game_px(pr) - cam;
-            if (all(abs(r) < 64.0) && all(abs(cam) < 4096.0)) {
-                float x[5];
-                [unroll] for (uint a = 0; a < 5; ++a) x[a] = fit_x5(cam, uv, a);
-                uint n = 0;
-                [unroll] for (uint a2 = 0; a2 < 5; ++a2)
-                    [unroll] for (uint b = a2; b < 5; ++b) v[n++] = x[a2] * x[b];
-                [unroll] for (uint a3 = 0; a3 < 5; ++a3) { v[15 + a3] = x[a3] * r.x; v[20 + a3] = x[a3] * r.y; }
-                v[25] = r.x * r.x; v[26] = r.y * r.y;
-            }
-        }
-    }
-    [unroll] for (uint z2 = 0; z2 < 27; ++z2) fs_sum[gi][z2] = v[z2];
-    GroupMemoryBarrierWithGroupSync();
-    [unroll] for (uint k = 32; k > 0; k >>= 1) {
-        if (gi < k) [unroll] for (uint z3 = 0; z3 < 27; ++z3) fs_sum[gi][z3] += fs_sum[gi + k][z3];
-        GroupMemoryBarrierWithGroupSync();
-    }
-    if (gi == 0)
-        [unroll] for (uint t = 0; t < 7; ++t)
-            fs_part_u[uint2(gid.x * 7 + t, gid.y)] = float4(fs_sum[0][t * 4], fs_sum[0][t * 4 + 1], fs_sum[0][t * 4 + 2], t * 4 + 3 < 27 ? fs_sum[0][min(t * 4 + 3, 26u)] : 0);
-}
-Texture2D<float4> ft_part_t : register(t0);
-RWTexture2D<float4> ft_out_u : register(u0);
-groupshared float ft_sum[256][27];
-[numthreads(256, 1, 1)] void cs_fit_total(uint gi : SV_GroupIndex) {
-    const uint2 n = ((rect.zw + 3) / 4 + 7) / 8;  // (cs_fit_sums' groups)
-    float v[27];
-    [unroll] for (uint z = 0; z < 27; ++z) v[z] = 0;
-    for (uint i = gi; i < n.x * n.y; i += 256) {
-        const uint2 g = uint2(i % n.x, i / n.x);
-        [unroll] for (uint t = 0; t < 7; ++t) {
-            const float4 q = ft_part_t.Load(int3(g.x * 7 + t, g.y, 0));
-            [unroll] for (uint c = 0; c < 4; ++c) v[min(t * 4 + c, 26u)] += t * 4 + c < 27 ? q[c] : 0.0;
-        }
-    }
-    [unroll] for (uint z2 = 0; z2 < 27; ++z2) ft_sum[gi][z2] = v[z2];
-    GroupMemoryBarrierWithGroupSync();
-    [unroll] for (uint k = 128; k > 0; k >>= 1) {
-        if (gi < k) [unroll] for (uint z3 = 0; z3 < 27; ++z3) ft_sum[gi][z3] += ft_sum[gi + k][z3];
-        GroupMemoryBarrierWithGroupSync();
-    }
-    if (gi != 0) return;
-    // (the normal equations, both axes at once: Gauss-Jordan with partial pivoting on [A | rx ry])
-    float m[5][7];
-    uint idx = 0;
-    [unroll] for (uint a = 0; a < 5; ++a)
-        [unroll] for (uint b = a; b < 5; ++b) { m[a][b] = ft_sum[0][idx]; m[b][a] = ft_sum[0][idx]; ++idx; }
-    [unroll] for (uint a2 = 0; a2 < 5; ++a2) { m[a2][5] = ft_sum[0][15 + a2]; m[a2][6] = ft_sum[0][20 + a2]; }
-    const float count = m[0][0];
-    bool ok = count > 1000.0;
-    [unroll] for (uint col = 0; col < 5; ++col) {
-        uint piv = col;
-        [unroll] for (uint row = col + 1; row < 5; ++row) if (abs(m[row][col]) > abs(m[piv][col])) piv = row;
-        [unroll] for (uint e = 0; e < 7; ++e) { const float tmp = m[col][e]; m[col][e] = m[piv][e]; m[piv][e] = tmp; }
-        const float p = m[col][col];
-        if (abs(p) < 1e-6 * count) { ok = false; break; }
-        [unroll] for (uint e2 = 0; e2 < 7; ++e2) m[col][e2] /= p;
-        [unroll] for (uint row2 = 0; row2 < 5; ++row2)
-            if (row2 != col) { const float f = m[row2][col]; [unroll] for (uint e3 = 0; e3 < 7; ++e3) m[row2][e3] -= f * m[col][e3]; }
-    }
-    // (what is left: the gap's spread before the fit and after it, rendered px - sum r^2 less the fitted part, coefficients
-    // times the right-hand sides)
-    float fx = 0, fy = 0;
-    [unroll] for (uint a4 = 0; a4 < 5; ++a4) { fx += m[a4][5] * ft_sum[0][15 + a4]; fy += m[a4][6] * ft_sum[0][20 + a4]; }
-    const float before = sqrt((ft_sum[0][25] + ft_sum[0][26]) / max(count, 1.0));
-    const float after = sqrt(max(ft_sum[0][25] - fx + ft_sum[0][26] - fy, 0.0) / max(count, 1.0));
-    ft_out_u[uint2(0, 0)] = ok ? float4(m[0][5], m[1][5], m[2][5], m[3][5]) : 0;
-    ft_out_u[uint2(1, 0)] = ok ? float4(m[4][5], m[0][6], m[1][6], m[2][6]) : 0;
-    ft_out_u[uint2(2, 0)] = float4(ok ? m[3][6] : 0, ok ? m[4][6] : 0, before, ok ? after : before);
-}
-// (the camera's error at a pixel, rendered px - see cs_fit_total)
-float2 fit_error(Texture2D<float4> f, float2 cam, float2 uv) {
-    const float4 t0 = f.Load(int3(0, 0, 0)), t1 = f.Load(int3(1, 0, 0)), t2 = f.Load(int3(2, 0, 0));
-    const float cx[5] = {t0.x, t0.y, t0.z, t0.w, t1.x}, cy[5] = {t1.y, t1.z, t1.w, t2.x, t2.y};
-    float2 e = 0;
-    [unroll] for (uint k = 0; k < 5; ++k) { const float x = fit_x5(cam, uv, k); e += float2(cx[k], cy[k]) * x; }
-    return e;
-}
-Texture2D<float4> tp_fit_t : register(t3);
-Texture2D<float4> tp_share_t : register(t4);  // (the shares - see share_cam_px)
-// (flag 268435456 - set_blend_near_movers, on by default since 2026-11-25: groups with nothing moving on its own within reach - cs_own_up's tiles, t6,
-// groups_x the reach - mix in none of the frame before: the scenery's own small blends, where its vectors and the camera differ
-// a little, left out)
-Texture2D<uint> tp_tiles_t : register(t6);
-groupshared uint tp_live;
-[numthreads(8, 8, 1)] void cs_to_prev(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
-    bool quiet = false;
-    if (flags & 268435456u) {
-        if (gi == 0) tp_live = 0;
-        GroupMemoryBarrierWithGroupSync();
-        uint tw, th;
-        tp_tiles_t.GetDimensions(tw, th);
-        const int r = (int(groups_x) + 7) / 8, side = 2 * r + 1;
-        for (int k = int(gi); k < side * side; k += 64) {
-            const int2 t = int2(gid.xy) + int2(k % side - r, k / side - r);
-            if (all(t >= 0) && all(t < int2(tw, th)) && tp_tiles_t.Load(int3(t, 0)) != 0) InterlockedOr(tp_live, 1u);
-        }
-        GroupMemoryBarrierWithGroupSync();
-        quiet = tp_live == 0;
-    }
-    if (any(id.xy >= rect.zw)) return;
-    const int2 pr = int2(rect.xy + id.xy);
-    const float4 o = tp_object_t.Load(int3(pr, 0));
-    const float d = tp_depth_t.Load(int3(pr, 0));
-    const float2 uv = (float2(id.xy) + 0.5) / float2(rect.zw);
-    const float4 prev = mul(float4(uv.x * 2 - 1, 1 - uv.y * 2, d, 1), clip_to_prev);
-    float2 v = float2(0, 0);
-    // (what the analysis has as scenery by the camera alone: its vector differs from the camera's motion by less than the
-    // analysis' own limit, and the camera's is the one the whole warp goes by)
-    // (what moves on its own: by the game's vector itself - see game_px)
-    // (how much of the frame before is mixed in - see ow_two_frames: by the motion the camera does not explain, the game's
-    // vector less the camera's motion at the pixel's depth, in rendered px - none at 0, all from one rendered pixel up: below
-    // that, what shifting by it leaves wrong is under a pixel. Where the camera of the frame before did not see the spot, the
-    // analysis' verdict)
-    float blend = o.w > 0.5 && !quiet ? 1.0 : 0.0;
-    if (past_near(prev)) {
-        const float2 cam = (float2(prev.x / prev.w * 0.5 + 0.5, 0.5 - prev.y / prev.w * 0.5) - uv) * float2(rect.zw);
-        // (the camera's own error this frame - cs_fit_total, alpha 1 when measured: what the vectors of the scenery have over
-        // the camera, fitted. The scenery's place in the frame before is the camera's motion with it - read 1-3 px off without
-        // it in Metro; and what the camera does not explain is what is left over beyond the fit's own spread this frame)
-        const float2 err = alpha > 0.5 ? fit_error(tp_fit_t, cam, uv) : float2(0, 0);
-        const float spread = alpha > 0.5 ? tp_fit_t.Load(int3(2, 0, 0)).w : 0.0;
-        v = o.w > 0.5 ? game_px(pr) : cam + err;
-        // (explained by the camera: as the warp itself moves the spot - its share of the turn and of the movement, see share_cam_px.
-        // The hands and weapon carried through a turn, a character the view follows: none of that is their own, the warp takes it
-        // as without the blend; only what is left - a reload, a stride - is blended. By the world's camera alone a hand held
-        // still through a turn had all of the turn as its own: blended in full, the outline's gaps filled from the frame before)
-        const float2 expl = share_cam_px(uv, d, tp_share_t.Load(int3(pr, 0)));
-        blend = quiet ? 0.0 : saturate(length(game_px(pr) - expl - err) - spread);
-    }
-    const float n = 1.0 + saturate((log2(max((flags & 16) ? d : 1.0 - d, 1e-12)) + 30.0) / 32.0) * 1022.0;  // (ow_near)
-    // (w: a mover 0.51..1, anything else 0..0.49 - over 0.5 still says a mover; the rest of it the blend's weight, see
-    // ow_two_frames)
-    const bool mover = tp_own_t.Load(int3(pr, 0)).w > 0.5;
-    tp_out_u[pr] = float4(v, n, mover ? 0.51 + 0.49 * blend : 0.49 * blend);
-}
 // ...and holes in it (cs_hold_fill): a spot not held, enclosed by held pixels at its own distance (within 15%) in at least
 // 7 of 8 directions within 3% of the screen height (the frame's edge counts, a character cut off by it), before anything
 // nearer or farther comes in the way, is part of what is held. Flat skin or cloth XPAR's own motion estimate cannot
@@ -1600,78 +1134,6 @@ RWTexture2D<float4> oj_object_u : register(u0);
     if (o.w < 1.5 && oj_kind_t.Load(int3(id.xy, 0)) > 1.5) { o.w = 2.0; oj_object_u[id.xy] = o; }
 }
 
-// The held weapon and hand between game frames (set_held_between - see ow_gun_shift): each rendered pixel's on-screen motion to
-// the previous frame (uv) where the analysis finds it attached to the camera, none elsewhere - u0, render resolution. Each part
-// along its own motion: one mean motion for all of it - right for a first-person gun, which is rigid - tore a third-person
-// character apart, its arms and legs each moving their own way (RE Requiem seq_1: error +25%, false edges +19%).
-// Movement is shown a part of a game frame behind the newest frame (PoseModel::position_at), smooth at every refresh; what
-// is attached to the camera, held as the newest frame has it, stepped with the game's frames - its bob, sway and recoil the
-// one thing at the game's rate (the user, 2026-10-30).
-Texture2D<float4> gs_object_t : register(t0);
-Texture2D<float2> gs_motion_t : register(t1);
-RWTexture2D<float2> gs_motion_u : register(u0);
-// The vectors checked (flag 8192; cs_gun_check first, its verdicts at t4): a game's vector can point where the pixel never
-// was. Cyberpunk's ejected casing, every frame of its flight, points back to the ejection port - 180 to 530 rendered px
-// where it moves 30-45 - and, attached and carried as the gun is, was shifted by that much between frames: the continuous
-// warp bent the scenery around it over 400x its size (seq_1 104-107, 153-155). A pixel whose vector is refused is not
-// shifted: it steps with the game's frames, as everything attached did before set_held_between.
-// The check, per pixel, against the frame before - t3, the follow share's sums of that frame, each cell with the nearness it
-// had (share_pack; a cell per 2x2 rendered pixels):
-// - nothing as near as the pixel (within ~40%, as sm_prev_at) was where the vector says it was - any of the 3x3 cells
-//   around, so a rim pixel finds its own surface: refused;
-// - or another attached pixel, elsewhere, came from that same spot - found one step back along the vector of what is there
-//   now - and fits the nearness that was there better (by 5%: the cells' own error): refused. The casing while the
-//   pistol's slide is open - the port's inside is as near as the casing, within 5-30%.
-// - it was outside the frame, and nothing of it inside (see below): refused. It was not in the picture a frame ago, so there is no earlier place to show it at -
-//   shifted back by its whole way in, a hand coming back up from below the edge at the end of a reload dragged the scenery
-//   around the gun with it for a frame (Cyberpunk, reload clip of 2026-11-11, frame 192: 215,000 px of the picture off -
-//   the user saw the gun "explode"). It appears where the game drew it and is shifted again from the next frame on.
-// Then the vote (cs_gun_motion): a pixel is refused when a sixth of the pixels around it moving as it does - 8 directions,
-// 3 distances, vectors within a quarter - are: a thing is refused whole or not at all. Per pixel a third of the casing
-// still passed in some frames, and any part of it shifted bends as much as all of it. In those frames the gun's own
-// refused pixels, 0.02% of it, are at the port and have vectors of 1-13 px.
-Texture2D<uint4> gs_prev_t : register(t3);
-Texture2D<float> gs_flag_t : register(t4);  // (cs_gun_check: 0 no vector, 1/3 believed, 2/3 refused - it was outside the frame, 1 refused)
-RWTexture2D<float> gc_flag_u : register(u0);
-bool gun_attached(float4 o) { return o.w > 1.5 && o.z > 1.0 / 64.0; }
-float2 gun_px(int2 q) { return gs_motion_t.Load(int3(min(uint2(q), mv_size - 1), 0)) * mv_scale * float2(rect.zw); }
-// (0: believed; 1: refused; 2: refused, it was outside the frame)
-int gun_vector_false(uint2 id, float2 v, float n) {
-    const float2 size = float2(rect.zw);
-    const float2 p0 = float2(id) - float2(rect.xy);
-    const float2 p = p0 + 0.5 + v * size;  // (where it was, rendered px of the rect)
-    if (any(p < 0) || any(p >= size)) {
-        // (...unless the thing was already partly in the picture: the pixel one vector further in is the same thing, moving
-        // the same way - and that one was where this pixel is now, inside. An arm that always crosses the bottom edge, a hand
-        // on its second frame in: shifted whole, as before. Refused there, its newly entered rim stayed while the rest was
-        // shifted - a cut across the hand, frames 193-194 of the same clip)
-        const float2 q = p0 + 0.5 - v * size;
-        if (any(q < 0) || any(q >= size)) return 2;
-        const int2 qi = int2(rect.xy) + int2(floor(q));
-        if (!gun_attached(gs_object_t.Load(int3(qi, 0)))) return 2;
-        const float2 vp = v * size, vq = gun_px(qi);
-        return length(vq - vp) > 0.25 * max(length(vp), length(vq)) + 1.0 ? 2 : 0;
-    }
-    const int2 cells = int2(share_cells());
-    const int2 c = int2(round((p - 0.5) * 0.5));
-    const float l = log2(max(n, 1e-9));
-    float best = 1e9, there = 0;
-    [unroll] for (int k = 0; k < 9; ++k) {
-        float dz;
-        share_unpack(gs_prev_t.Load(int3(clamp(c + int2(k % 3 - 1, k / 3 - 1), int2(0, 0), cells - 1), 0)), dz);
-        const float lz = log2(max(dz, 1e-9));
-        best = min(best, abs(lz - l));
-        if (k == 4) there = lz;
-    }
-    if (best >= 0.5) return 1;
-    const float2 q2 = p - gun_px(int2(rect.xy) + int2(floor(p)));
-    if (any(q2 < 0) || any(q2 >= size)) return 0;
-    const int2 i2 = int2(floor(q2));
-    const float4 o2 = gs_object_t.Load(int3(int2(rect.xy) + i2, 0));
-    if (!gun_attached(o2)) return 0;
-    if (length(float2(i2) + 0.5 + gun_px(int2(rect.xy) + i2) - p) > 2.0 || length(float2(i2) - p0) <= 4.0) return 0;
-    return best > abs(there - log2(max(o2.z, 1e-9))) + 0.07 ? 1 : 0;
-}
 // The viewmodel mask as the character source (Renderer::viewmodel_character, after cs_analyze - before anything reads the
 // analysis): each rendered pixel whose depth lies in the first-person depth range, alpha .. threshold (SlotMeta::fp_depth), is
 // attached (w 2) - the weapon and hands by their exact depth slice, not as the motion makes them out; one the analysis found
@@ -1699,71 +1161,6 @@ RWTexture2D<float4> vc_object_u : register(u0);
         o.w = (flags & 1) && dot(o.xy, o.xy) > limit * limit ? 1 : 0;
     }
     vc_object_u[p] = o;
-}
-[numthreads(8, 8, 1)] void cs_gun_check(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= grid)) return;
-    const float4 o = gs_object_t.Load(int3(id.xy, 0));
-    float f = 0;
-    if (all(id.xy >= rect.xy) && all(id.xy < rect.xy + rect.zw) && gun_attached(o)) {
-        const float2 v = gs_motion_t.Load(int3(min(id.xy, mv_size - 1), 0)) * mv_scale;
-        if (any(v != 0)) { const int c = gun_vector_false(id.xy, v, o.z); f = c == 0 ? 1.0 / 3.0 : c == 2 ? 2.0 / 3.0 : 1.0; }
-    }
-    gc_flag_u[id.xy] = f;
-}
-static const float2 kGunDirs[8] = {float2(1, 0), float2(0.70710678, 0.70710678), float2(0, 1), float2(-0.70710678, 0.70710678),
-                                   float2(-1, 0), float2(-0.70710678, -0.70710678), float2(0, -1), float2(0.70710678, -0.70710678)};
-[numthreads(8, 8, 1)] void cs_gun_motion(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= grid)) return;
-    // (only the first-person weapon and hands - attached and near the camera, the analysis' own range for them, 64x the near
-    // plane (cs_analyze): a third-person character moved by its own motion at every refresh vacated a strip beside it that the
-    // fill could not keep up with - Leon beside a wall tore it into steps, RE Requiem seq_1 false edges +27%. It stays at the
-    // game's rate, as before)
-    const float4 o = gs_object_t.Load(int3(id.xy, 0));
-    const bool attached = all(id.xy >= rect.xy) && all(id.xy < rect.xy + rect.zw) && gun_attached(o);
-    float2 v = attached ? gs_motion_t.Load(int3(min(id.xy, mv_size - 1), 0)) * mv_scale : float2(0, 0);
-    if ((flags & 8192) && any(v != 0)) {
-        // (the verdicts around first: none refused - nearly every pixel - and nothing more is read)
-        const int2 lo = int2(rect.xy), hi = int2(rect.xy + rect.zw) - 1;
-        const float s = max(1.0, round(float(rect.z) / 640.0));
-        float f[24];
-        const float2 vp = v * float2(rect.zw);
-        const float lp = length(vp);
-        bool self_refused = gs_flag_t.Load(int3(id.xy, 0)) > 0.5, with_origin = false;
-        // (what is now where this pixel was is the same thing and refused for having been outside the frame: this one with
-        // it. A hand a little longer than its way in a frame - most of it was outside, the fingertips inside: the tips
-        // alone were shifted, by 131 px, and the hand came out cut in two, the same clip, frame 193. A thing still on its
-        // way in steps with the game's frames whole)
-        if (!self_refused) {
-            const int2 was = int2(rect.xy) + int2(floor(float2(id.xy) - float2(rect.xy) + 0.5 + vp));
-            if (all(was >= lo) && all(was <= hi)) {
-                const float fw = gs_flag_t.Load(int3(was, 0));
-                if (fw > 0.5 && fw < 0.83) {
-                    const float2 vw = gun_px(was);
-                    // (within half, not a quarter: a hand turning as it comes in moves 174 px at the wrist and 101 at the fingertips)
-                    with_origin = self_refused = length(vw - vp) <= 0.5 * max(lp, length(vw)) + 1.0;
-                }
-            }
-        }
-        bool any_refused = self_refused;
-        [unroll] for (int k = 0; k < 24; ++k) {
-            const float rad = (k < 8 ? 1.0 : k < 16 ? 2.5 : 4.5) * s;
-            f[k] = gs_flag_t.Load(int3(clamp(int2(id.xy) + int2(round(kGunDirs[k & 7] * rad)), lo, hi), 0));
-            any_refused = any_refused || f[k] > 0.5;
-        }
-        if (any_refused) {
-            float n = 1.0, r = self_refused ? 1.0 : 0.0;
-            [unroll] for (int k2 = 0; k2 < 24; ++k2) {
-                if (f[k2] <= 0.16) continue;
-                const float rad = (k2 < 8 ? 1.0 : k2 < 16 ? 2.5 : 4.5) * s;
-                const float2 vq = gun_px(clamp(int2(id.xy) + int2(round(kGunDirs[k2 & 7] * rad)), lo, hi));
-                if (length(vq - vp) > 0.25 * max(lp, length(vq)) + 1.0) continue;
-                n += 1.0;
-                if (f[k2] > 0.5) r += 1.0;
-            }
-            if (with_origin || r * 6.0 >= n) v = float2(0, 0);
-        }
-    }
-    gs_motion_u[id.xy] = v;
 }
 // A copy, read in place (the shown textures stay readable for both queues - see copy_shown_to_output).
 Texture2D<float4> cp_in4_t : register(t0);
@@ -4447,7 +3844,7 @@ constexpr UINT kXHudUiSrv = kXRec + Renderer::kRecSlots * 8, kXHudUiUav = kXHudU
 constexpr UINT kXUnblendSrv = kXHudKeepUav + 2, kXUnblendUav = kXUnblendSrv + 6;
 // The mask's boundaries smoothed (cs_mask_smooth; 6 + 2).
 constexpr UINT kXSmoothSrv = kXUnblendUav + 2, kXSmoothUav = kXSmoothSrv + 6;
-// What is attached to the camera: its motion (cs_gun_motion; 6 + 2).
+// What moves with the screen by the game's vectors (cs_ref_pick; 6 + 2).
 constexpr UINT kXGunSrv = kXSmoothUav + 2, kXGunUav = kXGunSrv + 6;
 // The scenery's motion from the camera found (cs_camera_fill; 6 + 2).
 constexpr UINT kXCamFillSrv = kXGunUav + 2, kXCamFillUav = kXCamFillSrv + 6;
@@ -4457,16 +3854,14 @@ constexpr UINT kXDepthVec = kXCamFillUav + 2;
 constexpr UINT kXShareSm = kXDepthVec + 5 * 8;
 // The camera check (cs_hud_apply: 6 + 2; cs_hud_gate: its args at u0, 2).
 constexpr UINT kXHudApplySrv = kXShareSm + 6 * 8, kXHudApplyUav = kXHudApplySrv + 6, kXHudGateUav = kXHudApplyUav + 2;
-// The gun's vectors checked against the frame before (cs_gun_check; 6 + 2).
-constexpr UINT kXGunCheckSrv = kXHudGateUav + 2, kXGunCheckUav = kXGunCheckSrv + 6;
 // The viewmodel mask as the character source (cs_vm_character; 6 + 2).
-constexpr UINT kXVmCharSrv = kXGunCheckUav + 2, kXVmCharUav = kXVmCharSrv + 6;
+constexpr UINT kXVmCharSrv = kXHudGateUav + 2, kXVmCharUav = kXVmCharSrv + 6;
 constexpr UINT kW = kXVmCharUav + 2;
 enum WTable : UINT { kWShown, kWJoinInit, kWJoinAB, kWJoinBA, kWJoinFinal,
                      kWStill, kWHoldInit, kWHoldAB, kWHoldBA, kWHoldFinal, kWHoldFill, kWHoldFillFinal, kWGrowInit, kWGrowAB, kWGrowBA,
-                     kWGrowFinal, kWShareMeasure, kWShareH, kWShareV, kWShareBins, kWShareUp, kWShareResid, kWResidBlurH, kWResidBlurV, kWOwnUp, kWOwnHaloH, kWOwnHaloV, kWToPrev, kWSeamH, kWSeamV, kWAttHist,
+                     kWGrowFinal, kWShareMeasure, kWShareH, kWShareV, kWShareBins, kWShareUp, kWSeamH, kWSeamV, kWAttHist,
                      kWStenHist, kWStenCells, kWStenFloodAB, kWStenFloodBA, kWStenApply, kWStenCount,
-                     kWStenGrowInit, kWStenGrowAB, kWStenGrowBA, kWStenAge, kWStenClose, kWStenComp, kWStenPrune, kWStenLuma, kWStenElig, kWStenFringe, kWStenFringeApply, kWFitSums, kWFitTotal, kWTables };
+                     kWStenGrowInit, kWStenGrowAB, kWStenGrowBA, kWStenAge, kWStenClose, kWStenComp, kWStenPrune, kWStenLuma, kWStenElig, kWStenFringe, kWStenFringeApply, kWTables };
 constexpr UINT kWSrv(UINT table) { return kW + table * kWTableSize; }
 constexpr UINT kWUav(UINT table) { return kW + table * kWTableSize + kWSrvCount; }
 constexpr UINT kHeapSize = kW + kWTables * kWTableSize;
@@ -5114,7 +4509,7 @@ bool Renderer::create_pipelines(std::string& error) {
         {"cs_scene_clear", &cs_scene_clear_}, {"cs_scene_accum", &cs_scene_accum_}, {"cs_scene_finish", &cs_scene_finish_},
         {"cs_scene_tiles", &cs_scene_tiles_}, {"cs_scene_hud", &cs_scene_hud_}, {"cs_scene_fill", &cs_scene_fill_}, {"cs_scene_grey", &cs_scene_grey_},
         {"cs_scene_grey_finish", &cs_scene_grey_finish_}, {"cs_scene_wash", &cs_scene_wash_}, {"cs_scene_wash_finish", &cs_scene_wash_finish_},
-        {"cs_attached", &cs_attached_}, {"cs_probe_tiles", &cs_probe_tiles_}, {"cs_probe_clear", &cs_probe_clear_}, {"cs_probe_score", &cs_probe_score_}, {"cs_gun_motion", &cs_gun_motion_}, {"cs_gun_check", &cs_gun_check_}, {"cs_vm_character", &cs_vm_character_},{"cs_ref_pick", &cs_ref_pick_}, {"cs_ref_frac", &cs_ref_frac_}, {"cs_depth_vec", &cs_depth_vec_}, {"cs_share_weights", &cs_share_weights_}, {"cs_ref_raw", &cs_ref_raw_}, {"cs_share_rows", &cs_share_rows_}, {"cs_share_cols", &cs_share_cols_}, {"cs_hudless_ui", &cs_hudless_ui_}, {"cs_hudless_keep", &cs_hudless_keep_}, {"cs_layer_unblend", &cs_layer_unblend_}, {"cs_layer_seam_clear", &cs_layer_seam_clear_}, {"cs_ramp_rows", &cs_ramp_rows_}, {"cs_ramp", &cs_ramp_},
+        {"cs_attached", &cs_attached_}, {"cs_probe_tiles", &cs_probe_tiles_}, {"cs_probe_clear", &cs_probe_clear_}, {"cs_probe_score", &cs_probe_score_}, {"cs_vm_character", &cs_vm_character_},{"cs_ref_pick", &cs_ref_pick_}, {"cs_ref_frac", &cs_ref_frac_}, {"cs_depth_vec", &cs_depth_vec_}, {"cs_share_weights", &cs_share_weights_}, {"cs_ref_raw", &cs_ref_raw_}, {"cs_share_rows", &cs_share_rows_}, {"cs_share_cols", &cs_share_cols_}, {"cs_hudless_ui", &cs_hudless_ui_}, {"cs_hudless_keep", &cs_hudless_keep_}, {"cs_layer_unblend", &cs_layer_unblend_}, {"cs_layer_seam_clear", &cs_layer_seam_clear_}, {"cs_ramp_rows", &cs_ramp_rows_}, {"cs_ramp", &cs_ramp_},
         {"cs_flow_luma", &cs_flow_luma_}, {"cs_flow_feat", &cs_flow_feat_}, {"cs_flow_search", &cs_flow_search_}, {"cs_flow_search_par", &cs_flow_search_par_},{"cs_flow_lk", &cs_flow_lk_},
         {"cs_flow_median", &cs_flow_median_}, {"cs_flow_motion", &cs_flow_motion_}, {"cs_flow_fill", &cs_flow_fill_},
         {"cs_ret_cells", &cs_ret_cells_}, {"cs_ret_cells_flat", &cs_ret_cells_flat_}, {"cs_ret_enclose", &cs_ret_enclose_}, {"cs_ret_layer", &cs_ret_layer_},
@@ -5142,7 +4537,7 @@ bool Renderer::create_pipelines(std::string& error) {
         error = "warp root signature"; return false;
     }
     struct { const char* entry; ComPtr<ID3D12PipelineState>* pso; } ws[] = {
-        {"cs_obj_join_init", &cs_obj_join_init_}, {"cs_obj_join", &cs_obj_join_}, {"cs_obj_join_final", &cs_obj_join_final_}, {"cs_still", &cs_still_}, {"cs_hold_fill", &cs_hold_fill_}, {"cs_grow_init", &cs_grow_init_}, {"cs_grow_clear", &cs_grow_clear_}, {"cs_grow", &cs_grow_}, {"cs_grow_final", &cs_grow_final_}, {"cs_share_measure", &cs_share_measure_}, {"cs_share_blur", &cs_share_blur_}, {"cs_share_bins", &cs_share_bins_}, {"cs_share_final", &cs_share_final_}, {"cs_share_up", &cs_share_up_}, {"cs_share_seam", &cs_share_seam_}, {"cs_att_hist", &cs_att_hist_}, {"cs_share_resid", &cs_share_resid_}, {"cs_resid_blur", &cs_resid_blur_}, {"cs_own_up", &cs_own_up_}, {"cs_own_halo_h", &cs_own_halo_h_}, {"cs_own_halo_v", &cs_own_halo_v_}, {"cs_to_prev", &cs_to_prev_}, {"cs_fit_sums", &cs_fit_sums_}, {"cs_fit_total", &cs_fit_total_}, 
+        {"cs_obj_join_init", &cs_obj_join_init_}, {"cs_obj_join", &cs_obj_join_}, {"cs_obj_join_final", &cs_obj_join_final_}, {"cs_still", &cs_still_}, {"cs_hold_fill", &cs_hold_fill_}, {"cs_grow_init", &cs_grow_init_}, {"cs_grow_clear", &cs_grow_clear_}, {"cs_grow", &cs_grow_}, {"cs_grow_final", &cs_grow_final_}, {"cs_share_measure", &cs_share_measure_}, {"cs_share_blur", &cs_share_blur_}, {"cs_share_bins", &cs_share_bins_}, {"cs_share_final", &cs_share_final_}, {"cs_share_up", &cs_share_up_}, {"cs_share_seam", &cs_share_seam_}, {"cs_att_hist", &cs_att_hist_}, 
         {"cs_copy4", &cs_copy4_},
         {"cs_sten_clear", &cs_sten_clear_}, {"cs_sten_hist", &cs_sten_hist_}, {"cs_sten_cells", &cs_sten_cells_}, {"cs_sten_flood", &cs_sten_flood_},
         {"cs_sten_apply", &cs_sten_apply_}, {"cs_sten_count", &cs_sten_count_}, {"cs_sten_grow_init", &cs_sten_grow_init_}, {"cs_sten_grow", &cs_sten_grow_}, {"cs_sten_age", &cs_sten_age_}, {"cs_sten_close", &cs_sten_close_}, {"cs_sten_comp_clear", &cs_sten_comp_clear_}, {"cs_sten_comp_count", &cs_sten_comp_count_}, {"cs_sten_comp_max", &cs_sten_comp_max_}, {"cs_sten_prune", &cs_sten_prune_}, {"cs_sten_luma", &cs_sten_luma_}, {"cs_sten_elig", &cs_sten_elig_}, {"cs_sten_fringe", &cs_sten_fringe_}, {"cs_sten_fringe_apply", &cs_sten_fringe_apply_}};
@@ -5364,15 +4759,9 @@ void Renderer::fill_from_camera(const float clip_to_prev_clip[16], float scale_x
 void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_prev_clip[16], float scale_x, float scale_y, bool scale_valid,
                               bool depth_inverted, bool near_rule, bool turn_rule, std::uint64_t frame, float floor_pivot_depth,
                               bool fit_only) {
-    game_vectors_ = src.has_motion && !src.motion_estimated && scale_valid;  // (the game's own motion vectors this frame - see infill_memory_)
-    // (whether the follow share measured the frame taken in before this one - set again by this frame's: see cs_gun_motion's check)
-    const bool share_before = share_measured_;
-    share_measured_ = false;
-    // (E030: this frame's weapon motion not recorded yet, its own motion not made yet - see set_gun_on_demand)
-    gun_pending_ = gun_skipped_ = own_built_ = false;
+    game_vectors_ = src.has_motion && !src.motion_estimated && scale_valid;  // (the game's own motion vectors this frame)
     object_valid_ = false;
     vm_character_ = false;
-    gun_built_ = false;
     ref_built_ = ref_frac_built_ = false;
     if (!src.has_depth || !src.has_motion) return;
     // E036B: fit-only mode skips kPObject allocation and RGBA16F writes only in single-queue non-motion-reference frames.
@@ -5512,7 +4901,6 @@ void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_pre
         x_dispatch(cs_ref_pick_.Get(), &c, kXGunSrv, kXGunUav, (w + 7) / 8, (h + 7) / 8);
         transition(private_[kPAttached], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         transition(private_[kPGunMove], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        gun_built_ = true;
         ref_built_ = true;
         // (the share of every pixel - cs_ref_frac - into the stretch's follow texture; its own passes do not run then, so its slots
         // are this one's: see build_no_warp_mask)
@@ -5527,91 +4915,9 @@ void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_pre
             ref_frac_built_ = true;
         }
         c.flags = flags0;
-        ++held_stats_.sums;
-    } else if (!skip_object && held_between_ && ensure_private(kPGunMove, w, h, DXGI_FORMAT_R16G16_FLOAT)) {
-        // (E030: recorded - this frame's constants, and the follow share's sums of the frame before if it measured the frame taken
-        // in before this one, at this size - then made: now, or once the frame's mask says a warp reads it - see set_gun_on_demand)
-        static_assert(sizeof(gun_constants_) == sizeof(XConstants), "the weapon motion's constants kept whole");
-        std::memcpy(gun_constants_, &c, sizeof(XConstants));
-        gun_before_ = share_flip_ ? kPShareB : kPShareA;
-        gun_before_res_ = private_[gun_before_].texture.Get();
-        gun_check_ = share_before && private_[gun_before_].texture && private_[gun_before_].width == (c.rect[2] + 1) / 2 &&
-                     private_[gun_before_].height == (c.rect[3] + 1) / 2;
-        gun_pending_ = true;
-        if (gun_deferred()) gun_skipped_ = true;  // (until made - the warp reads none of it before)
-        else make_gun_motion();
     }
     fit_pending_[frame_index_] = true;
     fit_frame_[frame_index_] = frame;
-}
-
-// (development, FW_GUN_APART: the weapon by its own shift with the two frames blended too - see cs_share_resid and own_warp)
-static bool gun_apart_env() { static const bool on = std::getenv("FW_GUN_APART") != nullptr; return on; }
-
-// E030 - set_gun_on_demand: whether the weapon's motion between frames waits for the frame's mask (split queues: the warps read the shown
-// set, made whole before it is shown; one queue warps from what the intake leaves, so it is made at the analysis as before).
-bool Renderer::gun_deferred() const {
-    static const bool eager = std::getenv("FW_GUN_EAGER") != nullptr;  // (development: made at every analysis, as before E030)
-    return gun_on_demand_ && !eager && split_;
-}
-
-// The held weapon's motion between game frames (set_held_between - cs_gun_check, cs_gun_motion into kPGunMove), as analyze_motion
-// recorded it: its constants, kPObject and the motion as the analysis left them (nothing between rewrites them - hold_characters and
-// stencil_character make it first, see resolve_gun_motion), the follow share's sums of the frame before (this frame's follow share
-// writes the other texture).
-void Renderer::make_gun_motion() {
-    if (!gun_pending_) return;
-    gun_pending_ = false;
-    XConstants c;
-    std::memcpy(&c, gun_constants_, sizeof(XConstants));
-    const UINT w = c.grid[0], h = c.grid[1], gx = (w + 7) / 8, gy = (h + 7) / 8;
-    if (!private_[kPGunMove].texture || private_[kPGunMove].width != w || private_[kPGunMove].height != h ||
-        !object_valid_ || !private_[kPObject].texture || private_[kPObject].width != w || private_[kPObject].height != h) return;
-    transition(private_[kPObject], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXGunSrv + i, kPDepth);
-    set_x_srv(kXGunSrv + 0, kPObject);
-    set_x_srv(kXGunSrv + 1, kPMotion);
-    set_x_uav(kXGunUav + 0, kPGunMove); set_x_uav(kXGunUav + 1, kPGunMove);
-    transition(private_[kPGunMove], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    // (each vector checked against the frame before - cs_gun_check: the follow share's sums of that frame, the ones its
-    // next measure reads. Only when it measured the frame taken in before this one, at this size: otherwise unchecked)
-    XConstants g = c;
-    const PrivateId before = gun_before_;
-    static const bool gun_check_off = std::getenv("FW_GUN_CHECK_OFF") != nullptr;  // (development: the vectors as they are)
-    if (!gun_check_off && gun_check_ && private_[before].texture.Get() == gun_before_res_ && ensure_private(kPGunFlag, w, h, DXGI_FORMAT_R8_UNORM)) {
-        for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXGunCheckSrv + i, kPDepth);
-        set_x_srv(kXGunCheckSrv + 0, kPObject);
-        set_x_srv(kXGunCheckSrv + 1, kPMotion);
-        set_x_srv(kXGunCheckSrv + 3, before);
-        set_x_uav(kXGunCheckUav + 0, kPGunFlag); set_x_uav(kXGunCheckUav + 1, kPGunFlag);
-        transition(private_[before], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        transition(private_[kPGunFlag], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        x_dispatch(cs_gun_check_.Get(), &g, kXGunCheckSrv, kXGunCheckUav, gx, gy);
-        transition(private_[kPGunFlag], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        set_x_srv(kXGunSrv + 4, kPGunFlag);
-        g.flags |= 8192u;
-    }
-    x_dispatch(cs_gun_motion_.Get(), &g, kXGunSrv, kXGunUav, gx, gy);
-    transition(private_[kPGunMove], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    gun_built_ = true;
-    gun_skipped_ = false;
-    ++held_stats_.sums;
-    ++gun_report_[0];
-}
-
-// (E030) The frame's mask built - see build_no_warp_mask: the weapon's motion made unless no warp of this frame reads it. own_warp reads
-// kPGunMove only with a mask, a moment back (held_back_ != 0) and not where the two frames are blended along each pixel's own motion:
-// set_objects_between 2 (as it is now - the warp's own setting; a switch before the frame is shown leaves the weapon as the frame has
-// it, HeldStats::not_made), this frame's own motion made (follow_share, from the game's vectors), the warp reading the shares and the
-// stretch (share_mask, stretch). Its moment back is the weapon's (the presenter sets both from one value - main.cpp's held_back, and
-// the handoff's): whenever the weapon would be shifted, so would the blend. Not with FW_GUN_APART (development): the weapon by its own
-// shift there too. Nor with the game's own generated images (frame generation): a warp showing one carries no own motion - own_warp's
-// own_frames - so it shifts the weapon.
-void Renderer::resolve_gun_motion(bool generated) {
-    if (!gun_pending_) return;
-    const bool unread = objects_between_ && objects_blend_ && own_built_ && share_mask_built_ && stretch_built_ && !generated && !gun_apart_env();
-    if (unread) { gun_pending_ = false; ++held_stats_.skipped; ++gun_report_[1]; }
-    else make_gun_motion();
 }
 
 // The projection's depth terms (row vectors: clip z = vz a + b, clip w = vz c + e) for view_w in the shaders.
@@ -5653,7 +4959,6 @@ void Renderer::sten_learn(const std::uint32_t* counts) {
 
 void Renderer::stencil_character(const IngestedSource& src, const float view_to_clip[16], const float clip_to_prev[16], float scale_x,
                                   float scale_y, bool scale_valid, bool depth_inverted) {
-    make_gun_motion();  // (E030: the weapon's motion from the analysis as it was - this rewrites kPObject; see resolve_gun_motion)
     const bool had = sten_prev_;
     sten_prev_ = false;
     if (!src.has_stencil || !src.has_depth || !src.has_motion) { sten_found_ = false; return; }
@@ -5871,7 +5176,6 @@ void Renderer::release_reticle_layers() {
 
 void Renderer::hold_characters(const IngestedSource& src, const float clip_to_prev_clip[16], const float view_to_clip[16], bool scale_valid,
                                 bool depth_inverted) {
-    make_gun_motion();  // (E030: the weapon's motion from the analysis as it was - this rewrites kPObject; see resolve_gun_motion)
     const auto& depth = private_[kPDepth];
     if (!src.has_depth || !src.has_motion || !object_valid_ || !private_[kPObject].texture || !depth.texture) return;
     const UINT w = depth.width, h = depth.height;
@@ -6153,137 +5457,7 @@ void Renderer::follow_share(const IngestedSource& src, const float clip_to_prev_
     }
     share_built_ = true;
     if (share_stamps_) pass_stamp(kPassShareOnly);
-    // What the characters do on their own, per cell (cs_share_resid): with the measuring pass's constants (this frame's
-    // camera motion, its flags) against the shares just made.
-    // (only for a warp that carries characters on along it - set_warp_ahead, development: the presenter keeps it at 0, so these
-    // four passes and their textures fed nothing)
-    // (...or shows them between game frames - set_objects_between: only by the game's own vectors. XPAR's estimate from the
-    // picture is no measure of a thing's own motion - what it marked moving, carried on, was shredded: see cs_share_resid)
-    if (warp_ahead_ <= 0 && !(objects_between_ && game_vectors_)) {
-        if (private_[kPShareResid].texture) retire(kPShareResid);
-        if (private_[kPOwnMove].texture) retire(kPOwnMove);
-        for (const PrivateId id : {kPToPrev, kPPrevCol, kPPrevTo})
-            if (private_[id].texture) retire(id);
-    } else if (ensure_private(kPShareResid, cw, ch, DXGI_FORMAT_R16G16B16A16_FLOAT)) {
-        for (UINT i = 0; i < kWSrvCount; ++i) set_x_srv(kWSrv(kWShareResid) + i, kPDepth);
-        set_x_srv(kWSrv(kWShareResid) + 0, kPObject);
-        set_x_srv(kWSrv(kWShareResid) + 2, kPShare);
-        if (private_[kPMotion].texture) set_x_srv(kWSrv(kWShareResid) + 5, kPMotion);  // (game_px)
-        set_x_uav(kWUav(kWShareResid) + 0, kPShareResid); set_x_uav(kWUav(kWShareResid) + 1, kPShareResid);
-        transition(private_[kPShareResid], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        XConstants rc = c;
-        rc.flags &= ~512u;  // (the measuring pass's 512 is another thing - orbit_centre_turn_)
-        if (own_carried_only_) rc.flags |= 512u;
-        // (the two frames blended: the weapon and hands are movers as any - each pixel by its own vector outside the blocks'
-        // solve, what they leave taken from the frame before; the warp then leaves their own shift out - see own_warp)
-        if (objects_between_ && held_between_ && (!objects_blend_ || gun_apart_env())) rc.flags |= 65536u;  // (gun_apart_env, development: the weapon by its own shift in this mode too)
-        if (auto_whole) rc.flags |= 4u;  // (the shares as the warp applies them: one for the whole motion)
-        w_dispatch(cs_share_resid_.Get(), &rc, wc, kWShareResid, (cw + 7) / 8, (ch + 7) / 8);
-        transition(private_[kPShareResid], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        // (spread over each character, set_own_smooth cells apart: across into T - free after the spread - then down back)
-        if (own_smooth_ > 0) {
-            XConstants r = c;
-            r.groups_x = UINT(own_smooth_);
-            for (UINT i = 0; i < kWSrvCount; ++i) { set_x_srv(kWSrv(kWResidBlurH) + i, kPShareResid); set_x_srv(kWSrv(kWResidBlurV) + i, kPShareT); }
-            set_x_uav(kWUav(kWResidBlurH) + 0, kPShareT); set_x_uav(kWUav(kWResidBlurH) + 1, kPShareT);
-            set_x_uav(kWUav(kWResidBlurV) + 0, kPShareResid); set_x_uav(kWUav(kWResidBlurV) + 1, kPShareResid);
-            transition(private_[kPShareT], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            r.flags = own_depth_blind_ ? 2u : 0u;
-            w_dispatch(cs_resid_blur_.Get(), &r, wc, kWResidBlurH, (cw + 7) / 8, (ch + 7) / 8);
-            transition(private_[kPShareT], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            transition(private_[kPShareResid], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            r.flags = own_depth_blind_ ? 3u : 1u;
-            w_dispatch(cs_resid_blur_.Get(), &r, wc, kWResidBlurV, (cw + 7) / 8, (ch + 7) / 8);
-            transition(private_[kPShareResid], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        }
-        // (per rendered pixel, for the warp: cs_own_up)
-        if (ensure_private(kPOwnMove, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT)) {
-            for (UINT i = 0; i < kWSrvCount; ++i) set_x_srv(kWSrv(kWOwnUp) + i, kPDepth);
-            set_x_srv(kWSrv(kWOwnUp) + 0, kPShareResid);
-            // (set_pass_limits: a tile a group - 1 where anything moves on its own - for the halo passes below to skip by)
-            const bool tiles = pass_limits_ && objects_between_ &&
-                               ensure_private(kPOwnTiles, (c.rect[2] + 7) / 8, (c.rect[3] + 7) / 8, DXGI_FORMAT_R32_UINT);
-            XConstants uc = c;
-            if (tiles) uc.flags |= 268435456u;
-            set_x_uav(kWUav(kWOwnUp) + 0, kPOwnMove); set_x_uav(kWUav(kWOwnUp) + 1, tiles ? kPOwnTiles : kPOwnMove);
-            transition(private_[kPOwnMove], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            if (tiles) transition(private_[kPOwnTiles], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            w_dispatch(cs_own_up_.Get(), &uc, wc, kWOwnUp, (c.rect[2] + 7) / 8, (c.rect[3] + 7) / 8);
-            transition(private_[kPOwnMove], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            own_built_ = true;  // (this frame's own motion, at the depth's size - see resolve_gun_motion)
-            if (tiles) transition(private_[kPOwnTiles], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            // (between game frames: the scenery around each mover - cs_own_halo_h into T, _v back; the reach 24 rendered px at 720)
-            if (objects_between_ && ensure_private(kPOwnT, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT)) {
-                XConstants hr = c;
-                hr.groups_x = std::clamp(UINT(c.rect[3]) / 30u, 8u, 64u);
-                hr.alpha = objects_blend_ ? 2.0f : 0.0f;  // (the two frames blended: nothing stretched - see cs_own_halo_v)
-                for (UINT i = 0; i < kWSrvCount; ++i) { set_x_srv(kWSrv(kWOwnHaloH) + i, kPDepth); set_x_srv(kWSrv(kWOwnHaloV) + i, kPDepth); }
-                set_x_srv(kWSrv(kWOwnHaloH) + 0, kPOwnMove); set_x_srv(kWSrv(kWOwnHaloV) + 0, kPOwnT);
-                if (objects_blend_) {  // (each pixel's own motion - see cs_own_halo_h: with cs_share_resid's flags)
-                    set_x_srv(kWSrv(kWOwnHaloH) + 2, kPObject); set_x_srv(kWSrv(kWOwnHaloH) + 3, kPShare);
-                    if (private_[kPMotion].texture) set_x_srv(kWSrv(kWOwnHaloH) + 5, kPMotion);  // (game_px)
-                    hr.flags = rc.flags;
-                }
-                if (tiles) {  // (the tiles just written: groups with no mover within reach skip - see cs_own_halo_h)
-                    hr.flags |= 268435456u;
-                    set_x_srv(kWSrv(kWOwnHaloH) + 4, kPOwnTiles); set_x_srv(kWSrv(kWOwnHaloV) + 4, kPOwnTiles);
-                }
-                set_x_uav(kWUav(kWOwnHaloH) + 0, kPOwnT); set_x_uav(kWUav(kWOwnHaloH) + 1, kPOwnT);
-                set_x_uav(kWUav(kWOwnHaloV) + 0, kPOwnMove); set_x_uav(kWUav(kWOwnHaloV) + 1, kPOwnMove);
-                transition(private_[kPOwnT], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-                w_dispatch(cs_own_halo_h_.Get(), &hr, wc, kWOwnHaloH, (c.rect[2] + 7) / 8, (c.rect[3] + 7) / 8);
-                transition(private_[kPOwnT], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-                transition(private_[kPOwnMove], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-                w_dispatch(cs_own_halo_v_.Get(), &hr, wc, kWOwnHaloV, (c.rect[2] + 7) / 8, (c.rect[3] + 7) / 8);
-                transition(private_[kPOwnMove], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            }
-            // (the two frames blended: where each rendered pixel was in the frame before - cs_to_prev; only by the game's vectors
-            // with their scale known. Kept for as long as the mode is on; the copies of the frame before go with it)
-            if (!objects_blend_) {
-                for (const PrivateId id : {kPToPrev, kPPrevCol, kPPrevTo})
-                    if (private_[id].texture) retire(id);
-            } else if (objects_between_ && game_vectors_ && (c.flags & 1u) && ensure_private(kPToPrev, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT)) {
-                for (UINT i = 0; i < kWSrvCount; ++i) set_x_srv(kWSrv(kWToPrev) + i, kPDepth);
-                set_x_srv(kWSrv(kWToPrev) + 0, kPObject);
-                set_x_srv(kWSrv(kWToPrev) + 2, kPOwnMove);
-                set_x_srv(kWSrv(kWToPrev) + 4, kPShare);  // (share_cam_px)
-                if (private_[kPMotion].texture) set_x_srv(kWSrv(kWToPrev) + 5, kPMotion);  // (game_px)
-                set_x_uav(kWUav(kWToPrev) + 0, kPToPrev); set_x_uav(kWUav(kWToPrev) + 1, kPToPrev);
-                transition(private_[kPToPrev], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-                XConstants tc = c;
-                tc.flags = rc.flags;  // (the shares as cs_share_resid applies them - see share_cam_px)
-                tc.alpha = 0.0f;
-                // (the camera's own error this frame - see cs_fit_sums)
-                const UINT fgx = ((c.rect[2] + 3) / 4 + 7) / 8, fgy = ((c.rect[3] + 3) / 4 + 7) / 8;  // (a sample in 4 x 4 - see cs_fit_sums)
-                if (private_[kPMotion].texture && ensure_private(kPFitPart, fgx * 7, fgy, DXGI_FORMAT_R32G32B32A32_FLOAT) &&
-                    ensure_private(kPFit, 3, 1, DXGI_FORMAT_R32G32B32A32_FLOAT)) {
-                    for (UINT i = 0; i < kWSrvCount; ++i) { set_x_srv(kWSrv(kWFitSums) + i, kPDepth); set_x_srv(kWSrv(kWFitTotal) + i, kPDepth); }
-                    set_x_srv(kWSrv(kWFitSums) + 0, kPObject);
-                    set_x_srv(kWSrv(kWFitSums) + 5, kPMotion);
-                    set_x_uav(kWUav(kWFitSums) + 0, kPFitPart); set_x_uav(kWUav(kWFitSums) + 1, kPFitPart);
-                    transition(private_[kPFitPart], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-                    w_dispatch(cs_fit_sums_.Get(), &c, wc, kWFitSums, fgx, fgy);
-                    transition(private_[kPFitPart], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-                    set_x_srv(kWSrv(kWFitTotal) + 0, kPFitPart);
-                    set_x_uav(kWUav(kWFitTotal) + 0, kPFit); set_x_uav(kWUav(kWFitTotal) + 1, kPFit);
-                    transition(private_[kPFit], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-                    w_dispatch(cs_fit_total_.Get(), &c, wc, kWFitTotal, 1, 1);
-                    transition(private_[kPFit], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-                    set_x_srv(kWSrv(kWToPrev) + 3, kPFit);
-                    tc.alpha = 1.0f;
-                }
-                // (set_blend_near_movers, on by default: only where something moves on its own within the halo's reach)
-                if (tiles && blend_near_movers_) {
-                    tc.flags |= 268435456u;
-                    tc.groups_x = std::clamp(UINT(c.rect[3]) / 30u, 8u, 64u);
-                    set_x_srv(kWSrv(kWToPrev) + 6, kPOwnTiles);
-                }
-                w_dispatch(cs_to_prev_.Get(), &tc, wc, kWToPrev, (c.rect[2] + 7) / 8, (c.rect[3] + 7) / 8);
-                transition(private_[kPToPrev], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-                info_p_.to_prev = info_p_.serial;
-            }
-        }
-    }
+
 }
 
 // Moving objects: the previous game frame's picture and depth, copied before this frame's replace them
@@ -6882,9 +6056,6 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
         retire(kPMaskRaw);
     }
     if (!direct) transition(private_[kPWarpMask], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    // (E030: the weapon's motion between frames, now that it is known whether a warp of this frame reads it - see set_gun_on_demand.
-    // Timed with the mask when made)
-    resolve_gun_motion(src.generated > 0);
     mask_ready_ = true;
     built_mask_ = true;
     pass_stamp(kPassMask);
@@ -7071,8 +6242,6 @@ void Renderer::signal() {
     } else
     context_queue()->Signal(fences_[context_].Get(), ++fence_values_[context_]);
     frame_values_[frame_index_] = fence_values_[context_];
-    // (a warp that read the set the intake writes next - the frame before, see ow_two_frames: the intake rewrites it after it)
-    if (context_ == 0 && warp_read_back_) { release_wait_ = fence_values_[0]; warp_read_back_ = false; }
     for (auto& r : rec_)
         if (r.state.load(std::memory_order_acquire) == 1 && r.context == context_) {
             r.fence = fence_values_[context_];
@@ -7197,7 +6366,6 @@ void Renderer::swap_shown(bool rotate) {
     // (rotate: written -> shown -> shown before -> written next)
     if (rotate) { const SetInfo b = info_b_; info_b_ = info_f_; info_f_ = info_p_; info_p_ = b; }
     else std::swap(info_p_, info_f_);
-    back_valid_ = false;
     for (int i = 0; i < kPCount; ++i) {
         const auto id = static_cast<PrivateId>(i);
         if (!shown_id(id)) continue;
@@ -7239,14 +6407,12 @@ bool Renderer::set_split(bool on) {
         shown_.mask = mask_ready_; shown_.fill = fill_ready_; shown_.stretch = stretch_built_; shown_.share_mask = share_mask_built_; shown_.layer = layer_built_; shown_.ret = ret_latest_;
         shown_.game_vectors = game_vectors_; shown_.flow_ui_masked = flow_ui_masked_; shown_.share_orbit = share_orbit_;
         shown_.blend_linear = blend_linear_; shown_.layer_linear = layer_linear_; shown_.layer_full = layer_full_; shown_.layer_trust = layer_trust_;
-        shown_.gun_skipped = gun_skipped_;
     }
-    else { mask_ready_ = shown_.mask; fill_ready_ = shown_.fill; gun_skipped_ = shown_.gun_skipped; }
-    gun_pending_ = false;  // (E030: between frames - nothing recorded is left to make)
+    else { mask_ready_ = shown_.mask; fill_ready_ = shown_.fill; }
     private_[kPPrevious] = Private{};  // (with split queues an alias of a shown texture)
     previous_valid_ = false;
     pending_show_ = 0; release_wait_ = 0;
-    info_p_ = info_f_ = info_prev_ = info_b_ = SetInfo{}; warp_read_back_ = false;
+    info_p_ = info_f_ = info_b_ = SetInfo{};
     split_ = on;
     for (auto* a : {seam_warp_reads_, seam_intake_front_, seam_intake_warpmade_, seam_stale_, seam_warp_stale_, seam_desc_w_}) std::fill(a, a + kPCount, 0u);
     std::fill(std::begin(seam_written_), std::end(seam_written_), std::uint8_t(0));
@@ -7258,7 +6424,6 @@ ID3D12GraphicsCommandList* Renderer::begin_intake() {
     std::fill(std::begin(seam_fresh_), std::end(seam_fresh_), false);
     built_mask_ = false;
     fill_ready_ = false;
-    gun_pending_ = gun_skipped_ = false;  // (E030: see set_gun_on_demand)
     return begin(1);
 }
 
@@ -7268,7 +6433,6 @@ Renderer::FrameMeta Renderer::made_meta() const {
     m.ret = ret_latest_;
     m.game_vectors = game_vectors_; m.flow_ui_masked = flow_ui_masked_; m.share_orbit = share_orbit_;
     m.blend_linear = blend_linear_; m.layer_linear = layer_linear_; m.layer_full = layer_full_; m.layer_trust = layer_trust_;
-    m.gun_skipped = gun_skipped_;
     return m;
 }
 
@@ -7281,9 +6445,6 @@ bool Renderer::show_intake() {
     if (!split_ || !pending_show_ || fences_[1]->GetCompletedValue() < pending_show_) return false;
     swap_shown(three_sets_);
     std::copy(std::begin(seam_fresh_), std::end(seam_fresh_), std::begin(shown_fresh_));
-    // (the set the intake writes next holds the frame shown until now, whole, until the intake begins - if the frame shown from
-    // now on is the one taken in right after it; three_sets_: back_ holds it, whole until the next show)
-    back_valid_ = info_f_.consecutive && info_f_.serial == (three_sets_ ? info_b_ : info_p_).serial + 1;
     shown_ = made_meta();
     // Warps recorded so far may still read the set the intake writes next.
     release_wait_ = fence_values_[0];
@@ -7445,7 +6606,7 @@ bool Renderer::rotate_previous_colour(PrivateId from) {
     return true;
 }
 
-static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "ObjKindA", "ObjKindB", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "Fill", "RampRows", "Ramp", "WarpMask", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "RetA", "RetB", "RetLayer", "HudLearned", "HudTiles", "Still", "GrowA", "GrowB", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "RetDirtyA", "RetDirtyB", "ShareT2", "ShareHalf", "RecColour", "RecUi", "ShareResid", "OwnMove", "ShareSeam", "AttHist", "MaskRaw", "GunMove", "MotionProbe", "MotionGame", "Stencil", "StenCellsA", "StenCellsB", "StenMask", "StenGrowA", "StenGrowB", "StenAge", "StenLumaA", "StenLumaB", "StenElig", "StenFringeA", "StenFringeB", "DepthVA", "DepthVB", "ShareSm", "ShareSmA", "GunFlag", "OwnT", "ToPrev", "PrevCol", "PrevTo", "FitPart", "Fit", "OwnTiles", "ProbeFoot", "LayerPrev", "VmCover"};
+static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "ObjKindA", "ObjKindB", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "Fill", "RampRows", "Ramp", "WarpMask", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "RetA", "RetB", "RetLayer", "HudLearned", "HudTiles", "Still", "GrowA", "GrowB", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "RetDirtyA", "RetDirtyB", "ShareT2", "ShareHalf", "RecColour", "RecUi", "ShareSeam", "AttHist", "MaskRaw", "GunMove", "MotionProbe", "MotionGame", "Stencil", "StenCellsA", "StenCellsB", "StenMask", "StenGrowA", "StenGrowB", "StenAge", "StenLumaA", "StenLumaB", "StenElig", "StenFringeA", "StenFringeB", "DepthVA", "DepthVB", "ShareSm", "ShareSmA", "ProbeFoot", "LayerPrev", "VmCover"};
 
 UINT Renderer::note_desc(UINT index, ID3D12Resource* r) {
     if (seam_audit_) desc_res_[index] = r;
@@ -7525,7 +6686,6 @@ bool Renderer::import_shown(const SetExport& in, DWORD pid, std::uint64_t sessio
     ++shown_serial_;
     // (what the metadata says is in use, handed over or not - a texture made outside ensure_private had no handle: the sight layers)
     if (shown_.layer && !private_[shown_.ret].texture) ++handoff_missing_[shown_.ret];
-    back_valid_ = false;  // (two sets: the frame before is not handed over - the blend needs three, see back_)
     const Private& bb = front_[kPBackbuffer];
     if (bb.texture && !ensure_private(kPOutput, bb.width, bb.height, bb.format)) return false;
     return true;
@@ -7547,7 +6707,7 @@ void Renderer::drop_sets() {
     for (auto& [gen, opened] : opened_sets_) retire_texture(opened);
     opened_sets_.clear();
     pending_show_ = 0; release_wait_ = 0; shown_.mask = shown_.fill = shown_.layer = false;
-    info_p_ = info_f_ = info_prev_ = info_b_ = SetInfo{}; back_valid_ = warp_read_back_ = false;
+    info_p_ = info_f_ = info_b_ = SetInfo{};
 }
 
 std::string Renderer::handoff_report() const {
@@ -7596,7 +6756,7 @@ void Renderer::transition(Private& p, D3D12_RESOURCE_STATES to) {
 bool Renderer::open_session(DWORD pid, std::uint64_t session, std::string& error) {
     wait_idle();
     pending_show_ = 0; release_wait_ = 0; shown_.mask = shown_.fill = shown_.layer = false;
-    info_p_ = info_f_ = info_prev_ = info_b_ = SetInfo{}; back_valid_ = warp_read_back_ = false;
+    info_p_ = info_f_ = info_b_ = SetInfo{};
     fence_game_.Reset();
     for (auto& slot : shared_) for (auto& t : slot) t = SharedTex{};
     std::fill(std::begin(srv_resource_), std::end(srv_resource_), nullptr);
@@ -8400,30 +7560,9 @@ bool Renderer::picture_motion() {
     return estimate_motion(private_[kPBackbuffer].format, false) > 0;
 }
 
-// The two frames blended, one queue: the frame about to be replaced kept - its picture, as the warp read it, and its cs_to_prev -
-// before this frame's intake writes over them. (With split queues the other set holds it: read in place, see own_warp.)
-void Renderer::keep_previous_frame() {
-    info_prev_ = SetInfo{};
-    prev_colour_ = kPCount;
-    if (split_ || !objects_blend_ || info_p_.serial == 0 || info_p_.to_prev != info_p_.serial) return;
-    const PrivateId ids[2][2] = {{warp_colour_, kPPrevCol}, {kPToPrev, kPPrevTo}};
-    for (const auto& k : ids)
-        if (!private_[k[0]].texture || !ensure_private(k[1], private_[k[0]].width, private_[k[0]].height, private_[k[0]].format)) return;
-    for (const auto& k : ids) {
-        transition(private_[k[0]], D3D12_RESOURCE_STATE_COPY_SOURCE);
-        transition(private_[k[1]], D3D12_RESOURCE_STATE_COPY_DEST);
-        list_->CopyResource(private_[k[1]].texture.Get(), private_[k[0]].texture.Get());
-        transition(private_[k[0]], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        transition(private_[k[1]], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    }
-    info_prev_ = info_p_;
-    prev_colour_ = warp_colour_;
-}
-
 IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::function<void(const IngestedSource&)>& after_depth) {
     if (!split_) ++shown_serial_;
     ++intake_seq_;  // (a game frame: its probe and its HUD detection paired by this - see drain_probes)
-    if (!(split_ && three_sets_)) back_valid_ = false;  // (three_sets_: the frame before is in back_, which the intake does not write)  // (the set written from here on no longer holds the frame before whole - see own_warp)
     IngestedSource out;
     const auto& m = shared.slots[slot];
     const auto& bb = m.tex[kBackbuffer];
@@ -8436,15 +7575,12 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
        // the last one stays shown. Found missing halfway, its barriers and passes went to a texture that was not there)
         const DXGI_FORMAT c0 = colour_format(static_cast<DXGI_FORMAT>(bb.format));
         const auto& d0 = m.tex[kDepth];
-        const ID3D12Resource* colour_before = private_[kPBackbuffer].texture.Get();
         if (!ensure_private(kPBackbuffer, bb.width, bb.height, c0) || !ensure_private(kPOutput, bb.width, bb.height, c0) ||
             (sources[kDepth] && (!ensure_private(kPDepth, d0.width, d0.height, DXGI_FORMAT_R32_FLOAT) ||
                                  !ensure_private(kPMotion, d0.width, d0.height, DXGI_FORMAT_R16G16_FLOAT)))) {
             ++intakes_unallocated_;
             return out;
         }
-        // (made anew - a new size or format: the frame before's copy - keep_previous_frame, next - would be of the empty new one)
-        colour_remade_ = private_[kPBackbuffer].texture.Get() != colour_before;
     }
     pending_game_waits_[context_] = std::max(pending_game_waits_[context_], m.fence_value);
 
@@ -8454,15 +7590,7 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
         if (r) { barriers.push_back(transition_barrier(r, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)); reading_.push_back(r); }
     list_->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
     mark_stage();  // shared textures made readable
-    keep_previous_frame();
     info_p_.serial = ++ingest_serial_;
-    {  // (the two frames blended only over the same rendered area and without a camera cut between them: the frame before's
-       // map is read at this frame's area - a dynamic resolution change inside the same textures read it a third off)
-        const auto& d = m.tex[kDepth];
-        const std::array<std::uint32_t, 6> area = {d.ext_x, d.ext_y, d.ext_w, d.ext_h, d.width, d.height};
-        info_p_.consecutive = frames_consecutive_ && !m.camera.reset && area == consecutive_area_ && !colour_remade_;
-        consecutive_area_ = area;
-    }
 
     const DXGI_FORMAT colour = colour_format(static_cast<DXGI_FORMAT>(bb.format));
     // The game's picture (and the copy of the previous one the HUD detection compares it with).
@@ -8849,15 +7977,9 @@ void Renderer::intake_break(int next_piece) {
 
 std::string Renderer::intake_gate_report() {
     char text[384];
-    int n = std::snprintf(text, sizeof(text), "pieces started after the next warp %u, 1 later %u, 2 later %u, 3 later %u; released by hand %u | measured (ms): start %.2f, analysis %.2f, HUD/mask/memory %.2f, warp %.2f",
+    std::snprintf(text, sizeof(text), "pieces started after the next warp %u, 1 later %u, 2 later %u, 3 later %u; released by hand %u | measured (ms): start %.2f, analysis %.2f, HUD/mask/memory %.2f, warp %.2f",
                           gate_gaps_[1], gate_gaps_[2], gate_gaps_[3], gate_gaps_[4], gate_released_, piece_ema_[0], piece_ema_[1], piece_ema_[2], warp_ema_);
-    // (E030 - set_gun_on_demand: the weapon's motion between frames - game frames it was made for, not made for as no warp of theirs
-    // reads it, and warps that wanted it for a frame it was not made for: a mode switched between the intake and the warp)
-    if ((gun_report_[0] || gun_report_[1] || gun_report_[2]) && n > 0 && std::size_t(n) < sizeof(text))
-        std::snprintf(text + n, sizeof(text) - std::size_t(n), " | weapon motion between frames: made %u, not needed %u (on demand %s), warps without it %u",
-                      gun_report_[0], gun_report_[1], gun_deferred() ? "on" : "off", gun_report_[2]);
     for (auto& g : gate_gaps_) g = 0;
-    for (auto& g : gun_report_) g = 0;
     gate_released_ = 0;
     return text;
 }
@@ -9057,7 +8179,7 @@ bool Renderer::read_back(int which, std::vector<std::uint16_t>& pixels, std::uin
     const SeamTool seam_tool(seam_tool_);  // (not the warp's reads - see seam_report)
     static const PrivateId kWhich[] = {kPBackbuffer, kPOutput, kPScene, kPDepth, kPMotion, kPObject, kPMask, kPHudScore, kPWorld, kPFill,
                                        kPStashColor, kPStashDepth, kPStashMotion, kPFlowB, kPStashHudless, kPStash2Color, kPStash2Hudless,
-                                       kPStash2Depth, kPStash2Motion, kPHudless, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPUi, kPWarpMask, kPRetLayer, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPCount, kPCount, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPCount, kPCount, kPRetCells, kPOwnMove, kPToPrev, kPCount, kPFit, kPPrevious};
+                                       kPStash2Depth, kPStash2Motion, kPHudless, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPUi, kPWarpMask, kPRetLayer, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPCount, kPCount, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPCount, kPCount, kPRetCells, kPCount, kPCount, kPCount, kPCount, kPPrevious};
     // (kPCount: a number no longer in use - the others keep theirs)
     if (which < 0 || which >= int(std::size(kWhich)) || kWhich[which] == kPCount) return false;
     // (the sight reticles' layer: the history texture written last)
@@ -9180,7 +8302,7 @@ bool Renderer::write_back(int which, const std::vector<std::uint16_t>& pixels, s
     const SeamTool seam_tool(seam_tool_);  // (not the warp's reads - see seam_report)
     static const PrivateId kWhich[] = {kPBackbuffer, kPOutput, kPScene, kPDepth, kPMotion, kPObject, kPMask, kPHudScore, kPWorld, kPFill,
                                        kPStashColor, kPStashDepth, kPStashMotion, kPFlowB, kPStashHudless, kPStash2Color, kPStash2Hudless,
-                                       kPStash2Depth, kPStash2Motion, kPHudless, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPUi, kPWarpMask, kPRetLayer, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPCount, kPCount, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPCount, kPCount, kPRetCells, kPOwnMove, kPToPrev, kPCount, kPFit, kPPrevious};
+                                       kPStash2Depth, kPStash2Motion, kPHudless, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPUi, kPWarpMask, kPRetLayer, kPDepth, kPDepth, kPDepth, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPCount, kPCount, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPCount, kPCount, kPRetCells, kPCount, kPCount, kPCount, kPCount, kPPrevious};
     if (which < 0 || which >= int(std::size(kWhich)) || kWhich[which] == kPCount || pixels.size() < std::size_t(w) * h * 4) return false;
     auto& p = split_ && shown_id(kWhich[which]) ? front_[kWhich[which]] : private_[kWhich[which]];
     if (!p.texture) return false;
