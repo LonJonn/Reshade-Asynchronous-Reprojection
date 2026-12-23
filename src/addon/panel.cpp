@@ -539,7 +539,7 @@ void Panel::adapter_tab() {
             ImGui::SliderFloat("Strength", &s.predict_strength, 0.0f, 1.5f, "%.2f");
             hint("The share of the forecast applied: 1 the whole of it, 0 none (the unread movement alone). Remembered per game.");
             char ahead[48] = "%.1f ms";
-            if (!(s.predict_horizon_ms > 0.0f)) std::snprintf(ahead, sizeof(ahead), "Auto (%.1f ms)", sh.feed.horizon_ms);
+            if (!(s.predict_horizon_ms > 0.0f)) std::snprintf(ahead, sizeof(ahead), "Auto (%.1f ms)", fw::input_feed::stats().horizon_ms);
             ImGui::SliderFloat("Look ahead (0 = auto)", &s.predict_horizon_ms, 0.0f, 80.0f, ahead);
             hint("How far ahead to forecast, from the game's mouse read to the camera shown. Auto: how far past its frame's input "
                  "cutoff the camera shown is (the median of the last ~2 s) - what the latency mode in use really shows. Remembered "

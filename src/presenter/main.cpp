@@ -505,6 +505,7 @@ void LoopState::run() {
             else if (!settings.use_mouse || !g_app.model.camera_follows_mouse() || !g_app.model.mouse_gate() ||
                      (g_app.model.gain(0) == 0.0 && g_app.model.gain(1) == 0.0)) reason = kFeedNotFollowing;
             fd.horizon_ms = float(feed_horizon.horizon() * 1000.0);
+            fd.ahead_ms = float(feed_ahead.horizon() * 1000.0);
             InterlockedExchange(&fd.pitch_ok, std::fabs(g_app.model.source_pitch()) < kFeedPitchLimit ? 1 : 0);
             InterlockedExchange(&fd.reason, reason);
             InterlockedExchange(&fd.ok, reason == kFeedOn ? 1 : 0);
@@ -512,8 +513,8 @@ void LoopState::run() {
             if (settings.predict_camera == kCameraPredict) {
                 if (reason != feed_reason_was) logf("predictive view input: %s", feed_status_text(reason));
                 if (t - feed_logged >= 5.0) {
-                    logf("predictive view input: horizon %.1f ms (auto; override %.1f), strength %.2f, speed from report times; %s",
-                         feed_horizon.horizon() * 1000.0, double(settings.predict_horizon_ms), double(settings.predict_strength),
+                    logf("predictive view input: horizon %.1f ms (auto; from an engine view %.1f; override %.1f), strength %.2f, speed from report times; %s",
+                         feed_horizon.horizon() * 1000.0, feed_ahead.horizon() * 1000.0, double(settings.predict_horizon_ms), double(settings.predict_strength),
                          feed_status_text(reason));
                     if (shown_frame && source_update.requested == settings.predict_camera)
                         logf("camera update: frame %llu requested %s, active %s (%s)", static_cast<unsigned long long>(shown_frame),

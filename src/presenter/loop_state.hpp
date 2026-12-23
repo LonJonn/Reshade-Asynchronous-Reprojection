@@ -422,6 +422,7 @@ struct LoopState {
     // The predictive view (input_feed.hpp): the forecast's horizon, how far past its frame's input cutoff each refresh's camera is
     // (the auto horizon); the log every 5 s.
     FeedHorizon feed_horizon;
+    FeedHorizon feed_ahead;  // (the same without the learned delay: PredictFeed::ahead_ms)
     double feed_logged = 0;
     LONG feed_reason_was = -1;
     // Auto latency 7 (XPAR adds no latency): the shown camera's time against the planned wake-up (s, followed gently), and the

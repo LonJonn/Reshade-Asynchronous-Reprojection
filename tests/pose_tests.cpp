@@ -799,6 +799,12 @@ static void view_target_rules() {
     LONG reason;
     EXPECT(view_target(f, s, false, true, now, now - 12 * ms, freq, unread, t, reason) && reason == kFeedOn, "turning (reason %ld)", long(reason));
     EXPECT(std::fabs(t[0] - 300.0) < 5.0 && std::fabs(t[1] - 150.0) < 3.0, "unread + speed x (horizon - age): %.1f, %.1f (300, 150)", t[0], t[1]);
+    f.ahead_ms = 14.0f;  // (E048: a view read from the engine goes by how far the shown camera runs ahead of it)
+    view_target(f, s, false, true, now, now - 4 * ms, freq, unread, t, reason, nullptr, false, true);
+    EXPECT(std::fabs(t[0] - 220.0) < 5.0, "an engine view: unread + speed x (ahead - age): %.1f (220)", t[0]);
+    f.ahead_ms = 0;
+    view_target(f, s, false, true, now, now - 4 * ms, freq, unread, t, reason, nullptr, false, true);
+    EXPECT(std::fabs(t[0] - 120.0) < 1e-6, "shown at or behind its image: the unread counts alone (%.1f)", t[0]);
     view_target(f, s, false, true, now, now - 40 * ms, freq, unread, t, reason);
     EXPECT(std::fabs(t[0] - 120.0) < 1e-6, "a read older than the horizon: what is known, no more (%.1f)", t[0]);
     s.predict_strength = 0;

@@ -61,9 +61,12 @@ inline bool report_speed(const PredictFeed& f, std::int64_t now, std::int64_t fr
     return true;
 }
 
-// The horizon fed: the override, else the presenter's (s).
-inline double feed_horizon_seconds(const PredictFeed& f, const Settings& s) {
-    const double ms = s.predict_horizon_ms > 0.0f ? double(s.predict_horizon_ms) : double(f.horizon_ms);
+// The horizon fed: the override, else the presenter's (s). engine_view: the turn starts from the engine's own camera and its exact
+// mouse read, so the horizon is only how far the camera shown runs ahead of that camera. The learned delay (mouse to the game's
+// constants) lies in both and cancels; horizon_ms adds it. Where it is 0 (Anomaly) the two are the same. In S.T.A.L.K.E.R. 2 it is
+// -40 to -50 ms: views were turned ~55 ms ahead and shown ~12 ms ahead (E048, session 3).
+inline double feed_horizon_seconds(const PredictFeed& f, const Settings& s, bool engine_view = false) {
+    const double ms = s.predict_horizon_ms > 0.0f ? double(s.predict_horizon_ms) : double(engine_view ? f.ahead_ms : f.horizon_ms);
     return std::clamp(std::isfinite(ms) ? ms / 1000.0 : 0.0, 0.0, kFeedMaxHorizon);
 }
 
@@ -223,7 +226,7 @@ inline void flick_forecast(const PredictFeed& f, std::int64_t now, std::int64_t 
 // strength when rest >= 16 ms.
 inline bool view_target(const PredictFeed& f, const Settings& s, bool overlay_open, bool allowed, std::int64_t now, std::int64_t read,
                         std::int64_t freq, const double unread[2], double target[2], LONG& reason, CameraUpdate* info = nullptr,
-                        bool fixed_window = false) {
+                        bool fixed_window = false, bool engine_view = false) {
     target[0] = target[1] = 0;
     if (overlay_open) { reason = kFeedMenu; return false; }
     reason = !s.enabled || s.predict_camera != kCameraPredict ? kFeedOff : !allowed ? kFeedNotTrusted
@@ -231,7 +234,7 @@ inline bool view_target(const PredictFeed& f, const Settings& s, bool overlay_op
            : !read || read > now || now - read > freq / 10 ? kViewStale
            : f.ok ? kFeedOn : f.reason == kFeedOn ? kFeedNoPresenter : f.reason;
     if (reason != kFeedOn) return true;
-    const double rest = std::max(0.0, feed_horizon_seconds(f, s) - double(now - read) / double(freq));
+    const double rest = std::max(0.0, feed_horizon_seconds(f, s, engine_view) - double(now - read) / double(freq));
     const double k = std::isfinite(s.predict_strength) ? std::clamp(double(s.predict_strength), 0.0, 1.5) : 0.0;
     const auto n = f.raw_count;
     const MouseEvent last = n > 0 ? f.raw[(n - 1) % PredictFeed::kRing] : MouseEvent{};

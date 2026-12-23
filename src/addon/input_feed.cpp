@@ -77,7 +77,8 @@ bool view_target(CameraUpdate& u, double target[2]) {
     u.reason = view_status();
     if (u.reason != kFeedOn) return false;
     return fw::view_target(s->feed, s->settings, s->overlay_open != 0, true,
-                           u.render_qpc, u.read_qpc, s->qpc_frequency, unread, target, u.reason, &u) && u.reason == kFeedOn;
+                           u.render_qpc, u.read_qpc, s->qpc_frequency, unread, target, u.reason, &u, false,
+                           g_in_flight.load(std::memory_order_acquire)) && u.reason == kFeedOn;
 }
 
 void publish_view(const CameraUpdate& u) {
@@ -157,7 +158,8 @@ CameraUpdate capture(std::uint64_t frame, const Shared& shared) {
 Stats stats() {
     Stats st;
     st.install_error = g_install_error.load(std::memory_order_acquire);
-    if (Shared* s = g_shared.load(std::memory_order_acquire)) st.horizon_ms = s->feed.horizon_ms;
+    if (Shared* s = g_shared.load(std::memory_order_acquire)) 
+        st.horizon_ms = g_in_flight.load(std::memory_order_acquire) ? s->feed.ahead_ms : s->feed.horizon_ms;
     st.view_status = view_status();
     std::lock_guard lock(g_mutex);
     st.selection = g_selection;
