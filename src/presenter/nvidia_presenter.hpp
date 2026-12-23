@@ -8,20 +8,6 @@
 
 namespace fw {
 
-// Shared static/mode eligibility predicate for E033/E035 NVIDIA hybrid paths.
-// Dynamic per-frame guards (e.g. !frame_generation, game_has_hud_layers) remain at call sites.
-struct NvidiaHybridEligibility {
-    bool opt_in = false;
-    bool own_engine = true;
-    bool in_process = false;
-    bool split_queues = false;
-    bool warp_only = false;
-};
-
-inline bool is_nvidia_hybrid_eligible(const NvidiaHybridEligibility& e) {
-    return e.opt_in && !e.own_engine && !e.in_process && !e.split_queues && !e.warp_only;
-}
-
 // Diagnostic engine label for output CSV / telemetry. Preserves all existing labels verbatim.
 inline const char* presenter_engine_label(bool warped, bool own_engine, const HybridDecision& hybrid_decision) {
     if (!warped) return "none";
@@ -33,18 +19,11 @@ inline const char* presenter_engine_label(bool warped, bool own_engine, const Hy
 }
 
 struct NvidiaFramePrepInput {
-    bool opt_in = false;
-    bool own_engine = false;
-    bool latewarp_ready = false;
-    bool in_process = false;
-    bool split_queues = false;
-    bool warp_only = false;
     bool frame_generation = false;
     bool trusted_hud_layers = false;
     bool viewmodel_enabled = false;
     bool source_masked = false;
     bool source_ui_from_hudless = false;
-    bool module_verified = true;
     int hybrid_ui_premul = -1;  // -1: auto from source_ui_from_hudless; 0: off; 1: on
     ID3D12Resource* exact_viewmodel_mask = nullptr;
     ID3D12Resource* standard_no_warp_mask = nullptr;
@@ -68,21 +47,13 @@ inline NvidiaFramePrepResult prepare_nvidia_frame(LatewarpInputs& inputs,
                                                   const NvidiaFramePrepInput& in,
                                                   NvidiaHybridLogState& log_state) {
     NvidiaFramePrepResult out{};
-    if (!in.opt_in || in.own_engine) return out;
 
     HybridPolicyInput hpi{};
-    hpi.opt_in = true;
-    hpi.own_engine = in.own_engine;
-    hpi.latewarp_ready = in.latewarp_ready;
-    hpi.in_process = in.in_process;
-    hpi.split_queues = in.split_queues;
-    hpi.warp_only = in.warp_only;
     hpi.frame_generation = in.frame_generation;
     hpi.trusted_hud_layers = in.trusted_hud_layers;
     hpi.viewmodel_enabled = in.viewmodel_enabled;
     hpi.has_exact_viewmodel = in.exact_viewmodel_mask != nullptr;
     hpi.has_standard_mask = in.source_masked && in.standard_no_warp_mask != nullptr;
-    hpi.module_verified = in.module_verified;
 
     out.decision = decide_nvidia_hybrid(hpi);
     if (out.decision.active != log_state.last_active || out.decision.mask_mode != log_state.last_mode) {
@@ -110,14 +81,20 @@ struct NvidiaSubmitInput {
     Latewarp12::Mat4 target_view{};
     Latewarp12::Mat4 source_view{};
     Latewarp12::Mat4 projection{};
-    bool verify_module = false;
     bool module_logged = false;
     const ModuleExpectation* module_expect = nullptr;
     const std::filesystem::path* presenter_dir = nullptr;
 };
 
+// Whether everything Latewarp12::evaluate needs is there. Not: nothing is wrong with Latewarp, this refresh just has nothing to warp.
+inline bool latewarp_inputs_complete(const LatewarpInputs& in) {
+    return in.backbuffer && in.hudless && in.ui && in.depth && in.motion && in.output &&
+           (!in.no_warp_mask || (in.mask_rect.w && in.mask_rect.h));
+}
+
 struct NvidiaSubmitResult {
     bool warped = false;
+    bool evaluated = false;  // Latewarp was called (its inputs were complete)
     bool eval_ok = false;
     bool module_inspected = false;
     bool module_logged = false;
@@ -134,7 +111,8 @@ inline NvidiaSubmitResult submit_nvidia_frame_with(const NvidiaSubmitInput& in,
                                                    InspectFn&& inspect_fn) {
     NvidiaSubmitResult out{};
     out.module_logged = in.module_logged;
-    if (!in.inputs) return out;
+    if (!in.inputs || !latewarp_inputs_complete(*in.inputs)) return out;
+    out.evaluated = true;
 
     // Preserve target_view then source_view matrix order required by Latewarp12::evaluate.
     out.eval_ok = eval_fn(in.list, *in.inputs, in.first_eval, in.target_view, in.source_view, in.projection);
@@ -144,7 +122,8 @@ inline NvidiaSubmitResult submit_nvidia_frame_with(const NvidiaSubmitInput& in,
         out.module_inspected = true;
         out.module_info = inspect_fn();
         if (out.module_info.loaded || out.eval_ok) out.module_logged = true;
-        if (in.verify_module && in.module_expect) {
+        // (nothing loaded and nothing drawn: an evaluation that failed before the runtime was reached - no verdict on the runtime)
+        if (out.module_logged && in.module_expect) {
             const auto chk = verify_latewarp_module(out.module_info, *in.module_expect, true);
             if (!chk.ok) {
                 const bool shadowed = in.presenter_dir &&

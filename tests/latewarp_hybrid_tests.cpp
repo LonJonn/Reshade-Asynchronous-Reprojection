@@ -103,35 +103,15 @@ int main() {
         std::filesystem::remove(tmp, ec);
     }
 
-    // 4. Hybrid routing policy preserves E030 XPAR default, standard Latewarp, single-queue safety, and safe fallback.
+    // 4. Mask routing: always on; the exact viewmodel mask only with trusted HUD layers, the generic mask without them.
     {
-        HybridPolicyInput base{};
-        base.opt_in = false;
-        base.own_engine = false;
-        base.latewarp_ready = true;
-        base.trusted_hud_layers = true;
-        base.viewmodel_enabled = true;
-        base.has_exact_viewmodel = true;
-        auto d = decide_nvidia_hybrid(base);
-        EXPECT(!d.active && !d.force_xpar_fallback && d.mask_mode == HybridMaskMode::kStandard,
-               "opt-in off preserves standard path");
-
-        // XPAR default remains untouched even when opt-in is set.
-        HybridPolicyInput xpar = base;
-        xpar.opt_in = true;
-        xpar.own_engine = true;
-        d = decide_nvidia_hybrid(xpar);
-        EXPECT(!d.active && !d.force_xpar_fallback && d.mask_mode == HybridMaskMode::kStandard,
-               "XPAR default preserved when warp_engine==1");
-
-        // Opt-in + Latewarp + trusted HUD + exact viewmodel routes kExactViewmodel and skips generic mask.
-        HybridPolicyInput exact = base;
-        exact.opt_in = true;
-        exact.own_engine = false;
-        d = decide_nvidia_hybrid(exact);
-        EXPECT(d.active && !d.force_xpar_fallback && d.skip_generic_mask_build &&
-                   d.mask_mode == HybridMaskMode::kExactViewmodel,
-               "hybrid routes exact viewmodel mask with trusted HUD");
+        HybridPolicyInput exact{};
+        exact.trusted_hud_layers = true;
+        exact.viewmodel_enabled = true;
+        exact.has_exact_viewmodel = true;
+        auto d = decide_nvidia_hybrid(exact);
+        EXPECT(d.active && d.skip_generic_mask_build && d.mask_mode == HybridMaskMode::kExactViewmodel,
+               "exact viewmodel mask with trusted HUD");
 
         // Trusted HUD without weapon out -> kTrustedHudOnly (null mask, HUD once).
         HybridPolicyInput hud_only = exact;
@@ -148,22 +128,11 @@ int main() {
         EXPECT(d.active && !d.skip_generic_mask_build && d.mask_mode == HybridMaskMode::kFallbackStandardMask,
                "missing trusted HUD falls back to standard mask");
 
-        // Unsafe states (split queues, in-process, warp_only, frame generation) disable hybrid safely.
-        for (int s = 0; s < 4; ++s) {
-            HybridPolicyInput unsafe = exact;
-            if (s == 0) unsafe.split_queues = true;
-            if (s == 1) unsafe.in_process = true;
-            if (s == 2) unsafe.warp_only = true;
-            if (s == 3) unsafe.frame_generation = true;
-            d = decide_nvidia_hybrid(unsafe);
-            EXPECT(!d.active && d.mask_mode == HybridMaskMode::kStandard, "unsafe state %d disables hybrid", s);
-        }
-
-        // Failed strict module verification forces XPAR fallback (no silent 310.2).
-        HybridPolicyInput bad_mod = exact;
-        bad_mod.module_verified = false;
-        d = decide_nvidia_hybrid(bad_mod);
-        EXPECT(!d.active && d.force_xpar_fallback, "failed module verification forces XPAR fallback");
+        // Frame generation (the presenter steps aside before it gets here): inactive.
+        HybridPolicyInput gen = exact;
+        gen.frame_generation = true;
+        d = decide_nvidia_hybrid(gen);
+        EXPECT(!d.active && d.mask_mode == HybridMaskMode::kStandard, "not with the game's frame generation");
     }
 
     // 5. Explorer-safe single-digit dev keys reject arbitrary strings and survive Explorer forwarding.
@@ -226,20 +195,61 @@ int main() {
         std::filesystem::remove_all(root, ec);
     }
 
-    // 7. E035 shared static hybrid eligibility predicate.
+    // 7. E038: which nvngx_latewarp.dll is used - whatever the ini says of NvidiaHybrid.
     {
-        NvidiaHybridEligibility e{};
-        e.opt_in = true;
-        e.own_engine = false;
-        e.in_process = false;
-        e.split_queues = false;
-        e.warp_only = false;
-        EXPECT(is_nvidia_hybrid_eligible(e), "eligible when opt-in single-queue out-of-process Latewarp");
-        { auto x = e; x.opt_in = false; EXPECT(!is_nvidia_hybrid_eligible(x), "opt-in off ineligible"); }
-        { auto x = e; x.own_engine = true; EXPECT(!is_nvidia_hybrid_eligible(x), "own_engine ineligible"); }
-        { auto x = e; x.in_process = true; EXPECT(!is_nvidia_hybrid_eligible(x), "in_process ineligible"); }
-        { auto x = e; x.split_queues = true; EXPECT(!is_nvidia_hybrid_eligible(x), "split_queues ineligible"); }
-        { auto x = e; x.warp_only = true; EXPECT(!is_nvidia_hybrid_eligible(x), "warp_only ineligible"); }
+        const auto root = std::filesystem::temp_directory_path() / L"fw_e038_choice_test";
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
+        const auto pres_dir = root / L"Games" / L"Anomaly" / L"bin" / L"FrameWarp";
+        const auto perm_dir = root / L"Data" / L"dependencies" / L"latewarp" / L"310.7";
+        const auto env_dir = root / L"elsewhere";
+        for (const auto& d : {pres_dir, perm_dir, env_dir}) std::filesystem::create_directories(d, ec);
+        auto put = [](const std::filesystem::path& dir, const char* text) { std::ofstream f(dir / L"nvngx_latewarp.dll", std::ios::binary); f << text; };
+        // (a file reading "310.7" stands for the runtime wanted, anything else for 310.2)
+        auto inspect = [](const std::filesystem::path& dll) {
+            LatewarpModuleInfo mi{};
+            std::ifstream f(dll, std::ios::binary);
+            std::string text;
+            if (!(f >> text)) return mi;
+            const bool good = text == "310.7";
+            mi.loaded = true;
+            mi.module_count = 1;
+            mi.path = dll;
+            mi.version = {310, static_cast<std::uint16_t>(good ? 7 : 2), 0, 0};
+            mi.version_string = good ? "310.7.0.0" : "310.2.0.0";
+            mi.sha256 = good ? kLatewarp310_7Sha256 : "00";
+            return mi;
+        };
+        auto choose = [&](const std::filesystem::path& env) { return choose_latewarp(env, pres_dir, kLatewarp310_7Sha256, inspect); };
+
+        auto c = choose({});
+        EXPECT(!c.check.ok && c.check.reason.find("no nvngx_latewarp.dll in ") == 0, "nothing anywhere: %s", c.check.reason.c_str());
+
+        put(pres_dir, "310.2");
+        c = choose({});
+        EXPECT(!c.check.ok && c.check.reason.find("310.2.0.0 is below required 310.7") != std::string::npos, "only 310.2: %s", c.check.reason.c_str());
+
+        put(perm_dir, "310.7");  // (the Lab: 310.2 packaged beside the presenter, 310.7 in Data)
+        c = choose({});
+        EXPECT(c.check.ok && std::filesystem::equivalent(c.dir, perm_dir, ec) && std::strcmp(c.source, "permanent-310.7-discovery") == 0,
+               "310.2 beside the presenter is passed over for the permanent 310.7");
+        EXPECT(std::filesystem::equivalent(c.expect.expected_dll, perm_dir / L"nvngx_latewarp.dll", ec), "the loaded module must be that file");
+
+        put(pres_dir, "310.7");
+        c = choose({});
+        EXPECT(c.check.ok && std::filesystem::equivalent(c.dir, pres_dir, ec), "a verified one beside the presenter comes first");
+
+        c = choose(env_dir);
+        EXPECT(!c.check.ok && std::strcmp(c.source, "FW_LATEWARP_DIR") == 0, "FW_LATEWARP_DIR set: it alone counts");
+        put(env_dir, "310.7");
+        c = choose(env_dir);
+        EXPECT(c.check.ok && std::filesystem::equivalent(c.dir, env_dir, ec), "FW_LATEWARP_DIR used");
+
+        put(perm_dir, "310.2");
+        std::filesystem::remove(pres_dir / L"nvngx_latewarp.dll", ec);
+        EXPECT(!choose({}).check.ok, "a wrong file in the permanent folder is refused");
+        EXPECT(!inspect_latewarp_file(root / L"none.dll").loaded, "a missing file is not there");
+        std::filesystem::remove_all(root, ec);
     }
 
     // 8. E035 NVIDIA frame preparation: no coverage, HUD-only, exact mask, fallback mask, unsupported, premul HUD.
@@ -249,14 +259,10 @@ int main() {
         const Rect2 kColorRect{4, 8, 3440, 1440};
 
         NvidiaFramePrepInput base{};
-        base.opt_in = true;
-        base.own_engine = false;
-        base.latewarp_ready = true;
         base.trusted_hud_layers = true;
         base.viewmodel_enabled = true;
         base.source_masked = true;
         base.source_ui_from_hudless = true;
-        base.module_verified = true;
         base.hybrid_ui_premul = -1;
         base.exact_viewmodel_mask = kVmMask;
         base.standard_no_warp_mask = kStdMask;
@@ -316,22 +322,17 @@ int main() {
             EXPECT(inputs.ui_premultiplied, "prep no-coverage: explicit hybrid_ui_premul=1 applied");
         }
 
-        // Unsupported mode (e.g. split queues / frame generation / in-process / warp_only / latewarp not ready):
-        // leaves inputs untouched and hybrid inactive.
-        for (int s = 0; s < 5; ++s) {
+        // The game's frame generation: inputs untouched, inactive.
+        {
             LatewarpInputs inputs{};
             inputs.no_warp_mask = kStdMask;
             inputs.ui_premultiplied = false;
             NvidiaFramePrepInput unsup = base;
-            if (s == 0) unsup.split_queues = true;
-            if (s == 1) unsup.frame_generation = true;
-            if (s == 2) unsup.in_process = true;
-            if (s == 3) unsup.warp_only = true;
-            if (s == 4) unsup.latewarp_ready = false;
+            unsup.frame_generation = true;
             NvidiaHybridLogState log_state{};
             const auto r = prepare_nvidia_frame(inputs, unsup, log_state);
             EXPECT(!r.decision.active && !r.hybrid_vm_used && inputs.no_warp_mask == kStdMask && !inputs.ui_premultiplied,
-                   "prep unsupported %d leaves inputs untouched", s);
+                   "prep with frame generation leaves inputs untouched");
         }
     }
 
@@ -357,6 +358,8 @@ int main() {
 
         LatewarpInputs inputs{};
         inputs.color_rect = {0, 0, 2560, 1440};
+        auto* const kTex = reinterpret_cast<ID3D12Resource*>(static_cast<std::uintptr_t>(0x7000));
+        inputs.backbuffer = inputs.hudless = inputs.ui = inputs.depth = inputs.motion = inputs.output = kTex;
         Latewarp12::Mat4 target_m{}; target_m[0] = 11.0f; target_m[15] = 1.0f;
         Latewarp12::Mat4 source_m{}; source_m[0] = 22.0f; source_m[15] = 1.0f;
         Latewarp12::Mat4 proj_m{}; proj_m[0] = 33.0f; proj_m[15] = 1.0f;
@@ -367,7 +370,6 @@ int main() {
         sub_in.target_view = target_m;
         sub_in.source_view = source_m;
         sub_in.projection = proj_m;
-        sub_in.verify_module = true;
         sub_in.module_logged = false;
         sub_in.module_expect = &exp;
         sub_in.presenter_dir = &pres_dir;
@@ -415,7 +417,7 @@ int main() {
                    "submit skips module inspection once logged");
         }
 
-        // Shadowed 310.2 module failure discards frame (warped=false) and reports shadowed reason for XPAR fallback.
+        // Shadowed 310.2 module failure discards frame (warped=false) and reports the shadowed reason.
         {
             const auto res = submit_nvidia_frame_with(
                 sub_in,
@@ -437,15 +439,53 @@ int main() {
                    "submit includes adjacent-DLL shadowing prefix: %s", res.reject_reason.c_str());
         }
 
-        // Eval failure with unloaded module keeps module_logged=false and still rejects under strict verify.
+        // An evaluation failing before the runtime loaded says nothing about the runtime: a failure, not a rejection (E038).
         {
             const auto res = submit_nvidia_frame_with(
                 sub_in,
                 [](ID3D12GraphicsCommandList*, const LatewarpInputs&, bool,
                    const Latewarp12::Mat4&, const Latewarp12::Mat4&, const Latewarp12::Mat4&) { return false; },
                 []() { return LatewarpModuleInfo{}; });
-            EXPECT(!res.eval_ok && !res.warped && res.module_inspected && !res.module_logged && res.module_rejected,
-                   "submit handles eval failure + unloaded module safely");
+            EXPECT(!res.eval_ok && !res.warped && res.evaluated && res.module_inspected && !res.module_logged && !res.module_rejected,
+                   "submit: eval failure + unloaded module is a failure, not a rejection");
+        }
+
+        // An evaluation that fails with the wrong module loaded is a rejection.
+        {
+            const auto res = submit_nvidia_frame_with(
+                sub_in,
+                [](ID3D12GraphicsCommandList*, const LatewarpInputs&, bool,
+                   const Latewarp12::Mat4&, const Latewarp12::Mat4&, const Latewarp12::Mat4&) { return false; },
+                [&]() { LatewarpModuleInfo mi{}; mi.loaded = true; mi.module_count = 1; mi.path = dll_adj; mi.version = {310, 2, 0, 0}; return mi; });
+            EXPECT(!res.warped && res.module_rejected, "submit rejects a wrong module whether or not it drew");
+        }
+
+        // Drawn with no module found: rejected, as nothing can be said of what drew.
+        {
+            const auto res = submit_nvidia_frame_with(
+                sub_in,
+                [](ID3D12GraphicsCommandList*, const LatewarpInputs&, bool,
+                   const Latewarp12::Mat4&, const Latewarp12::Mat4&, const Latewarp12::Mat4&) { return true; },
+                []() { return LatewarpModuleInfo{}; });
+            EXPECT(res.eval_ok && !res.warped && res.module_rejected, "submit rejects a warp by an unknown module");
+        }
+
+        // Inputs missing (a frame without one of its textures): Latewarp is not called, and it is no failure of its.
+        {
+            LatewarpInputs missing = inputs;
+            missing.depth = nullptr;
+            NvidiaSubmitInput in = sub_in;
+            in.inputs = &missing;
+            int calls = 0;
+            const auto res = submit_nvidia_frame_with(
+                in,
+                [&](ID3D12GraphicsCommandList*, const LatewarpInputs&, bool,
+                    const Latewarp12::Mat4&, const Latewarp12::Mat4&, const Latewarp12::Mat4&) { ++calls; return true; },
+                [&]() { ++calls; return LatewarpModuleInfo{}; });
+            EXPECT(!calls && !res.evaluated && !res.warped && !res.module_rejected && !res.module_logged, "missing inputs: not called, no verdict");
+            LatewarpInputs no_rect = inputs;
+            no_rect.no_warp_mask = kTex;
+            EXPECT(!latewarp_inputs_complete(no_rect) && latewarp_inputs_complete(inputs), "a mask without its rectangle is incomplete");
         }
 
         std::filesystem::remove_all(root, ec);
@@ -454,9 +494,9 @@ int main() {
     // 10. E035 diagnostic engine labels preserved verbatim.
     {
         HybridDecision off{};
-        HybridDecision exact{true, false, true, HybridMaskMode::kExactViewmodel, "exact"};
-        HybridDecision hud{true, false, true, HybridMaskMode::kTrustedHudOnly, "hud"};
-        HybridDecision fallback{true, false, false, HybridMaskMode::kFallbackStandardMask, "fallback"};
+        HybridDecision exact{true, true, HybridMaskMode::kExactViewmodel, "exact"};
+        HybridDecision hud{true, true, HybridMaskMode::kTrustedHudOnly, "hud"};
+        HybridDecision fallback{true, false, HybridMaskMode::kFallbackStandardMask, "fallback"};
         EXPECT(std::strcmp(presenter_engine_label(false, false, exact), "none") == 0, "label none");
         EXPECT(std::strcmp(presenter_engine_label(true, true, off), "xpar") == 0, "label xpar");
         EXPECT(std::strcmp(presenter_engine_label(true, false, off), "latewarp") == 0, "label latewarp");
@@ -471,37 +511,12 @@ int main() {
         auto* const kVmMask = reinterpret_cast<ID3D12Resource*>(static_cast<std::uintptr_t>(0x4000));
         const Rect2 kRect{0, 0, 2560, 1440};
 
-        // Adapter-free plain Latewarp (opt_in=false, no adapter HUD, no weapon coverage): usable without XPAR fallback.
+        // Adapter-free (no trusted HUD, no weapon coverage): falls back cleanly to generic mask.
         {
             LatewarpInputs inputs{};
             inputs.no_warp_mask = kStdMask;
             inputs.mask_rect = kRect;
             NvidiaFramePrepInput in{};
-            in.opt_in = false;
-            in.own_engine = false;
-            in.latewarp_ready = true;
-            in.trusted_hud_layers = false;
-            in.viewmodel_enabled = false;
-            in.source_masked = true;
-            in.standard_no_warp_mask = kStdMask;
-            in.color_rect = kRect;
-            NvidiaHybridLogState log_state{};
-            const auto r = prepare_nvidia_frame(inputs, in, log_state);
-            EXPECT(!r.decision.active && !r.decision.force_xpar_fallback && !r.hybrid_vm_used &&
-                       inputs.no_warp_mask == kStdMask &&
-                       std::strcmp(presenter_engine_label(true, false, r.decision), "latewarp") == 0,
-                   "adapter-free plain Latewarp preserves generic standard mask without XPAR fallback");
-        }
-
-        // Adapter-free with hybrid opt-in (no trusted HUD, no weapon coverage): falls back cleanly to generic mask.
-        {
-            LatewarpInputs inputs{};
-            inputs.no_warp_mask = kStdMask;
-            inputs.mask_rect = kRect;
-            NvidiaFramePrepInput in{};
-            in.opt_in = true;
-            in.own_engine = false;
-            in.latewarp_ready = true;
             in.trusted_hud_layers = false;
             in.viewmodel_enabled = false;
             in.source_masked = true;
@@ -511,11 +526,11 @@ int main() {
             in.color_rect = kRect;
             NvidiaHybridLogState log_state{};
             const auto r = prepare_nvidia_frame(inputs, in, log_state);
-            EXPECT(r.decision.active && !r.decision.force_xpar_fallback && !r.decision.skip_generic_mask_build &&
+            EXPECT(r.decision.active && !r.decision.skip_generic_mask_build &&
                        r.decision.mask_mode == HybridMaskMode::kFallbackStandardMask && !r.hybrid_vm_used &&
                        inputs.no_warp_mask == kStdMask && !inputs.ui_premultiplied &&
                        std::strcmp(presenter_engine_label(true, false, r.decision), "latewarp-hybrid") == 0,
-                   "adapter-free hybrid opt-in falls back cleanly to generic standard mask");
+                   "adapter-free falls back cleanly to generic standard mask");
         }
 
         // Partial capability: trusted HUD with viewmodel disabled (even if an exact mask pointer exists).
@@ -523,9 +538,6 @@ int main() {
             LatewarpInputs inputs{};
             inputs.no_warp_mask = kStdMask;
             NvidiaFramePrepInput in{};
-            in.opt_in = true;
-            in.own_engine = false;
-            in.latewarp_ready = true;
             in.trusted_hud_layers = true;
             in.viewmodel_enabled = false;
             in.source_masked = true;
@@ -547,9 +559,6 @@ int main() {
             LatewarpInputs inputs{};
             inputs.no_warp_mask = kStdMask;
             NvidiaFramePrepInput in{};
-            in.opt_in = true;
-            in.own_engine = false;
-            in.latewarp_ready = true;
             in.trusted_hud_layers = false;
             in.viewmodel_enabled = true;
             in.source_masked = true;
@@ -588,9 +597,6 @@ int main() {
         {
             auto inputs = make_inputs(false, kRect1);
             NvidiaFramePrepInput in{};
-            in.opt_in = true;
-            in.own_engine = false;
-            in.latewarp_ready = true;
             in.trusted_hud_layers = true;
             in.viewmodel_enabled = true;
             in.source_masked = false;
@@ -609,9 +615,6 @@ int main() {
         {
             auto inputs = make_inputs(true, kRect1);
             NvidiaFramePrepInput in{};
-            in.opt_in = true;
-            in.own_engine = false;
-            in.latewarp_ready = true;
             in.trusted_hud_layers = true;
             in.viewmodel_enabled = true;
             in.source_masked = true;
@@ -630,9 +633,6 @@ int main() {
         {
             auto inputs = make_inputs(true, kRect1);
             NvidiaFramePrepInput in{};
-            in.opt_in = true;
-            in.own_engine = false;
-            in.latewarp_ready = true;
             in.trusted_hud_layers = false;
             in.viewmodel_enabled = true;
             in.source_masked = true;
@@ -651,9 +651,6 @@ int main() {
         {
             auto inputs = make_inputs(false, kRect1);
             NvidiaFramePrepInput in{};
-            in.opt_in = true;
-            in.own_engine = false;
-            in.latewarp_ready = true;
             in.trusted_hud_layers = false;
             in.viewmodel_enabled = false;
             in.source_masked = false;
@@ -671,9 +668,6 @@ int main() {
         {
             auto inputs = make_inputs(false, kRect2);
             NvidiaFramePrepInput in{};
-            in.opt_in = true;
-            in.own_engine = false;
-            in.latewarp_ready = true;
             in.trusted_hud_layers = true;
             in.viewmodel_enabled = true;
             in.source_masked = false;
@@ -694,9 +688,6 @@ int main() {
             LatewarpInputs reused{};
             NvidiaHybridLogState reused_log{};
             NvidiaFramePrepInput in{};
-            in.opt_in = true;
-            in.own_engine = false;
-            in.latewarp_ready = true;
             in.trusted_hud_layers = true;
             in.viewmodel_enabled = true;
             in.source_ui_from_hudless = true;

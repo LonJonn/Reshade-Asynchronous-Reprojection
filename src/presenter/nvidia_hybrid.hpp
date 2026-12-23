@@ -1,5 +1,5 @@
 #pragma once
-// E033: Opt-in NVIDIA Reflex 2 Frame Warp hybrid policy and runtime verification helpers.
+// E033/E038: NVIDIA Reflex 2 Frame Warp (the only warp): which mask it gets, and finding and verifying its runtime.
 // Pure logic (no D3D12 device calls) so CPU unit tests can verify every safeguard directly.
 #include "presenter/latewarp12.hpp"
 #include <algorithm>
@@ -65,7 +65,7 @@ inline ModuleCheckResult verify_latewarp_module(const LatewarpModuleInfo& info, 
 }
 
 // Bounded ancestor search from the presenter's directory for permanent Data/dependencies/latewarp/310.7.
-// Used when opt-in NVIDIA hybrid runs under Explorer launch without passing filesystem paths on the command line.
+// (The presenter is started through Explorer: no filesystem path can be passed on the command line.)
 inline std::filesystem::path find_permanent_latewarp_310_7_dir(const std::filesystem::path& start_dir) {
     if (start_dir.empty()) return {};
     std::error_code ec;
@@ -99,54 +99,87 @@ inline bool is_shadowed_by_adjacent_dll(const LatewarpModuleInfo& loaded, const 
     return std::filesystem::equivalent(loaded.path, adjacent, ec) && !ec;
 }
 
+// Which nvngx_latewarp.dll to use (E038): only one that passes verification - version, SHA-256 - is ever loaded.
+struct LatewarpChoice {
+    std::filesystem::path dir;
+    const char* source = "";
+    ModuleExpectation expect{};
+    LatewarpModuleInfo info{};
+    ModuleCheckResult check{};
+};
+
+// In turn: `env_dir` (FW_LATEWARP_DIR) - set, it alone counts; next to the presenter, if it verifies (another version there is passed
+// over); Data/dependencies/latewarp/310.7 above it. `inspect(dll)` reads a file's version and digest (LatewarpModuleInfo, not loaded
+// if there is no such file) - passed in for the tests. check.ok false: check.reason says why, for the log and the panel.
+template <typename InspectFn>
+inline LatewarpChoice choose_latewarp(const std::filesystem::path& env_dir, const std::filesystem::path& presenter_dir,
+                                      const std::string& sha256, InspectFn&& inspect) {
+    auto look = [&](const std::filesystem::path& dir, const char* source) {
+        LatewarpChoice c;
+        std::error_code ec;
+        c.dir = dir;
+        c.source = source;
+        c.expect.expected_dll = std::filesystem::absolute(dir, ec) / L"nvngx_latewarp.dll";
+        c.expect.min_major = 310;
+        c.expect.min_minor = 7;
+        c.expect.expected_sha256 = sha256;
+        c.info = inspect(c.expect.expected_dll);
+        c.check = c.info.loaded ? verify_latewarp_module(c.info, c.expect, true)
+                                : ModuleCheckResult{false, "no nvngx_latewarp.dll in " + dir.u8string()};
+        return c;
+    };
+    if (!env_dir.empty()) return look(env_dir, "FW_LATEWARP_DIR");
+    LatewarpChoice beside = look(presenter_dir, "presenter-folder");
+    if (beside.check.ok) return beside;
+    const auto permanent = find_permanent_latewarp_310_7_dir(presenter_dir);
+    if (!permanent.empty()) return look(permanent, "permanent-310.7-discovery");
+    return beside;
+}
+
+// Reads the file on disk, as choose_latewarp's `inspect`.
+inline LatewarpModuleInfo inspect_latewarp_file(const std::filesystem::path& dll) {
+    LatewarpModuleInfo info{};
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(dll, ec) || ec) return info;
+    info.loaded = true;
+    info.module_count = 1;
+    info.path = dll;
+    file_version_info(dll, info.version, info.version_string);
+    sha256_file(dll, info.sha256);
+    return info;
+}
+
 enum class HybridMaskMode {
-    kStandard,              // hybrid off: preserve ordinary XPAR or ordinary NVIDIA Latewarp
-    kExactViewmodel,        // hybrid on: route same-source Anomaly exact R8 viewmodel coverage to NoWarpMask + trusted HUD
-    kTrustedHudOnly,        // hybrid on: trusted HUD layers active, no viewmodel out this frame -> null NoWarpMask
-    kFallbackStandardMask,  // hybrid on, no trusted HUD layers -> fall back to standard no_warp_mask
+    kStandard,              // no mask at all (no trusted HUD layers, no generic mask built)
+    kExactViewmodel,        // the game adapter's exact R8 viewmodel coverage as NoWarpMask + trusted HUD
+    kTrustedHudOnly,        // trusted HUD layers, no viewmodel out this frame -> null NoWarpMask
+    kFallbackStandardMask,  // no trusted HUD layers -> the generic no_warp_mask
 };
 
 struct HybridPolicyInput {
-    bool opt_in = false;
-    bool own_engine = true;
-    bool latewarp_ready = false;
-    bool in_process = false;
-    bool split_queues = false;
-    bool warp_only = false;
     bool frame_generation = false;
     bool trusted_hud_layers = false;
     bool viewmodel_enabled = false;
     bool has_exact_viewmodel = false;
     bool has_standard_mask = false;
-    bool module_verified = true;
 };
 
 struct HybridDecision {
     bool active = false;
-    bool force_xpar_fallback = false;
     bool skip_generic_mask_build = false;
     HybridMaskMode mask_mode = HybridMaskMode::kStandard;
     const char* reason = "off";
 };
 
 inline HybridDecision decide_nvidia_hybrid(const HybridPolicyInput& in) {
-    if (!in.opt_in) return {false, false, false, HybridMaskMode::kStandard, "opt-in off"};
-    if (in.own_engine || !in.latewarp_ready) {
-        return {false, false, false, HybridMaskMode::kStandard, "xpar selected or latewarp unavailable"};
-    }
-    if (in.in_process || in.split_queues || in.warp_only || in.frame_generation) {
-        return {false, false, false, HybridMaskMode::kStandard, "requires single-queue out-of-process without frame generation"};
-    }
-    if (!in.module_verified) {
-        return {false, true, false, HybridMaskMode::kStandard, "latewarp runtime verification failed; falling back to XPAR"};
-    }
+    if (in.frame_generation) return {false, false, HybridMaskMode::kStandard, "not with the game's frame generation"};
     if (in.trusted_hud_layers && in.viewmodel_enabled && in.has_exact_viewmodel) {
-        return {true, false, true, HybridMaskMode::kExactViewmodel, "exact viewmodel mask + trusted HUD layers"};
+        return {true, true, HybridMaskMode::kExactViewmodel, "exact viewmodel mask + trusted HUD layers"};
     }
     if (in.trusted_hud_layers) {
-        return {true, false, true, HybridMaskMode::kTrustedHudOnly, "trusted HUD layers only (no viewmodel this frame)"};
+        return {true, true, HybridMaskMode::kTrustedHudOnly, "trusted HUD layers only (no viewmodel this frame)"};
     }
-    return {true, false, false, in.has_standard_mask ? HybridMaskMode::kFallbackStandardMask : HybridMaskMode::kStandard,
+    return {true, false, in.has_standard_mask ? HybridMaskMode::kFallbackStandardMask : HybridMaskMode::kStandard,
             "no trusted HUD layers; falling back to standard mask"};
 }
 
