@@ -60,7 +60,7 @@ set_target_properties(shader_bake PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded
 set(FW_SHADER_PACK "${CMAKE_BINARY_DIR}/shaders.pack")
 add_custom_command(OUTPUT "${FW_SHADER_PACK}"
                    COMMAND shader_bake "${FW_SHADER_PACK}" "${CMAKE_BINARY_DIR}/shader_bake_cache"
-                   DEPENDS shader_bake src/presenter/renderer.cpp
+                   DEPENDS shader_bake src/presenter/renderer.cpp src/presenter/shaders.hpp
                    COMMENT "Compiling the presenter's shaders into shaders.pack")
 file(WRITE "${CMAKE_BINARY_DIR}/shaders.rc" "FW_SHADERS RCDATA \"${FW_SHADER_PACK}\"\n")
 set_source_files_properties("${CMAKE_BINARY_DIR}/shaders.rc" PROPERTIES OBJECT_DEPENDS "${FW_SHADER_PACK}")
