@@ -611,7 +611,7 @@ int main(int argc, char** argv) {
             IngestedSource s = renderer.ingest(sh, s_slot);
             renderer.analyze_motion(s, analyze_cam->clip_to_prev_clip, 1.0f, 1.0f, true, true, near_rule, turn_rule);
             if (probe_score) renderer.score_hud_probe(s, moving_cam.clip_to_prev_clip, false);  // (before the mask, as main does)
-            renderer.build_no_warp_mask(s, moving_cam.clip_to_prev_clip, hud, weapon, weapon, true, combined_hud, false, 0, true);  // (sight reticles on: must not disturb the masks)
+            renderer.build_no_warp_mask(s, moving_cam.clip_to_prev_clip, hud, weapon, weapon, true, combined_hud, true);  // (sight reticles on: must not disturb the masks)
             renderer.finish_frame(false, 0);
             renderer.wait_idle();
             // (FW_MASKHASH: every mask this builds, hashed - to check an optimisation changes nothing)
@@ -1010,7 +1010,6 @@ int main(int argc, char** argv) {
                 renderer.pass_stamp(Renderer::kPassStart);
                 renderer.analyze_motion(s, moving_cam.clip_to_prev_clip, 1.0f, 1.0f, true);
                 renderer.pass_stamp(Renderer::kPassAnalyze);
-                renderer.pass_stamp(Renderer::kPassObjects);
                 renderer.build_no_warp_mask(s, moving_cam.clip_to_prev_clip, true, true, true);
                 renderer.submit_work();
                 renderer.wait_idle();
@@ -1045,7 +1044,6 @@ int main(int argc, char** argv) {
                     renderer.pass_stamp(Renderer::kPassStart);
                     renderer.analyze_motion(s, moving_cam.clip_to_prev_clip, 1.0f, 1.0f, true);
                     renderer.pass_stamp(Renderer::kPassAnalyze);
-                    renderer.pass_stamp(Renderer::kPassObjects);
                     renderer.build_no_warp_mask(s, moving_cam.clip_to_prev_clip, true, true, true, true, true);
                     renderer.submit_work();
                     renderer.wait_idle();
@@ -1065,100 +1063,26 @@ int main(int argc, char** argv) {
                 std::printf("\n");
             }
         }
-        // (Q) Split queues: frames taken in on the intake (compute) queue into one set of textures while
-        // the refreshes read the shown set; they switch only once the new set is complete and shown. (Unwarped: Latewarp's inputs are
-        // never the split set - the presenter runs it on one queue.)
+        // Captures keep two earlier game frames (stash sets 1 and 0) next to the current one.
         {
-            auto show_plain = [&]() {
-                renderer.begin_frame();
-                renderer.finish_frame(false, 0);
-                renderer.read_back(1, px, w, h);
-            };
-            const bool split_ok = renderer.set_split(true);
-            EXPECT(split_ok && renderer.split(), "split queues available");
-            auto intake_split = [&](int s_slot) {
-                EXPECT(s_slot >= 0, "frame published");
-                renderer.set_keep_previous_colour(true);
-                renderer.begin_intake();
-                IngestedSource s = renderer.ingest(sh, s_slot);
-                renderer.analyze_motion(s, moving_cam.clip_to_prev_clip, 1.0f, 1.0f, true);
-                renderer.build_no_warp_mask(s, moving_cam.clip_to_prev_clip, true, true, true, true, true, true);
-                renderer.submit_work();
-                renderer.mark_intake_complete();
-                return s;
-            };
-            IngestedSource first = intake_split(publish(960, 0.1f, 0, false, true));
-            renderer.wait_for_intake(renderer.intake_submitted());
-            const bool shown_a = renderer.show_intake();
-            show_plain();
-            const double a_x = peak(px, w, h, true, 1);
-            // A second frame (bar 40 px to the right) is being taken in: until it is shown, the refreshes keep
-            // showing the first one, in full.
-            IngestedSource second = intake_split(publish(961, 0.1f, 40, false, true));
-            show_plain();
-            const double during_x = peak(px, w, h, true, 1);
-            renderer.wait_for_intake(renderer.intake_submitted());
-            const bool shown_b = renderer.show_intake();
-            show_plain();
-            const double b_x = peak(px, w, h, true, 1);
-            // Exactly the shown frame, and its GPU time per refresh (back to back: a GPU left idle in between
-            // clocks down).
-            {
-                std::vector<std::uint16_t> shown_px;
-                std::uint32_t sw = 0, sh2 = 0;
-                renderer.read_back(0, shown_px, sw, sh2);
-                std::size_t differ = 0;
-                for (std::size_t i = 0; i < std::min(px.size(), shown_px.size()); ++i) differ += px[i] != shown_px[i];
-                renderer.wait_idle();
-                renderer.take_gpu_usage();
-                for (int i = 0; i < 200; ++i) { renderer.begin_frame(); renderer.finish_frame(false, 0); }
-                renderer.wait_idle();
-                for (int i = 0; i < 3; ++i) { renderer.begin_frame(); renderer.finish_frame(false, 0); renderer.wait_idle(); }
-                const Renderer::GpuUsage u = renderer.take_gpu_usage();
-                std::printf("unwarped refresh with split queues: %.3f ms GPU, %zu values differ from the shown frame\n",
-                            u.warps ? u.warp_ms / u.warps : 0.0, differ);
-                EXPECT(sw == w && sh2 == h && differ == 0, "an unwarped refresh shows exactly the shown frame (%zu values differ)", differ);
+            ingest_frame(publish(970, 0.1f, 0, false, false), false, false);
+            renderer.stash_source(1);
+            ingest_frame(publish(971, 0.1f, 20, false, false), false, false);
+            renderer.stash_source(0);
+            ingest_frame(publish(972, 0.1f, 40, false, false), false, false);
+            double bars[3] = {};
+            bool depths = true;
+            for (int i = 0; i < 3; ++i) {
+                EXPECT(renderer.read_back(i == 0 ? 15 : i == 1 ? 10 : 0, px, w, h), "kept frame %d read back", i);
+                bars[i] = peak(px, w, h, true, 1);
+                std::vector<std::uint16_t> d; std::uint32_t dw = 0, dh = 0;
+                depths = depths && renderer.read_back(i == 0 ? 17 : i == 1 ? 11 : 3, d, dw, dh) && dw > 0;
             }
-            // Back to the single queue: the shown frame stays.
-            const bool back = renderer.set_split(false);
-            show_plain();
-            const double after_x = peak(px, w, h, true, 1);
-            {  // (for comparison: an unwarped refresh on one queue - the blit alone)
-                renderer.wait_idle();
-                renderer.take_gpu_usage();
-                for (int i = 0; i < 200; ++i) { renderer.begin_frame(); renderer.finish_frame(false, 0); }
-                renderer.wait_idle();
-                for (int i = 0; i < 3; ++i) { renderer.begin_frame(); renderer.finish_frame(false, 0); renderer.wait_idle(); }
-                const Renderer::GpuUsage u = renderer.take_gpu_usage();
-                std::printf("unwarped refresh on one queue: %.3f ms GPU\n", u.warps ? u.warp_ms / u.warps : 0.0);
-            }
-            std::printf("split queues: first frame bar x %.0f; while the second is taken in %.0f; second %.0f, back on one queue %.0f\n", a_x, during_x,
-                        b_x, after_x);
-            EXPECT(shown_a && shown_b, "each completed frame is shown");
-            EXPECT(std::fabs(during_x - a_x) < 1.0, "while a frame is taken in, the previous one is shown (%.0f vs %.0f)", during_x, a_x);
-            EXPECT(std::fabs(b_x - a_x - 40.0) < 2.0, "the new frame is shown once complete (%.0f vs %.0f)", b_x, a_x);
-            EXPECT(back && std::fabs(after_x - b_x) < 1.0, "back on one queue the shown frame stays (%.0f)", after_x);
-            // Captures keep two earlier game frames (stash sets 1 and 0) next to the current one.
-            {
-                ingest_frame(publish(970, 0.1f, 0, false, false), false, false);
-                renderer.stash_source(1);
-                ingest_frame(publish(971, 0.1f, 20, false, false), false, false);
-                renderer.stash_source(0);
-                ingest_frame(publish(972, 0.1f, 40, false, false), false, false);
-                double bars[3] = {};
-                bool depths = true;
-                for (int i = 0; i < 3; ++i) {
-                    EXPECT(renderer.read_back(i == 0 ? 15 : i == 1 ? 10 : 0, px, w, h), "kept frame %d read back", i);
-                    bars[i] = peak(px, w, h, true, 1);
-                    std::vector<std::uint16_t> d; std::uint32_t dw = 0, dh = 0;
-                    depths = depths && renderer.read_back(i == 0 ? 17 : i == 1 ? 11 : 3, d, dw, dh) && dw > 0;
-                }
-                std::printf("captured frames: bar x %.0f, %.0f, %.0f\n", bars[0], bars[1], bars[2]);
-                EXPECT(std::fabs(bars[1] - bars[0] - 20.0) < 2.0 && std::fabs(bars[2] - bars[1] - 20.0) < 2.0,
-                       "the two kept frames are the earlier ones, oldest first (%.0f, %.0f, %.0f)", bars[0], bars[1], bars[2]);
-                EXPECT(depths, "their depth is kept too");
-                EXPECT(!renderer.read_back(16, px, w, h), "no HUD-less picture is kept when not asked for");
-            }
+            std::printf("captured frames: bar x %.0f, %.0f, %.0f\n", bars[0], bars[1], bars[2]);
+            EXPECT(std::fabs(bars[1] - bars[0] - 20.0) < 2.0 && std::fabs(bars[2] - bars[1] - 20.0) < 2.0,
+                   "the two kept frames are the earlier ones, oldest first (%.0f, %.0f, %.0f)", bars[0], bars[1], bars[2]);
+            EXPECT(depths, "their depth is kept too");
+            EXPECT(!renderer.read_back(16, px, w, h), "no HUD-less picture is kept when not asked for");
         }
         with_scene = false;
         scene_offset = -1;
@@ -1471,7 +1395,7 @@ int main(int argc, char** argv) {
             // (the range as the add-on sets it from the adapter, written straight into the published slot)
             SlotMeta& vm = const_cast<SlotMeta&>(sh.slots[vs]);
             auto vm_run = [&](bool on, double yaw_, std::vector<std::uint16_t>& out) {  // (returns whether there was a mask)
-                renderer.set_viewmodel(on, 0);
+                renderer.set_viewmodel(on);
                 auto* l = renderer.begin_frame();
                 const IngestedSource src = renderer.ingest(sh, vs);
                 const CameraBasis target = apply_rotation(source, {0, 0, 1}, yaw_, 0, source.pos);
@@ -1559,7 +1483,7 @@ int main(int argc, char** argv) {
                     float still[16] = {};
                     for (int i = 0; i < 16; i += 5) still[i] = 1.0f;
                     for (const bool on : {false, true}) {
-                        renderer.set_viewmodel(on, 0);
+                        renderer.set_viewmodel(on);
                         renderer.begin_frame();
                         const IngestedSource src = renderer.ingest(sh, vs2);
                         EXPECT(src.has_motion && src.has_viewmodel == on, "frame taken in with motion, the viewmodel's coverage %s", on ? "in" : "not asked for");
@@ -1570,7 +1494,7 @@ int main(int argc, char** argv) {
                         renderer.finish_frame(false, 0);
                         renderer.wait_idle();
                     }
-                    renderer.set_viewmodel(false, 0);
+                    renderer.set_viewmodel(false);
                 }
             }
         }
@@ -1687,7 +1611,7 @@ int main(int argc, char** argv) {
             std::uint32_t obj_w = 0, obj_h = 0;
 
             // 1. Absence of adapter (no kViewmodel), fit-only: kPObject stays unallocated, fit computed.
-            fit_r.set_viewmodel(false, 0);
+            fit_r.set_viewmodel(false);
             fit_r.begin_frame();
             const IngestedSource src_no_vm = fit_r.ingest(sh, s_no_vm);
             EXPECT(src_no_vm.has_depth && src_no_vm.has_motion && !src_no_vm.has_viewmodel, "E036B: no-adapter frame ingested");
@@ -1702,7 +1626,7 @@ int main(int argc, char** argv) {
                    "E036B: no-adapter fit-only returned non-trivial fit (samples=%.0f moving=%.0f)", fit_no_adapter.samples, fit_no_adapter.moving);
 
             // 2. With adapter, fit-only: kPObject still unallocated, viewmodel_character skipped.
-            fit_r.set_viewmodel(true, 0);
+            fit_r.set_viewmodel(true);
             fit_r.begin_frame();
             const IngestedSource src_vm = fit_r.ingest(sh, s_with_vm);
             EXPECT(src_vm.has_depth && src_vm.has_motion && src_vm.has_viewmodel, "E036B: adapter frame ingested");
@@ -1713,17 +1637,6 @@ int main(int argc, char** argv) {
             fit_r.wait_idle();
             const MotionFit fit_hybrid = drain_fit(3102);
             EXPECT(fit_hybrid.frame == 3102, "E036B: hybrid fit-only returned fit");
-
-            // 3. Motion reference overrides fit_only defensively -> forces full kPObject allocation/writes.
-            fit_r.set_motion_reference(true);
-            fit_r.begin_frame();
-            const IngestedSource src_mr = fit_r.ingest(sh, s_with_vm);
-            fit_r.analyze_motion(src_mr, fit_cam.clip_to_prev_clip, 1.0f, 1.0f, true, true, true, false, 3103, 0.0f, true);
-            EXPECT(fit_r.object_allocated() && fit_r.object_valid(), "E036B: motion_ref_ forces full kPObject even when fit_only=true");
-            fit_r.finish_frame(false, 0);
-            fit_r.wait_idle();
-            fit_r.set_motion_reference(false);
-            (void)drain_fit(3103);
 
             // 4. Full analysis (fit_only=false): equals fit-only MotionFit and activates viewmodel_character + read_back(5).
             fit_r.begin_frame();

@@ -182,7 +182,7 @@ if(BUILD_TESTING)
   target_include_directories(latewarp_mask_tests SYSTEM PRIVATE third_party/reshade/include third_party/vulkan/include)
   set_target_properties(latewarp_mask_tests PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
 
-  # E035B: dedicated GPU test for XPAR-only resource/PSO deferral, loss/recovery, and split-queue transitions.
+  # GPU coverage and previous-colour history tests.
   add_executable(renderer_defer_tests tests/renderer_defer_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
   add_dependencies(renderer_defer_tests shader_pack)
   target_link_libraries(renderer_defer_tests PRIVATE fw_presenter_core user32 dxgi)

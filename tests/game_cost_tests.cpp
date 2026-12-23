@@ -229,7 +229,7 @@ std::vector<std::string> lines_of(const std::string& s) {
     return out;
 }
 
-void reader(gc::SettingsView& v) { v = {1, 1, 0, 0, 1, 2, 1, 1, 1, 0, 0}; }
+void reader(gc::SettingsView& v) { v = {1, 1, 0, 0, 1, 2, 1, 1, 0, 0}; }
 
 void writer_end_to_end() {
     SetEnvironmentVariableW(L"FW_GAME_COST", nullptr);
@@ -279,6 +279,8 @@ void writer_end_to_end() {
         if (sscanf_s(windows[i].c_str(), "%llu,%llu,%llu,%d,%d", &w, &q0, &q1, &t, &changed) != 5) continue;
         timed_of.push_back(t);
         (t ? timed : untimed)++;
+        EXPECT(windows[i].find(",1,1,0,0,1,2,0,1,1,0,0,") != std::string::npos,
+               "settings columns retain the NVIDIA warp_engine value before the HUD flags");
         // presents: the 17th column
         int col = 0;
         size_t pos = 0;

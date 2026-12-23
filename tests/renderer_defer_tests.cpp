@@ -1,7 +1,7 @@
 // Renderer capability loss/recovery and history rotation (GPU):
 //   A. No adapter (no coverage, no HUD-less picture), then a frame with both, the coverage lost and back: viewmodel_cover_mask
 //      is there exactly for the frames that have it.
-//   B. Single queue -> split queues -> single queue: refused under split queues, back on one queue.
+//   B. Exact coverage remains available on consecutive frames.
 //   C. E036A: the previous colour rotated instead of copied, checked by its pixels.
 #include "addon/producer.hpp"
 #include "presenter/pose.hpp"
@@ -186,7 +186,7 @@ int main() {
         EXPECT(renderer.shader_report().find(" 0 from the cache, 0 compiled") != std::string::npos, "all shaders built in");
         EXPECT(renderer.open_session(sh.producer_pid, sh.session, error), "open_session A: %s", error.c_str());
 
-        renderer.set_viewmodel(true, 0);
+        renderer.set_viewmodel(true);
         renderer.set_ui_from_hudless(true);
 
         // 1. Game-agnostic / missing-adapter frame (no kViewmodel, no kHudless).
@@ -238,16 +238,15 @@ int main() {
         }
     }
 
-    // === Case B: single -> split -> single: the exact coverage is refused under split queues and back on one queue ===
+    // Case B: exact coverage remains available on consecutive frames.
     {
         Renderer renderer;
         std::string error;
         EXPECT(renderer.init(sh.adapter, window, W, H, kColour, 0, error), "renderer init B: %s", error.c_str());
         EXPECT(renderer.open_session(sh.producer_pid, sh.session, error), "open_session B: %s", error.c_str());
-        renderer.set_viewmodel(true, 0);
+        renderer.set_viewmodel(true);
         renderer.set_ui_from_hudless(true);
 
-        // Single-queue ingest, then switch to split.
         const int slot_b1 = publish(true, true);
         IngestedSource src_b1{};
         if (slot_b1 >= 0) {
@@ -259,36 +258,15 @@ int main() {
             renderer.wait_idle();
         }
 
-        EXPECT(renderer.set_split(true), "B: set_split(true)");
-        EXPECT(renderer.viewmodel_cover_mask(src_b1) == nullptr, "B: no coverage handed over under split queues");
-        renderer.begin_frame();
-        renderer.finish_frame(false, 0);
-        renderer.wait_idle();
-
-        // Split-queue intake, then show_intake() swaps the set into front_.
-        const int slot_b2 = publish(true, true);
-        IngestedSource src_b2{};
-        if (slot_b2 >= 0) {
-            renderer.begin_intake();
-            src_b2 = renderer.ingest(sh, slot_b2);
-            EXPECT(src_b2.valid && src_b2.has_viewmodel && src_b2.has_ui, "B: split-queue ingest valid");
-            renderer.submit_work();
-            renderer.mark_intake_complete();
-            renderer.wait_idle();
-            EXPECT(renderer.show_intake(), "B: show_intake promoted split-queue set");
-        }
-
-        // Switch split -> single: the next frame taken in has its coverage again.
-        EXPECT(renderer.set_split(false), "B: set_split(false) succeeded");
         const int slot_b3 = publish(true, true);
         if (slot_b3 >= 0) {
             renderer.begin_frame();
             const IngestedSource src_b3 = renderer.ingest(sh, slot_b3);
-            EXPECT(src_b3.valid && src_b3.has_viewmodel && src_b3.has_ui, "B: single-queue ingest after split valid");
-            EXPECT(renderer.viewmodel_cover_mask(src_b3) != nullptr, "B: coverage back on one queue");
+            EXPECT(src_b3.valid && src_b3.has_viewmodel && src_b3.has_ui, "B: single-queue ingest on next frame valid");
+            EXPECT(renderer.viewmodel_cover_mask(src_b3) != nullptr, "B: coverage on next frame");
             renderer.finish_frame(false, 0);
         }
-        EXPECT(renderer.device_removed_reason() == S_OK, "B: device survived the queue changes");
+        EXPECT(renderer.device_removed_reason() == S_OK, "B: device survived both frames");
         renderer.wait_idle();
     }
 
@@ -574,28 +552,6 @@ int main() {
                    "C6 frame 11: resized kPPrevious matches Frame 10 (White)");
             EXPECT(renderer.read_back(0, px_cur, cw, ch) && cw == W2 && ch == H2 && pixel_matches(px_cur, cw, ch, 0.5f, 0.5f, 0.5f),
                    "C6 frame 11: resized kPBackbuffer matches Frame 11 (Grey)");
-        }
-
-        // C7: Split transition roundtrip (single -> split -> single)
-        {
-            EXPECT(renderer.set_split(true), "C7: set_split(true)");
-            EXPECT(!renderer.previous_colour_valid(), "C7: previous_valid cleared on set_split(true)");
-            EXPECT(renderer.set_split(false), "C7: set_split(false)");
-            EXPECT(!renderer.previous_colour_valid() && !renderer.previous_colour_allocated(),
-                   "C7: previous cleared on set_split(false)");
-
-            const int s12 = publish_colored(true, false, false, kRed, kDark);
-            renderer.begin_frame();
-            const IngestedSource src12 = renderer.ingest(sh, s12);
-            EXPECT(src12.valid && renderer.previous_colour_rotations() == 10 && renderer.previous_colour_copies() == 2,
-                   "C7 frame 12: post-split-roundtrip rotated cleanly (rot=%u copy=%u)",
-                   renderer.previous_colour_rotations(), renderer.previous_colour_copies());
-            renderer.finish_frame(false, 0);
-            renderer.wait_idle();
-            EXPECT(renderer.read_back_previous(px_prev, pw, ph) && pixel_matches(px_prev, pw, ph, 0.5f, 0.5f, 0.5f),
-                   "C7 frame 12: kPPrevious matches Frame 11 (Grey)");
-            EXPECT(renderer.read_back(0, px_cur, cw, ch) && pixel_matches(px_cur, cw, ch, 1, 0, 0),
-                   "C7 frame 12: kPBackbuffer matches Frame 12 (Red)");
         }
 
         std::printf("previous_colour_history: rotations=%u copies=%u\n",

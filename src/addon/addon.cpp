@@ -262,8 +262,8 @@ bool presenter_running() {
 // keep: also kept over an update (how big the panel and the counter are drawn - a reader who needs them bigger needs them so
 // after every update too; and the predictive view with its strength and horizon, chosen by the player for this game: E020 kept
 // a saved CameraUpdate=2 on, where an update used to switch it off).
-// Retired keys, ignored where an old ReShade.ini still has them (E020): PredictUseMargin and PredictReportTimes (both automatic
-// now - shared/input_feed.hpp) and ViewmodelMask (automatic where the game adapter supports it - Settings::viewmodel_mask); and what
+// Retired keys, ignored where an old ReShade.ini still has them (E020): PredictUseMargin, PredictReportTimes
+// and ViewmodelMask (automatic where the game adapter supports it - Settings::viewmodel_mask); and what
 // went with XPAR's own warp engine (E038): WarpEngine, ForwardSplatWarp, ObjectInterpolation, BackgroundMemory, MemoryResolution,
 // EdgeFill, WholePixels, Overscan, StretchWidth, FillBehindHud, FloorRelease.
 struct Persisted { const char* key; std::uint32_t fw::Settings::*u; float fw::Settings::*f; bool keep = false; };
@@ -1068,10 +1068,9 @@ void draw_overlay(effect_runtime*) {
         int corner = static_cast<int>(std::min<std::uint32_t>(s.fps_counter, 4u));
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 9.0f);
         if (ImGui::Combo("Frame counter", &corner, kCorners, 5)) s.fps_counter = static_cast<std::uint32_t>(corner);
-        hint("The presenter's own counter in a corner of the picture: GAME - the game's frames a second XPAR takes in; WITH FG - "
-             "only while the game's own frame generation runs: its frames a second with the generated images; OUT - the "
-             "refreshes a second it shows. Drawn by XPAR on its own picture, which covers the game's window - counters drawn into "
-             "the game (the Steam overlay's, for one) stay under it. Remembered per game.");
+        hint("GAME shows how many frames XPAR receives from the game each second. OUT shows how many refreshes XPAR displays "
+             "each second. The counter pauses with XPAR when the game's frame generation is on. XPAR covers counters drawn "
+             "in the game, including the Steam overlay. Remembered per game.");
         ImGui::BeginDisabled(s.fps_counter == 0);
         static const char* const kSizes[] = {"1x", "2x", "3x", "4x"};
         int size = static_cast<int>(std::clamp<std::uint32_t>(s.fps_counter_scale, 1u, 4u)) - 1;
@@ -1127,7 +1126,7 @@ void draw_overlay(effect_runtime*) {
     ImGui::Text("Presenter: %s", alive ? "running" : "not running");
     // (the one warp: without it the game is shown as it is - the presenter's message says why, and goes on trying where it can)
     if (alive && p.latewarp == 1)
-        ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "NVIDIA warp unavailable, showing the game unwarped: %s", p.message);
+        ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "%s", p.message);
     else if (alive && p.latewarp == 0)
         ImGui::TextDisabled("Starting NVIDIA warp...");
     if (alive && p.hardware_scheduling == 1)
@@ -1143,7 +1142,7 @@ void draw_overlay(effect_runtime*) {
                            "Not enough video memory for XPAR next to the game: XPAR is paused, the game is shown as it is.\n"
                            "It starts again by itself once there is room. Lower the game's texture quality to make room.");
     else if (alive && p.memory_guard)
-        ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "Video memory is short: XPAR let go of the sight reticle layers to stay within it.");
+        ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "XPAR paused the sight window search because video memory is low.");
     // (VramRetryOnToggle, on by default - dev/PLAN_vram_retry.md: reprojection off and on again retries at once - the presenter's
     // MemoryGuard::retry. The key reaches this process's environment at the presenter's launch - see launch_presenter)
     if (alive && p.memory_guard) {
@@ -1489,14 +1488,12 @@ void draw_overlay(effect_runtime*) {
             bool reticles = s.hold_reticles != 0;
             if (shown_in_ui(kHiddenFromUi.hold_reticles)) {
                 const char* const why = first({why_character,
-                                               alive && p.memory_guard >= 1 ? "video memory is short - the memory guard let the layers go" : nullptr});
+                                               alive && p.memory_guard >= 1 ? "the sight window search is paused because video memory is low" : nullptr});
                 ImGui::BeginDisabled(why != nullptr);
                 if (ImGui::Checkbox("Hold sight reticles", &reticles)) s.hold_reticles = reticles;
                 ImGui::EndDisabled();
-                hint("For red dot and holographic sights whose reticle skips while turning: the game draws it without depth of its own, "
-                     "so it is warped with the scenery behind the glass. Here what is on the glass (reticle, glow, reflections) is "
-                     "learned as a layer that moves with the gun, within a few frames of turning, and the warp moves only the scenery "
-                     "under it. Sights the game draws with depth are held already. Remembered per game.", why);
+                hint("If a red dot or holographic reticle skips while you turn, XPAR can search for the sight window and keep "
+                     "the reticle still in the warp mask. Sights drawn with their own depth are already held. Remembered per game.", why);
             }
         }
         {
@@ -1544,7 +1541,7 @@ void draw_overlay(effect_runtime*) {
             if (shown_in_ui(kHiddenFromUi.game_hud_layers))
                 hint("Where the game draws its HUD into a layer of its own, or onto its final picture after a step XPAR can catch, the HUD "
                      "is taken from there: exact, nothing to detect. Off: the HUD is always detected (as chosen above) - for a game "
-                     "where the wrong layer is taken. Direct3D 12 games. Remembered per game.");
+                     "where the wrong layer is taken. Works with Direct3D 11, Direct3D 12 and Vulkan. Remembered per game.");
             bool learn = s.hud_learn != 0;
             if (shown_in_ui(kHiddenFromUi.hud_learn) && ImGui::Checkbox("Learn where the game draws its HUD (where nothing above gives it)", &learn)) s.hud_learn = learn;
             if (s.hud_learn && g_producer && g_producer->shared()) {
@@ -1917,7 +1914,7 @@ __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE reshade_modul
         const fw::Shared* sh = g_producer ? g_producer->shared() : nullptr;
         if (!sh) return;
         const fw::Settings& s = sh->settings;
-        v = {1, s.enabled, s.show_original, s.dev_features_off, s.frame_cap, s.predict_camera, s.warp_engine, s.game_hud_layers, s.hud_learn,
+        v = {1, s.enabled, s.show_original, s.dev_features_off, s.frame_cap, s.predict_camera, s.game_hud_layers, s.hud_learn,
              s.record_diagnostics, static_cast<std::uint32_t>(sh->overlay_open)};
     });
     CreateDirectoryW((dir + L"\\FrameWarp\\profiles").c_str(), nullptr);

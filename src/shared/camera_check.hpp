@@ -3,7 +3,7 @@
 // the static scene moves; the game's motion vectors say the same thing independently. In a game whose
 // camera data is right the two agree almost exactly whenever the camera moves (one scale maps one to the
 // other); in a game whose camera data is not what it claims to be they never do, and everything built on
-// it - the warp's parallax, the character/weapon mask, the background memory - is wrong. Then the camera
+// it - the warp's parallax and the character/weapon mask - is wrong. Then the camera
 // is estimated from the motion vectors instead, as in games that send no camera at all.
 #include <cmath>
 

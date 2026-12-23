@@ -780,7 +780,7 @@ int main(int argc, char** argv) {
     IngestedSource base_src{};
     {
         auto* l = renderer.begin_frame();
-        renderer.set_viewmodel(true, 0);
+        renderer.set_viewmodel(true);
         renderer.set_ui_from_hudless(true);
         base_src = renderer.ingest(sh, slot);
         const bool up_ok =
@@ -1089,7 +1089,7 @@ int main(int argc, char** argv) {
     std::printf("\n=== PHASE 8: Producer -> Renderer::ingest (Anomaly exact kViewmodel + kHudless) -> Latewarp12 ===\n");
     {
         auto* l = renderer.begin_frame();
-        renderer.set_viewmodel(true, 0);
+        renderer.set_viewmodel(true);
         renderer.set_ui_from_hudless(true);
         const IngestedSource src = renderer.ingest(sh, slot);
         EXPECT(src.valid && src.has_depth && src.has_hudless && src.has_ui && src.ui_from_hudless && src.has_viewmodel,

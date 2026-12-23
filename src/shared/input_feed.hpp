@@ -76,16 +76,6 @@ inline void mouse_speed(const PredictFeed& f, std::int64_t now, std::int64_t fre
     out[0] /= kFeedWindow; out[1] /= kFeedWindow;
 }
 
-// Active overscan, taken before forecasting (E020: automatic, the PredictUseMargin switch is retired): the share of the rendered
-// frame shown when the presenter is showing a crop of a wider render now (PresenterStatus::overscan_state 1 - its own engine and
-// continuous warp; 2, asked for but not in use, is no margin) and that share leaves a real margin; else 0, no margin. The forecast
-// is then cut by the margin's angle (xray_view_math.hpp, beyond_margin): what a turn within the margin needs, the game rendered
-// already, and the warp shows it as rendered, so only the forecast beyond it is applied - less lead to overshoot at a stop.
-// Measured input is never cut. Caveat: margin used for the forecast is no longer slack for an under-predicted turn.
-inline float forecast_margin_shown(std::uint32_t overscan_state, float shown) {
-    return overscan_state == 1 && std::isfinite(shown) && shown > 0.0f && shown < 0.999f ? shown : 0.0f;
-}
-
 // The share of the view's forecast kept per axis (0..1) from the reports present at `now`: one bounded pass back through the
 // ring, no allocation. Two adjacent spans end at the newest report. Each takes reports back to the first at least kEaseSpan
 // older, which is not counted in it but begins the older span: one 8 ms report each, or several faster ones.
