@@ -189,6 +189,14 @@ if(BUILD_TESTING)
   target_include_directories(latewarp_mask_tests SYSTEM PRIVATE third_party/reshade/include third_party/vulkan/include)
   set_target_properties(latewarp_mask_tests PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
 
+  # E038: the parity harness - what reaches NVIDIA Latewarp in NVIDIA mode per scenario, written out to compare two builds.
+  # Not a CTest: it needs 310.7 (--latewarp-dir) and the GPU to itself. Outside FrameWarp/, as latewarp_mask_tests.
+  add_executable(latewarp_parity_harness tests/latewarp_parity_harness.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
+  add_dependencies(latewarp_parity_harness shader_pack)
+  target_link_libraries(latewarp_parity_harness PRIVATE fw_presenter_core user32 dxgi)
+  target_include_directories(latewarp_parity_harness SYSTEM PRIVATE third_party/reshade/include third_party/vulkan/include)
+  set_target_properties(latewarp_parity_harness PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL" LINK_FLAGS "/ENTRY:wmainCRTStartup")
+
   # E035B: dedicated GPU test for XPAR-only resource/PSO deferral, loss/recovery, and split-queue transitions.
   add_executable(renderer_defer_tests tests/renderer_defer_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
   add_dependencies(renderer_defer_tests shader_pack)
