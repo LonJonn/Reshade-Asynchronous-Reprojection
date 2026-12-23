@@ -22,6 +22,25 @@ extern thread_local bool tl_tagging;
 extern thread_local std::uint64_t tl_tag_list;
 class VkTransport;
 
+// Direct3D 12: who else follows the frames as the producer hands them over (the viewmodel mask from a plane the game writes, and the
+// probe that looks for one - adapters/plane_source.hpp, fp_probe.hpp). Called with the producer's lock held, on the game's threads:
+// neither may call the producer back.
+struct FrameTap {
+    virtual ~FrameTap() = default;
+    // The game's own depth or motion of `frame` (kind), in `state`, on the game's list - only what copies and puts states back.
+    virtual void tagged(std::uint64_t frame, Tex kind, ID3D12Resource* source, D3D12_RESOURCE_STATES state, const TexInfo& area,
+                        ID3D12GraphicsCommandList* list) = 0;
+    // At its present, on ReShade's list: the slot's own copies (COMMON; nullptr: not given). true: `cover` (R8, COMMON, the back
+    // buffer's size) and its depth range go with the frame as kViewmodel and fp_depth.
+    struct Present {
+        const SlotMeta* meta;
+        ID3D12Resource *backbuffer, *depth, *motion;
+        ID3D12GraphicsCommandList* list;
+    };
+    struct Cover { ID3D12Resource* texture = nullptr; float lo = 0, hi = 0; };
+    virtual bool presenting(const Present& present, Cover& cover) = 0;
+};
+
 // Every setting at its default (producer.cpp).
 void default_settings(Settings& s);
 
@@ -158,6 +177,8 @@ public:
     // models' coverage (R8, the back buffer's size) and the depth range they are drawn into - copied into the presented frame's
     // Tex kViewmodel and SlotMeta::fp_depth at the present.
     void on_viewmodel_d3d11(ID3D11Texture2D* cover, float lo, float hi);
+    // Direct3D 12 (FrameTap; nullptr: nobody - then nothing is asked). which: 0 the viewmodel mask, 1 the probe.
+    void set_frame_tap(int which, FrameTap* tap) { std::lock_guard lock(mutex_); taps_[which & 1] = tap; }
     // HUD learning (hud_learn.hpp): a copy of the picture at a candidate point (the game's list / immediate context);
     // at the present compared with the final picture, into the frame's probe slot (kHudProbe) with the candidate.
     // end: the final picture as the back buffer's draw reads it - compared with instead of the back buffer.
@@ -293,6 +314,8 @@ private:
     bool ensure_probe_pass();
     void d3d12_probe(ID3D12GraphicsCommandList* list, int slot);
     void d3d12_motion(ID3D12GraphicsCommandList* list, int slot);
+    FrameTap* taps_[2] = {};
+    void d3d12_taps(ID3D12GraphicsCommandList* list, int slot);
     bool ensure_motion_pass();
     Microsoft::WRL::ComPtr<ID3D12Resource> motion_pending_, motion_small_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> motion_root_;

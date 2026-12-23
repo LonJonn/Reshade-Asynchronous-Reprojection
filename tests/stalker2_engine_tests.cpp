@@ -171,25 +171,16 @@ void test_view() {
     EXPECT(std::fabs(s.x[0] - 1) < 1e-9 && std::fabs(s.z[1] - 1) < 1e-9, "its axes");
 }
 
-class First final : public GameAdapter {
-public:
-    std::uint32_t capabilities() const override { return kCapFirstPerson | kCapHud; }
-    void on_event(const AdapterEvent&, Output&) override { ++events; }
-    Verdict end_frame() override { return Verdict::kConfirmed; }
-    void reset() override {}
-    bool first_person_draw(const AdapterEvent&) const override { return true; }
-    bool first_person_depth(float& lo, float& hi) const override { lo = 0; hi = 1; return true; }
-    static inline int events = 0;
-};
-
 void test_adapter() {
     EXPECT(stalker2_matches(GameInfo{L"D:\\x\\Stalker2-Win64-Shipping.exe"}) && !stalker2_matches(GameInfo{L"D:\\x\\Stalker2.exe"}) &&
            !stalker2_matches(GameInfo{L"AnomalyDX11AVX.exe"}) && !stalker2_matches(GameInfo{L""}), "the game's exe, and no other");
     const auto a = stalker2_create();
-    EXPECT(a->capabilities() == (kCapForegroundMouse | kCapInputFeed), "the mouse; no camera, no HUD, no view turn");
-    EXPECT(!needs_draw_events(a->capabilities()) && needs_draw_events(kCapHud) && needs_draw_events(kCapFirstPerson), "no draw events for that");
-    Stalker2Adapter with(std::make_unique<First>());
-    EXPECT(with.capabilities() == (kCapForegroundMouse | kCapInputFeed | kCapFirstPerson) && needs_draw_events(with.capabilities()), "a classifier's first person, not its HUD");
+    EXPECT(a->capabilities() == (kCapForegroundMouse | kCapInputFeed | kCapFirstPerson), "the mouse and the hands; no camera, no HUD, no view turn");
+    PlaneSignal by;
+    EXPECT(a->first_person_plane(by) && by.source == PlaneSignal::kDepth, "the hands by depth until the game's own mark is known");
+    EXPECT(!needs_draw_events(a->capabilities(), PlaneSignal::kDepth) && !needs_draw_events(a->capabilities(), PlaneSignal::kStencil) &&
+           needs_draw_events(a->capabilities(), PlaneSignal::kTarget), "draw events only where a bound target has to be followed");
+    EXPECT(needs_draw_events(kCapHud, PlaneSignal::kDepth) && needs_draw_events(kCapFirstPerson), "nor taken from the HUD, or a first person told by its draws");
 }
 
 int real(const wchar_t* path) {

@@ -81,6 +81,30 @@ struct AdapterEvent {
     std::uint64_t streamline_frame = 0;  // the Streamline frame token at the event (0: none)
 };
 
+// kCapFirstPerson on Direct3D 12 (viewmodel_cover12.hpp): a value the game writes for each rendered pixel that marks the first-person
+// models - (plane & mask) == value - and what the host measured of it on one frame, for the adapter to judge.
+struct PlaneSignal {
+    enum Source : std::uint8_t { kNone, kStencil, kTarget, kDepth };
+    Source source = kNone;              // the depth buffer's stencil plane as the game hands its depth on; or a G-buffer target's bits; or (kDepth, E048) none of
+                                                            // the game's: what lies nearer than near_distance - see `gap`
+    std::uint8_t target = 0, channel = 0, min_targets = 0;  // kTarget: which of the targets bound together (at least this many, with a
+                                                            // depth buffer), and its channel
+    std::int8_t jitter_sign = 0;        // a rendered pixel's place in the picture: its centre - sign * jitter (0: not known)
+    std::uint8_t frames_late = 0;       // kTarget: the game's camera, and with it the frame's number, comes this many frames after the pass
+    std::uint32_t mask = 0, value = 0;
+    float near_distance = 0;            // the furthest a first-person model reaches, in the camera's units (kDepth, 0: not known now)
+    float gap = 0;                      // kDepth: ...marked only in a frame with nothing between near_distance and this...
+    std::uint32_t most = 0;             // ...and no more than this many pixels nearer (a wall come close all at once)
+};
+struct PlaneMeasure {  // (viewmodel_cover12::Measured, but for the bins; "tested": where the camera's own motion is past 2 px)
+    std::uint32_t pixels = 0, marked = 0, marked_near = 0, near_all = 0;
+    float depth_min = 0, depth_max = 0;  // of the marked near ones, as the depth buffer holds it
+    std::uint32_t marked_tested = 0, marked_carried = 0, marked_world = 0;  // marked: standing with the camera / moving as the scenery
+    std::uint32_t rest_tested = 0, rest_carried = 0;                        // near, not marked: ...standing with the camera
+    // kDepth: the frame's near pixels by distance - bin i from 2^(i / 6) of the camera's units on, 48 of them, up to 256.
+    struct Bin { std::uint32_t pixels = 0, carried = 0, world = 0; } bins[48] = {};
+};
+
 // An adapter's verdict on one frame: whether what it claims was seen and held (confirmed), seen and broken
 // (contradicted: e.g. its first-person draws no longer squashed into the near depth), or not seen at all - a menu,
 // a loading screen or a holstered weapon is not a failure.
@@ -114,6 +138,12 @@ public:
     // drawn before this frame's HUD; and the depth range, as the depth buffer holds it, they are drawn into (false: none known).
     virtual bool first_person_draw(const AdapterEvent&) const { return false; }
     virtual bool first_person_depth(float& lo, float& hi) const { (void)lo; (void)hi; return false; }
+    // kCapFirstPerson on Direct3D 12, instead of draws: the signal (false: none known - then nothing is copied), and one frame's
+    // measurement, some frames after it: kConfirmed only where the frame could have shown it wrong. first_person_depth then says,
+    // after each, whether the coverage may be handed over now, with the range.
+    virtual bool first_person_plane(PlaneSignal&) const { return false; }
+    virtual Verdict first_person_measured(const PlaneMeasure&) { return Verdict::kNotSeen; }
+    virtual const char* first_person_note() const { return ""; }  // (for the log: what the last measurement showed)
     // (E030, the host's draw filter) Whether a kDraw on `context` could change anything the adapter says - its HUD steps, its
     // verdict, first_person_draw - given what it was told of that context so far. Asked after each kBindTargets and kViewport
     // of the context; false lets the host leave that context's draws out until the next one. Say false only where on_event

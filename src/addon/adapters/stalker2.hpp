@@ -5,29 +5,27 @@
 // no kCapHud). What the adapter gives (docs/game-adapters.md "S.T.A.L.K.E.R. 2"):
 // - kCapForegroundMouse: the game's own raw mouse input, observed (stalker2_view.hpp).
 // - kCapInputFeed: listed so the panel can say why there is no predictive view yet; it turns nothing (kCapViewTurn is not offered).
-// - kCapFirstPerson, where a classifier for it is passed in: everything it needs goes straight to it.
+// - kCapFirstPerson: the hands and weapon, told from the frame's planes and not from draws (stalker2_first_person.hpp).
 #include "addon/adapters/adapter.hpp"
+#include "addon/adapters/stalker2_first_person.hpp"
 
 namespace fw::adapters {
 
 class Stalker2Adapter final : public GameAdapter {
 public:
-    // first_person: classifies the hands and weapon (its other capabilities are not passed on); nullptr: none offered.
-    explicit Stalker2Adapter(std::unique_ptr<GameAdapter> first_person = nullptr) : first_person_(std::move(first_person)) {}
-
-    std::uint32_t capabilities() const override {
-        return kCapForegroundMouse | kCapInputFeed | (first_person_ ? first_person_->capabilities() & kCapFirstPerson : 0u);
-    }
-    void on_event(const AdapterEvent& e, Output& out) override { if (first_person_) first_person_->on_event(e, out); }
-    Verdict end_frame() override { return first_person_ ? first_person_->end_frame() : Verdict::kNotSeen; }
-    void reset() override { if (first_person_) first_person_->reset(); }
-    bool first_person_draw(const AdapterEvent& e) const override { return first_person_ && first_person_->first_person_draw(e); }
-    bool first_person_depth(float& lo, float& hi) const override { return first_person_ && first_person_->first_person_depth(lo, hi); }
-    bool draws_matter(std::uint64_t context) const override { return first_person_ && first_person_->draws_matter(context); }
-    bool needs_target_details() const override { return first_person_ && first_person_->needs_target_details(); }
+    std::uint32_t capabilities() const override { return kCapForegroundMouse | kCapInputFeed | first_.capability(); }
+    void on_event(const AdapterEvent&, Output&) override {}
+    Verdict end_frame() override { return Verdict::kNotSeen; }
+    void reset() override { first_.reset(); }
+    bool first_person_plane(PlaneSignal& s) const override { return first_.plane(s); }
+    Verdict first_person_measured(const PlaneMeasure& m) override { return first_.measured(m); }
+    const char* first_person_note() const override { return first_.note(); }
+    bool first_person_depth(float& lo, float& hi) const override { return first_.depth(lo, hi); }
+    bool draws_matter(std::uint64_t) const override { return false; }
+    bool needs_target_details() const override { return false; }
 
 private:
-    std::unique_ptr<GameAdapter> first_person_;
+    Stalker2FirstPerson first_;
 };
 
 bool stalker2_matches(const GameInfo& game);

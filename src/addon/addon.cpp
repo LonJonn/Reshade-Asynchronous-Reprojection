@@ -13,6 +13,8 @@
 #include "addon/ffx_hooks.hpp"
 #include "addon/depth_choice.hpp"
 #include "addon/ui_probe.hpp"
+#include "addon/fp_probe.hpp"
+#include "addon/adapters/stalker2_first_person.hpp"
 #include "addon/mv_probe.hpp"
 #include "addon/ui_layer.hpp"
 #include "addon/shader_scan.hpp"
@@ -800,6 +802,7 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
         {
             fw::game_cost::Scope cost(fw::game_cost::kDiagProbePresent);
             fw::ui_probe::on_present(chain, g_producer->shared()->settings.record_diagnostics != 0, immediate ? immediate->get_native() : 0);
+            fw::fp_probe::on_present(queue, g_producer->shared()->settings.record_diagnostics != 0);
         }
         fw::input_feed::set_shared(g_producer->shared());  // (the predicted camera - input_feed.hpp)
         // (the exact weapon/hands outline: automatic, wherever the game adapter can tell the first-person draws - E020)
@@ -954,6 +957,16 @@ void register_callbacks() {
     fw::output_effects::register_events();
     fw::register_depth_choice_events();
     fw::ui_probe::init();
+    {   // (the first-person probe: S.T.A.L.K.E.R. 2 only - E048 - and only started with detailed diagnostics on - nothing is registered otherwise)
+        wchar_t exe[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        if (fw::adapters::stalker2_exe({exe})) {
+            int record = 0, forced = 0;
+            reshade::get_config_value(nullptr, "FrameWarp", "RecordDiagnostics", record);
+            reshade::get_config_value(nullptr, "FrameWarp", "DiagnosticsOn", forced);
+            fw::fp_probe::init(record != 0 || forced != 0, g_producer.get());
+        }
+    }
     fw::mv_probe::init();
     fw::camera_search::init();
     fw::shader_scan::init();
@@ -1030,8 +1043,10 @@ void register_callbacks() {
         // (the predictive view: the box - the adapter's hooks, observing the game's mouse and turning the rendered camera, are installed
         // the first time it is on; never while it stays off)
         []() { return g_producer && g_producer->shared() && g_producer->shared()->settings.enabled && g_producer->shared()->settings.predict_camera == fw::kCameraPredict; });
+    if (g_producer) g_producer->set_frame_tap(0, fw::adapters::host::viewmodel_tap());
 }
 void unregister_callbacks() {
+    if (g_producer) g_producer->set_frame_tap(0, nullptr);
     fw::adapters::host::shutdown();
     reshade::unregister_overlay("XPAR", FW_TIMED(kOverlay, draw_overlay));
     reshade::unregister_event<reshade::addon_event::set_fullscreen_state>(FW_TIMED(kOther, on_set_fullscreen_state));
@@ -1050,6 +1065,7 @@ void unregister_callbacks() {
     fw::camera_search::shutdown();
     fw::mv_probe::shutdown();
     fw::ui_probe::shutdown();
+    fw::fp_probe::shutdown();
     fw::ui_layer::shutdown();
     fw::shader_scan::shutdown();
     fw::hud_learn::shutdown();

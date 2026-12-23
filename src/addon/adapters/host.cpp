@@ -1,6 +1,7 @@
 #include "addon/adapters/host.hpp"
 #include "addon/frame_points.hpp"
 #include "addon/game_cost.hpp"
+#include "addon/adapters/plane_source.hpp"
 #include "addon/adapters/stalker2.hpp"
 #include "addon/adapters/stalker2_view.hpp"
 #include "addon/adapters/xray.hpp"
@@ -12,6 +13,7 @@
 #include "addon/diag.hpp"
 #include "addon/streamline_hooks.hpp"
 #include "addon/viewmodel_cover.hpp"
+#include "addon/viewmodel_cover12.hpp"
 #include <reshade.hpp>
 #include <atomic>
 #include <cstdio>
@@ -174,6 +176,34 @@ bool dispatch(AdapterEvent& event, ContextState* context = nullptr) {
     return call.first_person;
 }
 
+// Direct3D 12: the adapter's first-person plane (plane_source.hpp; nullptr: it knows none). Its calls into the adapter under the lock and
+// the fault guard - never held while anything is recorded: that comes back here as events.
+std::unique_ptr<PlaneSource> g_plane;
+PlaneSignal g_plane_signal;                    // (as given at init; kTarget: what on_plane_barrier waits for)
+std::atomic<std::uint64_t> g_plane_target{0};  // (kTarget: the G-buffer target bound last in the signal's place)
+bool run_locked(const std::function<void()>& call) {
+    std::lock_guard lock(g_mutex);
+    if (guarded([](void* f) { (*static_cast<const std::function<void()>*>(f))(); }, const_cast<std::function<void()>*>(&call))) return true;
+    g_core.detach();
+    g_logged_health = Health::kDetached;
+    diag_log(reshade::log::level::warning, "FrameWarp: the game adapter faulted judging its first-person plane - let go for this run");
+    return false;
+}
+// (kTarget only: registered with such a signal alone. The producer's own copies of a tag: not the game's)
+void on_plane_barrier(command_list* cmd, uint32_t n, const resource* resources, const resource_usage* before, const resource_usage* after) {
+    const std::uint64_t wanted = g_plane_target.load(std::memory_order_relaxed);
+    if (!wanted || tl_tagging || !cmd || cmd->get_device()->get_api() != device_api::d3d12) return;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (resources[i].handle != wanted || (before[i] & resource_usage::render_target) == 0 || (after[i] & resource_usage::render_target) != 0 ||
+            after[i] == resource_usage::undefined || (static_cast<uint32_t>(after[i]) & 0x80000000u)) continue;
+        PlaneSignal s;
+        if (g_plane && g_plane->signal(s))
+            g_plane->written(streamline_current_frame() + s.frames_late, reinterpret_cast<ID3D12Resource*>(wanted), static_cast<D3D12_RESOURCE_STATES>(after[i]),
+                             reinterpret_cast<ID3D12GraphicsCommandList*>(cmd->get_native()));
+        return;
+    }
+}
+
 AdapterEvent event_for(command_list* cmd, EventKind kind) {
     AdapterEvent e;
     e.kind = kind;
@@ -248,6 +278,8 @@ void on_bind_targets(command_list* cmd, uint32_t count, const resource_view* rtv
     const uint32_t looked = details ? e.target_count : (e.target_count ? 1u : 0u);
     for (uint32_t i = 0; i < looked; ++i) e.targets[i] = target_of(dev, rtvs[i], details);
     e.depth = target_of(dev, dsv, details);
+    if (g_plane_signal.source == PlaneSignal::kTarget && dsv.handle && count >= g_plane_signal.min_targets && count > g_plane_signal.target)
+        g_plane_target.store(dev->get_resource_from_view(rtvs[g_plane_signal.target]).handle, std::memory_order_relaxed);
     dispatch(e, &context_state(e.context));
 }
 void on_viewports(command_list* cmd, uint32_t first, uint32_t count, const viewport* viewports) {
@@ -320,6 +352,37 @@ void viewmodel_present(command_queue* queue, swapchain* chain) {
         was_in_use = in_use;
         logged_at = now;
     }
+}
+// Direct3D 12: the plane's state in the log, when the coverage starts or stops and every 10 s (the frames themselves go through g_plane).
+void plane_present(command_queue* queue) {
+    if (!g_plane || !queue || queue->get_device()->get_api() != device_api::d3d12) return;
+    std::uint64_t frequency = 0;
+    reinterpret_cast<ID3D12CommandQueue*>(queue->get_native())->GetTimestampFrequency(&frequency);
+    viewmodel_cover12::set_timestamp_frequency(frequency);
+    static bool was_in_use = false;
+    static ULONGLONG logged_at = 0;
+    static std::uint32_t covered_before = 0;
+    static int idle = 0;
+    const viewmodel_cover12::Stats st = viewmodel_cover12::stats();
+    idle = st.covered != covered_before ? 0 : idle + 1;
+    covered_before = st.covered;
+    const bool in_use = st.covered && idle < 8;
+    const ULONGLONG now = GetTickCount64();
+    if (in_use == was_in_use && now - logged_at < 10000) return;
+    Health::State health;
+    std::string note;
+    {
+        std::lock_guard lock(g_mutex);
+        health = g_core.first_health();
+        note = g_core.first_person_note();
+    }
+    char text[500];
+    std::snprintf(text, sizeof(text), "FrameWarp: viewmodel mask (Direct3D 12) - %s; signal %s; planes taken %u at %ux%u, coverages %u at %ux%u; GPU copy %.3f, measure %.3f, cover %.3f ms%s%s%s%s",
+                  in_use ? "coverage handed over" : "no coverage", health_name(health), st.taken, st.plane_w, st.plane_h, st.covered, st.width, st.height,
+                  st.take_ms, st.measure_ms, st.cover_ms, *st.reason ? "; last: " : "", st.reason, note.empty() ? "" : "; ", note.c_str());
+    diag_log(reshade::log::level::info, text);
+    was_in_use = in_use;
+    logged_at = now;
 }
 // (E030) Every 600 presents, with diagnostics: how many of the game's draws reached the adapter.
 void draw_filter_present() {
@@ -442,6 +505,7 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
     {
         game_cost::Scope cost(game_cost::kWeaponPresent);  // (E028)
         viewmodel_present(queue, chain);
+        plane_present(queue);
     }
     game_cost::Scope cost(game_cost::kCameraFeed);  // (E028)
     feed_present();
@@ -472,7 +536,9 @@ void on_init_swapchain(swapchain* chain, bool) {
 class ReShadeRegistrar final : public Registrar {
 public:
     void register_events() override {
-        g_draw_events = needs_draw_events(g_core.enabled());
+        g_plane_signal = {};
+        if (!g_core.first_person_plane(g_plane_signal)) g_plane_signal = {};
+        g_draw_events = needs_draw_events(g_core.enabled(), g_plane_signal.source);
         if (g_draw_events) {
             reshade::register_event<reshade::addon_event::init_pipeline>(FW_TIMED(kResourceEvents, on_init_pipeline));
             reshade::register_event<reshade::addon_event::destroy_pipeline>(FW_TIMED(kResourceEvents, on_destroy_pipeline));
@@ -485,10 +551,12 @@ public:
         }
         reshade::register_event<reshade::addon_event::present>(FW_TIMED(kPresentAdapter, on_present));
         reshade::register_event<reshade::addon_event::init_swapchain>(FW_TIMED(kOther, on_init_swapchain));
+        if (g_plane_signal.source == PlaneSignal::kTarget) reshade::register_event<reshade::addon_event::barrier>(FW_TIMED(kAdapterEvents, on_plane_barrier));
         g_registered = true;
     }
     void unregister_events() override {
         if (!g_registered) return;
+        if (g_plane_signal.source == PlaneSignal::kTarget) reshade::unregister_event<reshade::addon_event::barrier>(FW_TIMED(kAdapterEvents, on_plane_barrier));
         reshade::unregister_event<reshade::addon_event::init_swapchain>(FW_TIMED(kOther, on_init_swapchain));
         reshade::unregister_event<reshade::addon_event::present>(FW_TIMED(kPresentAdapter, on_present));
         if (g_draw_events) {
@@ -522,8 +590,10 @@ void init(HudSink hud_sink, ViewmodelWanted viewmodel_wanted, ViewmodelSink view
     g_discovery_aside_on = config("HudDiscoveryAside") != "0";
     g_learn_aside_on = config("HudLearnAside") != "0";
     g_match = select_adapter(table(), GameInfo{exe}, {});
+    if (stalker2_matches(GameInfo{exe})) set_stalker2_signal(config("AdapterFirstPersonSignal"));
     g_core.init(table(), GameInfo{exe}, config, g_registrar);
     g_target_details = !g_fast_events || g_core.needs_target_details();
+    if (g_plane_signal.source != PlaneSignal::kNone) g_plane = std::make_unique<PlaneSource>(g_core, run_locked, g_vm_wanted);
     char text[200];
     if (g_core.active())
         std::snprintf(text, sizeof(text), "FrameWarp: game adapter %s (capabilities 0x%x, switched on 0x%x; draw events %s) - checking it before use",
@@ -549,6 +619,8 @@ void shutdown() {
     input_feed::end_view();
     input_feed::set_shared(nullptr);
     g_core.shutdown();
+    g_plane.reset();  // (the producer's tap is taken back before - addon.cpp)
+    g_plane_target = 0;
     g_hud_sink = nullptr;
     g_vm_wanted = nullptr;
     g_vm_sink = nullptr;
@@ -560,6 +632,8 @@ void shutdown() {
     g_contexts.clear();
     g_contexts_gen.fetch_add(1);
 }
+
+FrameTap* viewmodel_tap() { return g_plane.get(); }
 
 bool gives(Capability cap) {
     std::lock_guard lock(g_mutex);
