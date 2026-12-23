@@ -229,6 +229,14 @@ if(BUILD_TESTING)
   target_include_directories(latewarp_parity_harness SYSTEM PRIVATE third_party/reshade/include third_party/vulkan/include)
   set_target_properties(latewarp_parity_harness PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL" LINK_FLAGS "/ENTRY:wmainCRTStartup")
 
+  # E049: captured game frames through mask, renderer and NVIDIA Latewarp, turned to any camera (tools/warp_bench.py). Not a CTest: it
+  # needs 310.7, captures and the GPU to itself.
+  add_executable(warp_bench tests/warp_bench.cpp src/addon/viewmodel_cover12.cpp src/addon/adapters/stalker2_first_person.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
+  add_dependencies(warp_bench shader_pack)
+  target_link_libraries(warp_bench PRIVATE fw_presenter_core user32 dxgi d3dcompiler)
+  target_include_directories(warp_bench SYSTEM PRIVATE third_party/reshade/include third_party/vulkan/include)
+  set_target_properties(warp_bench PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL" LINK_FLAGS "/ENTRY:wmainCRTStartup")
+
   # GPU coverage and previous-colour history tests.
   add_executable(renderer_defer_tests tests/renderer_defer_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
   add_dependencies(renderer_defer_tests shader_pack)
