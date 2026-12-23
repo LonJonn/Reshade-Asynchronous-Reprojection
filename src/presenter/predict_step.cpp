@@ -24,10 +24,11 @@ void LoopState::configure_pose(const Settings& settings) {
     ps.auto_fraction = (fraction == 1 || fraction == 2 || fraction == 4) ? 1.0 / fraction : 0.0;
     ps.orbit_distance = 0.0;
     ps.use_measured_orbit = measured_orbit();
-    ps.max_horizon = settings.max_horizon_ms / 1000.0;
+    const double moved_back = g_app.model.moved_back();  // (set by when the images come: EngineClock's times lie before that)
+    ps.max_horizon = settings.max_horizon_ms / 1000.0 + moved_back;
     ps.manual_gain = settings.manual_gain != 0;
     ps.manual_gain_x = settings.manual_gain_x; ps.manual_gain_y = settings.manual_gain_y;
-    ps.manual_delay = settings.manual_delay_ms / 1000.0;
+    ps.manual_delay = settings.manual_delay_ms / 1000.0 + moved_back;
     g_app.model.configure(ps);
     {
         CURSORINFO cursor{sizeof(cursor)};
@@ -86,7 +87,7 @@ Prediction LoopState::predict_target_camera(const Settings& settings, double now
     g_app.model.set_position_clock(t_camera);
     g_app.model.set_refresh_interval(vblank.period > 0 ? vblank.period / double(g_qpc_frequency) : 0.0);
     auto relative = [&](Prediction p) {
-        return view_mode(source_update.active)
+        return apart(source_update)
             ? from_render(p, source_basis, g_app.model.world_up()) : p;
     };
     auto predict = [&](double t) { return relative(g_app.model.predict(t)); };
@@ -102,7 +103,10 @@ Prediction LoopState::predict_target_camera(const Settings& settings, double now
     // time ahead follows the allowed one gradually (at most 0.6 ms back / 0.25 ms forward per refresh):
     // jumping to it every refresh made the camera tremble.
     if (settings.auto_prediction == 5) {
-        const double ahead = std::max(0.0, g_app.model.latency() - g_app.model.effective_prediction());
+        // (timed by the engine's mouse read, "now" is the newest movement there is, and Windows hands the mouse over some 8 ms at a time:
+        // shown right up to it the turn goes in those steps, 0.38 degrees off the hand's a refresh. One report back it is even: 0.02 - E056)
+        const double hold = engine_clock.known() ? std::min(g_app.model.mouse.usual_gap(), 0.01) : 0.0;
+        const double ahead = std::max(0.0, g_app.model.latency() - g_app.model.effective_prediction() - hold);
         const double sx = std::fabs(source_camera.view_to_clip[0]), sy = std::fabs(source_camera.view_to_clip[5]);
         auto edge_x = [&](const Prediction& q) { return 0.5 * std::tan(std::min(std::fabs(q.yaw), 1.4)) * sx; };
         auto edge_y = [&](const Prediction& q) { return 0.5 * std::tan(std::min(std::fabs(q.pitch), 1.4)) * sy; };
@@ -128,7 +132,7 @@ Prediction LoopState::predict_target_camera(const Settings& settings, double now
         const double ahead = std::max(0.0, g_app.model.latency() - g_app.model.effective_prediction());
         const double frame = g_app.model.frame_interval();
         double previous[2] = {0, 0};
-        if (render_history.corrected || (shown_frame != source_frame && view_mode(source_update.active)))
+        if (render_history.corrected || (shown_frame != source_frame && apart(source_update)))
             render_history.delta(source_basis, g_app.model.world_up(), previous);
         else g_app.model.previous_source_delta(previous);
         constexpr double kTolerance = 1e-3;  // radians (~0.06 degrees)
@@ -147,7 +151,7 @@ Prediction LoopState::predict_target_camera(const Settings& settings, double now
         // the room of none: a big smear across the screen every time, in every game, while a turn kept going never had it)
         const bool turning = std::fabs(previous[0]) > kTolerance || std::fabs(previous[1]) > kTolerance ||
                              std::fabs(furthest.yaw) > kTolerance || std::fabs(furthest.pitch) > kTolerance;
-        if (view_mode(source_update.active)) {
+        if (apart(source_update)) {
             allowed = latest_covered(oldest, ahead, [&](double t) {
                 const Prediction q = predict(t_camera + t);
                 const double d[2] = {q.yaw, q.pitch};
@@ -203,7 +207,7 @@ Prediction LoopState::predict_target_camera(const Settings& settings, double now
     }
     g_app.model.set_display_ahead(now_ahead);
     {   // (the predicted camera's auto horizon: how far past its frame's input cutoff the camera shown is - median, ~2 s)
-        const double cutoff = settings.manual_gain ? settings.manual_delay_ms / 1000.0 : g_app.model.params(0).delay;
+        const double cutoff = settings.manual_gain ? settings.manual_delay_ms / 1000.0 + g_app.model.moved_back() : g_app.model.params(0).delay;
         feed_horizon.add(p.horizon - cutoff);
         // (not while the picture stands still - a loading screen, a hitch: the camera runs on past an old frame to the horizon's limit, and
         // the first views after it were turned that far, up to 24 degrees - E053)

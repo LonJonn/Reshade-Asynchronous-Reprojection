@@ -136,6 +136,7 @@ public:
                 std::copy(gaps_, gaps_ + n, sorted);
                 std::nth_element(sorted, sorted + n / 2, sorted + n);
                 ts = t - std::min(gap, kCapFactor * sorted[n / 2]);
+                usual_gap_ = sorted[n / 2];
             }
         }
         last_add_t_ = std::max(last_add_t_, t);
@@ -159,6 +160,8 @@ public:
         }
         return total;
     }
+    // The usual gap between reports while the mouse moves (s; 0: not known yet).
+    double usual_gap() const { std::lock_guard lock(mutex_); return usual_gap_; }
     double counts(int axis, double t0, double t1) const { return filtered(axis, t0, t1, t1, 0.0); }
     // Any movement in (t0, t1].
     bool moved(double t0, double t1) const {
@@ -170,7 +173,7 @@ public:
         }
         return false;
     }
-    void reset() { std::lock_guard lock(mutex_); samples_.clear(); gap_n_ = 0; last_add_t_ = -1e300; }
+    void reset() { std::lock_guard lock(mutex_); samples_.clear(); gap_n_ = 0; last_add_t_ = -1e300; usual_gap_ = 0; }
     // (development: false counts every event at its stamp, as before the spread - replay.exe FW_NO_SPREAD=1, the pose tests)
     void set_spread(bool on) { std::lock_guard lock(mutex_); spread_ = on; }
     // The events after `from`, for the fit (which works on its own copy, without the lock): each one's spread start ts and
@@ -191,7 +194,7 @@ private:
     std::deque<Sample> samples_;
     double gaps_[kGaps]{};
     std::uint64_t gap_n_ = 0;
-    double last_add_t_ = -1e300;
+    double last_add_t_ = -1e300, usual_gap_ = 0;
     bool spread_ = true;
 };
 
@@ -537,6 +540,22 @@ public:
     // The measured pivot when the recent turns agree on one (0: they do not - a first-person camera).
     double consistent_orbit() const { return orbit_consistent_; }
     void seed(const AxisParams& yaw, const AxisParams& pitch) { params_[0] = yaw; params_[1] = pitch; ++generation_; }
+    // The frames' times turn out to lie `lag` seconds earlier than they were given (EngineClock): all that is known moves with them, so
+    // the camera shown at any moment stays the same.
+    void move_times_back(double lag) {
+        for (Frame& f : frames_) f.t -= lag;
+        src_.t -= lag;
+        for (double& l : latencies_) l += lag;
+        if (!latencies_.empty()) latency_ += lag;
+        for (AxisParams& p : params_) p.delay += lag;
+        moved_back_ += lag;
+        ++generation_;
+    }
+    double moved_back() const { return moved_back_; }
+    // What the engine itself turns by per count (radians, 0: not told), for the frame added next and on: no smoothing, no delay.
+    // listening: the engine saw this very view turn by the mouse (after a menu update_follows takes up to half a second to see it: a turn
+    // begun meanwhile was shown up to 30 degrees behind the hand - E056).
+    void set_exact_gain(double yaw, double pitch, bool listening) { exact_next_[0] = yaw; exact_next_[1] = pitch; engine_listens_ = listening; }
     void reset_fit() { params_[0] = params_[1] = AxisParams{}; frames_.clear(); since_fit_ = 0; ++generation_; }
     // The camera source changed (the game's own camera <-> one estimated from motion vectors): their
     // orientations have nothing in common, so the history starts over. The fitted calibration stays.
@@ -562,6 +581,7 @@ public:
             const Prediction p = predict(now + display_ahead_);
             old_abs[0] = src_.theta[0] + p.yaw; old_abs[1] = src_.theta[1] + p.pitch; old_pos = p.camera.pos;
         }
+        for (int k = 0; k < 2; ++k) exact_[k] = exact_next_[k];
 
         // Yaw is unwrapped against the previous frame; only consecutive, cut-free frames feed the fit.
         Frame f{id, t, {0, elevation(camera.fwd, world_up)}, gate_ && camera_trusted_, camera.fwd, false, camera.pos, epoch};
@@ -695,6 +715,7 @@ public:
         }
 
         update_follows();
+        if (engine_listens_) follows_ = true;
         frames_.back().gate = frames_.back().gate && follows_;  // (the fit learns only from mouse the camera follows)
         if (++since_fit_ >= 30) {
             since_fit_ = 0;
@@ -804,7 +825,7 @@ public:
         const bool own_ahead = position_clock_ <= 0 || input_active(src_.t - kInputLately, now);
         if (!own_ahead) theta_at(position_tau(), turned_then);
         for (int k = 0; k < 2; ++k) {
-            const AxisParams& p = params_[k];
+            const AxisParams p = in_use(k);
             const double tau = p.tau;
             delta[k] = own_ahead ? glide(k, h) * settings_.rotation_extrapolation : turned_then[k] - src_.theta[k];
             const double g = gain(k);
@@ -859,8 +880,8 @@ public:
         for (int k = 0; k < 2; ++k) {
             const double g = gain(k);
             if (g == 0.0) continue;
-            const double d = settings_.manual_gain ? settings_.manual_delay : params_[k].delay;
-            const double e = g * mouse.filtered(k, a.t + d, b.t + d, b.t + d, params_[k].tau);
+            const double d = settings_.manual_gain ? settings_.manual_delay : in_use(k).delay;
+            const double e = g * mouse.filtered(k, a.t + d, b.t + d, b.t + d, in_use(k).tau);
             expected += e * e;
             observed += (b.theta[k] - a.theta[k]) * (b.theta[k] - a.theta[k]);
         }
@@ -872,13 +893,21 @@ public:
 
     double gain(int axis) const {
         if (settings_.manual_gain) return axis ? settings_.manual_gain_y : settings_.manual_gain_x;
-        return params_[axis].gain;
+        return in_use(axis).gain;
+    }
+    // The axis's model in use: the engine's own turn per count where it is told, else the fitted one (always, with the stick in use: its
+    // gain was fitted with the smoothing and delay beside it).
+    AxisParams in_use(int axis) const {
+        AxisParams p = params_[axis];
+        if (exact_[axis] == 0.0 || settings_.manual_gain || (settings_.use_stick && p.stick_gain != 0.0 && stick.deflected(src_.t - kInputLately, 1e300))) return p;
+        p.gain = exact_[axis]; p.tau = kNoSmoothing; p.delay = 0;
+        return p;
     }
     // The input given up to the newest frame's cutoff that the smoothed camera has not shown yet (radians, one axis; the
     // model's own: sum of g * dc * exp(-(cutoff - s)/tau)), and whether an input model drives the axis at all - the same
     // conditions predict applies the input under.
     bool input_pending(int k, double& out) const {
-        const AxisParams& p = params_[k];
+        const AxisParams p = in_use(k);
         const double tau = p.tau;
         const double settle = std::min(10.0 * tau, kPendingWindow);
         out = 0;
@@ -903,7 +932,7 @@ public:
     // shown degrees past the stop and pulled back each time (2026-11-21). Without an input model (none learned yet, a menu):
     // the newest frame's turn carried on, as before.
     double glide(int k, double h) const {
-        const double tau = params_[k].tau;
+        const double tau = in_use(k).tau;
         double pending = 0;
         if (!input_pending(k, pending)) return velocity_term(tau, src_.w[k], h);
         return tau > 0 ? pending * (1.0 - std::exp(-h / tau)) : 0.0;
@@ -924,7 +953,7 @@ public:
         out[0] = out[1] = 0;
         bool any = false;
         for (int k = 0; k < 2; ++k) {
-            const AxisParams& p = params_[k];
+            const AxisParams p = in_use(k);
             const double tau = p.tau;
             const double settled = std::max(10.0 * tau, 0.05);  // (input older than this counts in full at both)
             const double g = gain(k);
@@ -1415,6 +1444,9 @@ private:
     double latency_ = 0;
     std::deque<double> latencies_;
     double blend_[2] = {0, 0}, blend_t_ = 0;
+    double exact_[2] = {0, 0}, exact_next_[2] = {0, 0};  // set_exact_gain: in use, and for the next frame
+    bool engine_listens_ = false;
+    double moved_back_ = 0;                               // move_times_back, in all
     double display_ahead_ = 0;  // set_display_ahead
     double position_clock_ = 0;  // set_position_clock
     double refresh_interval_ = 0;  // set_refresh_interval

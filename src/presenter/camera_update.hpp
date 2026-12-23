@@ -19,6 +19,23 @@ inline CameraBasis game_basis(const CameraBasis& observed, const CameraUpdate& u
     return {observed.pos, axis(u.game.right), axis(u.game.up), axis(u.game.fwd)};
 }
 
+// The image's camera is not the one the model goes by: turned ahead, or its pitch a view behind the aim's (CameraUpdate::pending_pitch).
+inline bool apart(const CameraUpdate& u) { return view_mode(u.active) || u.pending_pitch != 0; }
+// The camera the model goes by: the game's own, with the pitch its aim had at the read the image is timed by.
+inline CameraBasis aim_basis(const CameraBasis& observed, const CameraUpdate& u, Vec3 up) {
+    const CameraBasis game = game_basis(observed, u);
+    return u.pending_pitch != 0 ? apply_rotation(game, up, 0, u.pending_pitch, game.pos) : game;
+}
+// What is told and is not to be used (Settings::exact_frame_time off), or makes no sense, is as not told.
+inline CameraUpdate told(CameraUpdate u, bool use) {
+    const bool sane = std::isfinite(u.pending_pitch) && std::fabs(u.pending_pitch) < 0.5 &&
+                      std::fabs(u.turn_per_count[0]) < 0.05 && std::fabs(u.turn_per_count[1]) < 0.05;  // (a NaN is neither)
+    if (use && u.aim_qpc && sane) return u;
+    u.aim_qpc = 0;
+    u.turn_per_count[0] = u.turn_per_count[1] = u.pending_pitch = 0;
+    return u;
+}
+
 // Measure the target turn relative to the image on screen.
 inline Prediction from_render(Prediction p, const CameraBasis& render, Vec3 up) {
     const double yaw = yaw_between(render.fwd, p.camera.fwd, up);
@@ -61,7 +78,7 @@ struct RenderHistory {
                  const CameraUpdate& next, std::uint64_t frame, bool cut) {
         previous = prior;
         consecutive = shown && frame == shown + 1 && !cut;
-        corrected = view_mode(old.active) || view_mode(next.active);
+        corrected = apart(old) || apart(next);
     }
     void delta(const CameraBasis& current, Vec3 up, double out[2]) const {
         out[0] = consecutive ? yaw_between(current.fwd, previous.fwd, up) : 0;

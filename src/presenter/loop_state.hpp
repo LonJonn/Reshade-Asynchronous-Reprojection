@@ -211,6 +211,7 @@ struct LoopState {
     void learn_from_fit(const MotionFit& fit);
     bool take_in(int newest, const Settings& settings);
     bool take_in_finish(const Settings& settings);
+    void take_engine_time(const CameraUpdate& update, const Settings& settings);
     bool take_in_start(int newest, const Settings& settings);
     int find_newest();
     bool wait_for_refresh(const Settings& settings, bool generation_aside, bool latewarp_aside);
@@ -247,7 +248,9 @@ struct LoopState {
     CameraUpdate source_update{};
     RenderHistory render_history;
     double source_time = 0;
+    double source_presented = 0;  // (when it came, whatever its time - EngineClock moves that)
     FrameClock frame_clock;
+    EngineClock engine_clock;
     std::uint64_t source_frame = 0;
     bool first_eval = false;
     std::uint32_t last_reset = 0;

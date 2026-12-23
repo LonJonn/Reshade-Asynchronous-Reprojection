@@ -1382,7 +1382,131 @@ static void glide_after_stop() {
     EXPECT(pending_error < velocity_error && pending_error / 24 < 1e-5, "known camera smoothing after a stop");
 }
 
+// E056: a frame timed by its engine's own mouse read.
+static void engine_clock_rules() {
+    EngineClock c;
+    double back = 0, moved = 0, last = 0;
+    std::mt19937 rng(5);
+    std::uniform_real_distribution<double> wait(0.038, 0.052);
+    for (int i = 0; i < 200; ++i) {
+        const double read = 10 + i / 60.0, presented = read + wait(rng);
+        const bool menu = i >= 100 && i < 120;
+        const double t = c.next(presented, menu ? 0.0 : read, back);
+        if (back != 0) { EXPECT(moved == 0 && i == 7, "taken up once, at the 8th told (%d)", i); moved = back; }
+        if (i < 7) EXPECT(t == presented, "not before");
+        else if (!menu) EXPECT(t == read, "told: exactly the read (%d: %.4f, %.4f)", i, t, read);
+        else EXPECT(std::fabs(t - read) < 0.0101 && t > last, "not told: the usual wait before it came (%.4f off)", t - read);
+        last = t;
+    }
+    EXPECT(moved > 0.038 && moved < 0.052, "by the usual wait (%.4f)", moved);
+    EngineClock none;
+    for (int i = 0; i < 50; ++i) EXPECT(none.next(1 + i * 0.016, i % 3 ? 0.0 : 5 + i, back) == 1 + i * 0.016 && back == 0 && !none.known(), "never told, or told nonsense: as it came");
+    EXPECT(none.gain(0, 0.0, 1.0) == 0.0, "and nothing about the gain");
+    EXPECT(c.gain(0, 0.001, 20) == 0.001 && c.gain(0, 0, 22) == 0.001 && c.gain(0, 0, 23.5) == 0, "the gain is kept a while");
+}
+
+// Taking the engine's times up, and giving them up, moves nothing that is shown.
+static void times_moved_back() {
+    PoseModel a, b;
+    PoseSettings ps;
+    ps.freeze_fit = true;
+    ps.auto_fraction = 0.5;
+    a.configure(ps); b.configure(ps);
+    const AxisParams yaw{0.001, 0.005, -0.04, 1, true}, pitch{-0.0008, 0.02, -0.05, 1, true};
+    a.seed(yaw, pitch); b.seed(yaw, pitch);
+    double worst = 0, apart_most = 0;
+    for (int ms = 1; ms < 3000; ++ms) {
+        const double t = ms * 0.001;
+        if (ms % 8 == 0) for (PoseModel* m : {&a, &b}) m->mouse.add(t, 6, ms % 400 < 200 ? 3 : -3);
+        if (ms % 16) continue;
+        if (ms == 1600) { b.move_times_back(0.043); ps.max_horizon += 0.043; b.configure(ps); }
+        if (ms == 2400) { b.move_times_back(-0.043); ps.max_horizon -= 0.043; b.configure(ps); }
+        CameraBasis cam = camera_at(0.75 * t, 0.1 * std::sin(t));
+        cam.pos = {300 * t, 0, 0};
+        const double back = b.moved_back();
+        a.add_source(ms / 16, t, t + 0.02, cam, false, t + 0.02);
+        b.add_source(ms / 16, t - back, t + 0.02, cam, false, t + 0.02);
+        for (double ahead : {0.0, 0.01, 0.03}) {
+            for (PoseModel* m : {&a, &b}) m->set_position_clock(t + 0.021);
+            const Prediction p = a.predict(t + 0.021 + ahead), q = b.predict(t + 0.021 + ahead);
+            worst = std::max({worst, std::fabs(p.yaw - q.yaw), std::fabs(p.pitch - q.pitch), length(p.camera.pos - q.camera.pos)});
+            apart_most = std::max(apart_most, std::fabs(p.yaw));
+        }
+    }
+    EXPECT(worst < 1e-6 && apart_most > 0.005 && std::fabs(b.params(0).delay + 0.04) < 1e-12, "the same picture on either line of time: %.2e off", worst);
+}
+
+// A game that turns by an exact number per count and says when it read the mouse, its images 40 to 56 ms late: shown one report back, the
+// camera is the hand's; and nothing told leaves the camera bit for bit as it was.
+static void told_by_the_engine() {
+    constexpr double gain = 0.001;
+    PoseModel m, plain, zero;
+    PoseSettings ps;
+    ps.freeze_fit = true;
+    for (PoseModel* x : {&m, &plain, &zero}) { x->configure(ps); x->seed({0.0006, 0.02, -0.04, 1, true}, {}); }  // (what was learned: wrong)
+    std::mt19937 rng(9);
+    std::uniform_real_distribution<double> late(0.040, 0.056);
+    std::vector<double> aim(4001, 0.0);
+    double worst = 0;
+    for (int ms = 1; ms <= 4000; ++ms) {
+        const int v = int(std::lround(12 * std::sin(ms * 0.004)));
+        aim[ms] = aim[ms - 1] + v * gain / 8;
+    }
+    long given = 0;
+    double due = 0; int due_ms = 0; std::uint64_t id = 0;
+    for (int ms = 1; ms <= 4000; ++ms) {
+        const double t = ms * 0.001;
+        if (ms % 8 == 0) { const long c = std::lround(aim[ms] / gain) - given; given += c; for (PoseModel* x : {&m, &plain, &zero}) x->mouse.add(t, c, 0); }
+        if (ms % 16 == 0 && ms < 3900) { due = t; due_ms = ms; }
+        if (due_ms && ms == due_ms + 8) {  // (the image comes later than its read, unevenly: its age, not its time, is what varies here)
+            CameraUpdate u{};
+            const CameraBasis cam = camera_at(gain * std::lround(aim[due_ms] / gain), 0);
+            const double now = t + late(rng) - 0.04;
+            m.set_exact_gain(gain, 0, true);
+            m.add_source(++id, due, now, aim_basis(cam, u, kUp), false, now);
+            plain.add_source(id, due, now, cam, false, now);
+            zero.set_exact_gain(0, 0, false);
+            zero.add_source(id, due, now, aim_basis(cam, u, kUp), false, now);
+        }
+        if (ms > 1000) {
+            const Prediction p = m.predict_camera_time(t - 0.008), q = plain.predict(t), r = zero.predict(t);
+            worst = std::max(worst, std::fabs(m.source_theta(0) + p.yaw - aim[ms - 8]));
+            EXPECT(q.yaw == r.yaw && q.pitch == r.pitch && q.horizon == r.horizon, "nothing told: the same bits");
+        }
+    }
+    EXPECT(worst < 0.0035, "the hand's own turn, a report back: %.4f rad off at most", worst);
+
+    // A menu: the mouse moves and the camera does not. Back in play it follows from the first view the engine tells of.
+    PoseModel menu[2];
+    for (int k = 0; k < 2; ++k) {
+        menu[k].configure(ps); menu[k].seed({gain, 0, 0, 1, true}, {});
+        for (int ms = 1; ms <= 1600; ++ms) {
+            if (ms % 8 == 0) menu[k].mouse.add(ms * 0.001, 8, 0);
+            if (ms % 16) continue;
+            const bool back = ms > 1536;
+            menu[k].set_exact_gain(gain, 0, k && back);
+            menu[k].add_source(ms / 16, ms * 0.001, ms * 0.001 + 0.02, camera_at(back ? (ms - 1536) * gain : 0, 0), false, ms * 0.001 + 0.02);
+        }
+    }
+    EXPECT(!menu[0].camera_follows_mouse() && menu[1].camera_follows_mouse(), "after a menu: followed at once where the engine tells");
+
+    // The camera's pitch a view behind the aim's: the model goes by the aim, the warp starts from the image.
+    CameraUpdate u{};
+    const CameraBasis image = camera_at(0.4, 0.1);
+    EXPECT(!fw::apart(u) && elevation(aim_basis(image, u, kUp).fwd, kUp) == elevation(image.fwd, kUp), "none pending: the image's camera");
+    u.aim_qpc = 5; u.pending_pitch = 0.02f; u.turn_per_count[0] = 0.001f;
+    Prediction p;
+    p.camera = aim_basis(image, u, kUp);
+    EXPECT(fw::apart(u) && std::fabs(from_render(p, image, kUp).pitch - 0.02) < 1e-6, "pending: the aim's");
+    EXPECT(told(u, true).aim_qpc == 5 && !told(u, false).aim_qpc && told(u, false).pending_pitch == 0 && told(u, false).turn_per_count[0] == 0, "off: not told");
+    u.pending_pitch = std::numeric_limits<float>::quiet_NaN();
+    EXPECT(!told(u, true).aim_qpc, "nonsense: not told");
+}
+
 int main() {
+    engine_clock_rules();
+    times_moved_back();
+    told_by_the_engine();
     glide_after_stop();
     report_speed_rules();
     view_target_rules();

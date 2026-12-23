@@ -19,7 +19,7 @@ int LoopState::find_newest() {
         const auto& m = sh.slots[i];
         const std::int64_t q = m.qpc_sim_start ? m.qpc_sim_start : m.qpc_constants;
         if (m.state == kReady && m.frame_id < source_frame && m.camera.valid && m.fence_value <= game_done &&
-            seconds(q) > source_time && (newest < 0 || m.frame_id > sh.slots[newest].frame_id)) newest = i;
+            seconds(q) > source_presented && (newest < 0 || m.frame_id > sh.slots[newest].frame_id)) newest = i;
     }
     if (newest >= 0) {
         logf("the game's frame numbers started over (%llu after %llu): following them",
@@ -487,13 +487,15 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             mv_scale.locked[1] = sh.motion_scale_y / s.depth_rect.h;
         }
         const CameraBasis basis = to_basis(cam);
-        const CameraUpdate update = m.update;
+        const CameraUpdate update = told(m.update, settings.exact_frame_time != 0);
         // Frames that come without a simulation time and with an estimated camera (the ReShade path, its motion estimated or found;
         // an upscaler's data alone): timed at the game's steady pace instead of when they were presented (see FrameClock).
         const double presented = seconds(m.qpc_sim_start ? m.qpc_sim_start : m.qpc_constants);
         source_has_sim = m.qpc_sim_start != 0 && !cam.estimated;  // (a marker of the game's alone does not say it is this frame's: Reflex without a camera, Cyberpunk without DLSS)
         if (!m.qpc_sim_start && (s.motion_estimated || cam.estimated)) source_time = frame_clock.next(m.frame_id, presented);
         else { source_time = presented; frame_clock.reset(); }
+        source_presented = source_time;
+        take_engine_time(update, settings);
         source_frame = m.frame_id;
         g_bench.note_frame(m.frame_id, m.qpc_present);
         frame_times.emplace_back(m.frame_id, source_time);
@@ -502,7 +504,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         if (!cam.estimated || camera_followed_now || camera_agrees_now) game_camera_t = now_seconds();  // (the game's camera: see measured_orbit)
         camera_agrees_now = false;
         if (!cam.estimated) sh.presenter.estimate_unreliable_pct = 0;
-        g_app.model.add_source(m.frame_id, source_time, seconds(qpc_now()), game_basis(basis, update), cam.reset != 0, now_seconds(),
+        g_app.model.add_source(m.frame_id, source_time, seconds(qpc_now()), aim_basis(basis, update, g_app.model.world_up()), cam.reset != 0, now_seconds(),
                                cam.position_epoch);
         if (rec(g_app.csv_sources)) {
             const auto& c = cam;
@@ -517,10 +519,11 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             for (float v : c.clip_to_prev_clip) wr(g_app.csv_sources, ",%.7g", v);
             const auto& u = update;
             // (fed_x, fed_y: the retired legacy mouse input's columns, kept for the recordings' layout - always 0 since E020)
-            wr(g_app.csv_sources, ",0,0,%llu,%s,%s,%ld,%lld,%lld,%lld,%.0f,%.0f,%.0f,%.0f,%.8f,%.8f,%u,%.6f\n",
+            wr(g_app.csv_sources, ",0,0,%llu,%s,%s,%ld,%lld,%lld,%lld,%.0f,%.0f,%.0f,%.0f,%.8f,%.8f,%u,%.6f,%lld,%.0f\n",
                static_cast<unsigned long long>(sh.session),
                camera_mode_name(u.requested), camera_mode_name(u.active), u.reason, u.read_qpc, u.render_qpc, u.report_qpc,
-               u.unread[0], u.unread[1], u.forecast[0], u.forecast[1], u.applied[0], u.applied[1], u.report_times, 0.0);
+               u.unread[0], u.unread[1], u.forecast[0], u.forecast[1], u.applied[0], u.applied[1], u.report_times, 0.0,
+               u.aim_qpc, source_time * double(g_qpc_frequency));
         }
         game_has_hud_layers = s.has_hudless && s.has_ui && settings.use_ui_tags;
         // With trusted HUD layers the NVIDIA path routes the exact viewmodel mask directly to
@@ -753,6 +756,22 @@ bool LoopState::take_in(int newest, const Settings& settings) {
     }
     take_in_finish(settings);
     return true;
+}
+
+// The frame's time from its engine's own mouse read, where that is told (EngineClock): source_time, and the model's past with it when the
+// engine's times are taken up or given up, so that the camera shown does not jump.
+void LoopState::take_engine_time(const CameraUpdate& update, const Settings& settings) {
+    double back = 0;
+    if (settings.exact_frame_time) source_time = engine_clock.next(source_time, seconds(update.aim_qpc), back);
+    else if (engine_clock.known()) { back = -g_app.model.moved_back(); engine_clock.reset(); }
+    if (back != 0) {
+        g_app.model.move_times_back(back);
+        zero_offset -= back;
+        for (auto& f : frame_times) f.second -= back;
+        logf(back > 0 ? "frame times: by the engine's own mouse read, %.1f ms before the images come" : "frame times: by when the images come (%.1f ms later)", std::fabs(back) * 1000.0);
+    }
+    g_app.model.set_exact_gain(engine_clock.gain(0, update.turn_per_count[0], source_time), engine_clock.gain(1, update.turn_per_count[1], source_time),
+                               update.turn_per_count[0] != 0 || update.turn_per_count[1] != 0);
 }
 
 // What the intake's motion fits teach (they come back a few frames later): the motion vectors' scale and whether the

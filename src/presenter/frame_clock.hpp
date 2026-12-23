@@ -48,4 +48,52 @@ private:
     std::deque<double> intervals_;
 };
 
+// The time of a frame whose engine says when it read the mouse for that view (CameraUpdate::aim_qpc). The picture is presented to us some
+// 40 ms after that, and not evenly (S.T.A.L.K.E.R. 2: 38 to 52 ms), so the time it is presented says neither how old its aim is nor
+// how far apart two frames are. Told, the frame has the time of that read. Not told (a menu, a cutscene, an image not paired), it has the time
+// it was presented less the usual wait, so the frames stay on one line of time. Nothing changes before kNeed frames were told.
+class EngineClock {
+public:
+    static constexpr std::size_t kNeed = 8, kKeep = 31;
+    static constexpr double kMost = 0.2;  // (a wait longer than this, or none: not this frame's read)
+    // presented, read (0: not told): s. move_back: not 0 once, as the engine's times are taken up: by how much the frames so far lie earlier.
+    double next(double presented, double read, double& move_back) {
+        move_back = 0;
+        const bool told = read > 0 && presented > read && presented - read < kMost;
+        if (told) {
+            waits_.push_back(presented - read);
+            if (waits_.size() > kKeep) waits_.pop_front();
+        }
+        if (!known_ && waits_.size() >= kNeed) { known_ = true; move_back = usual(); }
+        if (!known_) return presented;
+        double t = told ? read : presented - usual();
+        if (t <= last_ && presented > presented_) t = std::min(last_ + 0.001, presented);  // (never back)
+        last_ = t;
+        presented_ = presented;
+        return t;
+    }
+    bool known() const { return known_; }
+    double usual() const {
+        if (waits_.empty()) return 0;
+        std::deque<double> v = waits_;
+        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+        return v[v.size() / 2];
+    }
+    // The turn per count told last, for a frame at time t: kept over the frames that do not tell one, for a while (what is learned instead
+    // is an average over scopes and all, and was up to 9 degrees off in such gaps - E056). 0: none, the learned one.
+    double gain(int axis, double told, double t) {
+        if (told != 0) { gain_[axis] = told; gain_t_[axis] = t; }
+        else if (!(t - gain_t_[axis] < kGainKept)) gain_[axis] = 0;
+        return known_ ? gain_[axis] : 0.0;
+    }
+    static constexpr double kGainKept = 3.0;
+    void reset() { *this = {}; }
+
+private:
+    double gain_[2] = {}, gain_t_[2] = {-1e300, -1e300};
+    std::deque<double> waits_;
+    double last_ = 0, presented_ = 0;
+    bool known_ = false;
+};
+
 }  // namespace fw

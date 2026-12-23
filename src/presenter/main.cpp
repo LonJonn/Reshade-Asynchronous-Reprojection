@@ -84,7 +84,7 @@ void open_recordings() {
             "frame,qpc_sim,qpc_constants,qpc_present,qpc_ingest,px,py,pz,fx,fy,fz,ux,uy,uz,rx,ry,rz,fov,aspect,reset,mouse_gate,has_depth,has_hudless,"
             "p00,p01,p02,p03,p10,p11,p12,p13,p20,p21,p22,p23,p30,p31,p32,p33,"
             "c00,c01,c02,c03,c10,c11,c12,c13,c20,c21,c22,c23,c30,c31,c32,c33,fed_x,fed_y,"
-            "run_id,requested,active,reason,read_qpc,render_qpc,report_qpc,unread_x,unread_y,forecast_x,forecast_y,turn_yaw,turn_pitch,report_times,overscan_shown");
+            "run_id,requested,active,reason,read_qpc,render_qpc,report_qpc,unread_x,unread_y,forecast_x,forecast_y,turn_yaw,turn_pitch,report_times,overscan_shown,aim_qpc,frame_time");
         {
             std::string header = "frame,mode,near_spots,measured,turn2,motion_dot_turn,w_turn2,w_motion_dot_turn,w_sum_x1000,share_sum_x250,"
                                  "motion_len_x10,turn_len_x10,info_sum,motion_over_2turn";
@@ -276,7 +276,8 @@ void save_profile() {
     // (a model that explains the camera poorly is not saved: the last good one stays - see kMinFitQuality)
     if (x.quality < kMinFitQuality || y.quality < kMinFitQuality) return;
     std::ostringstream out;
-    out << 4 << ' ' << x.gain << ' ' << x.tau << ' ' << x.delay << ' ' << y.gain << ' ' << y.tau << ' ' << y.delay << ' '
+    const double back = g_app.model.moved_back();  // (saved, as they are loaded, against when the images come)
+    out << 4 << ' ' << x.gain << ' ' << x.tau << ' ' << x.delay - back << ' ' << y.gain << ' ' << y.tau << ' ' << y.delay - back << ' '
         << x.stick_gain << ' ' << x.stick_power << ' ' << y.stick_gain << ' ' << y.stick_power << ' ' << x.quality << ' ' << y.quality << '\n';
     g_files.replace(g_app.profile_path, out.str());  // (written by the file thread: see FileWriter)
 }
