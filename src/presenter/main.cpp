@@ -251,7 +251,7 @@ struct SequenceRecorder {
                     if (it != lines.end()) { line = std::move(it->second); lines.erase(lines.begin(), std::next(it)); }
                 }
                 if (line.empty()) continue;
-                bytes += f.colour.size() + f.depth.size() + f.motion.size() + f.ui.size() + f.stencil.size();
+                bytes += f.colour.size() + f.depth.size() + f.motion.size() + f.ui.size();
                 clip.emplace_back(std::move(line), std::move(f));
                 if (bytes > kRecMaxBytes) active = false;
                 continue;
@@ -289,12 +289,6 @@ struct SequenceRecorder {
                 for (int k = 0; k < 4; ++k) if (!blocks[k]->empty()) std::fwrite(blocks[k]->data(), 1, blocks[k]->size(), out);
                 std::fclose(out);
                 written += sizeof(head) + sizeof(sizes) + sizes[0] + sizes[2] + sizes[4] + sizes[6];
-            }
-            // (StencilMask=1: the game's stencil on the depth's grid, a byte a pixel - seq_replay reads it when it is there)
-            if (!f.stencil.empty() && _wfopen_s(&out, (dir / (L"stencil_" + std::to_wstring(i) + L".bin")).c_str(), L"wb") == 0 && out) {
-                std::fwrite(f.stencil.data(), 1, f.stencil.size(), out);
-                std::fclose(out);
-                written += f.stencil.size();
             }
             clip[i].second = RecordedFrame{};  // (its memory back as soon as it is written)
         }
@@ -636,7 +630,6 @@ struct VramMonitor {
 // Feature test (development - Settings::dev_features_off, the panel's "Feature test", shown with ShowAllSettings=1): each
 // category of work switched off over the settings by what it does in the picture, so that a game shows what each costs and
 // what it gives. Each change first writes the GPU lines of the time before it (main loop, g_feature_flush), then the new state.
-bool g_flow_light_env = false;     // (FlowLight, off unless =1 - FW_FLOW_LIGHT: it moved edges in scenes without game vectors)
 std::uint32_t g_features_off = 0;  // (the categories off as last applied)
 std::uint32_t g_features_before = 0;
 bool g_feature_flush = false;      // (a change: the GPU lines now, for the time before it)
@@ -665,7 +658,6 @@ void apply_feature_test(Settings& s, Renderer& renderer) {
     renderer.set_pass_limits(!(off & kDevLimits));
     renderer.set_hud_sparse(!(off & kDevProgressive));
     renderer.set_progressive_exact(!(off & kDevProgressive));
-    renderer.set_flow_light(g_flow_light_env && !(off & kDevProgressive));
     if (off == g_features_off) return;
     const std::uint32_t now_off = off & ~g_features_off;
     if (now_off & kDevCarried) renderer.release_reticle_layers();  // (made again once they are used again)
@@ -975,9 +967,6 @@ void render_thread() {
     bool fx_drawing = false;
     {
         const auto env_on = [](const wchar_t* name) { wchar_t v[4]{}; return GetEnvironmentVariableW(name, v, 4) && v[0] == L'1'; };
-        g_flow_light_env = env_on(L"FW_FLOW_LIGHT");
-        renderer.set_flow_light(g_flow_light_env);
-        if (g_flow_light_env) logf("XPAR's own motion estimate with fewer refinements (development: FlowLight)");
         {   // (on by default since 2026-11-29: UiTagHdr=0 lays an 8-bit UI layer on an HDR picture as stored, as before)
             wchar_t v[4]{};
             if (GetEnvironmentVariableW(L"FW_UI_TAG_HDR", v, 4) && v[0] == L'0') {
@@ -1881,17 +1870,11 @@ void render_thread() {
                 // Two independent parts of the no-warp mask: the HUD (only games without HUD layers) and
                 // what moves with the camera (every game: third-person character, first-person weapon).
                 const bool hud_mask = settings.no_warp_mask && !game_has_hud_layers && s.has_depth;
-                // (MotionReference, development - FW_MOTION_REF: what moves with the screen by the game's vectors alone, Renderer::set_motion_reference -
-                // held and shown along its own motion between game frames; no follow share, no character hold)
-                static const bool motion_ref = GetEnvironmentVariableW(L"FW_MOTION_REF", nullptr, 0) != 0;
-                // (StencilMask=1, development: the character from the game's stencil - see Renderer::stencil_character)
-                static const bool stencil_mask = GetEnvironmentVariableW(L"FW_STENCIL_MASK", nullptr, 0) != 0;
-                renderer.set_motion_reference(motion_ref);
-                const bool attached_mask = !hybrid_skip_generic && (settings.keep_attached || motion_ref) && s.has_depth && s.has_motion;
+                const bool attached_mask = !hybrid_skip_generic && settings.keep_attached && s.has_depth && s.has_motion;
                 const bool mask = hud_mask || attached_mask;
                 // E036B: In single-queue verified NVIDIA hybrid with no generic mask or kPObject consumer on this frame,
                 // run fit-only motion analysis (no kPObject allocation/writes) while keeping all scale/camera fit math.
-                const bool analyze_fit_only = hybrid_skip_generic && hybrid_module_logged && !mask && !motion_ref && !stencil_mask &&
+                const bool analyze_fit_only = hybrid_skip_generic && hybrid_module_logged && !mask &&
                                               !dump_requested && dump_stage == 0 && !g_rec.active && !settings.show_mask;
                 // Every frame with depth and motion vectors is analysed, whatever is kept still: besides the masks
                 // (and the shelved object interpolation) the analysis gives the per-frame fit that locks the motion
@@ -1916,36 +1899,14 @@ void render_thread() {
                                         float(mv_scale.scale(1, s.depth_rect.h)), mv_scale.valid, cam.depth_inverted != 0,
                                         settings.near_camera_rule != 0, settings.turn_rule != 0, m.frame_id, floor_pivot_depth,
                                         analyze_fit_only);
-                if (stencil_mask)
-                    renderer.stencil_character(s, cam.view_to_clip, cam.clip_to_prev_clip, float(mv_scale.scale(0, s.depth_rect.w)), float(mv_scale.scale(1, s.depth_rect.h)),
-                                               mv_scale.valid, cam.depth_inverted != 0);
                 // (2: the viewmodel mask's first-person depth slice - Renderer::viewmodel_character, with the mask on and its coverage in)
                 sh.presenter.character_source = renderer.character_source();
                 {
                     static std::uint32_t was = 0;
                     if (sh.presenter.character_source != was)
                         logf("character mask: %s", sh.presenter.character_source == 2 ? "the viewmodel mask's first-person depth slice"
-                                                   : sh.presenter.character_source == 1 ? "the game's depth-stencil" : "estimated from the motion");
+                                                   : "estimated from the motion");
                     was = sh.presenter.character_source;
-                }
-                if (stencil_mask) {  // (development: how often the stencil came, and the character was found - and each switch, why)
-                    static std::uint64_t last_frame = 0;
-                    static int frames = 0, without = 0, found = 0, gaps = 0;
-                    static bool was_found = false;
-                    ++frames;
-                    if (!s.has_stencil) ++without;
-                    if (last_frame && m.frame_id != last_frame + 1) ++gaps;
-                    last_frame = m.frame_id;
-                    const bool now = renderer.character_source() == 1;
-                    if (now) ++found;
-                    if (now != was_found)
-                        logf("stencil: %s at frame %llu (stencil %s, %s)", now ? "found" : "lost", static_cast<unsigned long long>(m.frame_id),
-                             s.has_stencil ? "in" : "missing", renderer.stencil_report().c_str());
-                    was_found = now;
-                    if (frames == 300) {
-                        logf("stencil: of 300 frames taken in, %d without the stencil, %d found, %d after a game frame skipped", without, found, gaps);
-                        frames = without = found = gaps = 0;
-                    }
                 }
                 {   // (the panel's Relearn - or the test bench's: the presenter's scores start over too - kept, the add-on was handed
                     // the same point again a second later, EDF6 2026-11-24. The add-on's own drops keep them: see hud_learn.cpp)
@@ -1968,7 +1929,7 @@ void render_thread() {
                     rec_share_mode = -1; rec_orbit = false;
                     // (or by the share of the turn each spot follows, Settings::follow_share: against the camera's whole motion
                     // when the warp turns around an orbit, as it does then)
-                    const bool sharing = settings.follow_share != 0 && attached_mask && !motion_ref;
+                    const bool sharing = settings.follow_share != 0 && attached_mask;
                     if (sharing) {
                         if (!was_sharing) renderer.reset_share();
                         const bool orbit_warp = measured_orbit() && g_app.model.orbit() > 0;
@@ -2009,7 +1970,7 @@ void render_thread() {
                         wr(g_app.csv_share, "\n");
                     }
                     was_sharing = sharing;
-                    const bool holding = !sharing && !motion_ref && settings.hold_characters != 0 && attached_mask && mv_scale.valid;
+                    const bool holding = !sharing && settings.hold_characters != 0 && attached_mask && mv_scale.valid;
                     if (holding) {
                         if (!was_holding) renderer.reset_still();
                         renderer.hold_characters(s, cam.clip_to_prev_clip, cam.view_to_clip, mv_scale.valid, cam.depth_inverted != 0);
@@ -2026,7 +1987,7 @@ void render_thread() {
                     if (!settings.game_hud_layers) renderer.reset_layer_trust();
                     renderer.build_no_warp_mask(for_mask, cam.clip_to_prev_clip, hud_mask, s.has_motion && mv_scale.valid, attached_mask,
                                                 cam.depth_inverted != 0, settings.hud_from_scene == 2,
-                                                settings.hold_reticles != 0, settings.follow_share != 0 && !motion_ref);
+                                                settings.hold_reticles != 0, settings.follow_share != 0);
                     if (++mask_builds >= 300 && diag()) {
                         mask_builds = 0;
                         const HudStats hs = renderer.take_hud_stats();

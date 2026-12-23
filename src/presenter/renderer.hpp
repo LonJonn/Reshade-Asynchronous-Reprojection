@@ -45,7 +45,6 @@ struct IngestedSource {
     // HUD learning (the add-on's hud_learn): where the final picture differs from a copy taken at a candidate point.
     bool has_probe = false;
     std::uint32_t hud_candidate = 0;
-    bool has_stencil = false;  // the game's stencil on the depth's grid, in kPStencil (StencilMask=1, development - see stencil_character)
     bool has_viewmodel = false;  // the first-person models' coverage, in kPVmCover (the viewmodel mask - see take_viewmodel)
     std::uint32_t hud_learned = 0;  // the UI coverage is the learned point's (1), or empty: it did not draw (2)
 };
@@ -57,7 +56,6 @@ struct RecordedFrame {
     std::uint64_t tag = 0;
     std::uint32_t cw = 0, ch = 0, dw = 0, dh = 0;
     std::vector<std::uint8_t> colour, depth, motion, ui;
-    std::vector<std::uint8_t> stencil;  // (StencilMask=1: the game's stencil on the depth's grid, R8 - empty without; stencil_<i>.bin)
 };
 
 // HUD detection frames: learned from, skipped for too few telling pixels, or held back by the
@@ -232,20 +230,8 @@ public:
     void analyze_motion(const IngestedSource& src, const float clip_to_prev_clip[16], float scale_x, float scale_y, bool scale_valid,
                         bool depth_inverted = true, bool near_rule = true, bool turn_rule = false, std::uint64_t frame = 0,
                         float floor_pivot_depth = 0.0f, bool fit_only = false);
-    // StencilMask=1 (development, plan_character_coordinates.md option 2): the player's character from the game's depth-stencil, after
-    // analyze_motion. The stencil values that mark characters are learned from the analysis (the share of each value's pixels it finds
-    // attached to the camera); their pixels outline the characters, and the player's is the one the analysis finds attached while the camera
-    // turns - or, still, last frame's (moved along the motion vectors). Its pixels are attached; the analysis' attached pixels beside it,
-    // unmarked, are not. scale: the analysis' (raw -> uv). character_source(): 1 while the stencil gives the character (the panel says it).
-    void stencil_character(const IngestedSource& src, const float view_to_clip[16], const float clip_to_prev[16], float scale_x, float scale_y,
-                           bool scale_valid, bool depth_inverted = true);
     // (2: the viewmodel mask's first-person depth slice - see viewmodel_character)
-    std::uint32_t character_source() const { return sten_found_ ? 1u : vm_character_ ? 2u : 0u; }
-    std::string stencil_report() const {  // (development: the values taken, turning, found)
-        std::string t = "values";
-        for (int v = 0; v < 256; ++v) if ((sten_set_[v >> 5] >> (v & 31)) & 1u) t += " " + std::to_string(v);
-        return t + (sten_turning_ ? ", turning" : ", still") + (sten_found_ ? ", found" : ", not found");
-    }
+    std::uint32_t character_source() const { return vm_character_ ? 2u : 0u; }
     // The motion analysis holds what stays on screen only where the camera rig carries it (see cs_analyze, flag 2048):
     // not objects the player follows by turning.
     void set_rig_check(bool on) { rig_check_ = on; }
@@ -254,8 +240,6 @@ public:
     // (the share's spread: 0 as before - kept apart by kind; 1 by distance alone; 2 also not across a depth step; 3 as 2,
     // twice as far)
     void set_share_spread(int mode) { share_spread_ = mode; }
-    // (the shares the warp applies blended across seams within a surface - see cs_share_seam)
-    void set_share_seam(bool on) { share_seam_ = on; }
     // A HUD layer taken from the frame and the HUD-less picture for a game that sends no layer (see cs_hudless_ui) - with the
     // option that splits them ("Keep HUD still"), else the HUD where the two differ, held, as before.
     void set_ui_from_hudless(bool on) { ui_from_hudless_ = on; }
@@ -264,8 +248,6 @@ public:
     bool layer_linear() const { return layer_linear_; }
     bool layer_fits() const { return layer_fits_; }
     void set_hud_keep_check(bool on) { hud_keep_check_ = on; }
-    // Development: the attached rule (set_attached_carried) with XPAR's own motion estimate too - off: only with the game's vectors.
-    void set_attached_estimated(bool on) { attached_est_ = on; }
     // (the share measured against the camera's whole motion - see share_measure_at, flag 256)
     void set_share_whole(bool on) { share_whole_ = on; }
     // (this frame's projection differs from the one before - a zoom: what the camera carries learns nothing from it, see
@@ -275,14 +257,7 @@ public:
     void set_flow_stamps(bool on) { flow_stamps_ = on; }  // (development: see kPassFlowStart)
     void set_share_stamps(bool on) { share_stamps_ = on; }  // (development: see kPassAnalyzeOnly)
     void set_ret_cells_old(bool on) { ret_cells_old_ = on; }  // (development: the sight cells by the loop - see cs_ret_cells_flat)
-    // Development: the no-warp mask's boundaries smoothed - see cs_mask_smooth.
-    void set_mask_smooth(bool on) { mask_smooth_ = on; }
-    // Development: the attached rule by the share a spot takes (its band's times its own), not its own against its band - cs_share_up.
-    void set_att_absolute(bool on) { att_absolute_ = on; }
     void set_share_scenery(bool on) { share_scenery_ = on; }  // (see cs_share_up, flag 262144)
-    // MotionReference (development, FW_MOTION_REF): what moves with the screen, not the world, by the game's vectors against the
-    // camera alone - kept off the camera's warp and shown along its own motion between game frames (cs_ref_pick)
-    void set_motion_reference(bool on) { motion_ref_ = on; }
     // The motion estimate's textures released (once the game gives its own motion vectors; made again if needed).
     void release_own_motion() { for (const PrivateId id : {kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB}) if (private_[id].texture) retire(id); }
     void set_outline_wide(bool on) { outline_wide_ = on; }  // (the held outline two render pixels wide)
@@ -313,7 +288,6 @@ public:
     // (development, same plan: with XPAR's own motion estimate and the camera known, fill_from_camera gives the scenery the
     // camera's motion - the estimate's kept where it moves on its own, see cs_camera_fill flag 1)
     void set_camera_scenery(bool on, float gate_px = 2.0f, bool by_confidence = false) { camera_scenery_ = on; camera_scenery_gate_ = gate_px; camera_scenery_conf_ = by_confidence; }
-    void set_flow_light(bool on) { flow_light_ = on; }  // (XPAR's own motion estimate with fewer refinements - see estimate_flow; off by default since 2026-11-25: dev key FlowLight=1)
     // Sequence recording (development, see record_frame): queue the frame just taken in; collect finished ones.
     static constexpr int kRecSlots = 16;  // (with frame generation up to 5 a game frame: the frame, 3 generated images, a display)
     bool record_frame(std::uint64_t tag, bool ui);
@@ -440,7 +414,7 @@ private:
         DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
         D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     };
-    enum PrivateId { kPBackbuffer, kPHudless, kPUi, kPDepth, kPMotion, kPZeroUi, kPOutput, kPObject, kPObjKindA, kPObjKindB, kPPrevious, kPHudScore, kPMask, kPScene, kPAttached, kPWorld, kPRamp, kPHudKind, kPStashColor, kPStashDepth, kPStashMotion, kPStashHudless, kPStash2Color, kPStash2Hudless, kPStash2Depth, kPStash2Motion, kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB, kPRetCells, kPRetEncl, kPHudLearned, kPHudTiles, kPStill, kPGrowA, kPGrowB, kPProbe, kPProbeTilesA, kPProbeTilesB, kPShareA, kPShareB, kPShareT, kPShare, kPShareT2, kPShareHalf, kPRecColour, kPRecUi, kPShareSeam, kPAttHist, kPMaskRaw, kPGunMove, kPMotionProbe, kPMotionGame, kPStencil, kPStenCellsA, kPStenCellsB, kPStenMask, kPStenGrowA, kPStenGrowB, kPStenAge, kPStenLumaA, kPStenLumaB, kPStenElig, kPStenFringeA, kPStenFringeB, kPDepthVA, kPDepthVB, kPShareSm, kPShareSmA, kPProbeFoot, kPLayerPrev, kPVmCover, kPCount };
+    enum PrivateId { kPBackbuffer, kPHudless, kPUi, kPDepth, kPMotion, kPZeroUi, kPOutput, kPObject, kPObjKindA, kPObjKindB, kPPrevious, kPHudScore, kPMask, kPScene, kPAttached, kPWorld, kPHudKind, kPStashColor, kPStashDepth, kPStashMotion, kPStashHudless, kPStash2Color, kPStash2Hudless, kPStash2Depth, kPStash2Motion, kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB, kPRetCells, kPRetEncl, kPHudLearned, kPHudTiles, kPStill, kPGrowA, kPGrowB, kPProbe, kPProbeTilesA, kPProbeTilesB, kPShareA, kPShareB, kPShareT, kPShare, kPShareT2, kPShareHalf, kPRecColour, kPRecUi, kPAttHist, kPMotionProbe, kPMotionGame, kPProbeFoot, kPLayerPrev, kPVmCover, kPCount };
 
     static const PrivateId kCapture[];
     bool create_pipelines(std::string& error);
@@ -531,23 +505,20 @@ private:
     int share_spread_ = 0;
     bool flow_ui_ = false, flow_ui_masked_ = false;  // (the motion estimate this frame: the HUD layer given / left out - fl_under_hud)
     bool ui_synth_last_ = false, unblend_exact_ = false;  // (kPUi holds the layer cs_hudless_ui made from the last frame)
-    bool share_whole_ = false, att_hist_valid_ = false, ui_from_hudless_ = true, share_seam_ = false, hud_keep_check_ = false, attached_est_ = false, attached_carried_ = true, outline_wide_ = false, game_vectors_ = false;
+    bool share_whole_ = false, att_hist_valid_ = false, ui_from_hudless_ = true, hud_keep_check_ = false, attached_carried_ = true, outline_wide_ = false, game_vectors_ = false;
     bool ret_cells_old_ = false;
-    bool mask_smooth_ = false;
-    bool att_absolute_ = false, motion_ref_ = false, ref_built_ = false, ref_frac_built_ = false;
     bool share_scenery_ = true;
     std::uint32_t motion_channels_ = 0, srv_motion_channels_ = 0;  // (SlotMeta::motion_channels now, and in the view made)
-    bool progressive_exact_ = true, flow_light_ = false;
+    bool progressive_exact_ = true;
     bool share_orbit_ = false, projection_changed_ = false, flow_stamps_ = false, share_stamps_ = false;
     bool pass_limits_ = true;
     std::uint32_t hud_sparse_turn_ = 0;
     bool hud_marks_valid_ = false;  // (see cs_hud_count's flag 4096)
     int hud_sparse_ = true, hud_full_left_ = 16;
     struct RecSlot {
-        ComPtr<ID3D12Resource> buffer[5];  // colour, depth, motion, coverage, stencil
-        D3D12_PLACED_SUBRESOURCE_FOOTPRINT foot[5] = {};
-        std::uint32_t width[5] = {}, height[5] = {};
-        bool has_stencil = false;
+        ComPtr<ID3D12Resource> buffer[4];  // colour, depth, motion, coverage
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT foot[4] = {};
+        std::uint32_t width[4] = {}, height[4] = {};
         std::uint64_t tag = 0, fence = 0;
         bool has_ui = false;
         std::atomic<int> state{0};  // 0 free, 1 queued on a list, 2 submitted (its fence known) - see take_recorded
@@ -559,8 +530,7 @@ private:
     bool learning_stalled_ = true;
     std::uint32_t detection_idle_ = 0;  // game frames since the HUD was last detected (build_no_warp_mask)
     std::uint32_t scene_idle_ = 0;      // game frames since the upscaler's output last came (ingest)
-    ComPtr<ID3D12PipelineState> cs_attached_, cs_ref_pick_, cs_ref_frac_, cs_depth_vec_, cs_share_weights_, cs_ref_raw_, cs_share_rows_, cs_share_cols_, cs_analyze_, cs_reduce_, cs_hud_, cs_mask_, cs_clear_score_, cs_hud_count_, cs_clear_counts_, cs_hud_apply_, cs_hud_gate_, cs_sample_, cs_tint_, cs_hud_tiles_, cs_hud_spread_, cs_scene_clear_, cs_scene_accum_, cs_scene_finish_, cs_scene_tiles_, cs_scene_hud_, cs_scene_grey_, cs_scene_grey_finish_, cs_scene_wash_, cs_scene_wash_finish_, cs_mask_smooth_, cs_hudless_ui_, cs_hudless_keep_, cs_layer_unblend_, cs_layer_seam_clear_, cs_flow_luma_, cs_flow_feat_, cs_flow_search_, cs_flow_search_par_, cs_flow_lk_, cs_flow_median_, cs_flow_motion_, cs_flow_fill_, cs_camera_fill_, cs_probe_tiles_, cs_probe_clear_, cs_probe_score_, cs_share_measure_, cs_share_blur_, cs_share_bins_, cs_share_final_, cs_share_up_, cs_share_seam_, cs_att_hist_, cs_rec_down_, cs_vm_character_;
-    ComPtr<ID3D12PipelineState> cs_sten_clear_, cs_sten_hist_, cs_sten_cells_, cs_sten_flood_, cs_sten_apply_, cs_sten_count_, cs_sten_grow_init_, cs_sten_grow_, cs_sten_age_, cs_sten_close_, cs_sten_comp_clear_, cs_sten_comp_count_, cs_sten_comp_max_, cs_sten_prune_, cs_sten_luma_, cs_sten_elig_, cs_sten_fringe_, cs_sten_fringe_apply_;
+    ComPtr<ID3D12PipelineState> cs_attached_, cs_analyze_, cs_reduce_, cs_hud_, cs_mask_, cs_clear_score_, cs_hud_count_, cs_clear_counts_, cs_hud_apply_, cs_hud_gate_, cs_sample_, cs_tint_, cs_hud_tiles_, cs_hud_spread_, cs_scene_clear_, cs_scene_accum_, cs_scene_finish_, cs_scene_tiles_, cs_scene_hud_, cs_scene_grey_, cs_scene_grey_finish_, cs_scene_wash_, cs_scene_wash_finish_, cs_hudless_ui_, cs_hudless_keep_, cs_layer_unblend_, cs_layer_seam_clear_, cs_flow_luma_, cs_flow_feat_, cs_flow_search_, cs_flow_search_par_, cs_flow_lk_, cs_flow_median_, cs_flow_motion_, cs_flow_fill_, cs_camera_fill_, cs_probe_tiles_, cs_probe_clear_, cs_probe_score_, cs_share_measure_, cs_share_blur_, cs_share_bins_, cs_share_final_, cs_share_up_, cs_att_hist_, cs_rec_down_, cs_vm_character_;
     // Sight reticles (option): where a sight's window is (see cs_ret_enclose).
     ComPtr<ID3D12PipelineState> cs_ret_cells_, cs_ret_cells_flat_, cs_ret_enclose_, cs_ret_args_, cs_ret_connect_;
     ComPtr<ID3D12Resource> ret_buf_;  // the window cells counted (cs_ret_enclose)
@@ -656,16 +626,6 @@ private:
     ComPtr<ID3D12Resource> partials_, sums_, fit_readback_;
     UINT partial_groups_ = 0;
     bool fit_pending_[kRing] = {};
-    // (stencil_character: the histogram of stencil values - all pixels, attached ones - and its readback; the values' sums kept over frames,
-    // the values taken as the character's, whether it was found lately)
-    ComPtr<ID3D12Resource> sten_hist_, sten_readback_, sten_comp_;  // (sten_comp_: the player's pieces - see cs_sten_prune)
-    UINT sten_comp_n_ = 0;
-    bool sten_flip_ = false, sten_fringe_valid_ = false;  // (the fringe's brightness and verdict: this frame's and the one before - see cs_sten_elig)
-    bool sten_pending_[kRing] = {};
-    double sten_n_[256] = {}, sten_a_[256] = {}, sten_total_ = 0;
-    std::uint32_t sten_set_[8] = {};
-    bool sten_found_ = false, sten_ingested_ = false, sten_turning_ = false, sten_prev_ = false;
-    void sten_learn(const std::uint32_t* counts);
     std::uint64_t fit_frame_[kRing] = {};
     bool fit_ready_ = false;
     bool keep_previous_ = false, previous_valid_ = false, previous_from_hudless_ = false, ingested_ = false, last_had_hudless_ = false;

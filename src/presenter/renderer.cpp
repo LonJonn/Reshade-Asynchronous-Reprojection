@@ -933,17 +933,12 @@ RWTexture2D<float> ah_u : register(u0);
     // around an orbited character - just past its near-camera distance, up to a third of the screen in the synthetic orbit -
     // and held it, scenery +6%; the floor follows its band's share, kept near 1. Only with the game's motion vectors: with
     // XPAR's own estimate the character's false edges grew by 5-9%, synthetic)
-    // (flag 131072, development: the share it takes - its band's times its own - under the cut, not its own against its band. At
-    // a first-person gun's distance nothing but what the camera carries: the band learned ~0.1 there, the gun following 0.06 of
-    // the turn is "all of its band" - not ruled attached, not marked carried, warped as scenery by the strafe at hand's length:
-    // Cyberpunk captures 10-11, strafing without turning)
     // (flag 262144 - set_share_scenery: what the analysis finds scenery, and neither attached nor moving now or in the last
     // frames (cs_att_hist), follows whatever was learned at the spot: a share left over on a flat wall - 0.2-0.4 next to 1 where
     // the rifle had just wiped it, RE Requiem seq_2 - moved the two sides apart and opened a strip at each step, filled from
     // the memory: the streaks)
     if ((flags & 262144) && !own0 && su_att_t.Load(int3(pr, 0)) < 0.5) kept = float3(1, 1, 1);
-    const float ruled = (flags & 131072) ? share_band(d0).x * kept.x : kept.x;
-    if ((flags & 1024) && ruled < ((flags & 32768) ? 0.3 : (flags & 16384) ? 0.5 : 0.75)) {  // (dev: 16384 / 32768 lower cuts)
+    if ((flags & 1024) && kept.x < 0.3) {
         if (flags & 8192) kept.xy *= 1.0 - su_att_t.Load(int3(pr, 0));  // (by how much of the last frames it was attached - cs_att_hist)
         else if (su_object_t.Load(int3(pr, 0)).w > 1.5) kept.xy = 0;
     }
@@ -965,35 +960,6 @@ RWTexture2D<float> ah_u : register(u0);
     const bool by_kind = (flags & 64) && ((flags & 8192) ? su_att_t.Load(int3(pr, 0)) >= 0.5 : su_object_t.Load(int3(pr, 0)).w > 1.5);
     const float x = d0;
     sf_share_u[pr] = float4(turned, moved, 0.5 * saturate((log2(max(x, 1e-12)) + 30.0) / 32.0) + (kept.x < 0.5 || by_kind ? 0.5 : 0.0));
-}
-// Seams blended (set_share_seam - the user's design, 2026-10-21): the shares the warp applies, after every cut (share_kept's
-// floor, the attached rule) - spread once more along each surface, a little: where two parts of one body at about the same
-// distance follow different shares - Leon's head lagging a turn's start, 0.3, beside his body, 0 - the shares ramp across
-// the seam and the two meet in the middle, a gentle stretch, instead of one held and one moving with the gap between them
-// filled from behind, a bright line across him. Not across a step in depth (rel: log2 of the distances' ratio): an outline
-// against what is behind stays sharp, and what the turn uncovers there is filled from behind, as it should be. In two
-// passes, across (flag 1 clear) then down (flag 1): 17 taps groups_x render px apart; w - the nearness and the carried
-// flag - the pixel's own.
-Texture2D<float4> ss_share_t : register(t0);
-Texture2D<float> ss_depth_t : register(t1);
-RWTexture2D<unorm float4> ss_out_u : register(u0);
-[numthreads(8, 8, 1)] void cs_share_seam(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= rect.zw)) return;
-    const int2 pr = int2(rect.xy + id.xy), lo = int2(rect.xy), hi = int2(rect.xy + rect.zw) - 1;
-    const int2 dir = (flags & 1) ? int2(0, 1) : int2(1, 0);
-    const int step = int(max(groups_x, 1u));
-    const float l0 = log2(max(ss_depth_t.Load(int3(pr, 0)), 1e-9));
-    const float4 c0 = ss_share_t.Load(int3(pr, 0));
-    float3 sum = 0;
-    float wsum = 0;
-    [unroll] for (int k = -8; k <= 8; ++k) {
-        const int2 q = clamp(pr + dir * (k * step), lo, hi);
-        const float rel = log2(max(ss_depth_t.Load(int3(q, 0)), 1e-9)) - l0;
-        const float g = exp(-float(k * k) / 18.0 - rel * rel * 25.0);
-        sum += g * ss_share_t.Load(int3(q, 0)).xyz;
-        wsum += g;
-    }
-    ss_out_u[pr] = float4(sum / wsum, c0.w);
 }
 // ...and holes in it (cs_hold_fill): a spot not held, enclosed by held pixels at its own distance (within 15%) in at least
 // 7 of 8 directions within 3% of the screen height (the frame's edge counts, a character cut off by it), before anything
@@ -1872,39 +1838,6 @@ float3 lu_scene(float3 f, float4 ui, bool lin, bool layer_lin) {
     lu_seam_u.InterlockedAdd(8, n, ignored);
 }
 
-// The no-warp mask's boundaries smoothed (set_mask_smooth): cs_mask decides per rendered pixel - its pixels at the output
-// are 3x3 blocks of one value where the game renders at a third of it (Enshrouded at 1280x720 on a 4K screen), and every
-// boundary between what is held, carried and scenery came out in steps of whole rendered pixels: a pixelated contour
-// round characters as they move against the scenery. Each output pixel takes the value with the most weight among the four
-// rendered pixels around it - bilinear weights, each one's value read at its centre: the boundary follows the contour
-// through the rendered grid. The HUD - decided per output pixel - stays as it is.
-Texture2D<unorm float> ms_raw_t : register(t0);
-RWTexture2D<unorm float> ms_mask_u : register(u0);
-[numthreads(8, 8, 1)] void cs_mask_smooth(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= out_size)) return;
-    const float here = ms_raw_t.Load(int3(id.xy, 0));
-    if (here > 0.99) { ms_mask_u[id.xy] = here; return; }  // (the HUD)
-    const float2 uv = (float2(id.xy) + 0.5) / float2(out_size);
-    const float2 q = clamp(uv * float2(rect.zw) - 0.5, 0, float2(rect.zw) - 1.001);
-    const int2 i = int2(floor(q));
-    const float2 f = q - floor(q);
-    float v[4], w[4];
-    [unroll] for (int k = 0; k < 4; ++k) {
-        const int2 r = i + int2(k & 1, k >> 1);
-        // (the rendered pixel's value at its centre; the HUD there is not its value - the pixel itself is then taken as is)
-        const float c = ms_raw_t.Load(int3(min(uint2((float2(r) + 0.5) / float2(rect.zw) * float2(out_size)), out_size - 1), 0));
-        v[k] = c > 0.99 ? here : c;
-        w[k] = ((k & 1) ? f.x : 1.0 - f.x) * ((k >> 1) ? f.y : 1.0 - f.y);
-    }
-    float best = here, best_w = -1.0;
-    [unroll] for (int a = 0; a < 4; ++a) {
-        float sum = 0;
-        [unroll] for (int b = 0; b < 4; ++b) sum += abs(v[b] - v[a]) < 0.004 ? w[b] : 0.0;
-        if (sum > best_w) { best_w = sum; best = v[a]; }
-    }
-    ms_mask_u[id.xy] = best;
-}
-
 // Camera-attached pixels widened by 1 render px, at render resolution (R8), for the mask below.
 Texture2D<float4> att_object_t : register(t0);
 RWTexture2D<unorm float> att_u : register(u0);
@@ -1936,183 +1869,6 @@ groupshared uint att_gs[10 * 10];
         }
     att_u[pr] = keep ? 1.0 : 0.0;
 }
-// MotionReference (FW_MOTION_REF, development - set_motion_reference): what moves with the screen, not with the world, from the
-// game's own vectors alone - no detection, no shares. A pixel's motion to the previous frame (the game's vector) against where the
-// camera alone takes it there (clip_to_prev at its depth): nearer to staying where it is than to the camera's motion, it moves with
-// the screen - a third-person character turning with the camera, a first-person gun - and is kept off the camera's warp (u0, the
-// attached mask cs_mask holds) and shown along its own motion on screen between game frames (u1, set_held_between's motion,
-// uv per game frame). Only where the camera moves it a render pixel or more: under that both say the same. Widened by a render
-// pixel (the outline blends it with what is behind), the widened pixels with their neighbour's motion. (RE Requiem recordings
-// seq_15-19 and Cyberpunk 2077's seq_1-3, 2026-11-05: Leon aiming and a first-person gun and hands come out whole; Leon walking
-// is partly both)
-Texture2D<float> rp_depth_t : register(t0);
-Texture2D<float2> rp_motion_t : register(t1);
-RWTexture2D<unorm float> rp_att_u : register(u0);
-RWTexture2D<float2> rp_move_u : register(u1);
-// The share of the camera's motion a pixel's own vector shows: its motion projected on the camera's, 0 (stays on the screen) to 1
-// (the world) - not a yes or no: walking, Leon's arm and back moved halfway, and cut either way they tore from the rest of him at
-// random, flipping from pixel to pixel and frame to frame (seq_20, in game). As a share the warp moves each pixel that much of
-// the camera's motion (cs_ref_frac into the stretch's follow - see cs_mask, ow_lands_by), neighbours together as their motion
-// goes together (offline on seq_15-20 and Cyberpunk seq_1-2: position error and tears below both the cut and one choice per
-// object, everywhere). 1 where the camera moves the pixel under a render pixel: there the share tells nothing.
-Texture2D<float2> rp_share_t : register(t2);
-float rp_follow(int2 p, out float2 rest, out float2 off_cam) {
-    rest = 0; off_cam = 0;
-    if (!(flags & 1) || any(p < int2(rect.xy)) || any(p >= int2(rect.xy + rect.zw))) return 1.0;
-    const float2 uv = (float2(p - int2(rect.xy)) + 0.5) / float2(rect.zw);
-    const float4 c = mul(float4(uv.x * 2 - 1, 1 - uv.y * 2, rp_depth_t.Load(int3(p, 0)), 1), clip_to_prev);
-    const float2 px = float2(rect.zw);
-    const float2 mv = rp_motion_t.Load(int3(min(p, int2(mv_size) - 1), 0)) * mv_scale;
-    // (behind where the camera was: its motion is nothing the camera explains - share 0, all of it its own, and not scenery. As
-    // share 1 the first-person gun, right in front of the lens, went with the camera at its depth whenever the player walked
-    // backwards - the camera a frame before was ahead of it: the gun thrown 30-40 px and smeared, Cyberpunk seq_4 in game)
-    if (c.w <= 1e-6) { rest = mv; off_cam = float2(2.0, 0.0) / px; return 0.0; }
-    const float2 cam = (float2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5) - uv) * px;
-    const float cc = dot(cam, cam);
-    float f = (cc < 1.0 || (flags & 2097152)) ? 1.0 : saturate(dot(mv * px, cam) / cc);
-    // (smoothed - cs_share_weights, cs_share_rows/cols: the camera's part of the motion in pixels, smoothed, then read back as the
-    // share of this pixel's camera motion)
-    if ((flags & 8388608) && !(cc < 1.0)) f = saturate(dot(rp_share_t.Load(int3(p, 0)), cam) / cc);
-    rest = mv - f * cam / px;
-    off_cam = mv - cam / px;
-    return f;
-}
-float rp_follow(int2 p, out float2 rest) { float2 off_cam; return rp_follow(p, rest, off_cam); }
-// The rest of each pixel's own motion - what its share of the camera's leaves (u1: kPGunMove, to the previous frame), shown
-// between game frames as the held were (set_held_between, ow_dev 256 and 65536: every pixel, see ow_gun_carried). Nothing is
-// held then: held, the share's 0 moved by all its own motion beside a 0.01 moved by none of it but the camera's share - the
-// lines along Leon's hair and arm in game, seq_21. With the rest a pixel's motion goes on from 0 to 1 without a step; what
-// moves while the camera does not (an enemy walking) is interpolated by it too.
-[numthreads(8, 8, 1)] void cs_ref_pick(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= grid)) return;
-    float2 rest, off_cam;
-    rp_follow(int2(id.xy), rest, off_cam);
-    // (and whether it moves on its own - by a render pixel or more: not scenery, kept out of the background memory - see
-    // cs_mask's flag 32768. Against the camera's whole motion, not its share: the first-person gun, share 0 and still on the
-    // screen, has no rest, and as scenery went into the memory - copies of it in the strip a strafe uncovered beside it,
-    // Cyberpunk seq_6 in game)
-    const bool moves = length(rest * float2(rect.zw)) >= 1.0;
-    rp_att_u[id.xy] = (moves || length(off_cam * float2(rect.zw)) >= 1.0) ? 1.0 : 0.0;
-    // (FW_REST_ALL, development: the rest below a render pixel too - TAA's and the vectors' own noise on still scenery)
-    rp_move_u[id.xy] = (moves || (flags & 4194304)) ? rest : float2(0, 0);
-}
-// ...and every pixel's share, into the follow texture (u0: kPRamp, R8) the warp reads where nothing is held.
-// (a half float, not 8 bits: a share is multiplied by the camera's motion at its pixel - the first-person gun's 1,600-3,800 px a
-// frame in Cyberpunk - and its shares of 0.002-0.01 in steps of 1/255 moved bands of the hand ~10 px apart: tears across it
-// along the bands, going forward - seq_3 in game)
-RWTexture2D<float> rf_share_u : register(u0);
-[numthreads(8, 8, 1)] void cs_ref_frac(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= grid)) return;
-    float2 rest;
-    rf_share_u[id.xy] = rp_follow(int2(id.xy), rest);
-}
-
-// Depth where the game's vectors say otherwise (set_motion_reference): hair is drawn after the depth - Leon's strands carry his
-// motion vectors to 0.1 px up to ~10 px out of his head, over the wall's depth (seq_21 210: 2249 px whose vector is not their depth's
-// camera motion, 90 px apart). Warped at the wall's depth the camera's motion carried them off with the wall each refresh and the
-// next frame put them back - the hair juddered in pure turns. A pixel its own depth does not explain takes the depth of a nearer
-// one with its vector, within a render pixel (below it two motions are one to the warp): jump steps of groups_x, 16 to 1, so it
-// reaches as far as the same motion goes on - one pixel to the next - and no farther.
-Texture2D<float> dv_depth_t : register(t0);
-Texture2D<float2> dv_motion_t : register(t1);
-RWTexture2D<float> dv_depth_u : register(u0);
-float2 dv_cam(int2 p, float z) {
-    const float2 uv = (float2(p - int2(rect.xy)) + 0.5) / float2(rect.zw);
-    const float4 c = mul(float4(uv.x * 2 - 1, 1 - uv.y * 2, z, 1), clip_to_prev);
-    return c.w > 1e-6 ? (float2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5) - uv) * float2(rect.zw) : float2(1e6, 1e6);
-}
-float2 dv_mv(int2 p) { return dv_motion_t.Load(int3(min(p, int2(mv_size) - 1), 0)) * mv_scale * float2(rect.zw); }
-[numthreads(8, 8, 1)] void cs_depth_vec(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= grid)) return;
-    const int2 p = int2(id.xy);
-    const float z = dv_depth_t.Load(int3(p, 0));
-    dv_depth_u[p] = z;
-    if (!(flags & 1) || any(p < int2(rect.xy)) || any(p >= int2(rect.xy + rect.zw))) return;
-    const float2 mv = dv_mv(p);
-    if (length(mv - dv_cam(p, z)) <= 1.0) return;
-    const int step = int(groups_x);
-    float best = z;
-    [unroll] for (int k = 0; k < 9; ++k) {
-        if (k == 4) continue;
-        const int2 q = p + int2(k % 3 - 1, k / 3 - 1) * step;
-        if (any(q < int2(rect.xy)) || any(q >= int2(rect.xy + rect.zw))) continue;
-        const float zq = dv_depth_t.Load(int3(q, 0));
-        if (!((flags & 16) ? zq > best : zq < best)) continue;
-        if (length(dv_mv(q) - mv) <= 1.0) best = zq;
-    }
-    dv_depth_u[p] = best;
-}
-
-// The shares smoothed (set_motion_reference, the default): measured per pixel, the parts of one body took different shares
-// - Leon's shoulder 0.3 beside his back 0.6 - and with the camera shown ahead of where it last moved they split apart by the
-// difference times that motion: the wall's flashlight glow in the gap across his shoulder (seq_23 162, in game). One share for
-// all instead - the whole warp - dragged the first-person gun with every step and turn (Cyberpunk, in game; seq_1 its error
-// x7.7). Here two neighbours that move together - their game vectors within a render pixel - keep shares that move them apart by
-// about a render pixel at most for a frame of the camera's motion: an edge-aware recursive filter (a domain transform) whose
-// reach is that motion at the pixel, cut where the vectors part - the gun against the world, Leon against the wall keep their own.
-// Weights first (u1: right, down), then rows and columns in place on u0, twice.
-// What is smoothed is the camera's part of each pixel's motion in render pixels (share x camera motion), not the share: a share
-// is multiplied by the camera's motion at its pixel, and the first-person gun's is 1,600-3,800 px a frame in Cyberpunk against
-// the world's few - the world's shares of 1 smoothed into the gun beside it (their vectors within a pixel near the screen's
-// centre) moved it hundreds of pixels apart, in vertical stripes, shown with the camera ahead and the gun held back (in game,
-// FW_MATCH on seq_2). In pixels nothing is larger than the motion it came from.
-RWTexture2D<float2> ss_share_u : register(u0);
-RWTexture2D<float2> ss_a_u : register(u1);
-float ss_a(int2 p, float2 m, float2 c, int2 q) {
-    if (any(q < int2(rect.xy)) || any(q >= int2(rect.xy + rect.zw))) return 0.0;
-    const float2 mq = dv_mv(q);
-    if (length(mq - m) > 1.0) return 0.0;
-    const float e = max(max(length(c), length(dv_cam(q, dv_depth_t.Load(int3(q, 0))))), 1.0);
-    return exp(-1.0 / e);
-}
-[numthreads(8, 8, 1)] void cs_share_weights(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= grid)) return;
-    const int2 p = int2(id.xy);
-    if (any(p < int2(rect.xy)) || any(p >= int2(rect.xy + rect.zw))) { ss_a_u[p] = float2(0, 0); return; }
-    const float2 m = dv_mv(p), c = dv_cam(p, dv_depth_t.Load(int3(p, 0)));
-    ss_a_u[p] = float2(ss_a(p, m, c, p + int2(1, 0)), ss_a(p, m, c, p + int2(0, 1)));
-}
-// (the raw share, into u0 as a float - see rp_follow)
-RWTexture2D<float2> sr_raw_u : register(u0);
-[numthreads(8, 8, 1)] void cs_ref_raw(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= grid)) return;
-    float2 rest;
-    const float f = rp_follow(int2(id.xy), rest);
-    const float2 mv = rp_motion_t.Load(int3(min(int2(id.xy), int2(mv_size) - 1), 0)) * mv_scale;
-    sr_raw_u[id.xy] = (mv - rest) * float2(rect.zw);  // (f x the camera's motion, in render pixels)
-}
-Texture2D<float2> ss_a_t : register(t0);
-[numthreads(64, 1, 1)] void cs_share_rows(uint3 id : SV_DispatchThreadID) {
-    if (id.x >= rect.w) return;
-    const int y = int(rect.y + id.x), x0 = int(rect.x), x1 = int(rect.x + rect.z) - 1;
-    float2 v = ss_share_u[int2(x0, y)];
-    [loop] for (int x = x0 + 1; x <= x1; ++x) {
-        const float a = ss_a_t.Load(int3(x - 1, y, 0)).x;
-        v = lerp(ss_share_u[int2(x, y)], v, a);
-        ss_share_u[int2(x, y)] = v;
-    }
-    [loop] for (int x2 = x1 - 1; x2 >= x0; --x2) {
-        const float a = ss_a_t.Load(int3(x2, y, 0)).x;
-        v = lerp(ss_share_u[int2(x2, y)], v, a);
-        ss_share_u[int2(x2, y)] = v;
-    }
-}
-[numthreads(64, 1, 1)] void cs_share_cols(uint3 id : SV_DispatchThreadID) {
-    if (id.x >= rect.z) return;
-    const int x = int(rect.x + id.x), y0 = int(rect.y), y1 = int(rect.y + rect.w) - 1;
-    float2 v = ss_share_u[int2(x, y0)];
-    [loop] for (int y = y0 + 1; y <= y1; ++y) {
-        const float a = ss_a_t.Load(int3(x, y - 1, 0)).y;
-        v = lerp(ss_share_u[int2(x, y)], v, a);
-        ss_share_u[int2(x, y)] = v;
-    }
-    [loop] for (int y2 = y1 - 1; y2 >= y0; --y2) {
-        const float a = ss_a_t.Load(int3(x, y2, 0)).y;
-        v = lerp(ss_share_u[int2(x, y2)], v, a);
-        ss_share_u[int2(x, y2)] = v;
-    }
-}
-
 // Sight reticles (option): a reticle the game draws without depth or motion vectors of its own (a red dot on a
 // sight's glass) has the scenery's behind it, so the warp moves it with the scenery and every game frame snaps it
 // back onto the gun - it skips while turning. What is on the glass (reticle, its glow, reflections) is treated as
@@ -2452,12 +2208,8 @@ bool mask_group_plain(uint3 gid, uint gi) {
         mask_u[id.xy] = hud ? 1.0 : sight ? 0.96 : outline ? 0.95 : carried;
         return;
     }
-    // (flag 32768 - set_motion_reference: t1 is what moves on its own, cs_ref_pick - not held, every pixel carried along its
-    // motion; the background memory alone leaves it out, cs_mem_mask. Marked in this mask instead - 0.73, carried - Leon's
-    // false edges rose 40-75%, seq_21 and seq_23: the warp reads the mask for more than holding)
+    // Preserve the existing scRGB exclusion (bit 32768 is supplied by x_dispatch).
     if (!keep && (flags & 8) && !(flags & 32768)) keep = mask_attached_t.Load(int3(pr, 0)) > 0.5;
-    // (1 the HUD, 0.75 the character/weapon: held alike - above 0.5 - except by XPAR frame generation, which keeps
-    // only the HUD where it is)
     mask_u[id.xy] = hud ? 1.0 : keep ? 0.75 : 0.0;
 }
 
@@ -3097,411 +2849,6 @@ RWTexture2D<float2> cf_motion_u : register(u0);
     cf_motion_u[id.xy] = cam;
 }
 
-// The character from the game's stencil (StencilMask=1, development - Renderer::stencil_character). The stencil comes as R8 (value / 255);
-// the values taken as characters' are bits in wmat (16 a number, as its value: bits as a float's could be flushed as denormals), wproj the
-// projection's depth terms; wh0.y 1: last frame's mask (kPStenMask) is this one's predecessor.
-// Games mark what is drawn in their stencil - Requiem: 1 clothes and gear, 3 skin, every character alike (its enemies too). The marks give
-// the characters' outlines; which of them is the player's comes from the analysis (attached to the camera, while it turns) or, still,
-// from the frame before (its mask moved along the motion vectors).
-Texture2D<float> sc_stencil_t : register(t0);
-Texture2D<float4> sc_b_t : register(t1);       // (hist: the analysis' pixels; cells, apply: depth, .x)
-Texture2D<float4> sc_c_t : register(t2);       // (cells: the analysis' pixels; apply, count: the cells; flood: unused)
-Texture2D<float2> sc_motion_t : register(t3);  // (cells: the motion vectors)
-Texture2D<float> sc_prev_t : register(t4);     // (cells: last frame's mask)
-Texture2D<float4> sc_flood_t : register(t5);   // (flood, grow: the cells / half grid before this step; grow init: the analysis' pixels; apply: the half grid)
-RWStructuredBuffer<uint> sc_hist_u : register(u0);
-RWTexture2D<float4> sc_out_u : register(u0);
-RWTexture2D<float> sc_mask_u : register(u1);
-RWStructuredBuffer<uint> sc_sums_u : register(u1);  // (cells: the histogram's sums - [513] attached, [514] all)
-uint sc_value(int2 p) { return uint(round(sc_stencil_t.Load(int3(p, 0)) * 255.0)); }
-static const float kStenCarried = 1048576.0;  // (a start's label: carried over from last frame's mask only - see cs_sten_prune)
-bool sc_marked(uint v) { const uint word = v >> 4; return ((uint(wmat[word >> 2][word & 3]) >> (v & 15)) & 1u) != 0; }
-groupshared uint sc_gs_n[256], sc_gs_a[256], sc_gs_r, sc_gs_att, sc_gs_scen, sc_gs_inf, sc_gs_prev, sc_gs_near, sc_gs_far;
-[numthreads(64, 1, 1)] void cs_sten_clear(uint3 id : SV_DispatchThreadID) {
-    if (id.x < 520) sc_hist_u[id.x] = 0;
-}
-// Each value's pixels, and those of them the analysis found attached to the camera (w 2): [0, 256) all, [256, 512) attached.
-[numthreads(16, 16, 1)] void cs_sten_hist(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
-    sc_gs_n[gi] = 0; sc_gs_a[gi] = 0;
-    GroupMemoryBarrierWithGroupSync();
-    if (all(id.xy >= rect.xy) && all(id.xy < rect.xy + rect.zw)) {
-        const uint v = sc_value(int2(id.xy));
-        InterlockedAdd(sc_gs_n[v], 1);
-        if (sc_b_t.Load(int3(id.xy, 0)).w > 1.5) InterlockedAdd(sc_gs_a[v], 1);
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if (sc_gs_n[gi]) { InterlockedAdd(sc_hist_u[gi], sc_gs_n[gi]); InterlockedAdd(sc_hist_u[514], sc_gs_n[gi]); }
-    if (sc_gs_a[gi]) { InterlockedAdd(sc_hist_u[256 + gi], sc_gs_a[gi]); InterlockedAdd(sc_hist_u[513], sc_gs_a[gi]); }
-}
-// Per 8x8 cell (x): -1 no marked pixel, 0 marked, 1 the player's to start from - three quarters of its marked pixels attached by the
-// analysis, or (wh0.y) where last frame's mask was (along the motion vectors) - unless the camera turns and the analysis finds at most a
-// quarter of them attached: it follows the scenery, not the camera. (y, z: the nearest and farthest marked pixels' view distances; w: the
-// start's label - the cell's index + 1, kStenCarried more where it starts only from last frame's mask: see cs_sten_prune)
-[numthreads(8, 8, 1)] void cs_sten_cells(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex, uint3 gid : SV_GroupID) {
-    if (gi == 0) { sc_gs_r = 0; sc_gs_att = 0; sc_gs_scen = 0; sc_gs_inf = 0; sc_gs_prev = 0; sc_gs_near = 0x7f7fffff; sc_gs_far = 0; }
-    GroupMemoryBarrierWithGroupSync();
-    if (all(id.xy >= rect.xy) && all(id.xy < rect.xy + rect.zw) && sc_marked(sc_value(int2(id.xy)))) {
-        InterlockedAdd(sc_gs_r, 1);
-        if (sc_c_t.Load(int3(id.xy, 0)).w > 1.5) InterlockedAdd(sc_gs_att, 1);
-        // (the game's motion vector against the camera's alone - where the pixel would be from its distance and the camera's move - and
-        // against staying in place on the screen, carried with the camera: nearer the first, it follows the scenery. Only where the
-        // camera's move shifts it a pixel or more: under that the vectors can not tell the two apart - a stopgap)
-        if (flags & 1) {
-            const float2 uv0 = (float2(id.xy - rect.xy) + 0.5) / float2(rect.zw);
-            const float4 pv = mul(float4(uv0.x * 2 - 1, 1 - uv0.y * 2, sc_b_t.Load(int3(id.xy, 0)).x, 1), clip_to_prev);
-            if (pv.w > 0) {
-                const float2 px = float2(rect.zw);
-                const float2 cam = float2(pv.x / pv.w * 0.5 + 0.5, 0.5 - pv.y / pv.w * 0.5);
-                const float2 game = uv0 + sc_motion_t.Load(int3(min(id.xy, mv_size - 1), 0)) * mv_scale;
-                if (length((cam - uv0) * px) >= 1.0) {
-                    InterlockedAdd(sc_gs_inf, 1);
-                    if (length((game - cam) * px) < length((game - uv0) * px)) InterlockedAdd(sc_gs_scen, 1);
-                }
-            }
-        }
-        const float w = view_w(sc_b_t.Load(int3(id.xy, 0)).x);
-        if (w > 0) { InterlockedMin(sc_gs_near, asuint(w)); InterlockedMax(sc_gs_far, asuint(w)); }
-        if (wh0.y > 0.5) {
-            float2 uv = (float2(id.xy - rect.xy) + 0.5) / float2(rect.zw);
-            if (flags & 1) uv += sc_motion_t.Load(int3(min(id.xy, mv_size - 1), 0)) * mv_scale;
-            const int2 q = int2(rect.xy) + int2(floor(uv * float2(rect.zw)));
-            if (all(q >= int2(rect.xy)) && all(q < int2(rect.xy + rect.zw)) && sc_prev_t.Load(int3(q, 0)) > 0.5) InterlockedAdd(sc_gs_prev, 1);
-        }
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if (gi != 0 || any(gid.xy >= out_size)) return;
-    const uint r = sc_gs_r;
-    float state = -1;
-    if (r > 0 && sc_gs_near != 0x7f7fffff) {
-        // (the camera turns: the analysis finds 0.2% of the picture attached this frame - a stopgap. Not the frames before it: read back
-        // late, a turn just stopped vetoed every cell, and the player was lost on each stop)
-        const bool turning = float(sc_sums_u[513]) >= 0.002 * float(max(sc_sums_u[514], 1u));
-        const bool attached = 4 * sc_gs_att >= 3 * r, before = 4 * sc_gs_prev >= 3 * r, scenery = turning && 4 * sc_gs_att <= r;
-        state = attached || (before && !scenery) ? 1 : 0;
-        // (nor spread into where the camera's move tells - half of its marked pixels or more - and three quarters of those follow the
-        // scenery: the dead enemies on the floor beside the player, at its distance and touching it on the screen, were joined to it
-        // frame after frame - and a body in a tank behind its head through them. The analysis' own verdict - not attached, not moving on
-        // its own - took the player himself for scenery in small turns and dropped him)
-        if (state < 0.5 && 2 * sc_gs_inf >= r && 4 * sc_gs_scen >= 3 * sc_gs_inf) state = -1;
-    }
-    const float label = state > 0.5 ? float(gid.y * out_size.x + gid.x + 1) + (sc_gs_att * 4 >= 3 * r ? 0.0 : kStenCarried) : 0.0;
-    sc_out_u[gid.xy] = state > -0.5 ? float4(state, asfloat(sc_gs_near), asfloat(sc_gs_far), label) : float4(-1, 0, 0, 0);
-}
-// One step of the player's cells spreading over the marked ones next to them at their distance: where their distances meet (within 15%: a
-// gap in depth - an enemy in front of or behind the player - stops it). Ranges, not the nearest points: a back seen at a slant close to
-// the camera changed more than 15% from cell to cell, and the spread stopped in a straight line across it.
-static const int2 kStenDirs[8] = {int2(-1, -1), int2(0, -1), int2(1, -1), int2(-1, 0), int2(1, 0), int2(-1, 1), int2(0, 1), int2(1, 1)};
-bool sc_joined(float4 a, float4 b) { return b.x > 0.5 && b.y <= 1.15 * a.z && a.y <= 1.15 * b.z; }
-// (each group spreads within its 16x16 cells until nothing changes - 32 rounds at most; across groups one cell a pass: a character
-// crossing the picture in a few passes - one cell a pass, 46 of them did not reach a back's far side)
-groupshared float4 sc_gs_cell[18 * 18];
-groupshared uint sc_gs_changed;
-[numthreads(16, 16, 1)] void cs_sten_flood(uint3 gid : SV_GroupID, uint3 gt : SV_GroupThreadID, uint gi : SV_GroupIndex) {
-    for (uint k = gi; k < 18 * 18; k += 256) {
-        const int2 q = int2(gid.xy) * 16 + int2(k % 18, k / 18) - 1;
-        sc_gs_cell[k] = all(q >= 0) && all(q < int2(out_size)) ? sc_flood_t.Load(int3(q, 0)) : float4(-1, 0, 0, 0);
-    }
-    const uint at = (gt.y + 1) * 18 + gt.x + 1;
-    [loop] for (int round = 0; round < 32; ++round) {
-        if (gi == 0) sc_gs_changed = 0;
-        GroupMemoryBarrierWithGroupSync();
-        float4 v = sc_gs_cell[at];
-        // (the smallest label of the player's cells it joins: one label for each piece - see cs_sten_prune)
-        float best = v.x > 0.5 ? v.w : 0;
-        if (v.x > -0.5)
-            [unroll] for (int d = 0; d < 8; ++d) {
-                const float4 n = sc_gs_cell[at + kStenDirs[d].y * 18 + kStenDirs[d].x];
-                if (sc_joined(v, n) && n.w > 0 && (best <= 0 || n.w < best)) best = n.w;
-            }
-        const bool now = best > 0 && (v.x < 0.5 || best < v.w);
-        GroupMemoryBarrierWithGroupSync();
-        if (now) { v.x = 1; v.w = best; sc_gs_cell[at] = v; sc_gs_changed = 1; }
-        GroupMemoryBarrierWithGroupSync();
-        const bool more = sc_gs_changed != 0;
-        GroupMemoryBarrierWithGroupSync();
-        if (!more) break;
-    }
-    const int2 p = int2(gid.xy) * 16 + int2(gt.xy);
-    if (all(p < int2(out_size))) sc_out_u[p] = sc_gs_cell[at];
-}
-// The player's pieces (cells joined by the spread, one label each): what last frame's mask alone starts is kept only joined to a start the
-// analysis finds attached this frame - or, where there is none (the camera still: nothing found attached anywhere), the biggest piece. A
-// piece carried over by itself is something that was joined to the player and no longer is: an enemy's arm that touched the player in a
-// grab stayed where the player had been, carried from mask to mask, while the player walked on. sc_comp_u: [0] the biggest carried
-// piece's cells, [1] a piece started this frame, [2 + i] the cells of the piece labelled i + 1.
-RWStructuredBuffer<uint> sc_comp_u : register(u1);
-uint sc_piece(float label) { return uint(label >= kStenCarried ? label - kStenCarried : label) - 1; }
-[numthreads(64, 1, 1)] void cs_sten_comp_clear(uint3 id : SV_DispatchThreadID) {
-    if (id.x < out_size.x * out_size.y + 2) sc_comp_u[id.x] = 0;
-}
-[numthreads(8, 8, 1)] void cs_sten_comp_count(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= out_size)) return;
-    const float4 v = sc_c_t.Load(int3(id.xy, 0));
-    if (v.x < 0.5 || v.w <= 0) return;
-    uint ignored;
-    InterlockedAdd(sc_comp_u[2 + sc_piece(v.w)], 1, ignored);
-    if (v.w < kStenCarried) InterlockedOr(sc_comp_u[1], 1, ignored);
-}
-[numthreads(8, 8, 1)] void cs_sten_comp_max(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= out_size)) return;
-    const float4 v = sc_c_t.Load(int3(id.xy, 0));
-    if (v.x < 0.5 || v.w < kStenCarried) return;
-    uint ignored;
-    InterlockedMax(sc_comp_u[0], sc_comp_u[2 + sc_piece(v.w)], ignored);
-}
-[numthreads(8, 8, 1)] void cs_sten_prune(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= out_size)) return;
-    float4 v = sc_out_u[id.xy];
-    if (v.x < 0.5 || v.w < kStenCarried) return;
-    if (sc_comp_u[1] == 0 && sc_comp_u[2 + sc_piece(v.w)] >= sc_comp_u[0]) return;
-    v.x = 0; v.w = 0;
-    sc_out_u[id.xy] = v;
-}
-// The fringe the game draws over the picture without depth, stencil or motion of its own - Requiem's hair: thin strands blended over
-// what is behind, 5-20 px around the head, in every buffer the scenery behind them. Held, the head stood while they slid off with the
-// scenery. Only the picture tells them apart: grown from the player's pixels (cs_sten_fringe) over those whose colour stayed in place on
-// the screen (now against the frame before at the same spot) clearly better - half the difference or less - than it followed the
-// scenery's motion there (against the frame before where the motion vector says it was). Where the scenery's motion is under a pixel the
-// two can not be told apart: last frame's verdict stands (wh1.y 1: there is one). Stopgaps: the half; within 3 cells of the player's.
-Texture2D<float4> sf_colour_t : register(t6);       // (cs_sten_luma: the game's picture)
-Texture2D<float> sf_luma_now_t : register(t7);      // (cs_sten_elig: the picture's brightness at the render grid, this frame...)
-Texture2D<float> sf_luma_prev_t : register(t8);     // (...and the frame before)
-Texture2D<float> sf_fringe_prev_t : register(t9);   // (cs_sten_elig: last frame's fringe)
-Texture2D<float> sf_elig_t : register(t10);         // (cs_sten_fringe: which pixels the fringe may take)
-Texture2D<float> sf_fringe_t : register(t11);       // (cs_sten_fringe_apply: this frame's fringe)
-RWTexture2D<float> sf_out_u : register(u0);
-[numthreads(8, 8, 1)] void cs_sten_luma(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= grid)) return;
-    uint cw_, ch_;
-    sf_colour_t.GetDimensions(cw_, ch_);
-    const float2 uv = (float2(id.xy) + 0.5) / float2(grid);
-    const int2 q = min(int2(uv * float2(cw_, ch_)), int2(cw_, ch_) - 1);
-    sf_out_u[id.xy] = dot(max(sf_colour_t.Load(int3(q, 0)).rgb, 0), float3(0.299, 0.587, 0.114));
-}
-groupshared uint sf_gs_near;
-[numthreads(8, 8, 1)] void cs_sten_elig(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex, uint3 gid : SV_GroupID) {
-    if (gi == 0) {
-        uint cw_, ch_;
-        sc_c_t.GetDimensions(cw_, ch_);
-        uint near = 0;
-        for (int y = -3; y <= 3 && !near; ++y)
-            for (int x = -3; x <= 3 && !near; ++x) {
-                const int2 q = int2(gid.xy) + int2(x, y);
-                if (all(q >= 0) && all(q < int2(cw_, ch_)) && sc_c_t.Load(int3(q, 0)).x > 0.5) near = 1;
-            }
-        sf_gs_near = near;
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if (any(id.xy >= grid)) return;
-    float e = 0;
-    if (sf_gs_near && sc_prev_t.Load(int3(id.xy, 0)) < 0.5) {
-        const float2 shift = (flags & 1) ? sc_motion_t.Load(int3(min(id.xy, mv_size - 1), 0)) * mv_scale * float2(grid) : float2(0, 0);
-        if (length(shift) >= 1.0) {
-            float stay = 0, scenery = 0;
-            [unroll] for (int y = -1; y <= 1; ++y)
-                [unroll] for (int x = -1; x <= 1; ++x) {
-                    const int2 a = clamp(int2(id.xy) + int2(x, y), int2(0, 0), int2(grid) - 1);
-                    const int2 b = clamp(int2(round(float2(a) + shift)), int2(0, 0), int2(grid) - 1);
-                    const float n = sf_luma_now_t.Load(int3(a, 0));
-                    stay += abs(n - sf_luma_prev_t.Load(int3(a, 0)));
-                    scenery += abs(n - sf_luma_prev_t.Load(int3(b, 0)));
-                }
-            e = stay <= 0.5 * scenery && scenery > 0 ? 1 : 0;
-        } else {
-            e = wh1.y > 0.5 && sf_fringe_prev_t.Load(int3(id.xy, 0)) > 0.5 ? 1 : 0;
-        }
-    }
-    sf_out_u[id.xy] = e;
-}
-// (each group of 16x16 grows over a window 16 px wider each way: a fringe pixel up to about that far from the player's pixels outside it)
-groupshared uint sf_gs[48 * 48];
-groupshared uint sf_gs_changed, sf_gs_any;
-[numthreads(16, 16, 1)] void cs_sten_fringe(uint3 gid : SV_GroupID, uint3 gt : SV_GroupThreadID, uint gi : SV_GroupIndex) {
-    if (gi == 0) sf_gs_any = 0;
-    GroupMemoryBarrierWithGroupSync();
-    for (uint k = gi; k < 48 * 48; k += 256) {
-        const int2 q = int2(gid.xy) * 16 + int2(k % 48, k / 48) - 16;
-        uint s = 0;
-        if (all(q >= 0) && all(q < int2(grid))) {
-            if (sc_prev_t.Load(int3(q, 0)) > 0.5) s = 2;
-            else if (sf_elig_t.Load(int3(q, 0)) > 0.5) s = 1;
-        }
-        sf_gs[k] = s;
-        if (s == 1) sf_gs_any = 1;
-    }
-    GroupMemoryBarrierWithGroupSync();
-    const int2 p = int2(gid.xy) * 16 + int2(gt.xy);
-    if (sf_gs_any) {
-        [loop] for (int round = 0; round < 96; ++round) {
-            if (gi == 0) sf_gs_changed = 0;
-            GroupMemoryBarrierWithGroupSync();
-            for (uint k = gi; k < 48 * 48; k += 256) {
-                if (sf_gs[k] != 1) continue;
-                const int x = int(k % 48), y = int(k / 48);
-                bool reached = false;
-                [unroll] for (int d = 0; d < 8; ++d) {
-                    const int2 n = int2(x, y) + kStenDirs[d];
-                    if (all(n >= 0) && all(n < 48) && sf_gs[n.y * 48 + n.x] == 2) reached = true;
-                }
-                if (reached) { sf_gs[k] = 2; sf_gs_changed = 1; }
-            }
-            GroupMemoryBarrierWithGroupSync();
-            const bool more = sf_gs_changed != 0;
-            GroupMemoryBarrierWithGroupSync();
-            if (!more) break;
-        }
-    }
-    if (any(p >= int2(grid))) return;
-    sf_out_u[p] = sf_gs_any && sf_gs[(gt.y + 16) * 48 + gt.x + 16] == 2 && sc_prev_t.Load(int3(p, 0)) < 0.5 ? 1 : 0;
-}
-[numthreads(8, 8, 1)] void cs_sten_fringe_apply(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= grid) || sf_fringe_t.Load(int3(id.xy, 0)) < 0.5) return;
-    float4 o = sc_out_u[id.xy];
-    if (o.w < 0.5 || o.w > 1.5) { o.w = 2; sc_out_u[id.xy] = o; }
-}
-// The player's cells counted, for Renderer::character_source ([512]).
-[numthreads(8, 8, 1)] void cs_sten_count(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= out_size)) return;
-    if (sc_c_t.Load(int3(id.xy, 0)).x > 0.5) InterlockedAdd(sc_hist_u[512], 1);
-}
-// How long (game frames in a row) each cell has held pixels the analysis finds attached away from the player (2 cells or more from its
-// cells): something carried with the camera stays where it is on the screen; what the analysis holds for a moment as the player moves
-// through the scenery does not. (wh1.x 1: from nothing - the ages are new.) sc_c_t: the cells; sc_flood_t: the analysis' pixels.
-RWTexture2D<float> sc_age_u : register(u0);
-Texture2D<float> sc_age_t : register(t3);
-groupshared uint sc_gs_held;
-[numthreads(8, 8, 1)] void cs_sten_age(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex, uint3 gid : SV_GroupID) {
-    if (gi == 0) sc_gs_held = 0;
-    GroupMemoryBarrierWithGroupSync();
-    if (all(id.xy >= rect.xy) && all(id.xy < rect.xy + rect.zw) && sc_flood_t.Load(int3(id.xy, 0)).w > 1.5) InterlockedAdd(sc_gs_held, 1);
-    GroupMemoryBarrierWithGroupSync();
-    if (gi != 0 || any(gid.xy >= out_size)) return;
-    bool near = false;
-    for (int y = -2; y <= 2 && !near; ++y)
-        for (int x = -2; x <= 2 && !near; ++x) {
-            const int2 q = int2(gid.xy) + int2(x, y);
-            if (all(q >= 0) && all(q < int2(out_size))) near = sc_c_t.Load(int3(q, 0)).x > 0.5;
-        }
-    const float before = wh1.x > 0.5 ? 0 : sc_age_u[gid.xy];
-    sc_age_u[gid.xy] = sc_gs_held > 0 && !near ? min(before + 1, 1000.0) : 0;
-}
-// Gaps in the player (sc_prev_t: its pixels, as cs_sten_apply left them): an unmarked pixel with most of its 8 neighbours the player's
-// is - hair drawn dithered (Requiem: a pixel of hair, a pixel of the wall behind) came out speckled; the scenery around the player is
-// never surrounded by it. One moving on its own stays so.
-[numthreads(8, 8, 1)] void cs_sten_close(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= grid) || any(id.xy < rect.xy) || any(id.xy >= rect.xy + rect.zw)) return;
-    if (sc_prev_t.Load(int3(id.xy, 0)) > 0.5 || sc_marked(sc_value(int2(id.xy)))) return;
-    uint n = 0;
-    [unroll] for (int d = 0; d < 8; ++d) {
-        const int2 q = clamp(int2(id.xy) + kStenDirs[d], int2(rect.xy), int2(rect.xy + rect.zw) - 1);
-        if (sc_prev_t.Load(int3(q, 0)) > 0.5) ++n;
-    }
-    if (n < 5) return;
-    float4 o = sc_out_u[id.xy];
-    if (o.w < 0.5 || o.w > 1.5) { o.w = 2; sc_out_u[id.xy] = o; }
-}
-// A pixel of the player: marked, in the player's cells.
-bool sc_player(int2 p) {
-    return sc_c_t.Load(int3(p / 8, 0)).x > 0.5 && view_w(sc_b_t.Load(int3(p, 0)).x) > 0 && sc_marked(sc_value(p));
-}
-// The floor under a character (as floor_at, on this pass' depth): closer down the screen, evenly, by at least 60% of its depth value per
-// screen height - growing over it from the feet is refused.
-bool sc_floor(int2 p) {
-    const int k = max(1, int(round(float(rect.w) / 190.0)));
-    const int2 lo = int2(rect.xy), hi = int2(rect.xy + rect.zw) - 1;
-    const float a = sc_b_t.Load(int3(clamp(p - int2(0, k), lo, hi), 0)).x;
-    const float c = sc_b_t.Load(int3(clamp(p, lo, hi), 0)).x;
-    const float b = sc_b_t.Load(int3(clamp(p + int2(0, k), lo, hi), 0)).x;
-    const float slope = (b - a) / float(2 * k) * float(rect.w);
-    return (flags & 16) && slope > 0 && slope > 0.6 * max(c, 1e-6) && abs(b - 2 * c + a) < 0.25 * abs(b - a);
-}
-// What the game leaves unmarked on its characters (Requiem: hair) grows from the player's pixels, on a half grid (x: 1 the player's, 0 may
-// join, -1 not; y its view distance): a pixel may join when it is not marked (another character's are not grown into), not floor, and
-// the analysis finds it attached or it was the player's last frame (along the motion vectors) - the wall the player leans on does
-// neither. sc_prev_t: last frame's mask; sc_motion_t, sc_c_t: the cells.
-[numthreads(8, 8, 1)] void cs_sten_grow_init(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= out_size)) return;
-    const int2 p = int2(id.xy) * 2;
-    float state = -1, w = 0;
-    if (all(p >= int2(rect.xy)) && all(p < int2(rect.xy + rect.zw))) {
-        w = view_w(sc_b_t.Load(int3(p, 0)).x);
-        if (w > 0) {
-            if (sc_player(p)) state = 1;
-            else if (!sc_marked(sc_value(p)) && !sc_floor(p)) {
-                bool joins = sc_flood_t.Load(int3(p, 0)).w > 1.5;
-                if (!joins && wh0.y > 0.5) {
-                    float2 uv = (float2(p - int2(rect.xy)) + 0.5) / float2(rect.zw);
-                    if (flags & 1) uv += sc_motion_t.Load(int3(min(uint2(p), mv_size - 1), 0)) * mv_scale;
-                    const int2 q = int2(rect.xy) + int2(floor(uv * float2(rect.zw)));
-                    joins = all(q >= int2(rect.xy)) && all(q < int2(rect.xy + rect.zw)) && sc_prev_t.Load(int3(q, 0)) > 0.5;
-                }
-                if (joins) state = 0;
-            }
-        }
-    }
-    sc_out_u[id.xy] = float4(state, w, 0, 0);
-}
-// (as cs_sten_flood: 16x16 a group until nothing changes, one across groups a pass; joined at the same distance, within 5% from one half
-// grid pixel to the next - the edge of a head against the wall behind it is a jump of several times; a stopgap)
-[numthreads(16, 16, 1)] void cs_sten_grow(uint3 gid : SV_GroupID, uint3 gt : SV_GroupThreadID, uint gi : SV_GroupIndex) {
-    for (uint k = gi; k < 18 * 18; k += 256) {
-        const int2 q = int2(gid.xy) * 16 + int2(k % 18, k / 18) - 1;
-        sc_gs_cell[k] = all(q >= 0) && all(q < int2(out_size)) ? sc_flood_t.Load(int3(q, 0)) : float4(-1, 0, 0, 0);
-    }
-    const uint at = (gt.y + 1) * 18 + gt.x + 1;
-    [loop] for (int round = 0; round < 32; ++round) {
-        if (gi == 0) sc_gs_changed = 0;
-        GroupMemoryBarrierWithGroupSync();
-        float4 v = sc_gs_cell[at];
-        bool now = false;
-        if (abs(v.x) < 0.5)
-            [unroll] for (int d = 0; d < 8; ++d) {
-                const float4 n = sc_gs_cell[at + kStenDirs[d].y * 18 + kStenDirs[d].x];
-                now = now || (n.x > 0.5 && abs(n.y - v.y) <= 0.05 * v.y);
-            }
-        GroupMemoryBarrierWithGroupSync();
-        if (now) { v.x = 1; sc_gs_cell[at] = v; sc_gs_changed = 1; }
-        GroupMemoryBarrierWithGroupSync();
-        const bool more = sc_gs_changed != 0;
-        GroupMemoryBarrierWithGroupSync();
-        if (!more) break;
-    }
-    const int2 p = int2(gid.xy) * 16 + int2(gt.xy);
-    if (all(p < int2(out_size))) sc_out_u[p] = sc_gs_cell[at];
-}
-// The analysis' pixels (sc_out_u, kPObject) changed: the player's - marked in its cells, or grown into (sc_flood_t: the half grid; at the
-// distance of the half grid pixel it grew from, within 5%) - are attached (one moving on its own stays so); an attached one beside them
-// (within 2 cells) that is not is the scenery seen around the player - not. Away from the player, while it is found (wh0.z), what the
-// analysis holds only where it has held for fewer than wh0.w game frames in a row (sc_age_t, the cells) is not held either; otherwise the
-// analysis stands. sc_mask_u: the player's pixels, for the next frame.
-[numthreads(8, 8, 1)] void cs_sten_apply(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= grid)) return;
-    bool player = false;
-    if (all(id.xy >= rect.xy) && all(id.xy < rect.xy + rect.zw)) {
-        const int2 cell = int2(id.xy) / 8;
-        player = sc_player(int2(id.xy));
-        if (!player && !sc_marked(sc_value(int2(id.xy)))) {
-            uint gw, gh; sc_flood_t.GetDimensions(gw, gh);
-            const float4 g = sc_flood_t.Load(int3(min(uint2(id.xy) / 2, uint2(gw, gh) - 1), 0));
-            const float w = view_w(sc_b_t.Load(int3(id.xy, 0)).x);
-            player = g.x > 0.5 && w > 0 && abs(w - g.y) <= 0.05 * g.y;
-        }
-        float4 o = sc_out_u[id.xy];
-        if (player) {
-            if (o.w < 0.5 || o.w > 1.5) { o.w = 2; sc_out_u[id.xy] = o; }
-        } else if (o.w > 1.5) {
-            bool near = false;
-            for (int y = -2; y <= 2 && !near; ++y)
-                for (int x = -2; x <= 2 && !near; ++x) {
-                    const int2 q = cell + int2(x, y);
-                    if (all(q >= 0) && all(q < int2(out_size))) near = sc_c_t.Load(int3(q, 0)).x > 0.5;
-                }
-            if (near || (wh0.z > 0.5 && sc_age_t.Load(int3(cell, 0)) < wh0.w)) { o.w = 0; sc_out_u[id.xy] = o; }
-        }
-    }
-    sc_mask_u[id.xy] = player ? 1 : 0;
-}
-
 // Debug view on the warped output: masked pixels magenta, HUD score still below the threshold green
 // (learned HUD only, flag 1: with the upscaler's output there is nothing being learned).
 Texture2D<unorm float> tint_mask_t : register(t0);
@@ -3556,13 +2903,12 @@ constexpr UINT kXHudSrv = kX + 32, kXHudUav = kX + 38, kXMaskSrv = kX + 40, kXMa
 constexpr UINT kXTintSrv = kX + 56, kXTintUav = kX + 62, kXSceneSrv = kX + 64, kXSceneUav = kX + 70;
 constexpr UINT kXHudlessSrv = kX + 72, kXHudlessUav = kX + 78;
 constexpr UINT kXAttSrv = kX + 80, kXAttUav = kX + 86, kXWorldUav = kX + 88;
-constexpr UINT kXRampSrv = kXWorldUav + 2, kXRampUav = kXRampSrv + 6;
-constexpr UINT kXRetEnclSrv = kXRampUav + 2, kXRetEnclUav = kXRetEnclSrv + 6;
+constexpr UINT kXRetEnclSrv = kXWorldUav + 2, kXRetEnclUav = kXRetEnclSrv + 6;
 // Own motion estimation: one table of 6 SRVs + 2 UAVs per pass and direction (see estimate_motion).
 constexpr UINT kXFlow = kXRetEnclUav + 2;
 enum FlowTable : UINT { kFlowLuma, kFlowFeat, kFlowSearch, kFlowMedianAB, kFlowMedianBA, kFlowLkAB, kFlowLkBA, kFlowMotion, kFlowFillAB, kFlowFillBA, kFlowTables };
 constexpr UINT kHudTileHalf = 81920;  // (the sparse HUD detection's tile marks, bytes a half - see cs_hud_count)
-constexpr UINT kWSrvCount = 12, kWTableSize = kWSrvCount + 2;
+constexpr UINT kWSrvCount = 6, kWTableSize = kWSrvCount + 2;
 // Combined HUD detection: the learned score kept alongside (cs_hud: u0 the score, u1 the counts) and its tiles (6 + 2).
 constexpr UINT kXLearnedUav = kXFlow + kFlowTables * 8, kXTilesSrv = kXLearnedUav + 2, kXTilesUav = kXTilesSrv + 6;
 // HUD learning (score_hud_probe): the probe into tiles, the sums cleared, the score (6 + 2 each).
@@ -3576,26 +2922,17 @@ constexpr UINT kXRec = kXCoverUav + 2;
 constexpr UINT kXHudUiSrv = kXRec + Renderer::kRecSlots * 8, kXHudUiUav = kXHudUiSrv + 6, kXHudKeepSrv = kXHudUiUav + 2, kXHudKeepUav = kXHudKeepSrv + 6;
 // The scenery under a colour HUD layer (cs_layer_unblend; 6 + 2).
 constexpr UINT kXUnblendSrv = kXHudKeepUav + 2, kXUnblendUav = kXUnblendSrv + 6;
-// The mask's boundaries smoothed (cs_mask_smooth; 6 + 2).
-constexpr UINT kXSmoothSrv = kXUnblendUav + 2, kXSmoothUav = kXSmoothSrv + 6;
-// What moves with the screen by the game's vectors (cs_ref_pick; 6 + 2).
-constexpr UINT kXGunSrv = kXSmoothUav + 2, kXGunUav = kXGunSrv + 6;
 // The scenery's motion from the camera found (cs_camera_fill; 6 + 2).
-constexpr UINT kXCamFillSrv = kXGunUav + 2, kXCamFillUav = kXCamFillSrv + 6;
-// The depth the vectors explain (cs_depth_vec; 5 passes of 6 + 2).
-constexpr UINT kXDepthVec = kXCamFillUav + 2;
-// The shares smoothed (cs_ref_raw, cs_share_weights, cs_share_rows/cols x2; 6 tables of 6 + 2).
-constexpr UINT kXShareSm = kXDepthVec + 5 * 8;
+constexpr UINT kXCamFillSrv = kXUnblendUav + 2, kXCamFillUav = kXCamFillSrv + 6;
 // The camera check (cs_hud_apply: 6 + 2; cs_hud_gate: its args at u0, 2).
-constexpr UINT kXHudApplySrv = kXShareSm + 6 * 8, kXHudApplyUav = kXHudApplySrv + 6, kXHudGateUav = kXHudApplyUav + 2;
+constexpr UINT kXHudApplySrv = kXCamFillUav + 2, kXHudApplyUav = kXHudApplySrv + 6, kXHudGateUav = kXHudApplyUav + 2;
 // The viewmodel mask as the character source (cs_vm_character; 6 + 2).
 constexpr UINT kXVmCharSrv = kXHudGateUav + 2, kXVmCharUav = kXVmCharSrv + 6;
 constexpr UINT kW = kXVmCharUav + 2;
-enum WTable : UINT { 
+enum WTable : UINT {
                      kWStill, kWHoldInit, kWHoldAB, kWHoldBA, kWHoldFinal, kWHoldFill, kWHoldFillFinal, kWGrowInit, kWGrowAB, kWGrowBA,
-                     kWGrowFinal, kWShareMeasure, kWShareH, kWShareV, kWShareBins, kWShareUp, kWSeamH, kWSeamV, kWAttHist,
-                     kWStenHist, kWStenCells, kWStenFloodAB, kWStenFloodBA, kWStenApply, kWStenCount,
-                     kWStenGrowInit, kWStenGrowAB, kWStenGrowBA, kWStenAge, kWStenClose, kWStenComp, kWStenPrune, kWStenLuma, kWStenElig, kWStenFringe, kWStenFringeApply, kWTables };
+                     kWGrowFinal, kWShareMeasure, kWShareH, kWShareV, kWShareBins, kWShareUp, kWAttHist,
+                     kWTables };
 constexpr UINT kWSrv(UINT table) { return kW + table * kWTableSize; }
 constexpr UINT kWUav(UINT table) { return kW + table * kWTableSize + kWSrvCount; }
 constexpr UINT kHeapSize = kW + kWTables * kWTableSize;
@@ -4187,16 +3524,16 @@ bool Renderer::create_pipelines(std::string& error) {
     }
     struct { const char* entry; ComPtr<ID3D12PipelineState>* pso; } xs[] = {
         {"cs_analyze", &cs_analyze_}, {"cs_reduce", &cs_reduce_},
-        {"cs_hud", &cs_hud_}, {"cs_mask", &cs_mask_}, {"cs_mask_smooth", &cs_mask_smooth_}, {"cs_clear_score", &cs_clear_score_}, {"cs_hudless_clear", &cs_hudless_clear_}, {"cs_hudless_count", &cs_hudless_count_},
+        {"cs_hud", &cs_hud_}, {"cs_mask", &cs_mask_}, {"cs_clear_score", &cs_clear_score_}, {"cs_hudless_clear", &cs_hudless_clear_}, {"cs_hudless_count", &cs_hudless_count_},
         {"cs_hudless_score", &cs_hudless_score_}, {"cs_layer_hud", &cs_layer_hud_}, {"cs_layer_check_clear", &cs_layer_check_clear_}, {"cs_layer_check", &cs_layer_check_}, {"cs_layer_keep", &cs_layer_keep_},
         {"cs_hud_count", &cs_hud_count_}, {"cs_clear_counts", &cs_clear_counts_}, {"cs_hud_apply", &cs_hud_apply_}, {"cs_hud_gate", &cs_hud_gate_}, {"cs_sample", &cs_sample_}, {"cs_camera_fill", &cs_camera_fill_}, {"cs_tint", &cs_tint_}, {"cs_rec_down", &cs_rec_down_}, {"cs_hud_tiles", &cs_hud_tiles_}, {"cs_hud_spread", &cs_hud_spread_},
         {"cs_scene_clear", &cs_scene_clear_}, {"cs_scene_accum", &cs_scene_accum_}, {"cs_scene_finish", &cs_scene_finish_},
         {"cs_scene_tiles", &cs_scene_tiles_}, {"cs_scene_hud", &cs_scene_hud_}, {"cs_scene_grey", &cs_scene_grey_},
         {"cs_scene_grey_finish", &cs_scene_grey_finish_}, {"cs_scene_wash", &cs_scene_wash_}, {"cs_scene_wash_finish", &cs_scene_wash_finish_},
-        {"cs_attached", &cs_attached_}, {"cs_probe_tiles", &cs_probe_tiles_}, {"cs_probe_clear", &cs_probe_clear_}, {"cs_probe_score", &cs_probe_score_}, {"cs_vm_character", &cs_vm_character_},{"cs_ref_pick", &cs_ref_pick_}, {"cs_ref_frac", &cs_ref_frac_}, {"cs_depth_vec", &cs_depth_vec_}, {"cs_share_weights", &cs_share_weights_}, {"cs_ref_raw", &cs_ref_raw_}, {"cs_share_rows", &cs_share_rows_}, {"cs_share_cols", &cs_share_cols_}, {"cs_hudless_ui", &cs_hudless_ui_}, {"cs_hudless_keep", &cs_hudless_keep_}, {"cs_layer_unblend", &cs_layer_unblend_}, {"cs_layer_seam_clear", &cs_layer_seam_clear_}, 
+        {"cs_attached", &cs_attached_}, {"cs_probe_tiles", &cs_probe_tiles_}, {"cs_probe_clear", &cs_probe_clear_}, {"cs_probe_score", &cs_probe_score_}, {"cs_vm_character", &cs_vm_character_}, {"cs_hudless_ui", &cs_hudless_ui_}, {"cs_hudless_keep", &cs_hudless_keep_}, {"cs_layer_unblend", &cs_layer_unblend_}, {"cs_layer_seam_clear", &cs_layer_seam_clear_},
         {"cs_flow_luma", &cs_flow_luma_}, {"cs_flow_feat", &cs_flow_feat_}, {"cs_flow_search", &cs_flow_search_}, {"cs_flow_search_par", &cs_flow_search_par_},{"cs_flow_lk", &cs_flow_lk_},
         {"cs_flow_median", &cs_flow_median_}, {"cs_flow_motion", &cs_flow_motion_}, {"cs_flow_fill", &cs_flow_fill_},
-        {"cs_ret_cells", &cs_ret_cells_}, {"cs_ret_cells_flat", &cs_ret_cells_flat_}, {"cs_ret_enclose", &cs_ret_enclose_}, 
+        {"cs_ret_cells", &cs_ret_cells_}, {"cs_ret_cells_flat", &cs_ret_cells_flat_}, {"cs_ret_enclose", &cs_ret_enclose_},
         {"cs_ret_args", &cs_ret_args_}, {"cs_ret_connect", &cs_ret_connect_}};
     for (auto& x : xs) {
         auto code = compile(x.entry, "cs_5_0", error, kShadersX);
@@ -4221,9 +3558,8 @@ bool Renderer::create_pipelines(std::string& error) {
         error = "warp root signature"; return false;
     }
     struct { const char* entry; ComPtr<ID3D12PipelineState>* pso; } ws[] = {
-        {"cs_obj_join_init", &cs_obj_join_init_}, {"cs_obj_join", &cs_obj_join_}, {"cs_obj_join_final", &cs_obj_join_final_}, {"cs_still", &cs_still_}, {"cs_hold_fill", &cs_hold_fill_}, {"cs_grow_init", &cs_grow_init_}, {"cs_grow_clear", &cs_grow_clear_}, {"cs_grow", &cs_grow_}, {"cs_grow_final", &cs_grow_final_}, {"cs_share_measure", &cs_share_measure_}, {"cs_share_blur", &cs_share_blur_}, {"cs_share_bins", &cs_share_bins_}, {"cs_share_final", &cs_share_final_}, {"cs_share_up", &cs_share_up_}, {"cs_share_seam", &cs_share_seam_}, {"cs_att_hist", &cs_att_hist_}, 
-        {"cs_sten_clear", &cs_sten_clear_}, {"cs_sten_hist", &cs_sten_hist_}, {"cs_sten_cells", &cs_sten_cells_}, {"cs_sten_flood", &cs_sten_flood_},
-        {"cs_sten_apply", &cs_sten_apply_}, {"cs_sten_count", &cs_sten_count_}, {"cs_sten_grow_init", &cs_sten_grow_init_}, {"cs_sten_grow", &cs_sten_grow_}, {"cs_sten_age", &cs_sten_age_}, {"cs_sten_close", &cs_sten_close_}, {"cs_sten_comp_clear", &cs_sten_comp_clear_}, {"cs_sten_comp_count", &cs_sten_comp_count_}, {"cs_sten_comp_max", &cs_sten_comp_max_}, {"cs_sten_prune", &cs_sten_prune_}, {"cs_sten_luma", &cs_sten_luma_}, {"cs_sten_elig", &cs_sten_elig_}, {"cs_sten_fringe", &cs_sten_fringe_}, {"cs_sten_fringe_apply", &cs_sten_fringe_apply_}};
+        {"cs_obj_join_init", &cs_obj_join_init_}, {"cs_obj_join", &cs_obj_join_}, {"cs_obj_join_final", &cs_obj_join_final_}, {"cs_still", &cs_still_}, {"cs_hold_fill", &cs_hold_fill_}, {"cs_grow_init", &cs_grow_init_}, {"cs_grow_clear", &cs_grow_clear_}, {"cs_grow", &cs_grow_}, {"cs_grow_final", &cs_grow_final_}, {"cs_share_measure", &cs_share_measure_}, {"cs_share_blur", &cs_share_blur_}, {"cs_share_bins", &cs_share_bins_}, {"cs_share_final", &cs_share_final_}, {"cs_share_up", &cs_share_up_}, {"cs_att_hist", &cs_att_hist_},
+    };
     for (auto& x : ws) {
         auto code = compile(x.entry, "cs_5_0", error, kShadersX);
         if (!code) return false;
@@ -4433,10 +3769,9 @@ void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_pre
     game_vectors_ = src.has_motion && !src.motion_estimated && scale_valid;  // (the game's own motion vectors this frame)
     object_valid_ = false;
     vm_character_ = false;
-    ref_built_ = ref_frac_built_ = false;
     if (!src.has_depth || !src.has_motion) return;
     // E036B: fit-only mode skips kPObject allocation and RGBA16F writes only in single-queue non-motion-reference frames.
-    const bool skip_object = fit_only && !motion_ref_;
+    const bool skip_object = fit_only;
     const auto& depth = private_[kPDepth];
     const UINT w = depth.width, h = depth.height, gx = (w + 7) / 8, gy = (h + 7) / 8;
     if (!skip_object && !ensure_private(kPObject, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT)) return;
@@ -4488,25 +3823,6 @@ void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_pre
               (skip_object ? 16384u : 0u);
     c.alpha = floor_pivot_depth;  // (the floor release's pivot depth; alpha is unused by this pass otherwise)
     if (own_motion_) { c.flags |= 2u; c.out_size[0] = std::max(1u, w / 2); c.out_size[1] = std::max(1u, h / 2); }  // (level 0 of the displacements)
-    // (set_motion_reference: the depth the game's vectors explain, before anything reads it - cs_depth_vec, in place of the game's
-    // where its own does not explain its vector. FW_DEPTH_VEC_OFF, development: the game's depth as it is)
-    static const bool depth_vec_off = std::getenv("FW_DEPTH_VEC_OFF") != nullptr;
-    if (motion_ref_ && scale_valid && !depth_vec_off && ensure_private(kPDepthVA, w, h, DXGI_FORMAT_R32_FLOAT) &&
-        ensure_private(kPDepthVB, w, h, DXGI_FORMAT_R32_FLOAT)) {
-        const PrivateId chain[6] = {kPDepth, kPDepthVA, kPDepthVB, kPDepthVA, kPDepthVB, kPDepth};
-        XConstants v = c;
-        for (UINT pass = 0; pass < 5; ++pass) {
-            const UINT srv = kXDepthVec + pass * 8, uav = srv + 6;
-            for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(srv + i, chain[pass]);
-            set_x_srv(srv + 1, kPMotion);
-            set_x_uav(uav + 0, chain[pass + 1]); set_x_uav(uav + 1, chain[pass + 1]);
-            transition(private_[chain[pass]], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            transition(private_[chain[pass + 1]], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            v.groups_x = 16u >> pass;
-            x_dispatch(cs_depth_vec_.Get(), &v, srv, uav, gx, gy);
-        }
-        transition(private_[kPDepth], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    }
     if (!skip_object) transition(private_[kPObject], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     x_dispatch(cs_analyze_.Get(), &c, kXAnalyzeSrv, kXAnalyzeUav, gx, gy);
     D3D12_RESOURCE_BARRIER uav{}; uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; uav.UAV.pResource = partials_.Get();
@@ -4524,69 +3840,6 @@ void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_pre
         if (viewmodel_ && src.has_viewmodel) viewmodel_character(c);
         transition(private_[kPObject], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
-    // (set_motion_reference: the attached mask and the motion between game frames both from the game's vectors - cs_ref_pick -
-    // in place of cs_gun_motion here and cs_attached in build_no_warp_mask)
-    if (motion_ref_ && ensure_private(kPGunMove, w, h, DXGI_FORMAT_R16G16_FLOAT) && ensure_private(kPAttached, w, h, DXGI_FORMAT_R8_UNORM)) {
-        for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXGunSrv + i, kPDepth);
-        set_x_srv(kXGunSrv + 1, kPMotion);
-        set_x_uav(kXGunUav + 0, kPAttached); set_x_uav(kXGunUav + 1, kPGunMove);
-        transition(private_[kPAttached], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        transition(private_[kPGunMove], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        // (every pixel the whole camera warp - one image, its order kept - and the rest of its motion between the two frames, flag
-        // 2097152. FW_REF_SHARE, development: each its share instead - parts of one body took different shares and, the camera
-        // shown not as it moved last, split apart: the wall's flashlight glow in the gap across Leon's shoulder, seq_23 162)
-        static const bool ref_share = std::getenv("FW_REF_SHARE") != nullptr, ref_world = std::getenv("FW_REF_WORLD") != nullptr;
-        const std::uint32_t flags0 = c.flags;
-        if (ref_world) c.flags |= 2097152u;
-        // (the default: the shares smoothed - cs_share_weights / rows / cols - then read by cs_ref_pick and cs_ref_frac, t2, flag
-        // 8388608. FW_REF_SHARE: as measured; FW_REF_WORLD: the whole warp)
-        if (!ref_share && !ref_world && ensure_private(kPShareSm, w, h, DXGI_FORMAT_R32G32_FLOAT) &&
-            ensure_private(kPShareSmA, w, h, DXGI_FORMAT_R16G16_FLOAT)) {
-            auto table = [&](UINT n, PrivateId t0, PrivateId u0, PrivateId u1) {
-                const UINT srv = kXShareSm + n * 8;
-                for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(srv + i, t0);
-                if (t0 == kPDepth) set_x_srv(srv + 1, kPMotion);
-                set_x_uav(srv + 6, u0); set_x_uav(srv + 7, u1);
-                return srv;
-            };
-            D3D12_RESOURCE_BARRIER sb{}; sb.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; sb.UAV.pResource = private_[kPShareSm].texture.Get();
-            transition(private_[kPShareSm], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            transition(private_[kPShareSmA], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            UINT t = table(0, kPDepth, kPShareSm, kPShareSm);
-            x_dispatch(cs_ref_raw_.Get(), &c, t, t + 6, (w + 7) / 8, (h + 7) / 8);
-            t = table(1, kPDepth, kPShareSm, kPShareSmA);
-            x_dispatch(cs_share_weights_.Get(), &c, t, t + 6, (w + 7) / 8, (h + 7) / 8);
-            transition(private_[kPShareSmA], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            for (UINT k = 0; k < 4; ++k) {
-                list_->ResourceBarrier(1, &sb);
-                t = table(2 + k, kPShareSmA, kPShareSm, kPShareSm);
-                const bool rows = (k & 1) == 0;
-                x_dispatch((rows ? cs_share_rows_ : cs_share_cols_).Get(), &c, t, t + 6, ((rows ? c.rect[3] : c.rect[2]) + 63) / 64, 1);
-            }
-            transition(private_[kPShareSm], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            set_x_srv(kXGunSrv + 2, kPShareSm);
-            c.flags |= 8388608u;
-        }
-        static const bool rest_all = std::getenv("FW_REST_ALL") != nullptr;
-        if (rest_all) c.flags |= 4194304u;
-        x_dispatch(cs_ref_pick_.Get(), &c, kXGunSrv, kXGunUav, (w + 7) / 8, (h + 7) / 8);
-        transition(private_[kPAttached], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        transition(private_[kPGunMove], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        ref_built_ = true;
-        // (the share of every pixel - cs_ref_frac - into the stretch's follow texture; its own passes do not run then, so its slots
-        // are this one's: see build_no_warp_mask)
-        if (ensure_private(kPRamp, w, h, DXGI_FORMAT_R16_FLOAT)) {
-            for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXRampSrv + i, kPDepth);
-            set_x_srv(kXRampSrv + 1, kPMotion);
-            if (c.flags & 8388608u) set_x_srv(kXRampSrv + 2, kPShareSm);
-            set_x_uav(kXRampUav + 0, kPRamp); set_x_uav(kXRampUav + 1, kPRamp);
-            transition(private_[kPRamp], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            x_dispatch(cs_ref_frac_.Get(), &c, kXRampSrv, kXRampUav, (w + 7) / 8, (h + 7) / 8);
-            transition(private_[kPRamp], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            ref_frac_built_ = true;
-        }
-        c.flags = flags0;
-    }
     fit_pending_[frame_index_] = true;
     fit_frame_[frame_index_] = frame;
 }
@@ -4594,245 +3847,6 @@ void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_pre
 // The projection's depth terms (row vectors: clip z = vz a + b, clip w = vz c + e) for view_w in the shaders.
 static void projection_terms(const float view_to_clip[16], float out[4]) {
     out[0] = view_to_clip[10]; out[1] = view_to_clip[14]; out[2] = view_to_clip[11]; out[3] = view_to_clip[15];
-}
-
-// StencilMask=1: which stencil values mark characters, from a frame's histogram (cs_sten_hist) - the share of each value's pixels the
-// analysis finds attached to the camera, summed over frames (fading, ~30 frames). Only frames where the analysis finds anything attached
-// (a turn: still, it finds nothing) count, fading over ~200 of them (the clothes of a player among enemies went from 0 to 1 attached frame to
-// frame). Stopgaps: the least size (0.1% of the picture - a lamp's 0.05% marked apart was taken), the frames' (0.2% attached).
-void Renderer::sten_learn(const std::uint32_t* counts) {
-    double all = 0, attached = 0;
-    for (int v = 0; v < 256; ++v) { all += counts[v]; attached += counts[256 + v]; }
-    // (found: the player's cells this frame - 4 at least; a stopgap)
-    sten_found_ = counts[512] >= 4;
-    sten_turning_ = all > 0 && attached >= 0.002 * all;
-    if (!sten_turning_) return;
-    for (int v = 0; v < 256; ++v) {
-        sten_n_[v] = sten_n_[v] * 0.995 + counts[v];
-        sten_a_[v] = sten_a_[v] * 0.995 + counts[256 + v];
-    }
-    sten_total_ = sten_total_ * 0.995 + all;
-    // (the scenery's value: the least attached of those big enough - Requiem: 0, never attached, against 0.4-1.0 for the characters'
-    // values. Not the most common one: a close-up of the character in a scripted sequence made its clothes the most common, they were
-    // dropped and taken again frame after frame. A value is the characters' at a quarter attached; kept while clearly more attached than
-    // the scenery's, 4 times and 1% at least - the clothes of a player among enemies were attached none of 100 frames in a row. Stopgaps)
-    double scenery = 1;
-    for (int v = 0; v < 256; ++v)
-        if (sten_n_[v] >= 0.001 * sten_total_) scenery = std::min(scenery, sten_a_[v] / sten_n_[v]);
-    for (int v = 0; v < 256; ++v) {
-        const bool in = (sten_set_[v >> 5] >> (v & 31)) & 1u;
-        const double share = sten_n_[v] > 0 ? sten_a_[v] / sten_n_[v] : 0;
-        const bool keep = sten_n_[v] >= 0.001 * sten_total_ && share > (in ? std::max(4 * scenery, 0.01) : std::max(4 * scenery, 0.25));
-        if (keep) sten_set_[v >> 5] |= 1u << (v & 31);
-        else sten_set_[v >> 5] &= ~(1u << (v & 31));
-    }
-}
-
-void Renderer::stencil_character(const IngestedSource& src, const float view_to_clip[16], const float clip_to_prev[16], float scale_x,
-                                  float scale_y, bool scale_valid, bool depth_inverted) {
-    const bool had = sten_prev_;
-    sten_prev_ = false;
-    if (!src.has_stencil || !src.has_depth || !src.has_motion) { sten_found_ = false; return; }
-    const auto& object = private_[kPObject];
-    if (!object_valid_ || !object.texture || !private_[kPStencil].texture || object.width != private_[kPStencil].width || object.height != private_[kPStencil].height ||
-        object.width != private_[kPDepth].width || object.height != private_[kPDepth].height) { sten_found_ = false; return; }
-    const UINT w = object.width, h = object.height, cw = (w + 7) / 8, ch = (h + 7) / 8;
-    if (!sten_hist_) {
-        D3D12_HEAP_PROPERTIES def{}; def.Type = D3D12_HEAP_TYPE_DEFAULT;
-        D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 2080; bd.Height = 1;
-        bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        bd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        if (FAILED(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&sten_hist_)))) return;
-        D3D12_HEAP_PROPERTIES rbh{}; rbh.Type = D3D12_HEAP_TYPE_READBACK;
-        bd.Width = kRing * 2080; bd.Flags = D3D12_RESOURCE_FLAG_NONE;
-        if (FAILED(device_->CreateCommittedResource(&rbh, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&sten_readback_)))) {
-            sten_hist_.Reset(); return;
-        }
-    }
-    const bool fresh_mask = !private_[kPStenMask].texture || private_[kPStenMask].width != w || private_[kPStenMask].height != h;
-    const UINT hw = (w + 1) / 2, hh = (h + 1) / 2;
-    if (!ensure_private(kPStenCellsA, cw, ch, DXGI_FORMAT_R32G32B32A32_FLOAT) || !ensure_private(kPStenCellsB, cw, ch, DXGI_FORMAT_R32G32B32A32_FLOAT) ||
-        !ensure_private(kPStenMask, w, h, DXGI_FORMAT_R8_UNORM) || !ensure_private(kPStenGrowA, hw, hh, DXGI_FORMAT_R32G32_FLOAT) ||
-        !ensure_private(kPStenGrowB, hw, hh, DXGI_FORMAT_R32G32_FLOAT)) return;
-    const bool fresh_age = !private_[kPStenAge].texture || private_[kPStenAge].width != cw || private_[kPStenAge].height != ch;
-    if (!ensure_private(kPStenAge, cw, ch, DXGI_FORMAT_R32_FLOAT)) return;
-    XConstants c{};
-    const Rect2 r = src.depth_rect.w ? src.depth_rect : Rect2{0, 0, w, h};
-    c.rect[0] = r.x; c.rect[1] = r.y; c.rect[2] = std::min(r.w, w - r.x); c.rect[3] = std::min(r.h, h - r.y);
-    c.grid[0] = w; c.grid[1] = h;
-    c.mv_size[0] = private_[kPMotion].width; c.mv_size[1] = private_[kPMotion].height;
-    c.mv_scale[0] = scale_x; c.mv_scale[1] = scale_y;
-    c.flags = scale_valid ? 1u : 0u;
-    c.out_size[0] = cw; c.out_size[1] = ch;
-    std::memcpy(c.clip_to_prev, clip_to_prev, sizeof(c.clip_to_prev));
-    if (depth_inverted) c.flags |= 16u;  // (the floor test - see sc_floor)
-    XConstants g = c;  // (the half grid's passes)
-    g.out_size[0] = hw; g.out_size[1] = hh;
-    float wc[kWConstants] = {};
-    for (int k = 0; k < 16; ++k) wc[k] = float((sten_set_[k >> 1] >> ((k & 1) * 16)) & 0xFFFFu);
-    projection_terms(view_to_clip, wc + 16);
-    wc[20] = sten_turning_ ? 1.0f : 0.0f;
-    wc[21] = had && !fresh_mask ? 1.0f : 0.0f;
-    wc[22] = sten_found_ ? 1.0f : 0.0f;
-    // (held away from the player: only after 20 game frames in a row in the same place - a stopgap)
-    wc[23] = 20.0f;
-    wc[24] = fresh_age ? 1.0f : 0.0f;
-    auto table = [&](UINT t, std::initializer_list<PrivateId> srvs) {
-        for (UINT k = 0; k < kWSrvCount; ++k) set_x_srv(kWSrv(t) + k, kPDepth);
-        UINT k = 0;
-        for (const PrivateId id : srvs) set_x_srv(kWSrv(t) + k++, id);
-    };
-    D3D12_UNORDERED_ACCESS_VIEW_DESC ud{};
-    ud.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; ud.Format = DXGI_FORMAT_UNKNOWN;
-    ud.Buffer.NumElements = 520; ud.Buffer.StructureByteStride = 4;  // ([0, 512) the histogram, [512] the player's cells, [513] [514] its sums)
-    // The histogram (sten_learn, read back a few frames later).
-    table(kWStenHist, {kPStencil, kPObject});
-    device_->CreateUnorderedAccessView(sten_hist_.Get(), nullptr, &ud, cpu(kWUav(kWStenHist) + 0));
-    device_->CreateUnorderedAccessView(sten_hist_.Get(), nullptr, &ud, cpu(kWUav(kWStenHist) + 1));
-    w_dispatch(cs_sten_clear_.Get(), &c, wc, kWStenHist, 9, 1);
-    D3D12_RESOURCE_BARRIER uav{}; uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; uav.UAV.pResource = sten_hist_.Get();
-    list_->ResourceBarrier(1, &uav);
-    w_dispatch(cs_sten_hist_.Get(), &c, wc, kWStenHist, (w + 15) / 16, (h + 15) / 16);
-    bool any = false;
-    for (auto bits : sten_set_) any = any || bits;
-    if (any) {
-        // The cells, the player's spread over the marked ones (an even number of steps: back in A), the analysis changed.
-        table(kWStenCells, {kPStencil, kPDepth, kPObject, kPMotion, kPStenMask});
-        set_x_uav(kWUav(kWStenCells) + 0, kPStenCellsA);
-        device_->CreateUnorderedAccessView(sten_hist_.Get(), nullptr, &ud, cpu(kWUav(kWStenCells) + 1));
-        list_->ResourceBarrier(1, &uav);
-        transition(private_[kPStenCellsA], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        w_dispatch(cs_sten_cells_.Get(), &c, wc, kWStenCells, cw, ch);
-        transition(private_[kPStenCellsA], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        table(kWStenFloodAB, {kPDepth, kPDepth, kPDepth, kPDepth, kPDepth, kPStenCellsA});
-        set_x_uav(kWUav(kWStenFloodAB) + 0, kPStenCellsB); set_x_uav(kWUav(kWStenFloodAB) + 1, kPStenCellsB);
-        table(kWStenFloodBA, {kPDepth, kPDepth, kPDepth, kPDepth, kPDepth, kPStenCellsB});
-        set_x_uav(kWUav(kWStenFloodBA) + 0, kPStenCellsA); set_x_uav(kWUav(kWStenFloodBA) + 1, kPStenCellsA);
-        // (passes: across the picture's groups of 16x16 cells and back - see cs_sten_flood)
-        const UINT steps = ((std::max(cw, ch) + 15) / 16 * 2 + 2) & ~1u;
-        for (UINT k = 0; k < steps; ++k) {
-            const bool ab = (k & 1) == 0;
-            auto& to = private_[ab ? kPStenCellsB : kPStenCellsA];
-            transition(to, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            w_dispatch(cs_sten_flood_.Get(), &c, wc, ab ? kWStenFloodAB : kWStenFloodBA, (cw + 15) / 16, (ch + 15) / 16);
-            transition(to, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        }
-        // The pieces carried over by themselves dropped (see cs_sten_prune).
-        const UINT pieces = cw * ch + 2;
-        if (!sten_comp_ || sten_comp_n_ != pieces) {
-            D3D12_HEAP_PROPERTIES def{}; def.Type = D3D12_HEAP_TYPE_DEFAULT;
-            D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = UINT64(pieces) * 4; bd.Height = 1;
-            bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-            bd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-            static std::vector<ComPtr<ID3D12Resource>> replaced;  // (a size change: the old one may still be in flight - kept)
-            if (sten_comp_) replaced.push_back(sten_comp_);
-            sten_comp_.Reset();
-            if (FAILED(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&sten_comp_)))) return;
-            sten_comp_n_ = pieces;
-        }
-        D3D12_UNORDERED_ACCESS_VIEW_DESC pd = ud;
-        pd.Buffer.NumElements = pieces;
-        table(kWStenComp, {kPDepth, kPDepth, kPStenCellsA});
-        device_->CreateUnorderedAccessView(sten_comp_.Get(), nullptr, &pd, cpu(kWUav(kWStenComp) + 0));
-        device_->CreateUnorderedAccessView(sten_comp_.Get(), nullptr, &pd, cpu(kWUav(kWStenComp) + 1));
-        table(kWStenPrune, {kPDepth});
-        set_x_uav(kWUav(kWStenPrune) + 0, kPStenCellsA);
-        device_->CreateUnorderedAccessView(sten_comp_.Get(), nullptr, &pd, cpu(kWUav(kWStenPrune) + 1));
-        D3D12_RESOURCE_BARRIER comp{}; comp.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; comp.UAV.pResource = sten_comp_.Get();
-        w_dispatch(cs_sten_comp_clear_.Get(), &c, wc, kWStenComp, (pieces + 63) / 64, 1);
-        list_->ResourceBarrier(1, &comp);
-        w_dispatch(cs_sten_comp_count_.Get(), &c, wc, kWStenComp, (cw + 7) / 8, (ch + 7) / 8);
-        list_->ResourceBarrier(1, &comp);
-        w_dispatch(cs_sten_comp_max_.Get(), &c, wc, kWStenComp, (cw + 7) / 8, (ch + 7) / 8);
-        list_->ResourceBarrier(1, &comp);
-        transition(private_[kPStenCellsA], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        w_dispatch(cs_sten_prune_.Get(), &c, wc, kWStenPrune, (cw + 7) / 8, (ch + 7) / 8);
-        transition(private_[kPStenCellsA], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        // What the game leaves unmarked grown from the player (half grid; ping-pong, an even number of passes: back in A).
-        table(kWStenGrowInit, {kPStencil, kPDepth, kPStenCellsA, kPMotion, kPStenMask, kPObject});
-        set_x_uav(kWUav(kWStenGrowInit) + 0, kPStenGrowA); set_x_uav(kWUav(kWStenGrowInit) + 1, kPStenGrowA);
-        transition(private_[kPStenGrowA], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        w_dispatch(cs_sten_grow_init_.Get(), &g, wc, kWStenGrowInit, (hw + 7) / 8, (hh + 7) / 8);
-        transition(private_[kPStenGrowA], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        table(kWStenGrowAB, {kPDepth, kPDepth, kPDepth, kPDepth, kPDepth, kPStenGrowA});
-        set_x_uav(kWUav(kWStenGrowAB) + 0, kPStenGrowB); set_x_uav(kWUav(kWStenGrowAB) + 1, kPStenGrowB);
-        table(kWStenGrowBA, {kPDepth, kPDepth, kPDepth, kPDepth, kPDepth, kPStenGrowB});
-        set_x_uav(kWUav(kWStenGrowBA) + 0, kPStenGrowA); set_x_uav(kWUav(kWStenGrowBA) + 1, kPStenGrowA);
-        for (UINT k = 0; k < 4; ++k) {  // (4 passes: 64 half grid pixels across groups at least - 128 rendered)
-            const bool ab = (k & 1) == 0;
-            auto& to = private_[ab ? kPStenGrowB : kPStenGrowA];
-            transition(to, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            w_dispatch(cs_sten_grow_.Get(), &g, wc, ab ? kWStenGrowAB : kWStenGrowBA, (hw + 15) / 16, (hh + 15) / 16);
-            transition(to, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        }
-        table(kWStenAge, {kPStencil, kPDepth, kPStenCellsA, kPDepth, kPDepth, kPObject});
-        set_x_uav(kWUav(kWStenAge) + 0, kPStenAge); set_x_uav(kWUav(kWStenAge) + 1, kPStenAge);
-        transition(private_[kPStenAge], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        w_dispatch(cs_sten_age_.Get(), &c, wc, kWStenAge, cw, ch);
-        transition(private_[kPStenAge], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        table(kWStenApply, {kPStencil, kPDepth, kPStenCellsA, kPStenAge, kPDepth, kPStenGrowA});
-        set_x_uav(kWUav(kWStenApply) + 0, kPObject); set_x_uav(kWUav(kWStenApply) + 1, kPStenMask);
-        transition(private_[kPObject], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        transition(private_[kPStenMask], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        w_dispatch(cs_sten_apply_.Get(), &c, wc, kWStenApply, (w + 7) / 8, (h + 7) / 8);
-        transition(private_[kPStenMask], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        table(kWStenClose, {kPStencil, kPDepth, kPDepth, kPDepth, kPStenMask});
-        set_x_uav(kWUav(kWStenClose) + 0, kPObject); set_x_uav(kWUav(kWStenClose) + 1, kPObject);
-        D3D12_RESOURCE_BARRIER object_written{}; object_written.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; object_written.UAV.pResource = private_[kPObject].texture.Get();
-        list_->ResourceBarrier(1, &object_written);
-        w_dispatch(cs_sten_close_.Get(), &c, wc, kWStenClose, (w + 7) / 8, (h + 7) / 8);
-        // The fringe drawn over the picture without depth (see cs_sten_elig): this frame's brightness, which pixels may join, grown from
-        // the player, held.
-        const auto& colour = private_[kPBackbuffer];
-        const bool fresh_fringe = !private_[kPStenLumaA].texture || private_[kPStenLumaA].width != w || private_[kPStenLumaA].height != h;
-        // (development only, FW_STEN_FRINGE: in replay it held a 10-20 px halo of scenery beside the player and missed the strands it was
-        // for - the colour's stay-or-follow test is too noisy at the player's edge)
-        static const bool fringe_on = std::getenv("FW_STEN_FRINGE") != nullptr;
-        if (fringe_on && colour.texture && ensure_private(kPStenLumaA, w, h, DXGI_FORMAT_R16_FLOAT) && ensure_private(kPStenLumaB, w, h, DXGI_FORMAT_R16_FLOAT) &&
-            ensure_private(kPStenElig, w, h, DXGI_FORMAT_R8_UNORM) && ensure_private(kPStenFringeA, w, h, DXGI_FORMAT_R8_UNORM) &&
-            ensure_private(kPStenFringeB, w, h, DXGI_FORMAT_R8_UNORM)) {
-            if (fresh_fringe) sten_fringe_valid_ = false;
-            sten_flip_ = !sten_flip_;
-            const PrivateId luma_now = sten_flip_ ? kPStenLumaB : kPStenLumaA, luma_prev = sten_flip_ ? kPStenLumaA : kPStenLumaB;
-            const PrivateId fringe_now = sten_flip_ ? kPStenFringeB : kPStenFringeA, fringe_prev = sten_flip_ ? kPStenFringeA : kPStenFringeB;
-            wc[25] = sten_fringe_valid_ ? 1.0f : 0.0f;
-            table(kWStenLuma, {kPDepth, kPDepth, kPDepth, kPDepth, kPDepth, kPDepth, kPBackbuffer});
-            set_x_uav(kWUav(kWStenLuma) + 0, luma_now); set_x_uav(kWUav(kWStenLuma) + 1, luma_now);
-            transition(private_[luma_now], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            w_dispatch(cs_sten_luma_.Get(), &c, wc, kWStenLuma, (w + 7) / 8, (h + 7) / 8);
-            transition(private_[luma_now], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            if (sten_fringe_valid_) {
-                table(kWStenElig, {kPDepth, kPDepth, kPStenCellsA, kPMotion, kPStenMask, kPDepth, kPDepth, luma_now, luma_prev, fringe_prev});
-                set_x_uav(kWUav(kWStenElig) + 0, kPStenElig); set_x_uav(kWUav(kWStenElig) + 1, kPStenElig);
-                transition(private_[kPStenElig], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-                w_dispatch(cs_sten_elig_.Get(), &c, wc, kWStenElig, (w + 7) / 8, (h + 7) / 8);
-                transition(private_[kPStenElig], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-                table(kWStenFringe, {kPDepth, kPDepth, kPDepth, kPDepth, kPStenMask, kPDepth, kPDepth, kPDepth, kPDepth, kPDepth, kPStenElig});
-                set_x_uav(kWUav(kWStenFringe) + 0, fringe_now); set_x_uav(kWUav(kWStenFringe) + 1, fringe_now);
-                transition(private_[fringe_now], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-                w_dispatch(cs_sten_fringe_.Get(), &c, wc, kWStenFringe, (w + 15) / 16, (h + 15) / 16);
-                transition(private_[fringe_now], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-                table(kWStenFringeApply, {kPDepth, kPDepth, kPDepth, kPDepth, kPDepth, kPDepth, kPDepth, kPDepth, kPDepth, kPDepth, kPDepth, fringe_now});
-                set_x_uav(kWUav(kWStenFringeApply) + 0, kPObject); set_x_uav(kWUav(kWStenFringeApply) + 1, kPObject);
-                list_->ResourceBarrier(1, &object_written);
-                w_dispatch(cs_sten_fringe_apply_.Get(), &c, wc, kWStenFringeApply, (w + 7) / 8, (h + 7) / 8);
-            }
-            sten_fringe_valid_ = true;
-        }
-        transition(private_[kPObject], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        table(kWStenCount, {kPDepth, kPDepth, kPStenCellsA});
-        device_->CreateUnorderedAccessView(sten_hist_.Get(), nullptr, &ud, cpu(kWUav(kWStenCount) + 0));
-        device_->CreateUnorderedAccessView(sten_hist_.Get(), nullptr, &ud, cpu(kWUav(kWStenCount) + 1));
-        list_->ResourceBarrier(1, &uav);
-        w_dispatch(cs_sten_count_.Get(), &c, wc, kWStenCount, (cw + 7) / 8, (ch + 7) / 8);
-        sten_prev_ = true;
-    }
-    auto to_copy = transition_barrier(sten_hist_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    list_->ResourceBarrier(1, &to_copy);
-    list_->CopyBufferRegion(sten_readback_.Get(), UINT64(frame_index_) * 2080, sten_hist_.Get(), 0, 2080);
-    std::swap(to_copy.Transition.StateBefore, to_copy.Transition.StateAfter);
-    list_->ResourceBarrier(1, &to_copy);
-    sten_pending_[frame_index_] = true;
 }
 
 void Renderer::release_reticle_layers() {
@@ -5066,7 +4080,7 @@ void Renderer::follow_share(const IngestedSource& src, const float clip_to_prev_
     set_x_uav(kWUav(kWShareUp) + 1, kPShare);
     set_x_srv(kWSrv(kWShareUp) + 3, kPObject);  // (the pixels' kind, see cs_share_up)
     // (the attached rule averaged over frames - see cs_att_hist)
-    const bool att_hist = attached_carried_ && (game_vectors_ || attached_est_) && ensure_private(kPAttHist, w, h, DXGI_FORMAT_R32_FLOAT);
+    const bool att_hist = attached_carried_ && game_vectors_ && ensure_private(kPAttHist, w, h, DXGI_FORMAT_R32_FLOAT);
     if (att_hist) {
         for (UINT i = 0; i < kWSrvCount; ++i) set_x_srv(kWSrv(kWAttHist) + i, kPDepth);
         set_x_srv(kWSrv(kWAttHist) + 3, kPObject);
@@ -5080,7 +4094,7 @@ void Renderer::follow_share(const IngestedSource& src, const float clip_to_prev_
     transition(private_[kPShareT2], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     transition(private_[kPShareHalf], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     b.flags = (whole_motion || auto_whole ? 4u : 0u) | (depth_inverted ? 16u : 0u) | (share_mode ? 32u : 0u) |
-              (attached_carried_ && (game_vectors_ || attached_est_) ? 1024u : 0u) | spread_flags;
+              (attached_carried_ && game_vectors_ ? 1024u : 0u) | spread_flags;
     w_dispatch(cs_share_final_.Get(), &b, wc, kWShareV, (cw + 7) / 8, (ch + 7) / 8);
     transition(private_[kPShareHalf], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     if (att_hist) {
@@ -5094,33 +4108,13 @@ void Renderer::follow_share(const IngestedSource& src, const float clip_to_prev_
         }
         b.flags |= 8192u;
     }
-    b.flags |= 32768u;  // Hold pixels below 0.3 of their band's share.
-    if (share_scenery_ && (game_vectors_ || attached_est_)) b.flags |= 262144u;  // (not on XPAR's own estimate: it does not find the gun, synthetic attached +57-89%)
-    if (att_absolute_) b.flags |= 131072u;  // (see cs_share_up)
-    share_orbit_ = whole_motion && attached_carried_ && (game_vectors_ || attached_est_);  // (the warp's claims too - see ow_beside_carried)
+    if (share_scenery_ && game_vectors_) b.flags |= 262144u;  // (not on XPAR's own estimate: it does not find the gun, synthetic attached +57-89%)
+    share_orbit_ = whole_motion && attached_carried_ && game_vectors_;  // (the warp's claims too - see ow_beside_carried)
     if (share_orbit_) b.flags |= 64u;  // (see cs_share_up)
     att_hist_valid_ = att_hist;
     transition(private_[kPShare], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     w_dispatch(cs_share_up_.Get(), &b, wc, kWShareUp, (c.rect[2] + 7) / 8, (c.rect[3] + 7) / 8);
     transition(private_[kPShare], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    // (seams blended - see cs_share_seam: across into kPShareSeam, down back into kPShare; taps 1/360 of the render height apart)
-    if (share_seam_ && ensure_private(kPShareSeam, w, h, DXGI_FORMAT_R16G16B16A16_UNORM)) {
-        XConstants s = c;
-        s.groups_x = std::max(1u, static_cast<UINT>(std::lround(double(c.rect[3]) / 360.0)));
-        for (UINT i = 0; i < kWSrvCount; ++i) { set_x_srv(kWSrv(kWSeamH) + i, kPDepth); set_x_srv(kWSrv(kWSeamV) + i, kPDepth); }
-        set_x_srv(kWSrv(kWSeamH) + 0, kPShare);
-        set_x_uav(kWUav(kWSeamH) + 0, kPShareSeam); set_x_uav(kWUav(kWSeamH) + 1, kPShareSeam);
-        set_x_srv(kWSrv(kWSeamV) + 0, kPShareSeam);
-        set_x_uav(kWUav(kWSeamV) + 0, kPShare); set_x_uav(kWUav(kWSeamV) + 1, kPShare);
-        transition(private_[kPShareSeam], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        s.flags = 0;
-        w_dispatch(cs_share_seam_.Get(), &s, wc, kWSeamH, (c.rect[2] + 7) / 8, (c.rect[3] + 7) / 8);
-        transition(private_[kPShareSeam], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        transition(private_[kPShare], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        s.flags = 1;
-        w_dispatch(cs_share_seam_.Get(), &s, wc, kWSeamV, (c.rect[2] + 7) / 8, (c.rect[3] + 7) / 8);
-        transition(private_[kPShare], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    }
     share_built_ = true;
     if (share_stamps_) pass_stamp(kPassShareOnly);
 
@@ -5504,7 +4498,7 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
     // Camera-attached pixels, widened once at render resolution (the mask reads one value per pixel; with the share only
     // for the sight reticles).
     const bool keep_att = attached && keep_attached && (!shared || reticles) && ensure_private(kPAttached, w, h, DXGI_FORMAT_R8_UNORM);
-    if (keep_att && !(motion_ref_ && ref_built_ && private_[kPAttached].width == w && private_[kPAttached].height == h)) {  // (set_motion_reference: written by cs_ref_pick)
+    if (keep_att) {
         for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXAttSrv + i, kPObject);
         set_x_uav(kXAttUav + 0, kPAttached); set_x_uav(kXAttUav + 1, kPAttached);
         transition(private_[kPAttached], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -5584,29 +4578,16 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
     for (UINT i = 4; i < kXSrvCount; ++i) set_x_srv(kXMaskSrv + i, kPHudScore);
     if (confirmed_tiles) set_x_srv(kXMaskSrv + 4, kPHudTiles);
     if (shared) set_x_srv(kXMaskSrv + 5, kPShare);  // (t5: the two shares, see cs_mask)
-    // (set_mask_smooth: cs_mask into a scratch texture, cs_mask_smooth from there into the mask)
-    const bool smooth = mask_smooth_ && shared && ensure_private(kPMaskRaw, ow, oh, DXGI_FORMAT_R8_UNORM);
-    const PrivateId mask_out = smooth ? kPMaskRaw : kPMask;
-    set_x_uav(kXMaskUav + 0, mask_out); set_x_uav(kXMaskUav + 1, mask_out);
+    set_x_uav(kXMaskUav + 0, kPMask); set_x_uav(kXMaskUav + 1, kPMask);
     c.flags = (hud ? 4u : 0u) | (keep_att ? 8u : 0u) | (world ? 64u : 0u) | (world && world_half ? 65536u : 0u) | (confirmed_tiles ? 256u : 0u) |
-              (shared ? 512u : 0u) | (shared && sight_cell ? 2048u : 0u) | 8192u | (outline_wide_ ? 16384u : 0u) |
-              (motion_ref_ && ref_built_ && !shared ? 32768u : 0u);
+              (shared ? 512u : 0u) | (shared && sight_cell ? 2048u : 0u) | 8192u | (outline_wide_ ? 16384u : 0u);
     c.groups_x = sight_cell;
     if (pass_limits_) c.flags |= 268435456u;  // (groups with nothing carried around them: the HUD alone - see cs_mask)
     if (progressive_exact_) c.flags |= 536870912u;  // (each test's reads only where the one before passed - see cs_mask)
     if (shared && sight_cell) transition(private_[kPRetEncl], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    transition(private_[mask_out], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    transition(private_[kPMask], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     x_dispatch(cs_mask_.Get(), &c, kXMaskSrv, kXMaskUav, (ow + 7) / 8, (oh + 7) / 8);
-    transition(private_[mask_out], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    if (smooth) {
-        for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXSmoothSrv + i, kPMaskRaw);
-        set_x_uav(kXSmoothUav + 0, kPMask); set_x_uav(kXSmoothUav + 1, kPMask);
-        transition(private_[kPMask], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        x_dispatch(cs_mask_smooth_.Get(), &c, kXSmoothSrv, kXSmoothUav, (ow + 7) / 8, (oh + 7) / 8);
-        transition(private_[kPMask], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    } else if (private_[kPMaskRaw].texture) {
-        retire(kPMaskRaw);
-    }
+    transition(private_[kPMask], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     mask_ready_ = true;
     pass_stamp(kPassMask);
     return private_[kPMask].texture.Get();
@@ -5896,7 +4877,7 @@ bool Renderer::rotate_previous_colour(PrivateId from) {
     return true;
 }
 
-static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "ObjKindA", "ObjKindB", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "Ramp", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "HudLearned", "HudTiles", "Still", "GrowA", "GrowB", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "ShareT2", "ShareHalf", "RecColour", "RecUi", "ShareSeam", "AttHist", "MaskRaw", "GunMove", "MotionProbe", "MotionGame", "Stencil", "StenCellsA", "StenCellsB", "StenMask", "StenGrowA", "StenGrowB", "StenAge", "StenLumaA", "StenLumaB", "StenElig", "StenFringeA", "StenFringeB", "DepthVA", "DepthVB", "ShareSm", "ShareSmA", "ProbeFoot", "LayerPrev", "VmCover"};
+static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "ObjKindA", "ObjKindB", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "HudLearned", "HudTiles", "Still", "GrowA", "GrowB", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "ShareT2", "ShareHalf", "RecColour", "RecUi", "AttHist", "MotionProbe", "MotionGame", "ProbeFoot", "LayerPrev", "VmCover"};
 
 void Renderer::transition(Private& p, D3D12_RESOURCE_STATES to) {
     if (p.state == to) return;
@@ -6064,16 +5045,6 @@ ID3D12GraphicsCommandList* Renderer::begin_frame() {
             fit_ready_ = true;
             D3D12_RANGE none{0, 0};
             fit_readback_->Unmap(0, &none);
-        }
-    }
-    if (sten_pending_[frame_index_] && sten_readback_) {
-        sten_pending_[frame_index_] = false;
-        std::uint32_t* v = nullptr;
-        D3D12_RANGE range{frame_index_ * 2080, frame_index_ * 2080 + 2080};
-        if (SUCCEEDED(sten_readback_->Map(0, &range, reinterpret_cast<void**>(&v)))) {
-            sten_learn(v + frame_index_ * 520);
-            D3D12_RANGE none{0, 0};
-            sten_readback_->Unmap(0, &none);
         }
     }
     if (hud_scene_pending_[frame_index_] && hud_readback_) {
@@ -6443,11 +5414,6 @@ int Renderer::estimate_motion(DXGI_FORMAT colour, bool write_motion, const Parti
             }
             return r;
         }();
-        // (set_flow_light - the "Progressive work" box: one refinement a level and none after the coarsest level's search -
-        // 4 instead of 13: EDF6 seq_1 error 0.02068 -> 0.02072, false edges 0.00253 -> 0.00252, the estimate 0.953 -> 0.836 ms a
-        // game frame. Every level keeps at least one: a level left out passes the frame before's values on to the next -
-        // 1,0,1,0,1 scored better on the clip, by accident)
-        static constexpr int kLightRefinements[kLevels] = {1, 1, 1, 1, 0};
         for (int k = kLevels - 1; k >= 0; --k) {
             c.rect[0] = static_cast<std::uint32_t>(k);
             if (k < flow_stop_) {  // (development, set_flow_stop: taken up from the coarser level, not refined)
@@ -6456,7 +5422,7 @@ int Renderer::estimate_motion(DXGI_FORMAT colour, bool write_motion, const Parti
                 c.rect[1] = 0; c.flags = 0;
                 continue;
             }
-            const int count = std::getenv("FW_FLOW_REFINE") || !flow_light_ ? refine[k] : kLightRefinements[k];
+            const int count = refine[k];
             for (int i = 0; i < count; ++i) {
                 c.rect[1] = (i == 0 && k != int(kLevels) - 1) ? 1u : 0u;  // from the coarser level
                 step(cs_flow_lk_.Get(), static_cast<UINT>(k));
@@ -6693,8 +5659,8 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
     const auto& bb = m.tex[kBackbuffer];
     if (!bb.valid || !fence_game_) return out;
     ID3D12Resource* sources[kTexCount]{};
-    for (int k = 0; k < kTexCount; ++k)
-        if (m.tex[k].valid && !(k >= kGen0 && k <= kGen2)) sources[k] = shared_texture(slot, k, m.tex[k].generation);
+    for (int k : {kBackbuffer, kHudless, kUi, kDepth, kMotion, kScene, kHudProbe, kMotionProbe, kViewmodel})
+        if (m.tex[k].valid) sources[k] = shared_texture(slot, k, m.tex[k].generation);
     if (!sources[kBackbuffer]) return out;
     {  // (the textures every frame is written into made first: one that could not be - the GPU's memory full - leaves this frame out,
        // the last one stays shown. Found missing halfway, its barriers and passes went to a texture that was not there)
@@ -6801,14 +5767,6 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
         ensure_private(kPDepth, dp.width, dp.height, DXGI_FORMAT_R32_FLOAT);
         ensure_private(kPMotion, dp.width, dp.height, DXGI_FORMAT_R16G16_FLOAT);
         convert(sources[kDepth], static_cast<DXGI_FORMAT>(dp.format), slot, kDepth, kPDepth, dp.width, dp.height);
-        // (StencilMask=1, development: the game's stencil, on the depth's grid - see stencil_character)
-        const auto& st = m.tex[kStencil];
-        sten_ingested_ = false;
-        if (sources[kStencil] && st.width == dp.width && st.height == dp.height && ensure_private(kPStencil, dp.width, dp.height, DXGI_FORMAT_R8_UNORM)) {
-            convert(sources[kStencil], static_cast<DXGI_FORMAT>(st.format), slot, kStencil, kPStencil, dp.width, dp.height);
-            out.has_stencil = true;
-            sten_ingested_ = true;
-        }
         const auto& mv = m.tex[kMotion];
         motion_channels_ = m.motion_channels;
         if (sources[kMotion] && shared.motion_partial && ensure_private(kPMotionGame, dp.width, dp.height, DXGI_FORMAT_R16G16_FLOAT)) {
@@ -7233,7 +6191,7 @@ std::string Renderer::memory_report() {
 
 const Renderer::PrivateId Renderer::kCapture[] = {kPBackbuffer, kPOutput, kPScene, kPDepth, kPMotion, kPObject, kPMask, kPHudScore, kPWorld, kPCount,
                                        kPStashColor, kPStashDepth, kPStashMotion, kPFlowB, kPStashHudless, kPStash2Color, kPStash2Hudless,
-                                       kPStash2Depth, kPStash2Motion, kPHudless, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPUi, kPCount, kPCount, kPCount, kPCount, kPCount, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPCount, kPCount, kPStenCellsA, kPStenMask, kPShareSm, kPRamp, kPGunMove, kPCount, kPCount, kPRetCells, kPCount, kPCount, kPCount, kPCount, kPPrevious};
+                                       kPStash2Depth, kPStash2Motion, kPHudless, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPUi, kPCount, kPCount, kPCount, kPCount, kPCount, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPRetCells, kPCount, kPCount, kPCount, kPCount, kPPrevious};
 
 bool Renderer::read_back(int which, std::vector<std::uint16_t>& pixels, std::uint32_t& w, std::uint32_t& h) {
     // (kPCount: a number no longer in use - the others keep theirs)
@@ -7431,9 +6389,8 @@ bool Renderer::record_frame(std::uint64_t tag, bool ui) {
     const bool ui_colour = ui && private_[kPUi].format != DXGI_FORMAT_R8_UNORM;
     if (!ensure_private(kPRecColour, cw, ch, DXGI_FORMAT_R11G11B10_FLOAT) ||
         !ensure_private(kPRecUi, cw, ch, ui_colour ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R8_UNORM)) return false;
-    // (the read-back buffers, made again when a size changes; the stencil only when taken in this frame)
-    const PrivateId ids[5] = {kPRecColour, kPDepth, kPMotion, kPRecUi, kPStencil};
-    const int planes = sten_ingested_ && private_[kPStencil].texture ? 5 : 4;
+    const PrivateId ids[] = {kPRecColour, kPDepth, kPMotion, kPRecUi};
+    constexpr int planes = int(std::size(ids));
     for (int k = 0; k < planes; ++k) {
         const auto desc = private_[ids[k]].texture->GetDesc();
         UINT64 total = 0;
@@ -7468,7 +6425,6 @@ bool Renderer::record_frame(std::uint64_t tag, bool ui) {
         list_->CopyTextureRegion(&dst, 0, 0, 0, &from, nullptr);
         transition(src, k == 0 || k == 3 ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : before);
     }
-    r.has_stencil = planes == 5;
     r.tag = tag; r.has_ui = ui; r.fence = 0;
     r.state.store(1, std::memory_order_release);
     return true;
@@ -7485,11 +6441,11 @@ bool Renderer::take_recorded(RecordedFrame& out) {
     if (idx < 0) return false;
     RecSlot& r = rec_[idx];
     if (fence_->GetCompletedValue() < r.fence) return false;
-    static const std::uint32_t kBytes[5] = {4, 4, 4, 1, 1};
-    std::vector<std::uint8_t>* dst[5] = {&out.colour, &out.depth, &out.motion, &out.ui, &out.stencil};
-    for (int k = 0; k < 5; ++k) {
+    static const std::uint32_t kBytes[] = {4, 4, 4, 1};
+    std::vector<std::uint8_t>* dst[] = {&out.colour, &out.depth, &out.motion, &out.ui};
+    for (int k = 0; k < int(std::size(dst)); ++k) {
         dst[k]->clear();
-        if ((k == 3 && !r.has_ui) || (k == 4 && !r.has_stencil)) continue;
+        if (k == 3 && !r.has_ui) continue;
         std::uint8_t* mapped = nullptr;
         if (FAILED(r.buffer[k]->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) { r.state.store(0, std::memory_order_release); return false; }
         const std::uint32_t bytes = k == 3 && r.foot[k].Footprint.Format == DXGI_FORMAT_R8G8B8A8_UNORM ? 4u : kBytes[k];
