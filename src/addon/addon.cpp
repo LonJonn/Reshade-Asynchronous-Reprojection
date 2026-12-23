@@ -262,8 +262,8 @@ bool presenter_running() {
 // keep: also kept over an update (how big the panel and the counter are drawn - a reader who needs them bigger needs them so
 // after every update too; and the predictive view with its strength and horizon, chosen by the player for this game: E020 kept
 // a saved CameraUpdate=2 on, where an update used to switch it off).
-// Retired keys, ignored where an old ReShade.ini still has them (E020): PredictUseMargin and PredictReportTimes (both automatic
-// now - shared/input_feed.hpp) and ViewmodelMask (automatic where the game adapter supports it - Settings::viewmodel_mask); and what
+// Retired keys, ignored where an old ReShade.ini still has them (E020): PredictUseMargin, PredictReportTimes
+// and ViewmodelMask (automatic where the game adapter supports it - Settings::viewmodel_mask); and what
 // went with XPAR's own warp engine (E038): WarpEngine, ForwardSplatWarp, ObjectInterpolation, BackgroundMemory, MemoryResolution,
 // EdgeFill, WholePixels, Overscan, StretchWidth, FillBehindHud, FloorRelease.
 struct Persisted { const char* key; std::uint32_t fw::Settings::*u; float fw::Settings::*f; bool keep = false; };
@@ -1127,7 +1127,7 @@ void draw_overlay(effect_runtime*) {
     ImGui::Text("Presenter: %s", alive ? "running" : "not running");
     // (the one warp: without it the game is shown as it is - the presenter's message says why, and goes on trying where it can)
     if (alive && p.latewarp == 1)
-        ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "NVIDIA warp unavailable, showing the game unwarped: %s", p.message);
+        ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "%s", p.message);
     else if (alive && p.latewarp == 0)
         ImGui::TextDisabled("Starting NVIDIA warp...");
     if (alive && p.hardware_scheduling == 1)
@@ -1917,7 +1917,7 @@ __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE reshade_modul
         const fw::Shared* sh = g_producer ? g_producer->shared() : nullptr;
         if (!sh) return;
         const fw::Settings& s = sh->settings;
-        v = {1, s.enabled, s.show_original, s.dev_features_off, s.frame_cap, s.predict_camera, s.warp_engine, s.game_hud_layers, s.hud_learn,
+        v = {1, s.enabled, s.show_original, s.dev_features_off, s.frame_cap, s.predict_camera, s.game_hud_layers, s.hud_learn,
              s.record_diagnostics, static_cast<std::uint32_t>(sh->overlay_open)};
     });
     CreateDirectoryW((dir + L"\\FrameWarp\\profiles").c_str(), nullptr);

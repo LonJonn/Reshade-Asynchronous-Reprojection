@@ -263,7 +263,7 @@ void mark_finish_present();
 
 // The settings the windows are labelled with (read by the writer thread from the add-on's shared settings).
 struct SettingsView {
-    std::uint32_t valid, enabled, show_original, dev_off, frame_cap, predict_camera, warp_engine, game_hud_layers, hud_learn,
+    std::uint32_t valid, enabled, show_original, dev_off, frame_cap, predict_camera, game_hud_layers, hud_learn,
         record_diagnostics, overlay_open;
 };
 using SettingsReader = void (*)(SettingsView&);

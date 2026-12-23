@@ -1318,9 +1318,8 @@ void render_thread() {
             if (settings.predict_camera == kCameraPredict) {
                 if (reason != feed_reason_was) logf("predictive view input: %s", feed_status_text(reason));
                 if (t - feed_logged >= 5.0) {
-                    logf("predictive view input: horizon %.1f ms (auto; override %.1f), strength %.2f, speed from report times; overscan margin %s; %s",
+                    logf("predictive view input: horizon %.1f ms (auto; override %.1f), strength %.2f, speed from report times; %s",
                          feed_horizon.horizon() * 1000.0, double(settings.predict_horizon_ms), double(settings.predict_strength),
-                         forecast_margin_shown(sh.presenter.overscan_state, sh.presenter.overscan_shown) > 0.0f ? "used" : "none",
                          feed_status_text(reason));
                     if (shown_frame && source_update.requested == settings.predict_camera)
                         logf("camera update: frame %llu requested %s, active %s (%s)", static_cast<unsigned long long>(shown_frame),
