@@ -12,7 +12,7 @@ fw::GuardReading at(double t, double own) { return fw::GuardReading{t, own, 1000
 // (stepped all the way aside: readings past 98% every 5 s; each step frees 100 MB, measured 2 s after it)
 void step_aside(fw::MemoryGuard& g, double& t) {
     double own = 990;
-    while (g.level < 3) {
+    while (!g.aside()) {
         g.update(at(t, own), t);
         t += 2.5; own -= 100;  // (the step's textures gone)
         g.update(at(t, own), t);
@@ -26,20 +26,20 @@ int main() {
         fw::MemoryGuard g;
         EXPECT(g.retry_on_toggle, "the retry on by default");
     }
-    {  // the steps as before: one level each 4 s or more past 98%
+    {  // Preserve the grace period and shared status values.
         fw::MemoryGuard g;
         double t = 0;
         EXPECT(g.update(at(t, 990), t) && g.level == 1, "past 98%: the reticle layers let go of");
         EXPECT(!g.update(at(t + 1, 990), t + 1) && g.level == 1, "within 4 s: no second step");
-        step_aside(g, t);
-        EXPECT(g.level == 3, "stepped aside");
+        EXPECT(!g.update(at(t + 4, 990), t + 4) && g.status() == 1, "no intermediate step");
+        EXPECT(g.update(at(t + 8, 990), t + 8) && g.aside() && g.status() == 3, "stepped aside after 8 s");
     }
     {  // the key off: turning reprojection back on changes nothing
         fw::MemoryGuard g;
         g.retry_on_toggle = false;
         double t = 0;
         step_aside(g, t);
-        EXPECT(!g.retry(t) && g.level == 3, "key off: still aside");
+        EXPECT(!g.retry(t) && g.aside(), "key off: still aside");
         EXPECT(!g.retrying(t), "key off: no retry window");
     }
     {  // the key on, nothing held back: nothing to retry
@@ -65,11 +65,11 @@ int main() {
         double t = 0;
         step_aside(g, t);
         g.hold = 20.0;
-        const double freed3 = g.freed_mb[3];
+        const double freed_aside = g.freed_mb[2];
         EXPECT(g.retry(t) && g.level == 0, "retry: everything back");
-        EXPECT(g.update(at(t + 0.5, 990), t + 0.5) && g.level == 3, "still past 98%: back aside in one step");
+        EXPECT(g.update(at(t + 0.5, 990), t + 0.5) && g.aside(), "still past 98%: back aside in one step");
         EXPECT(g.hold == 20.0, "its wait as before the retry");
-        EXPECT(g.freed_mb[3] == freed3 && !g.measuring, "the measured frees kept");
+        EXPECT(g.freed_mb[2] == freed_aside && !g.measuring, "the measured frees kept");
         EXPECT(!g.retrying(t + 0.5), "the retry over");
     }
     {  // retry, short only after the window: the usual one step at a time

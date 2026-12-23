@@ -60,7 +60,7 @@ set_target_properties(shader_bake PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded
 set(FW_SHADER_PACK "${CMAKE_BINARY_DIR}/shaders.pack")
 add_custom_command(OUTPUT "${FW_SHADER_PACK}"
                    COMMAND shader_bake "${FW_SHADER_PACK}" "${CMAKE_BINARY_DIR}/shader_bake_cache"
-                   DEPENDS shader_bake src/presenter/renderer.cpp
+                   DEPENDS shader_bake src/presenter/renderer.cpp src/presenter/shaders.hpp
                    COMMENT "Compiling the presenter's shaders into shaders.pack")
 file(WRITE "${CMAKE_BINARY_DIR}/shaders.rc" "FW_SHADERS RCDATA \"${FW_SHADER_PACK}\"\n")
 set_source_files_properties("${CMAKE_BINARY_DIR}/shaders.rc" PROPERTIES OBJECT_DEPENDS "${FW_SHADER_PACK}")
@@ -190,7 +190,7 @@ if(BUILD_TESTING)
   target_include_directories(latewarp_parity_harness SYSTEM PRIVATE third_party/reshade/include third_party/vulkan/include)
   set_target_properties(latewarp_parity_harness PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL" LINK_FLAGS "/ENTRY:wmainCRTStartup")
 
-  # E035B: dedicated GPU test for XPAR-only resource/PSO deferral, loss/recovery, and split-queue transitions.
+  # GPU coverage and previous-colour history tests.
   add_executable(renderer_defer_tests tests/renderer_defer_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
   add_dependencies(renderer_defer_tests shader_pack)
   target_link_libraries(renderer_defer_tests PRIVATE fw_presenter_core user32 dxgi)

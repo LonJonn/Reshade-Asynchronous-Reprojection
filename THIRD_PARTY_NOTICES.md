@@ -12,7 +12,8 @@ FrameWarp uses the following third-party components.
   NVIDIA Corporation, used under NVIDIA's SDK license terms. It is not part of this source repository;
   get it from https://github.com/NVIDIA/DLSS.
 * **NVIDIA Reflex 2 Frame Warp (`nvngx_latewarp.dll`).** Copyright (c) NVIDIA Corporation. It is
-  **not included** and optional; users who want it supply it. FrameWarp loads it at run time through NGX.
+  **not included** and **required** (version 310.7); users supply it. FrameWarp loads it at run time
+  through NGX.
 * **NVIDIA Streamline.** FrameWarp includes no Streamline code or binaries. It hooks the game's own
   `sl.interposer.dll` at run time to read the data the game already provides.
 * **AMD FidelityFX (FSR).** FrameWarp includes no FidelityFX code or binaries. It hooks the game's own

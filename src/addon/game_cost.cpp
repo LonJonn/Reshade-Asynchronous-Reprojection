@@ -43,7 +43,7 @@ void read_settings(SettingsReader reader, SettingsView& v) {
 }
 bool same(const SettingsView& a, const SettingsView& b) {
     return a.valid == b.valid && a.enabled == b.enabled && a.show_original == b.show_original && a.dev_off == b.dev_off &&
-           a.frame_cap == b.frame_cap && a.predict_camera == b.predict_camera && a.warp_engine == b.warp_engine &&
+           a.frame_cap == b.frame_cap && a.predict_camera == b.predict_camera &&
            a.game_hud_layers == b.game_hud_layers && a.hud_learn == b.hud_learn && a.record_diagnostics == b.record_diagnostics &&
            a.overlay_open == b.overlay_open;
 }
@@ -179,7 +179,7 @@ void run(Writer* w) {
         std::fprintf(windows, "%llu,%llu,%llu,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%llu,%llu,%.1f,%.1f,%.1f,%.3f\n",
                      static_cast<unsigned long long>(window), static_cast<unsigned long long>(q0), static_cast<unsigned long long>(q1),
                      timed ? 1 : 0, same(s0, s1) ? 0 : 1, s1.valid, s1.enabled, s1.show_original, s1.dev_off, s1.frame_cap,
-                     s1.predict_camera, s1.warp_engine, s1.game_hud_layers, s1.hud_learn, s1.record_diagnostics, s1.overlay_open,
+                     s1.predict_camera, 0u, s1.game_hud_layers, s1.hud_learn, s1.record_diagnostics, s1.overlay_open,
                      static_cast<unsigned long long>(f1.presents - f0.presents), static_cast<unsigned long long>(f1.finishes - f0.finishes),
                      double(f1.span - f0.span) / tpu, double(f1.interval - f0.interval) / tpu, double(max_interval) / tpu, tpu);
         const std::uint32_t present_tid = g_frames.present_tid.load(std::memory_order_relaxed);
