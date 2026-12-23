@@ -304,6 +304,7 @@ constexpr Persisted kPersisted[] = {
     {"CameraUpdate", &fw::Settings::predict_camera, nullptr, true},  // (camera_selection: 2 Predictive view, anything else Off)
     {"PredictStrength", nullptr, &fw::Settings::predict_strength, true},
     {"PredictHorizon", nullptr, &fw::Settings::predict_horizon_ms, true},
+    {"ExactFrameTime", &fw::Settings::exact_frame_time, nullptr, true},
 };
 constexpr std::size_t kPersistedCount = sizeof(kPersisted) / sizeof(kPersisted[0]);
 double g_persisted[kPersistedCount];  // the values as last written or read

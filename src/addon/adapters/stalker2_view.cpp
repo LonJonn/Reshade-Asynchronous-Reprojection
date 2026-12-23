@@ -120,6 +120,7 @@ struct Probe {
     double aim[2]{};
     ExactGain gain[2];
     Ledger ledger;
+    AimTime aim_time;
     SceneCheck arms, weapon;
     std::uint32_t scene_matrix = 0, scene_from = 0x40;
     int scene_other = 0;
@@ -362,6 +363,10 @@ void decide(Probe& p, Making& m) {
     if (!next || !r.camera || !r.pawn || r.target != r.pawn || apart > 0.1 || angle_between(camera, v.forward) > 1e-4 ||
         std::fabs(wrapped_degrees(r.pov_rotation[1] - r.control[1])) > 3 || std::fabs(wrapped_degrees(r.pov_rotation[0] - r.control[0])) > 8 ||
         moved > 150 || angle_between(p.before.forward, v.forward) > 0.6 || std::fabs(v.p11 / p.before.p11 - 1) > 0.002) return;
+    // (what the presenter times and turns the image by, turned here or not)
+    u.aim_qpc = p.aim_time.of(v.qpc, p.before.qpc, p.mouse_qpc);
+    for (int a = 0; a < 2; ++a) u.turn_per_count[a] = float(p.gain[a].gain());
+    u.pending_pitch = float(pending_pitch(r.pov_rotation[0], r.control[0], before[1]));
     u.reason = kViewHands;
     if (!p.hands.count || !p.arms.ready() || (p.weapon_object && !p.weapon.ready())) return;
 

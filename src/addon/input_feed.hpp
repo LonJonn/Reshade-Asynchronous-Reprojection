@@ -29,6 +29,7 @@ CameraUpdate capture(std::uint64_t frame, const Shared& shared);
 // open scope for them. The adapter keeps its views, tells each image's by its camera, and binds the image just before its constants
 // reach the producer. While on, capture gives what was bound and the scope above is not used.
 void set_in_flight(bool on);
+bool views_in_flight();
 const Shared* shared();          // (nullptr: none yet)
 CameraUpdate begin_in_flight();  // (begin_view without the scope: the adapter says itself when its images are told apart)
 enum class Image { kPaired, kPlain, kLost };  // kPlain: not told which view, but none that was turned

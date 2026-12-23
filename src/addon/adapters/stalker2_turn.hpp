@@ -103,6 +103,24 @@ inline double pending_pitch(double camera, double aim, double aim_before) {
     return std::fabs(wrapped_degrees(camera - aim_before)) < std::fabs(wrapped_degrees(camera - aim)) ? change * kDegree : 0.0;
 }
 
+// When the mouse was last read into a view's aim (qpc). The game reads all there is a few milliseconds before each view. With the mouse
+// still nothing says when: then as long before the view as it usually was. (The view before, all that is certain, is a whole frame off:
+// walking without turning was shown twice as unevenly - E056.)
+class AimTime {
+public:
+    std::int64_t of(std::int64_t view, std::int64_t view_before, std::int64_t mouse) {
+        if (mouse > view_before && mouse <= view) {
+            const double wait = double(view - mouse);
+            wait_ = wait_ ? wait_ + 0.1 * (wait - wait_) : wait;
+            return mouse;
+        }
+        return std::max(view_before, view - std::int64_t(wait_));
+    }
+
+private:
+    double wait_ = 0;
+};
+
 // The counts made and not yet taken by the game: all the presenter knows of (PredictFeed::raw) less all the game took, since both last
 // rested. The presenter's are often Windows' merged reports, some milliseconds behind: then it knows of fewer than were taken, and
 // nothing is claimed. Never more than was reported since shortly before the game's read.

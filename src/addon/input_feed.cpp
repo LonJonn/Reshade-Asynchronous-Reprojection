@@ -97,6 +97,7 @@ void set_in_flight(bool on) {
     for (Bound& b : g_images) b = {};
     g_in_flight.store(on, std::memory_order_release);
 }
+bool views_in_flight() { return g_in_flight.load(std::memory_order_acquire); }
 const Shared* shared() { return g_shared.load(std::memory_order_acquire); }
 CameraUpdate begin_in_flight() {
     CameraUpdate u{};

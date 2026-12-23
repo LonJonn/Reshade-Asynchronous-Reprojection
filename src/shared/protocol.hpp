@@ -11,7 +11,7 @@ inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); re
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
 constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
-constexpr std::uint32_t kVersion = 112;  // E048: PredictFeed::ahead_ms. 111: E038, NVIDIA-only layout. 110 was used by E042/E043.
+constexpr std::uint32_t kVersion = 113;  // E056: CameraUpdate::aim_qpc. 112: E048, PredictFeed::ahead_ms. 111: E038, NVIDIA-only layout. 110 was used by E042/E043.
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -83,6 +83,10 @@ struct CameraUpdate {
     std::int64_t read_qpc, render_qpc, report_qpc;
     float unread[2], forecast[2], applied[2];  // counts, counts and radians
     ViewAxes game, render;
+    // Told by an engine whose view, aim and mouse the adapter reads (S.T.A.L.K.E.R. 2), turned or not; all 0 from any other:
+    std::int64_t aim_qpc;    // when the mouse was last read into this view's aim
+    float turn_per_count[2]; // radians the aim turns by per count (0: not known now)
+    float pending_pitch;     // radians the aim is ahead of the view's own camera
 };
 
 struct SlotMeta {
@@ -182,6 +186,8 @@ struct Settings {
                                        // changes what the game reads: only the rendered camera is turned.
     float predict_strength;            // 0..1.5, default 1: the share of the forecast applied (saved)
     float predict_horizon_ms;          // the forecast's horizon, ms; 0: auto, the presenter's (PredictFeed::horizon_ms) (saved)
+    std::uint32_t exact_frame_time;    // images whose engine tells (CameraUpdate::aim_qpc): shown by its own mouse read, turn per count and
+                                       // aim instead of what is learned (default on; saved; nothing to any other game)
 };
 // (Settings::dev_features_off: each bit one category, by what it does in the final picture)
 enum DevFeature : std::uint32_t {

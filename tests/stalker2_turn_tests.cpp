@@ -96,6 +96,13 @@ void test_gain() {
            near_to(pending_pitch(-179.5, -178.5, -179.5), 1 * kDegree), "the pitch still to come");
 }
 
+void test_aim_time() {
+    AimTime a;
+    EXPECT(a.of(1000, 800, 950) == 950 && a.of(1200, 1000, 1160) == 1160, "read since the view before: then");
+    EXPECT(a.of(1400, 1200, 1160) == 1400 - 49, "the mouse still: as long before the view as usual (%lld)", static_cast<long long>(a.of(1400, 1200, 1160)));
+    EXPECT(a.of(1420, 1400, 1160) == 1400, "and after the view before");
+}
+
 void test_ledger() {
     static PredictFeed f;
     const std::int64_t freq = 10000000, ms = freq / 1000;
@@ -535,6 +542,7 @@ int recorded(const char* path) {
 int main(int argc, char** argv) {
     test_turn();
     test_gain();
+    test_aim_time();
     test_ledger();
     test_pairing();
     test_game();
