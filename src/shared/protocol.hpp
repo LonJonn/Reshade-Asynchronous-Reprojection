@@ -169,7 +169,7 @@ struct Settings {
     std::uint32_t even_pacing;         // default on: while the controller's right stick turns the camera, the turn shown goes with the stick,
                                        // fitted to the game's camera over its last frames, not with when the game's frames came - even at any
                                        // frame rate, also where frames carry uneven game time (PoseSettings::input_paced; saved per game)
-    std::uint32_t dev_features_off;    // development (the panel's "Feature test", shown with ShowAllSettings=1; never saved, 0 each launch):
+    std::uint32_t dev_features_off;    // development (the panel's "Feature test" in Advanced; never saved, 0 each launch):
                                        // categories of work switched off by what they do in the picture - DevFeature bits, applied over the
                                        // settings above by the presenter (main.cpp, apply_feature_test) and the add-on's HUD capture
     std::uint32_t movement_frames;     // default kMovementNoLimit: the most refreshes after a game frame over which walking and strafing are

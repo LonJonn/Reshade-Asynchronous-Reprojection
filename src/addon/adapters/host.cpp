@@ -25,7 +25,7 @@ using namespace reshade::api;
 const std::vector<AdapterDescriptor>& table() {
     static const std::vector<AdapterDescriptor> adapters = {
         {"xray", "X-Ray (S.T.A.L.K.E.R. Anomaly)", xray_matches, xray_create, xray_input::install, xray_view::install, xray_view::remove,
-         xray_mouse::install, xray_mouse::remove, xray_view::install_camera},
+         xray_mouse::install, xray_mouse::remove, xray_view::install_camera, "Anomaly"},
     };
     return adapters;
 }
@@ -47,6 +47,7 @@ bool g_direct_tried = false;  // (kCapDirectCamera: the engine's camera hooked o
 bool g_direct_running = false;
 const char* g_direct_error = "not started";
 Health::State g_logged_health = Health::kProbation;
+int g_match = -1;  // (table(): the adapter made for this game, whatever the switches say)
 // The state the events are told with (under g_mutex): the swap chain's back buffers, each blend state's kind and whether it
 // writes colour, and per context the blend state and pixel shader bound.
 std::unordered_set<std::uint64_t> g_back_buffers;
@@ -507,6 +508,7 @@ void init(HudSink hud_sink, ViewmodelWanted viewmodel_wanted, ViewmodelSink view
     g_fast_events = config("AdapterFastEvents") != "0";
     g_discovery_aside_on = config("HudDiscoveryAside") != "0";
     g_learn_aside_on = config("HudLearnAside") != "0";
+    g_match = select_adapter(table(), GameInfo{exe}, {});
     g_core.init(table(), GameInfo{exe}, config, g_registrar);
     g_target_details = !g_fast_events || g_core.needs_target_details();
     char text[200];
@@ -586,6 +588,8 @@ Status status() {
     std::lock_guard lock(g_mutex);
     Status s;
     s.name = g_core.name();
+    const AdapterDescriptor* const d = g_core.descriptor() ? g_core.descriptor() : g_match >= 0 ? &table()[g_match] : nullptr;
+    if (d) { s.match = d->name; s.short_name = d->short_name; }
     s.health = g_core.health();
     s.first_health = g_core.first_health();
     s.offered = g_core.offered();
@@ -595,6 +599,14 @@ Status status() {
     s.fg_mouse = g_fg_mouse_running ? xray_mouse::channel() : nullptr;
     s.direct_error = g_direct_error;
     return s;
+}
+
+void reset_switches() {
+    auto reset = [](const std::string& key, const char* value) {
+        if (!config(key).empty()) reshade::set_config_value(nullptr, "FrameWarp", key.c_str(), value);
+    };
+    reset("Adapter", "auto");
+    for (int bit = 0; bit < kCapabilityCount; ++bit) reset(std::string("Adapter") + capability_name(bit), "1");
 }
 
 }  // namespace fw::adapters::host

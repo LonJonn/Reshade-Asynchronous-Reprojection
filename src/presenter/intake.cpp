@@ -659,7 +659,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             }
             if (!mask_logged) { logf("no-warp mask: %s%s", hud_mask ? "HUD (the game has no HUD layers)" : "", attached_mask ? (hud_mask ? " + character/weapon" : "character/weapon") : ""); mask_logged = true; }
             if (settings.hold_reticles && attached_mask && !reticles_logged) {
-                logf("sight reticles: what is on the glass the character/weapon encloses is learned as a layer that moves with the gun (option, XPAR engine)");
+                logf("sight reticles: what is on the glass the character/weapon encloses is learned as a layer that moves with the gun");
                 reticles_logged = true;
             }
             if (hud_mask && s.has_hudless && !s.has_ui && !hudless_hud_logged) {

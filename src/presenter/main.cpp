@@ -211,7 +211,7 @@ void set_status(const char* format, ...) {
 }
 
 
-// Feature test (development - Settings::dev_features_off, the panel's "Feature test", shown with ShowAllSettings=1): each
+// Feature test (development - Settings::dev_features_off, the panel's "Feature test" in Advanced): each
 // category of work switched off over the settings by what it does in the picture, so that a game shows what each costs and
 // what it gives. Each change first writes the GPU lines of the time before it (main loop, g_feature_flush), then the new state.
 std::uint32_t g_features_off = 0;  // (the categories off as last applied)

@@ -142,6 +142,7 @@ struct AdapterDescriptor {
     // kCapDirectCamera: hooks the engine's camera to capture it (once; nullptr: installed, else why not) - the host calls it in the game at
     // a present once the capability is given, whatever the predictive view; remove_view_turn takes those hooks out too (the same hooks).
     const char* (*install_direct_camera)() = nullptr;
+    const char* short_name = nullptr;  // the game, for the title of the panel's adapter tab
 };
 
 }  // namespace fw::adapters

@@ -27,7 +27,7 @@ so it costs other games nothing.
 | `kCapSceneBehind`, `kCapOverlays` | the G-buffer behind the hands, screen-fixed overlays | nothing yet | reserved |
 
 Each can be switched off in `[FrameWarp]`: `AdapterHud=0`, `AdapterFirstPerson=0`, `AdapterInputFeed=0`, `AdapterViewTurn=0`,
-`AdapterForegroundMouse=0`.
+`AdapterForegroundMouse=0`, `AdapterDirectCamera=0`. The panel's *Adapter* tab has the same switches; all are read when the game starts.
 `Adapter=off` disables adapters; `Adapter=<id>` forces one on a game it does not match.
 
 ### What a trusted adapter spares the game's render thread (E030)
@@ -101,7 +101,7 @@ Rules:
 
 ### 3. Register it
 
-- Add `{"<id>", "<name for the panel>", my_matches, my_create}` to `table()` in `host.cpp`.
+- Add `{"<id>", "<name for the panel>", my_matches, my_create}` (and `short_name`, the panel's tab) to `table()` in `host.cpp`.
 - Add the `.cpp` to the add-on's and `adapter_tests`' sources in `CMakeLists.txt`.
 
 ### 4. Mouse reads and view turn (optional)
@@ -145,7 +145,7 @@ again. Only three unmatched background reports in a row, rests included, count a
 background source and starts the back-off. Background counts still owed when a movement ends are absorbed when
 they arrive.
 
-The panel's camera section shows the source in use, both rates and why the foreground one is not in use. The presenter
+The panel (*Advanced > Camera model and input*) shows the source in use, both rates and why the foreground one is not in use. The presenter
 log notes each change of source with its reason, each recovery (counts, delay, later matches) and each slow judgement. `tests/mouse_arbiter_tests.cpp` covers the rules; `tests/foreground_mouse_tests.cpp` runs the real
 observer on a real registration. Set FW_TEST_MOUSE_MOVES=1 to include injected relative moves that briefly move the cursor.
 

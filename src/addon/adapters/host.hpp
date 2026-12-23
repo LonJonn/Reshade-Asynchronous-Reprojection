@@ -43,7 +43,9 @@ struct HudAside {
 HudAside hud_aside();
 
 struct Status {
-    const char* name = nullptr;  // nullptr: no adapter for this game
+    const char* name = nullptr;  // nullptr: no adapter in use
+    const char* match = nullptr;       // the adapter made for this game, in use or switched off; nullptr: there is none
+    const char* short_name = nullptr;  // ...its game, short
     Health::State health = Health::kProbation, first_health = Health::kProbation;
     std::uint32_t offered = 0, enabled = 0;
     const char* view_error = nullptr;  // why the engine's camera is not hooked (kCapViewTurn)
@@ -53,5 +55,7 @@ struct Status {
     const char* direct_error = nullptr;  // kCapDirectCamera: why the engine's camera is not hooked (nullptr: hooked)
 };
 Status status();
+// The adapter's switches in [FrameWarp] (Adapter, Adapter<Name>) back to their defaults - read when the game starts.
+void reset_switches();
 
 }  // namespace fw::adapters::host
