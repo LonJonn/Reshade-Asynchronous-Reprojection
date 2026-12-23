@@ -252,6 +252,7 @@ struct LoopState {
     FrameClock frame_clock;
     EngineClock engine_clock;
     std::uint64_t source_frame = 0;
+    std::uint64_t fill_frame = 0;  // (the last frame renderer.fill_behind_hands took)
     bool first_eval = false;
     std::uint32_t last_reset = 0;
     double stat_start = 0, last_profile_save = 0;
@@ -293,7 +294,7 @@ struct LoopState {
     double game_camera_t = -1.0;
     bool measured_orbit() const { return kMeasuredOrbit && !sh.game_vulkan && have_source_kind && game_camera_t >= 0.0 && now_seconds() - game_camera_t < 0.5; }
     double last_usage_log = 0;
-    bool game_has_hud_layers = false, mask_logged = false, source_masked = false, hudless_hud_logged = false, reticles_logged = false;
+    bool game_has_hud_layers = false, mask_logged = false, source_masked = false, fill_told = false, hudless_hud_logged = false, reticles_logged = false;
     bool layer_hud_logged = false;
     std::uint32_t hud_source_counts[8] = {}, hud_source_frames = 0, hud_with_ui = 0, hud_with_hudless = 0;
     CameraEstimator estimator;

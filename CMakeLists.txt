@@ -45,7 +45,7 @@ add_executable(fw_bench src/bench/fw_bench.cpp)
 target_link_libraries(fw_bench PRIVATE fw_options pdh winmm)
 
 # Out-of-process presenter (dynamic CRT to match NVIDIA's nvsdk_ngx_d.lib).
-add_library(fw_presenter_core STATIC src/presenter/renderer.cpp src/presenter/latewarp12.cpp src/presenter/output_effects.cpp)
+add_library(fw_presenter_core STATIC src/presenter/renderer.cpp src/presenter/fill_behind.cpp src/presenter/latewarp12.cpp src/presenter/output_effects.cpp)
 target_link_libraries(fw_presenter_core PUBLIC fw_options d3d12 dxgi dcomp d3dcompiler
                       "${FW_NGX_LIB}" advapi32 bcrypt version shlwapi shell32 ole32)
 target_include_directories(fw_presenter_core SYSTEM PUBLIC "${FW_NGX_INCLUDE}")
@@ -60,7 +60,7 @@ set_target_properties(shader_bake PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded
 set(FW_SHADER_PACK "${CMAKE_BINARY_DIR}/shaders.pack")
 add_custom_command(OUTPUT "${FW_SHADER_PACK}"
                    COMMAND shader_bake "${FW_SHADER_PACK}" "${CMAKE_BINARY_DIR}/shader_bake_cache"
-                   DEPENDS shader_bake src/presenter/renderer.cpp src/presenter/shaders.hpp
+                   DEPENDS shader_bake src/presenter/renderer.cpp src/presenter/fill_behind.cpp src/presenter/shaders.hpp
                    COMMENT "Compiling the presenter's shaders into shaders.pack")
 file(WRITE "${CMAKE_BINARY_DIR}/shaders.rc" "FW_SHADERS RCDATA \"${FW_SHADER_PACK}\"\n")
 set_source_files_properties("${CMAKE_BINARY_DIR}/shaders.rc" PROPERTIES OBJECT_DEPENDS "${FW_SHADER_PACK}")
@@ -246,6 +246,13 @@ if(BUILD_TESTING)
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/FrameWarp")
   add_test(NAME renderer_defer COMMAND renderer_defer_tests WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/FrameWarp")
   set_tests_properties(renderer_defer PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+
+  # E049: the scenery behind the hands, remembered (GPU, no vendor files).
+  add_executable(fill_behind_tests tests/fill_behind_tests.cpp)
+  target_link_libraries(fill_behind_tests PRIVATE fw_presenter_core)
+  set_target_properties(fill_behind_tests PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+  add_test(NAME fill_behind COMMAND fill_behind_tests)
+  set_tests_properties(fill_behind PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
 
   # End-to-end on the real GPU: producer on one device, presenter renderer + Latewarp on another.
   add_executable(pipeline_tests tests/pipeline_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")

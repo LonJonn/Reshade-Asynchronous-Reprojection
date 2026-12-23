@@ -1,0 +1,291 @@
+#include "presenter/fill_behind.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <memory>
+
+namespace fw {
+namespace {
+const char kShaderFill[] = R"(
+cbuffer C : register(b0) {
+    row_major float4x4 to_prev;    // this frame's clip space -> the one before's (row vectors)
+    row_major float4x4 from_prev;
+    uint2 size;                    // the picture's
+    uint flags;                    // 1 depth inverted, 2 a frame before to read
+    uint unused;
+    uint4 ext;                     // the frame's area in the depth
+};
+Texture2D<float4> frame_t : register(t0);
+Texture2D<float4> ui_t : register(t1);
+Texture2D<float> cover_t : register(t2);
+Texture2D<float4> was_t : register(t3);
+Texture2D<float> was_unseen_t : register(t4);
+Texture2D<float> was_depth_t : register(t5);
+Texture2D<float> depth_t : register(t6);           // this frame's, as rendered
+RWTexture2D<float4> colour_u : register(u0);
+RWTexture2D<unorm float> unseen_u : register(u1);  // the hands' coverage where nothing is known of what is behind them, else 0
+RWTexture2D<float> depth_u : register(u2);
+RWTexture2D<float4> ui_u : register(u3);
+
+groupshared uint g_any;
+
+float2 clip_of(float2 uv) { return float2(uv.x * 2 - 1, 1 - uv.y * 2); }
+// Where a point of this frame was in the one before (uv there). false: not in it.
+bool before(float2 uv, float d, out float2 there) {
+    const float4 p = mul(float4(clip_of(uv), d, 1), to_prev);
+    there = float2(p.x / p.w * 0.5 + 0.5, 0.5 - p.y / p.w * 0.5);
+    return p.w > 0 && all(there >= 0) && all(there < 1);
+}
+
+// The depth behind the hands. A rendered pixel is behind them where any of the picture's pixels over it, or next to those, is covered.
+[numthreads(8, 8, 1)] void cs_fill_depth(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 at : SV_GroupThreadID, uint gi : SV_GroupIndex) {
+    const float2 scale = float2(size) / float2(ext.zw);
+    if (gi == 0) g_any = 0;
+    GroupMemoryBarrierWithGroupSync();
+    {
+        const int2 lo = int2(floor(float2(group.xy * 8) * scale)) - 1, hi = int2(ceil(float2(group.xy * 8 + 8) * scale)) + 1;
+        const int2 step = max((hi - lo + 7) / 8, 1);
+        bool any_here = false;
+        [loop] for (int y = 0; y < step.y; ++y)
+            [loop] for (int x = 0; x < step.x; ++x)
+                if (cover_t.Load(int3(lo + int2(at.xy) * step + int2(x, y), 0)) > 0) any_here = true;
+        uint was;
+        if (any_here) InterlockedOr(g_any, 1, was);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (!g_any || any(id.xy >= ext.zw)) return;
+    const int2 lo = int2(floor(float2(id.xy) * scale)) - 1, hi = int2(ceil(float2(id.xy + 1) * scale)) + 1;
+    bool behind = false;
+    [loop] for (int y = lo.y; y < hi.y && !behind; ++y)
+        [loop] for (int x = lo.x; x < hi.x; ++x) if (cover_t.Load(int3(x, y, 0)) > 0) { behind = true; break; }
+    if (!behind) return;
+    // As if far away first, then with the depth found there: three looks settle it.
+    const float2 uv = (float2(id.xy) + 0.5) / float2(ext.zw);
+    float d = (flags & 1) ? 0 : 1;
+    bool found = (flags & 2) != 0;
+    [loop] for (int k = 0; k < 3 && found; ++k) {
+        float2 there;
+        found = before(uv, d, there);
+        if (!found) break;
+        // (the depth of the nearest of the picture's four pixels there that was seen: an unseen one's is the hands')
+        const float2 at_px = there * float2(size) - 0.5;
+        const int2 c = int2(floor(at_px));
+        float nearest = 9;
+        int2 from = 0;
+        [unroll] for (int i = 0; i < 4; ++i) {
+            const int2 n = clamp(c + int2(i & 1, i >> 1), 0, int2(size) - 1);
+            const float2 off = float2(n) - at_px;
+            if (was_unseen_t.Load(int3(n, 0)) == 0 && dot(off, off) < nearest) { nearest = dot(off, off); from = n; }
+        }
+        found = nearest < 9;
+        const float was = was_depth_t.Load(int3(ext.xy + min(uint2((float2(from) + 0.5) / float2(size) * float2(ext.zw)), ext.zw - 1), 0));
+        const float4 p = mul(float4(clip_of(there), was, 1), from_prev);
+        d = p.w > 0 ? saturate(p.z / p.w) : d;
+    }
+    // (left as rendered where nothing is known - which is how cs_fill_colour tells: a found one is never the very same)
+    if (found) depth_u[id.xy + ext.xy] = d == depth_t[id.xy + ext.xy] ? (d > 0.5 ? d - 1e-7 : d + 1e-9) : d;
+}
+
+// The frame before at a point between its pixels: Catmull-Rom, kept within the four nearest (it is read from again every frame). At the
+// edge of what was seen the seen ones of those four alone, when they are the better half - so the edge does not creep in every frame.
+bool was_at(float2 uv, out float3 colour) {
+    const float2 p = uv * float2(size) - 0.5, base = floor(p), f = p - base;
+    const float4 wx = float4(((-0.5 * f.x + 1) * f.x - 0.5) * f.x, (1.5 * f.x - 2.5) * f.x * f.x + 1, ((-1.5 * f.x + 2) * f.x + 0.5) * f.x, (0.5 * f.x - 0.5) * f.x * f.x);
+    const float4 wy = float4(((-0.5 * f.y + 1) * f.y - 0.5) * f.y, (1.5 * f.y - 2.5) * f.y * f.y + 1, ((-1.5 * f.y + 2) * f.y + 0.5) * f.y, (0.5 * f.y - 0.5) * f.y * f.y);
+    float3 sum = 0, lo = 1e9, hi = -1e9;
+    float4 near = 0;
+    bool all_seen = true;
+    [unroll] for (int y = 0; y < 4; ++y)
+        [unroll] for (int x = 0; x < 4; ++x) {
+            const int3 q = int3(clamp(int2(base) + int2(x, y) - 1, 0, int2(size) - 1), 0);
+            const float3 c = was_t.Load(q).rgb;
+            const bool seen = was_unseen_t.Load(q) == 0;
+            all_seen = all_seen && seen;
+            sum += c * (wx[x] * wy[y]);
+            if ((x == 1 || x == 2) && (y == 1 || y == 2)) {
+                lo = min(lo, c); hi = max(hi, c);
+                if (seen) near += float4(c, 1) * ((x == 1 ? 1 - f.x : f.x) * (y == 1 ? 1 - f.y : f.y));
+            }
+        }
+    colour = all_seen ? clamp(sum, lo, hi) : near.rgb / max(near.a, 1e-4);
+    return near.a >= 0.5;
+}
+// The colour behind the hands from the frame before - only what was seen, now or earlier: made-up scenery looked worse than Latewarp's
+// own fill on real frames (E049). And the hands into the UI layer.
+[numthreads(8, 8, 1)] void cs_fill_colour(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
+    if (any(id.xy >= size)) return;
+    const float m = cover_t.Load(int3(id.xy, 0));
+    if (m <= 0) { unseen_u[id.xy] = 0; return; }
+    ui_u[id.xy] = lerp(ui_t.Load(int3(id.xy, 0)), float4(frame_t.Load(int3(id.xy, 0)).rgb, 1), m);
+    unseen_u[id.xy] = m;
+    if (!(flags & 2)) return;
+    const float2 uv = (float2(id.xy) + 0.5) / float2(size);
+    const uint2 q = ext.xy + min(uint2(uv * float2(ext.zw)), ext.zw - 1);
+    float2 there;
+    if (depth_u[q] == depth_t[q] || !before(uv, depth_u[q], there)) return;
+    float3 c;
+    if (!was_at(there, c)) return;
+    colour_u[id.xy] = float4(c, 1);
+    unseen_u[id.xy] = 0;
+}
+)";
+
+const char* const kEntries[] = {"cs_fill_depth", "cs_fill_colour"};
+enum Pass { kDepthPass, kColourPass };
+
+struct Constants {
+    float to_prev[16], from_prev[16];
+    std::uint32_t size[2], flags, unused, ext[4];
+};
+static_assert(sizeof(Constants) == 40 * 4);
+
+bool invert(const float (&m)[16], float (&out)[16]) {
+    double a[4][8] = {};
+    for (int y = 0; y < 4; ++y) { for (int x = 0; x < 4; ++x) a[y][x] = m[y * 4 + x]; a[y][4 + y] = 1; }
+    for (int c = 0; c < 4; ++c) {
+        int p = c;
+        for (int y = c + 1; y < 4; ++y) if (std::abs(a[y][c]) > std::abs(a[p][c])) p = y;
+        if (!(std::abs(a[p][c]) > 1e-12)) return false;
+        if (p != c) std::swap(a[p], a[c]);
+        const double s = 1 / a[c][c];
+        for (double& v : a[c]) v *= s;
+        for (int y = 0; y < 4; ++y) if (y != c) { const double k = a[y][c]; for (int x = 0; x < 8; ++x) a[y][x] -= k * a[c][x]; }
+    }
+    for (int y = 0; y < 4; ++y) for (int x = 0; x < 4; ++x) { out[y * 4 + x] = float(a[y][4 + x]); if (!std::isfinite(out[y * 4 + x])) return false; }
+    return true;
+}
+D3D12_RESOURCE_BARRIER change(ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
+    D3D12_RESOURCE_BARRIER x{};
+    x.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    x.Transition = {r, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, a, b};
+    return x;
+}
+constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, kWrite = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+}  // namespace
+
+const char* FillBehind::shaders() { return kShaderFill; }
+
+bool FillBehind::pipelines(ID3D12Device* device, const Compile& compile) {
+    if (heap_) return true;
+    if (failed_) return false;
+    failed_ = true;  // (tried once)
+    D3D12_DESCRIPTOR_RANGE ranges[2]{};
+    ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 7, 0, 0, 0};
+    ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 4, 0, 0, 7};
+    D3D12_ROOT_PARAMETER p[2]{};
+    p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    p[0].Constants = {0, 0, sizeof(Constants) / 4};
+    p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    p[1].DescriptorTable = {2, ranges};
+    const D3D12_ROOT_SIGNATURE_DESC rd{2, p, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    Microsoft::WRL::ComPtr<ID3DBlob> blob, errors;
+    if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors)) ||
+        FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_)))) { note_ = "root signature"; return false; }
+    for (unsigned i = 0; i < kPasses; ++i) {
+        std::string error;
+        const auto code = compile(kEntries[i], error);
+        if (!code) { note_ = error; return false; }
+        D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
+        d.pRootSignature = root_.Get();
+        d.CS = {code->GetBufferPointer(), code->GetBufferSize()};
+        if (FAILED(device->CreateComputePipelineState(&d, IID_PPV_ARGS(pso_[i].ReleaseAndGetAddressOf())))) { note_ = std::string(kEntries[i]) + " pipeline"; return false; }
+    }
+    const D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kTables * kViews, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap_)))) { note_ = "descriptors"; return false; }
+    failed_ = false;
+    return true;
+}
+
+bool FillBehind::textures(ID3D12Device* device, const Frame& f, const Retire& retire) {
+    const auto c = f.hudless->GetDesc(), z = f.depth->GetDesc(), u = f.ui->GetDesc();
+    auto make = [&](Texture& t, UINT64 w, UINT h, DXGI_FORMAT format) {
+        if (t) {
+            const auto d = t->GetDesc();
+            if (d.Width == w && d.Height == h && d.Format == format) return true;
+            have_ = false;
+            retire(t);
+            t.Reset();
+        }
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT s{format, {}, {}};
+        if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &s, sizeof(s))) ||
+            (s.Support2 & (D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD | D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE)) != (D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD | D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE)) return false;
+        D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.Width = w; d.Height = h; d.DepthOrArraySize = 1; d.MipLevels = 1;
+        d.Format = format; d.SampleDesc.Count = 1; d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        have_ = false;
+        return SUCCEEDED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, kRead, nullptr, IID_PPV_ARGS(t.ReleaseAndGetAddressOf())));
+    };
+    bool ok = make(ui_, c.Width, c.Height, u.Format);
+    for (int i = 0; i < 2 && ok; ++i)
+        ok = make(colour_[i], c.Width, c.Height, c.Format) && make(unseen_[i], c.Width, c.Height, DXGI_FORMAT_R8_UNORM) && make(depth_[i], z.Width, z.Height, DXGI_FORMAT_R32_FLOAT);
+    if (!ok) { release(retire); note_ = "its textures could not be made"; }
+    return ok;
+}
+
+void FillBehind::release(const Retire& retire) {
+    Texture* const all[] = {colour_, colour_ + 1, unseen_, unseen_ + 1, depth_, depth_ + 1, std::addressof(ui_)};
+    for (Texture* t : all)
+        if (*t) { retire(*t); t->Reset(); }
+    have_ = false;
+}
+
+bool FillBehind::run(ID3D12Device* device, ID3D12GraphicsCommandList* list, const Frame& f, const Compile& compile, const Retire& retire) {
+    if (!f.hudless || !f.frame || !f.ui || !f.depth || !f.cover || !f.depth_rect[2] || !f.depth_rect[3]) { note_ = "missing inputs"; have_ = false; return false; }
+    const auto c = f.hudless->GetDesc(), b = f.frame->GetDesc(), u = f.ui->GetDesc(), m = f.cover->GetDesc(), z = f.depth->GetDesc();
+    auto same = [&](const D3D12_RESOURCE_DESC& d) { return d.Width == c.Width && d.Height == c.Height; };
+    if (!same(b) || !same(u) || !same(m) || z.Format != DXGI_FORMAT_R32_FLOAT || u.Format == DXGI_FORMAT_R8_UNORM ||
+        f.depth_rect[0] + f.depth_rect[2] > z.Width || f.depth_rect[1] + f.depth_rect[3] > z.Height) { note_ = "sizes or formats"; have_ = false; return false; }
+    Constants k{};
+    std::memcpy(k.to_prev, f.clip_to_prev, sizeof(k.to_prev));
+    const bool camera = invert(f.clip_to_prev, k.from_prev);
+    if (!pipelines(device, compile) || !textures(device, f, retire)) { have_ = false; return false; }
+
+    const unsigned was = now_;
+    now_ ^= 1;
+    k.size[0] = UINT(c.Width); k.size[1] = c.Height;
+    k.flags = (f.depth_inverted ? 1u : 0u) | (have_ && camera && !f.cut ? 2u : 0u);
+    std::memcpy(k.ext, f.depth_rect, sizeof(k.ext));
+    // The frame's own pictures copied, the hands' part of them written over.
+    ID3D12Resource* const copies[][2] = {{colour_[now_].Get(), f.hudless}, {depth_[now_].Get(), f.depth}, {ui_.Get(), f.ui}};
+    std::vector<D3D12_RESOURCE_BARRIER> x;
+    for (const auto& p : copies) { x.push_back(change(p[0], kRead, D3D12_RESOURCE_STATE_COPY_DEST)); x.push_back(change(p[1], kRead, D3D12_RESOURCE_STATE_COPY_SOURCE)); }
+    list->ResourceBarrier(UINT(x.size()), x.data());
+    for (const auto& p : copies) list->CopyResource(p[0], p[1]);
+    x.clear();
+    for (const auto& p : copies) { x.push_back(change(p[0], D3D12_RESOURCE_STATE_COPY_DEST, kWrite)); x.push_back(change(p[1], D3D12_RESOURCE_STATE_COPY_SOURCE, kRead)); }
+    x.push_back(change(unseen_[now_].Get(), kRead, kWrite));
+    list->ResourceBarrier(UINT(x.size()), x.data());
+
+    // (a table per frame in flight)
+    table_ = (table_ + 1) % kTables;
+    const UINT step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    auto cpu = heap_->GetCPUDescriptorHandleForHeapStart();
+    auto gpu = heap_->GetGPUDescriptorHandleForHeapStart();
+    cpu.ptr += SIZE_T(table_) * kViews * step;
+    gpu.ptr += UINT64(table_) * kViews * step;
+    for (ID3D12Resource* r : {f.frame, f.ui, f.cover, colour_[was].Get(), unseen_[was].Get(), depth_[was].Get(), f.depth}) { device->CreateShaderResourceView(r, nullptr, cpu); cpu.ptr += step; }
+    for (ID3D12Resource* r : {colour_[now_].Get(), unseen_[now_].Get(), depth_[now_].Get(), ui_.Get()}) { device->CreateUnorderedAccessView(r, nullptr, nullptr, cpu); cpu.ptr += step; }
+    ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
+    list->SetDescriptorHeaps(1, heaps);
+    list->SetComputeRootSignature(root_.Get());
+    list->SetComputeRootDescriptorTable(1, gpu);
+    auto pass = [&](Pass which, UINT w, UINT h) {
+        list->SetPipelineState(pso_[which].Get());
+        list->SetComputeRoot32BitConstants(0, sizeof(k) / 4, &k, 0);
+        list->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
+    };
+    pass(kDepthPass, k.ext[2], k.ext[3]);
+    D3D12_RESOURCE_BARRIER done{};
+    done.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    list->ResourceBarrier(1, &done);
+    pass(kColourPass, k.size[0], k.size[1]);
+    x.clear();
+    for (ID3D12Resource* r : {colour_[now_].Get(), depth_[now_].Get(), ui_.Get(), unseen_[now_].Get()}) x.push_back(change(r, kWrite, kRead));
+    list->ResourceBarrier(UINT(x.size()), x.data());
+    have_ = true;
+    note_.clear();
+    return true;
+}
+
+}  // namespace fw

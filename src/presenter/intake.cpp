@@ -552,6 +552,19 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                                 float(mv_scale.scale(1, s.depth_rect.h)), mv_scale.valid, cam.depth_inverted != 0,
                                 settings.near_camera_rule != 0, settings.turn_rule != 0, m.frame_id, 0.0f,
                                 analyze_fit_only);
+        // The scenery behind the hands (Settings::fill_behind). A frame missed between leaves nothing to follow it by: it starts again.
+        if (settings.fill_behind && settings.viewmodel_mask && !settings.show_mask && !frame_generation && game_has_hud_layers) {
+            const bool filled = renderer.fill_behind_hands(s, cam.clip_to_prev_clip, cam.depth_inverted != 0, cam.reset != 0 || m.frame_id != fill_frame + 1);
+            fill_frame = m.frame_id;
+            if (filled != fill_told) {
+                fill_told = filled;
+                logf("scenery behind the weapon: %s%s", filled ? "filled from the frames before" : "not filled", filled || renderer.fill_note().empty() ? "" : (" - " + renderer.fill_note()).c_str());
+            }
+        } else if (settings.fill_behind) {
+            renderer.skip_filled();
+        } else {
+            renderer.release_filled();
+        }
         // (2: the viewmodel mask's first-person depth slice - Renderer::viewmodel_character, with the mask on and its coverage in)
         sh.presenter.character_source = renderer.character_source();
         {

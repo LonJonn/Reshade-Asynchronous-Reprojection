@@ -434,6 +434,11 @@ void Panel::picture() {
         if (!alive || p.mv_scale_x == 0.0f) note("Starts after a few seconds of turning the camera.");
         else note(p.character_source == 2 ? "In use: exact outline from the game adapter." : "In use: estimated from the motion.");
     }
+    if (s.viewmodel_mask) {
+        bool fill = s.fill_behind != 0;
+        if (ImGui::Checkbox("Remember the scenery behind the weapon", &fill)) s.fill_behind = fill;
+        hint("Turning uncovers scenery beside the weapon. On: it is what was there in the frames before. Off: NVIDIA's warp repeats what is next to it.");
+    }
 
     ImGui::SeparatorText("Display");
     {

@@ -3,6 +3,7 @@
 // swapchain on the overlay window, conversion of shared captures into typed private textures, and
 // the final blit. Latewarp evaluation is recorded between ingest() and present().
 #include "presenter/hud_learn_rules.hpp"
+#include "presenter/fill_behind.hpp"
 #include "presenter/latewarp12.hpp"
 #include "shared/protocol.hpp"
 #include <d3d12.h>
@@ -125,6 +126,14 @@ public:
     IngestedSource ingest(const Shared& shared, int slot, const std::function<void(const IngestedSource&)>& after_depth = {});
     // Latewarp inputs referring to the private textures of the last ingest.
     LatewarpInputs latewarp_inputs(const IngestedSource& src, bool use_ui_tags, bool for_latewarp = true);
+    // E049 (Settings::fill_behind): the scenery behind the first-person hands filled from the frames before, once a game frame, after
+    // ingest - see fill_behind.hpp. false: not for this frame (no exact mask, no HUD layer taken from the two pictures, nothing to do).
+    bool fill_behind_hands(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool cut);
+    // The last frame's in the inputs' place, the no-warp mask left only where nothing is known (the hands are in the UI layer). false: none, `in` as it was.
+    bool use_filled(const IngestedSource& src, LatewarpInputs& in) const;
+    void skip_filled() { filled_ = false; fill_.forget(); }  // (this frame has none)
+    void release_filled();                                   // (switched off)
+    const std::string& fill_note() const { return fill_.note(); }
     // Blits the warped output (or the unwarped private backbuffer) to the swapchain and presents.
     // marker: 0 none, 1 green (warped), 2 red (original).
     // newest: the swapchain shows the newest finished frame at each refresh and drops one still waiting (paced:
@@ -490,6 +499,8 @@ private:
     bool ensure_hud_gate();
     ComPtr<ID3D12PipelineState> cs_hudless_clear_, cs_hudless_count_, cs_hudless_score_, cs_layer_hud_, cs_layer_check_clear_, cs_layer_check_, cs_layer_keep_, cs_obj_join_init_, cs_obj_join_, cs_obj_join_final_, cs_still_, cs_hold_fill_, cs_grow_init_, cs_grow_clear_, cs_grow_, cs_grow_final_;
     bool viewmodel_ = false;  // set_viewmodel
+    FillBehind fill_;
+    bool filled_ = false;     // (fill_ holds the frame last taken in)
     float vm_range_[2] = {0, 0};  // (the first-person depth range of the frame last taken in - take_viewmodel)
     bool vm_character_ = false;   // (the last analysis took the viewmodel mask as the character - viewmodel_character)
     bool object_valid_ = false;   // (E036B: kPObject was written by the last analyze_motion; false on fit-only)

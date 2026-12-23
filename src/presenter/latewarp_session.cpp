@@ -101,6 +101,7 @@ WarpResult LoopState::evaluate_latewarp(ID3D12GraphicsCommandList* list, const S
         session.hybrid_log_state);
     hybrid_decision = prep.decision;
     hybrid_vm_used = prep.hybrid_vm_used;
+    if (hybrid_vm_used) renderer.use_filled(source, inputs);  // (Settings::fill_behind: this frame's, filled when it was taken in)
     if (prep.state_changed) {
         logf("E033 NVIDIA hybrid state: active=%d, mode=%s", int(hybrid_decision.active), hybrid_decision.reason);
     }

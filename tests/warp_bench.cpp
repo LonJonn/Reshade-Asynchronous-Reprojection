@@ -13,6 +13,7 @@
 //                                                            basis: position, right, up, forward
 //   crop <x> <y> <w> <h>                                     only this part of the warped pictures is written (w 0: all)
 //   dump <name> <n>                                          Renderer::read_back's texture n written
+//   fill_time <n>                                            GPU time of the scenery fill (set fill 1), n in a row
 //   cost <label>                                             GPU time per warp and per frame taken in since the last one
 //   warp <name> <yaw> <pitch> [<right> <ahead>] [discard]    one refresh of it: radians and units; discard: timed, not written
 #include "addon/adapters/plane_source.hpp"
@@ -236,7 +237,11 @@ public:
         renderer_.set_viewmodel(true);
     }
     void mask(bool on, int sign, float margin) { mask_.on = on; mask_.sign = sign; mask_.margin = margin; }
-    bool apply_option(const std::string&, double) { return false; }  // (for what is tried out)
+    bool apply_option(const std::string& name, double v) {
+        if (name == "fill") { fill_ = v != 0; if (!fill_) renderer_.release_filled(); }  // (Settings::fill_behind)
+        else return false;
+        return true;
+    }
 
     void frame(const std::string& prefix, const std::string& cameras, const std::string& which, const double (&b)[12]) {
         g_lap.start();
@@ -302,11 +307,12 @@ public:
         source_ = renderer_.ingest(sh, slot);
         need(source_.valid && source_.has_hudless && source_.has_ui && source_.has_depth, "the frame taken in");
         renderer_.analyze_motion(source_, cam.clip_to_prev_clip, cam.mvec_scale[0], cam.mvec_scale[1], true, true, true, false, id, 0.0f, true);
+        if (fill_ && !renderer_.fill_behind_hands(source_, cam.clip_to_prev_clip, true, false)) std::printf("not filled: %s\n", renderer_.fill_note().c_str());
         renderer_.submit_work();
         renderer_.wait_idle();
         for (auto& s : sh.slots) InterlockedCompareExchange(&s.state, kFree, kReading);
         std::memcpy(projection_.data(), c.proj, 64);
-        first_ = true;
+        first_ = true; camera_ = cam;
         g_lap.end("taking in");
         std::printf("frame %s: mask %d, intake %.3f ms GPU\n", prefix.c_str(), int(source_.has_viewmodel), renderer_.last_intake_gpu_ms());
     }
@@ -322,6 +328,7 @@ public:
         np.trusted_hud_layers = true; np.viewmodel_enabled = true; np.source_ui_from_hudless = source_.ui_from_hudless;
         np.exact_viewmodel_mask = renderer_.viewmodel_cover_mask(source_); np.color_rect = source_.color_rect;
         prepare_nvidia_frame(in, np, log_);
+        if (fill_) need(renderer_.use_filled(source_, in), "the filled picture");
         NvidiaSubmitInput si{};
         si.list = list; si.inputs = &in; si.first_eval = first_; si.module_logged = true;
         si.target_view = view_matrix(to, basis_.pos); si.source_view = view_matrix(basis_, basis_.pos); si.projection = projection_;
@@ -352,6 +359,22 @@ public:
         need(renderer_.read_back(which, px, w, h), "that texture");
         save(out_ / (name + ".f16"), px, w, h);
     }
+    // The fill's own GPU time: n of them for the last frame, one after another with nothing between (so at the GPU's full clocks).
+    void time_fill(int n) {
+        const auto& cam = camera_;
+        auto lap = [&](int count) {
+            LARGE_INTEGER a, b, f; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a);
+            for (int i = 0; i < count; i += 20) {
+                renderer_.begin_frame();
+                for (int k = 0; k < 20; ++k) need(renderer_.fill_behind_hands(source_, cam.clip_to_prev_clip, true, false), "the fill");
+                renderer_.submit_work();
+            }
+            need(renderer_.wait_idle(), "the GPU"); QueryPerformanceCounter(&b);
+            return double(b.QuadPart - a.QuadPart) * 1000 / double(f.QuadPart) / count;
+        };
+        lap(n);  // (the clocks up)
+        std::printf("GPU fill: %.4f ms each\n", lap(n));
+    }
     void cost(const char* what) {
         renderer_.begin_frame(); renderer_.submit_work(); renderer_.wait_idle();  // (the last one's stamps are read by the next)
         const auto u = renderer_.take_gpu_usage();
@@ -374,7 +397,8 @@ private:
     CameraBasis basis_{};
     Mat4 projection_{};
     std::uint64_t frame_id_ = 100;
-    bool first_ = true;
+    bool first_ = true, fill_ = false;
+    Camera camera_{};
 };
 }  // namespace
 
@@ -414,6 +438,7 @@ int wmain(int argc, wchar_t** argv) {
             s >> b;
             if (ok) bench->warp(a, yaw, pitch, side, ahead, b != "discard");
         } else if (what == "dump") { int which = 0; ok = bool(s >> a >> which); if (ok) bench->dump(a, which); }
+        else if (what == "fill_time") { int n = 0; ok = bool(s >> n); if (ok) bench->time_fill(n); }
         else if (what == "crop") { Rect2 r; ok = bool(s >> r.x >> r.y >> r.w >> r.h); if (ok) bench->crop(r); }
         else if (what == "cost") { s >> a; bench->cost(a.c_str()); }
         else ok = false;

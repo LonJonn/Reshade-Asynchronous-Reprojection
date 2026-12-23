@@ -405,6 +405,7 @@ std::vector<ShaderJob> shader_jobs() {
     std::vector<ShaderJob> jobs = {{kShaders, "cs_color", "cs_5_0"}, {kShaders, "cs_depth", "cs_5_0"}, {kShaders, "vs", "vs_5_0"},
                                    {kShaders, "ps", "ps_5_0"}};
     for (const auto& k : kernels_of(kShadersX)) jobs.push_back({kShadersX, k, "cs_5_0"});
+    for (const auto& k : kernels_of(FillBehind::shaders())) jobs.push_back({FillBehind::shaders(), k, "cs_5_1"});
     return jobs;
 }
 bool Renderer::bake_shaders(const std::wstring& file, std::string& report) {
@@ -3113,6 +3114,41 @@ LatewarpInputs Renderer::latewarp_inputs(const IngestedSource& src, bool use_ui_
     }
     if (in.output) transition(private_[kPOutput], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     return in;
+}
+
+bool Renderer::fill_behind_hands(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool cut) {
+    filled_ = false;
+    // (a frame without the exact mask shows the hands in the picture themselves: nothing of it may be remembered as scenery)
+    if (!src.valid || !src.has_viewmodel || !src.has_hudless || !src.has_ui || !src.ui_from_hudless || !src.has_depth || !viewmodel_cover_mask(src)) {
+        fill_.forget();
+        return false;
+    }
+    for (const PrivateId id : {kPHudless, kPBackbuffer, kPUi, kPDepth, kPVmCover}) transition(private_[id], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    FillBehind::Frame f;
+    f.hudless = private_[kPHudless].texture.Get(); f.frame = private_[kPBackbuffer].texture.Get(); f.ui = private_[kPUi].texture.Get();
+    f.depth = private_[kPDepth].texture.Get(); f.cover = private_[kPVmCover].texture.Get();
+    const Rect2& r = src.depth_rect;
+    const std::uint32_t rect[4] = {r.x, r.y, r.w, r.h};
+    std::memcpy(f.depth_rect, rect, sizeof(rect));
+    std::memcpy(f.clip_to_prev, clip_to_prev_clip, sizeof(f.clip_to_prev));
+    f.depth_inverted = depth_inverted;
+    f.cut = cut;
+    filled_ = fill_.run(device_.Get(), list_.Get(), f, [](const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, FillBehind::shaders()); },
+                        [this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
+    ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
+    list_->SetDescriptorHeaps(1, heaps);  // (it has its own)
+    return filled_;
+}
+bool Renderer::use_filled(const IngestedSource& src, LatewarpInputs& in) const {
+    if (!filled_ || !src.has_viewmodel || !in.no_warp_mask || in.no_warp_mask != private_[kPVmCover].texture.Get() || in.ui != private_[kPUi].texture.Get()) return false;
+    in.hudless = fill_.hudless(); in.ui = fill_.ui(); in.depth = fill_.depth();
+    in.no_warp_mask = fill_.unseen();
+    in.ui_premultiplied = true;
+    return true;
+}
+void Renderer::release_filled() {
+    filled_ = false;
+    if (fill_.allocated()) fill_.release([this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
 }
 
 void Renderer::submit_work(bool continuation) {
