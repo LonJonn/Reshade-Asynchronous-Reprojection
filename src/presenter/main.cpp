@@ -2711,7 +2711,7 @@ void render_thread() {
         // (development, TestBench: this refresh's picture copied for the test game's scorer - BenchDoor)
         const int bench_slot = g_bench.on && !same_picture ? g_bench.arm(g_app.pid, renderer) : -1;
         const std::int64_t bench_call = qpc_now();
-        if (same_picture) renderer.skip_frame(false);
+        if (same_picture) renderer.skip_frame();
         // (the recording's dot: red while it records, amber while it is written out - see the blit shader)
         else renderer.finish_frame(warped, (settings.overlay_debug ? (warped ? 1 : 2) : 0) | (g_rec.active ? 4 : g_rec.busy ? 8 : 0), paced_last);
         if (g_bench.on && g_bench.h) {
@@ -3074,7 +3074,7 @@ void render_thread() {
                          pt.ms[Renderer::kPassMask] * k);
                 }
                 const auto subs = renderer.take_submissions();
-                if (span > 0) logf("GPU submissions: %.1f/s on the refresh queue", subs[0] / span);
+                if (span > 0) logf("GPU submissions: %.1f/s on the refresh queue", subs / span);
                 if (span > 0 && (u.intakes || u.warps)) {
                     const double n = std::max<double>(1, u.split);
                     logf("presenter GPU: %.0f%% of the time | game frames %.1f/s, %.2f ms each (reaching the game's textures %.2f, depth+motion %.2f, "

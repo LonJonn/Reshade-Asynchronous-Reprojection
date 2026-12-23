@@ -1065,100 +1065,26 @@ int main(int argc, char** argv) {
                 std::printf("\n");
             }
         }
-        // (Q) Split queues: frames taken in on the intake (compute) queue into one set of textures while
-        // the refreshes read the shown set; they switch only once the new set is complete and shown. (Unwarped: Latewarp's inputs are
-        // never the split set - the presenter runs it on one queue.)
+        // Captures keep two earlier game frames (stash sets 1 and 0) next to the current one.
         {
-            auto show_plain = [&]() {
-                renderer.begin_frame();
-                renderer.finish_frame(false, 0);
-                renderer.read_back(1, px, w, h);
-            };
-            const bool split_ok = renderer.set_split(true);
-            EXPECT(split_ok && renderer.split(), "split queues available");
-            auto intake_split = [&](int s_slot) {
-                EXPECT(s_slot >= 0, "frame published");
-                renderer.set_keep_previous_colour(true);
-                renderer.begin_intake();
-                IngestedSource s = renderer.ingest(sh, s_slot);
-                renderer.analyze_motion(s, moving_cam.clip_to_prev_clip, 1.0f, 1.0f, true);
-                renderer.build_no_warp_mask(s, moving_cam.clip_to_prev_clip, true, true, true, true, true, true);
-                renderer.submit_work();
-                renderer.mark_intake_complete();
-                return s;
-            };
-            IngestedSource first = intake_split(publish(960, 0.1f, 0, false, true));
-            renderer.wait_for_intake(renderer.intake_submitted());
-            const bool shown_a = renderer.show_intake();
-            show_plain();
-            const double a_x = peak(px, w, h, true, 1);
-            // A second frame (bar 40 px to the right) is being taken in: until it is shown, the refreshes keep
-            // showing the first one, in full.
-            IngestedSource second = intake_split(publish(961, 0.1f, 40, false, true));
-            show_plain();
-            const double during_x = peak(px, w, h, true, 1);
-            renderer.wait_for_intake(renderer.intake_submitted());
-            const bool shown_b = renderer.show_intake();
-            show_plain();
-            const double b_x = peak(px, w, h, true, 1);
-            // Exactly the shown frame, and its GPU time per refresh (back to back: a GPU left idle in between
-            // clocks down).
-            {
-                std::vector<std::uint16_t> shown_px;
-                std::uint32_t sw = 0, sh2 = 0;
-                renderer.read_back(0, shown_px, sw, sh2);
-                std::size_t differ = 0;
-                for (std::size_t i = 0; i < std::min(px.size(), shown_px.size()); ++i) differ += px[i] != shown_px[i];
-                renderer.wait_idle();
-                renderer.take_gpu_usage();
-                for (int i = 0; i < 200; ++i) { renderer.begin_frame(); renderer.finish_frame(false, 0); }
-                renderer.wait_idle();
-                for (int i = 0; i < 3; ++i) { renderer.begin_frame(); renderer.finish_frame(false, 0); renderer.wait_idle(); }
-                const Renderer::GpuUsage u = renderer.take_gpu_usage();
-                std::printf("unwarped refresh with split queues: %.3f ms GPU, %zu values differ from the shown frame\n",
-                            u.warps ? u.warp_ms / u.warps : 0.0, differ);
-                EXPECT(sw == w && sh2 == h && differ == 0, "an unwarped refresh shows exactly the shown frame (%zu values differ)", differ);
+            ingest_frame(publish(970, 0.1f, 0, false, false), false, false);
+            renderer.stash_source(1);
+            ingest_frame(publish(971, 0.1f, 20, false, false), false, false);
+            renderer.stash_source(0);
+            ingest_frame(publish(972, 0.1f, 40, false, false), false, false);
+            double bars[3] = {};
+            bool depths = true;
+            for (int i = 0; i < 3; ++i) {
+                EXPECT(renderer.read_back(i == 0 ? 15 : i == 1 ? 10 : 0, px, w, h), "kept frame %d read back", i);
+                bars[i] = peak(px, w, h, true, 1);
+                std::vector<std::uint16_t> d; std::uint32_t dw = 0, dh = 0;
+                depths = depths && renderer.read_back(i == 0 ? 17 : i == 1 ? 11 : 3, d, dw, dh) && dw > 0;
             }
-            // Back to the single queue: the shown frame stays.
-            const bool back = renderer.set_split(false);
-            show_plain();
-            const double after_x = peak(px, w, h, true, 1);
-            {  // (for comparison: an unwarped refresh on one queue - the blit alone)
-                renderer.wait_idle();
-                renderer.take_gpu_usage();
-                for (int i = 0; i < 200; ++i) { renderer.begin_frame(); renderer.finish_frame(false, 0); }
-                renderer.wait_idle();
-                for (int i = 0; i < 3; ++i) { renderer.begin_frame(); renderer.finish_frame(false, 0); renderer.wait_idle(); }
-                const Renderer::GpuUsage u = renderer.take_gpu_usage();
-                std::printf("unwarped refresh on one queue: %.3f ms GPU\n", u.warps ? u.warp_ms / u.warps : 0.0);
-            }
-            std::printf("split queues: first frame bar x %.0f; while the second is taken in %.0f; second %.0f, back on one queue %.0f\n", a_x, during_x,
-                        b_x, after_x);
-            EXPECT(shown_a && shown_b, "each completed frame is shown");
-            EXPECT(std::fabs(during_x - a_x) < 1.0, "while a frame is taken in, the previous one is shown (%.0f vs %.0f)", during_x, a_x);
-            EXPECT(std::fabs(b_x - a_x - 40.0) < 2.0, "the new frame is shown once complete (%.0f vs %.0f)", b_x, a_x);
-            EXPECT(back && std::fabs(after_x - b_x) < 1.0, "back on one queue the shown frame stays (%.0f)", after_x);
-            // Captures keep two earlier game frames (stash sets 1 and 0) next to the current one.
-            {
-                ingest_frame(publish(970, 0.1f, 0, false, false), false, false);
-                renderer.stash_source(1);
-                ingest_frame(publish(971, 0.1f, 20, false, false), false, false);
-                renderer.stash_source(0);
-                ingest_frame(publish(972, 0.1f, 40, false, false), false, false);
-                double bars[3] = {};
-                bool depths = true;
-                for (int i = 0; i < 3; ++i) {
-                    EXPECT(renderer.read_back(i == 0 ? 15 : i == 1 ? 10 : 0, px, w, h), "kept frame %d read back", i);
-                    bars[i] = peak(px, w, h, true, 1);
-                    std::vector<std::uint16_t> d; std::uint32_t dw = 0, dh = 0;
-                    depths = depths && renderer.read_back(i == 0 ? 17 : i == 1 ? 11 : 3, d, dw, dh) && dw > 0;
-                }
-                std::printf("captured frames: bar x %.0f, %.0f, %.0f\n", bars[0], bars[1], bars[2]);
-                EXPECT(std::fabs(bars[1] - bars[0] - 20.0) < 2.0 && std::fabs(bars[2] - bars[1] - 20.0) < 2.0,
-                       "the two kept frames are the earlier ones, oldest first (%.0f, %.0f, %.0f)", bars[0], bars[1], bars[2]);
-                EXPECT(depths, "their depth is kept too");
-                EXPECT(!renderer.read_back(16, px, w, h), "no HUD-less picture is kept when not asked for");
-            }
+            std::printf("captured frames: bar x %.0f, %.0f, %.0f\n", bars[0], bars[1], bars[2]);
+            EXPECT(std::fabs(bars[1] - bars[0] - 20.0) < 2.0 && std::fabs(bars[2] - bars[1] - 20.0) < 2.0,
+                   "the two kept frames are the earlier ones, oldest first (%.0f, %.0f, %.0f)", bars[0], bars[1], bars[2]);
+            EXPECT(depths, "their depth is kept too");
+            EXPECT(!renderer.read_back(16, px, w, h), "no HUD-less picture is kept when not asked for");
         }
         with_scene = false;
         scene_offset = -1;

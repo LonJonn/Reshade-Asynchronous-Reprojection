@@ -82,9 +82,6 @@ struct MotionFit {
 class Renderer {
 public:
     ~Renderer();
-    // (2.2 Phase 0, development: the presenter inside the game - the renderer on the game's own device instead of one of
-    // its own; set before init)
-    void use_device(ID3D12Device* device) { external_device_ = device; }
     bool init(const LUID& adapter, HWND window, std::uint32_t width, std::uint32_t height, DXGI_FORMAT game_format,
               std::uint32_t color_space, std::string& error);
     ID3D12Device* device() const { return device_.Get(); }
@@ -116,37 +113,12 @@ public:
 
     // Frame recording. begin_frame starts a refresh (warp + present) on the realtime queue.
     ID3D12GraphicsCommandList* begin_frame();
-    // Split queues (XPAR's own engine, paced): a new game frame is taken in on its own compute queue
-    // (normal priority) into one set of the textures the warp reads, while the warp keeps reading the
-    // other, shown set; the warp never waits behind the several ms of HUD/mask work of a new frame.
-    // Without split queues everything is recorded on the realtime queue as before.
-    // set_split switches the mode (waits for the GPU; call with no frame being taken in): true if changed.
-    bool set_split(bool on);
-    bool split() const { return split_; }
-    // The intake between the warps (split queues): each piece of a game frame's intake starts on the GPU only after a chosen
-    // refresh's warp, packed by its measured GPU time into the gaps between the warps - run together, the intake's compute queue
-    // and the refresh queue share the GPU, the warp 2.1-2.5x slower (dev/seq_replay FW_WARP_BENCH=2, Metro 2033 Redux, 2026-11-07).
-    // set_intake_window: the next refresh's warp submission (QPC) and the refresh period. intake_break: the piece recorded so far
-    // submitted, the next one begun (piece: 0 the intake's start, 1 its analysis, 2 HUD/mask/memory). The game never waits for it.
-    void set_intake_gate(bool on) { gate_on_ = on; }
     // GPU timestamps and counts read back for the log alone - the passes' times (pass_stamp, take_pass_times) and the HUD
     // detection's (take_hud_stats): the presenter keeps them on only while diagnostics are recorded; on by default (dev/seq_replay)
     void set_log_stamps(bool on) { log_stamps_ = on; }
-    bool intake_gate() const { return gate_on_; }
-    void set_intake_window(std::int64_t next_tick_qpc, std::int64_t period_qpc) { gate_tick_ = next_tick_qpc; gate_period_ = period_qpc; }
-    void set_intake_piece(int piece) { gate_piece_ = std::clamp(piece, 0, 3); }
-    void intake_break(int next_piece);
-    std::string intake_gate_report();
-    // Starts recording the taking in of a game frame (the intake queue when split, else as begin_frame);
-    // submit_work submits it. mark_intake_complete: the frame's work is all submitted - show_intake then
-    // makes it the shown set once the GPU has finished it (true when it did: switch the source then).
-    ID3D12GraphicsCommandList* begin_intake();
-    void mark_intake_complete() { if (split_) pending_show_ = fence_values_[1]; }
-    bool intake_pending() const { return split_ && pending_show_ != 0; }
-    bool show_intake();
-    // Fence values of the intake work (the realtime queue's fence without split queues).
-    std::uint64_t intake_submitted() const { return fence_values_[split_ ? 1 : 0]; }
-    bool intake_completed(std::uint64_t value) const { return fences_[split_ ? 1 : 0]->GetCompletedValue() >= value; }
+    ID3D12GraphicsCommandList* begin_intake() { return begin_frame(); }
+    std::uint64_t intake_submitted() const { return fence_value_; }
+    bool intake_completed(std::uint64_t value) const { return fence_->GetCompletedValue() >= value; }
     void wait_for_intake(std::uint64_t value);
     // Development (FW_D3D_DEBUG=1): prints the debug layer's errors since the last call; returns their number.
     int print_debug_messages();
@@ -195,15 +167,7 @@ public:
     // Nothing new to show this refresh (the picture presented last is still the right one): what the refresh
     // recorded so far (a frame taken in on the same queue, for one) is submitted, with no warp, no blit and no
     // present - the composition keeps showing the last picture.
-    // may_quiet: the caller knows the refresh recorded nothing of its own (XPAR's own engine, the picture shown as it is) - with
-    // set_quiet_skips on, the list is then dropped instead of submitted (see skip_frame).
-    void skip_frame(bool may_quiet = false);
-    // Fewer interruptions of the game (Feature test, 2026-11-21): refreshes with nothing new send nothing to the GPU, and a game
-    // frame's analysis and HUD/mask/memory go as one intake piece instead of two. Each submission, even an empty one, stops the
-    // game's GPU work for a moment (AC6, ReShade menu open: ~270 a second, the GPU ~10% idle between the two processes).
-    void set_quiet_skips(bool on) { quiet_skips_ = on; }
-    void set_one_piece(bool on) { one_piece_ = on; }
-    std::uint32_t take_quiet_skips() { const auto n = quiet_skipped_; quiet_skipped_ = 0; return n; }
+    void skip_frame();
     // Submits the work recorded since begin_frame without presenting (a new game frame taken in between
     // refreshes, so the refresh itself only warps).
     // continuation: the second half of a frame taken in over two submissions (for the GPU usage log).
@@ -217,9 +181,7 @@ public:
         double intake_ms = 0, access_ms = 0, depth_ms = 0, colour_ms = 0, rest_ms = 0, warp_ms = 0;
     };
     GpuUsage take_gpu_usage() { const GpuUsage u = usage_; usage_ = {}; return u; }
-    // Submissions to the GPU since the last call: [0] the refresh queue's, [1] the intake queue's (split queues). At the
-    // realtime scheduling priority each one interrupts the game's work.
-    std::array<std::uint32_t, 2> take_submissions() { const auto s = submissions_; submissions_ = {}; return s; }
+    std::uint32_t take_submissions() { const auto s = submissions_; submissions_ = {}; return s; }
     // The work on each game frame after its textures are taken in, pass by pass (GPU timestamps): pass_stamp(p)
     // marks the end of pass p (kPassStart its beginning); each pass's time is from the stamp before it.
     // The warp of each refresh likewise (own_warp): kPassWarpStart its beginning, then moving objects' splat, the claims
@@ -232,8 +194,7 @@ public:
                       // (the motion analysis and the follow share apart - stamped only with set_share_stamps, dev/seq_replay FW_TIMES:
                       // kPassAnalyzeOnly ends analyze_motion, kPassShareOnly the share before its own-motion part, then kPassAnalyze)
                       kPassAnalyzeOnly, kPassShareOnly,
-                      // (the start of an intake piece after intake_break: a gap, not counted - as kPassWarpStart)
-                      kPassPiece, kPassKinds };
+                      kPassKinds };
     struct PassTimes { double ms[kPassKinds] = {}; std::uint32_t frames = 0, warps = 0; };
     void pass_stamp(IntakePass pass);
     PassTimes take_pass_times() { const PassTimes t = pass_times_; pass_times_ = {}; return t; }
@@ -244,8 +205,8 @@ public:
     // warp reads neither once its textures are gone, and the GPU is done with them before they are freed (retire).
     void release_reticle_layers();
     // Signalled value that completes all realtime-queue work recorded so far.
-    std::uint64_t submitted_value() const { return fence_values_[0]; }
-    bool completed(std::uint64_t value) const { return fences_[0]->GetCompletedValue() >= value; }
+    std::uint64_t submitted_value() const { return fence_value_; }
+    bool completed(std::uint64_t value) const { return fence_->GetCompletedValue() >= value; }
     HRESULT device_removed_reason() const { return device_ ? device_->GetDeviceRemovedReason() : S_OK; }
     // Notes about shared buffers opened during ingest (size/format changes), drained for logging.
     std::vector<std::string> take_notes() { std::vector<std::string> n; n.swap(notes_); return n; }
@@ -459,13 +420,11 @@ public:
     float last_present_call_ms() const { return last_present_call_ms_; }  // how long the last Present call took (CPU)
     std::int64_t last_submit_qpc() const { return last_submit_qpc_; }   // when the last presented frame's work was submitted (as in last_timing)
     ID3D12Resource* no_warp_mask() const {
-        if (split_) return shown_.mask ? front_[kPMask].texture.Get() : nullptr;
         return mask_ready_ ? private_[kPMask].texture.Get() : nullptr;
     }
     // E033: exact first-person viewmodel coverage (R8_UNORM at output resolution) for the same ingested source.
-    // Returns nullptr under split queues or whenever the source has no matching coverage.
     ID3D12Resource* viewmodel_cover_mask(const IngestedSource& src) const {
-        if (split_ || !src.has_viewmodel || !private_[kPVmCover].texture) return nullptr;
+        if (!src.has_viewmodel || !private_[kPVmCover].texture) return nullptr;
         if (private_[kPVmCover].width != src.color_w || private_[kPVmCover].height != src.color_h) return nullptr;
         return private_[kPVmCover].texture.Get();
     }
@@ -479,7 +438,7 @@ public:
     std::uint32_t previous_colour_copies() const { return previous_colour_copies_; }
     std::uint32_t previous_colour_rotations() const { return previous_colour_rotations_; }
     bool read_back_previous(std::vector<std::uint16_t>& pixels, std::uint32_t& w, std::uint32_t& h);
-    void reset_hud_detection() { reset_hud_ = true; hud_full_left_ = 16; mask_ready_ = false; shown_.mask = false; flow_previous_ = false; }
+    void reset_hud_detection() { reset_hud_ = true; hud_full_left_ = 16; mask_ready_ = false; flow_previous_ = false; }
 
     // Test/diagnostic helper: synchronously reads back the warped output (RGBA16F) or private backbuffer.
     // which: 0 the game's frame, 1 the warped output, 2 the upscaler's output (scene before HUD).
@@ -499,58 +458,6 @@ public:
     void release_stash();
     // The presenter's textures, largest first (name WxH MB), and their total; for the log.
     std::string memory_report();
-    // Development (the intake in the game, step 2a): with split queues, reads across the seam between the intake and the warp
-    // since set_split - the warp (context 0) reading a texture the intake (context 1) writes, other than the shown set; the
-    // intake reading the shown set; the intake reading a texture the warp writes. Empty when nothing crossed.
-    std::string seam_report() const;
-    std::uint32_t seam_faults() const;  // (the warp's reads of the set the intake writes, stale reads, tables naming it: 0 or a fault)
-    void set_seam_audit(bool on) { seam_audit_ = on; }
-    // The intake in the game, step 2b: the shown set handed from the Renderer that takes frames in to one that only warps,
-    // through shared handles (in one process for now - seq_replay FW_HANDOFF). share_sets: the set's textures made shareable
-    // (before any is made). export_shown (split queues, after show_intake): the shown set's textures and what the warp
-    // reads with them. import_shown (warp_only): opens them (once per texture) as its shown set.
-    struct SharedSetTex { std::int32_t id = -1; std::uint64_t gen = 0; HANDLE handle = nullptr; std::uint32_t w = 0, h = 0; std::int32_t format = 0; };
-    static constexpr int kMaxSetTex = 40;
-    struct SetExport {
-        SharedSetTex tex[kMaxSetTex];
-        int count = 0;
-        std::uint8_t meta[96] = {};   // (FrameMeta)
-        std::uint8_t info[32] = {};   // (SetInfo of the shown set)
-        std::uint64_t serial = 0;
-    };
-    void set_share_sets(bool on) { share_sets_ = on; }
-    // (across processes: the handles named as the slots' textures are - object_name(pid, session, "set", -1, id, generation) -
-    // so the other side opens them by name; import_shown with the intake side's pid and session opens them so)
-    void set_share_names(DWORD pid, std::uint64_t session) { share_pid_ = pid; share_session_ = session; }
-    DWORD share_pid_ = 0;
-    std::uint64_t share_session_ = 0;
-    // (the sets change hands - this renderer's own and the ones handed over never mix: all of them let go of, once the GPU is past
-    // them. After wait_idle)
-    void set_warp_only(bool on);
-    void drop_sets();  // (every set let go of, once the GPU is past it - and the values that go with them)
-    bool warp_only() const { return warp_only_; }
-    // (the refresh queue's fence: the last value signalled - every warp recorded so far is before it - and the value completed)
-    std::uint64_t warp_fence_signaled() const { return fence_values_[0]; }
-    std::uint64_t warp_fence_completed() const { return fences_[0] ? fences_[0]->GetCompletedValue() : 0; }
-    // (step 2c: the intake's work submitted to another queue of this device - the game's present queue, its lists' type -
-    // instead of the presenter's own; nullptr: its own again. Only while no intake is in flight - wait_idle first)
-    bool set_intake_queue(ID3D12CommandQueue* queue);
-    // (the intake in the game, development - IntakeAtPresent: the intake's work on the game's queue sent at the game's present -
-    // from the game's thread, between its frames - not when it is recorded. Recorded as before; its waits, list and signal kept
-    // until flush_at_present, called from the game's present. Before set_intake_queue)
-    void set_intake_at_present(bool on) { intake_at_present_ = on; }
-    bool intake_at_present() const { return intake_at_present_; }
-    void flush_at_present();
-    // (since the last call: intake submissions sent at a present, and how long they waited for it on average, ms)
-    std::pair<std::uint32_t, double> take_deferred_stats();
-    void set_intake_direct(bool on) { intake_direct_ = on; }  // (before init: the intake's lists DIRECT, as in the game - to run on a graphics queue)
-    bool intake_direct_ = false;
-    bool export_shown(SetExport& out) const;
-    bool import_shown(const SetExport& in, DWORD pid = 0, std::uint64_t session = 0);
-    std::string handoff_report() const;  // (warp_only: textures bound that it neither made nor was handed - none expected)
-    // Development (step 2a): three sets with split queues - written, shown, shown before (see back_). Before set_split.
-    void set_three_sets(bool on) { if (!split_) three_sets_ = on; }
-
 private:
     struct Private {
         ComPtr<ID3D12Resource> texture;
@@ -560,18 +467,6 @@ private:
     };
     enum PrivateId { kPBackbuffer, kPHudless, kPUi, kPDepth, kPMotion, kPZeroUi, kPOutput, kPObject, kPObjKindA, kPObjKindB, kPPrevious, kPHudScore, kPMask, kPScene, kPAttached, kPWorld, kPRamp, kPHudKind, kPStashColor, kPStashDepth, kPStashMotion, kPStashHudless, kPStash2Color, kPStash2Hudless, kPStash2Depth, kPStash2Motion, kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB, kPRetCells, kPRetEncl, kPHudLearned, kPHudTiles, kPStill, kPGrowA, kPGrowB, kPProbe, kPProbeTilesA, kPProbeTilesB, kPShareA, kPShareB, kPShareT, kPShare, kPShareT2, kPShareHalf, kPRecColour, kPRecUi, kPShareSeam, kPAttHist, kPMaskRaw, kPGunMove, kPMotionProbe, kPMotionGame, kPStencil, kPStenCellsA, kPStenCellsB, kPStenMask, kPStenGrowA, kPStenGrowB, kPStenAge, kPStenLumaA, kPStenLumaB, kPStenElig, kPStenFringeA, kPStenFringeB, kPDepthVA, kPDepthVB, kPShareSm, kPShareSmA, kPProbeFoot, kPLayerPrev, kPVmCover, kPCount };
 
-    // What the warp reads of a frame taken in besides its textures (the intake in the game, step 2a): with split queues
-    // the shown frame's, made by the intake and handed over with the set (show_intake, set_split); the single queue reads
-    // the intake's own values where it has no shown_ field. One block, so the exe can be handed it with the set.
-    struct FrameMeta {
-        bool mask = false;
-        bool game_vectors = false, flow_ui_masked = false, share_orbit = false;
-        // (the layer's verdicts read back from the intake - see begin)
-        bool blend_linear = false, layer_linear = false, layer_full = false;
-        int layer_trust = 0;
-    };
-    FrameMeta shown_;
-    FrameMeta made_meta() const;  // the intake's values for the frame it took in last (what show_intake hands over)
     bool create_pipelines(std::string& error);
     std::string shader_report_;
     // The format a private copy of a game colour image is kept in: the game's own 4-byte format when it
@@ -581,46 +476,9 @@ private:
     bool ensure_private(PrivateId id, std::uint32_t w, std::uint32_t h, DXGI_FORMAT format);
     void bind_private_descriptors(PrivateId id);
     bool rotate_previous_colour(PrivateId from);
-    // The textures the warp reads, kept twice with split queues (front_: the shown set).
-    static bool shown_id(PrivateId id) {
-        return id == kPBackbuffer || id == kPHudless || id == kPUi || id == kPDepth || id == kPMask || id == kPShare || id == kPGunMove;
-    }
-    const Private& shown(PrivateId id) const { return split_ && shown_id(id) ? front_[id] : private_[id]; }
-    void swap_shown(bool rotate = false);  // exchanges the two sets (and the per-texture descriptors); rotate: the three (three_sets_)
-    void copy_shown_to_output();  // unwarped refresh with split queues (the shown frame as it is)
-    ID3D12GraphicsCommandList* begin(int context);
-    void execute();  // closes and submits list_ on its context's queue (with the waits it needs)
-    void signal();   // signals its context's fence for the frame slot
+    void execute();  // closes and submits list_ on the queue (with the waits it needs)
+    void signal();   // signals the fence for the frame slot
     void transition(Private& p, D3D12_RESOURCE_STATES to);
-    // (seam_report: which context wrote each private_ texture with split queues, and the reads that crossed)
-    std::uint8_t seam_written_[kPCount] = {};
-    std::uint32_t seam_warp_reads_[kPCount] = {}, seam_intake_front_[kPCount] = {}, seam_intake_warpmade_[kPCount] = {}, seam_stale_[kPCount] = {};
-    bool seam_fresh_[kPCount] = {};  // (written by this intake so far - begin_intake clears it)
-    bool shown_fresh_[kPCount] = {};  // (seam_fresh_ of the shown frame's intake - handed over at the swap)
-    std::uint32_t seam_warp_stale_[kPCount] = {};  // (the warp reading a shown texture its frame's intake did not write)
-    void seam_write(PrivateId id) { if (split_) { seam_written_[id] |= std::uint8_t(1u << context_); if (context_ == 1) seam_fresh_[id] = true; } }
-    void seam_read(PrivateId id, bool front);
-    // (development, the seam's audit - set_seam_audit: which texture each descriptor was last made for, and the warp's tables
-    // naming a texture of the set the intake writes)
-    bool seam_audit_ = false;
-    std::unordered_map<UINT, ID3D12Resource*> desc_res_;
-    std::uint32_t seam_desc_w_[kPCount] = {};
-    UINT note_desc(UINT index, ID3D12Resource* r);
-    void audit_table(UINT index, UINT count);
-    bool seam_tool_ = false;
-    // (step 2b - see export_shown: the shareable textures' handles by resource and a number per texture made; the warp side's
-    // opened textures by that number; the textures it made itself; binds of ones it has not)
-    bool share_sets_ = false, warp_only_ = false;
-    struct ShareEntry { HANDLE handle = nullptr; std::uint64_t gen = 0; };
-    std::unordered_map<ID3D12Resource*, ShareEntry> share_entries_;
-    std::uint64_t share_gen_ = 0;
-    std::unordered_map<std::uint64_t, ComPtr<ID3D12Resource>> opened_sets_;
-    bool made_here_[kPCount] = {};
-    std::uint32_t handoff_missing_[kPCount] = {};
-    static bool handed_id(PrivateId id) {
-        return shown_id(id);
-    }  // (read_back, write_back, the stash and the recorder: diagnostics, not counted)
-    struct SeamTool { bool& on; explicit SeamTool(bool& b) : on(b) { on = true; } ~SeamTool() { on = false; } };
     ID3D12Resource* shared_texture(int slot, int kind, std::uint32_t generation);
     D3D12_CPU_DESCRIPTOR_HANDLE cpu(UINT index) const;
     D3D12_GPU_DESCRIPTOR_HANDLE gpu(UINT index) const;
@@ -632,56 +490,21 @@ private:
     bool detect_hud_from_scene(const struct XConstants& base, PrivateId out = kPHudScore);
     bool take_viewmodel(const SlotMeta& m, ID3D12Resource* source, int slot, const Rect2& depth_rect, std::uint32_t w, std::uint32_t h);
     void viewmodel_character(const struct XConstants& analysis);
-    void set_x_srv(UINT index, PrivateId id, bool from_shown = false);
-    void set_x_srv_back(UINT index, PrivateId id);  // (the set shown before - three_sets_)
+    void set_x_srv(UINT index, PrivateId id);
     void set_x_uav(UINT index, PrivateId id);
     // (args: dispatched from that buffer at args_offset instead, ExecuteIndirect)
     void x_dispatch(ID3D12PipelineState* pso, const void* constants, UINT srv_table, UINT uav_table, UINT groups_x, UINT groups_y,
                     ID3D12Resource* args = nullptr, UINT64 args_offset = 0);
 
-    // Two recording contexts: 0 the realtime (direct) queue, 1 the intake (compute) queue with split
-    // queues. Frame slots 0-2 belong to context 0 and 3-5 to context 1 (allocators, readbacks, timing).
-    static constexpr int kRing = 6;
-    ComPtr<ID3D12Device> device_, external_device_;
-    ComPtr<ID3D12CommandQueue> queue_, iqueue_;
-    struct DeferredIntake {
-        ComPtr<ID3D12CommandList> list;
-        std::uint64_t game_wait = 0, release_wait = 0, signal = 0;
-        std::int64_t recorded_qpc = 0;
-    };
-    bool intake_at_present_ = false;
-    std::mutex deferred_mutex_;
-    std::vector<DeferredIntake> deferred_;
-    std::uint32_t deferred_sent_ = 0;
-    double deferred_wait_ms_ = 0;
-    void send_deferred_locked(ID3D12CommandQueue* q);
-    ComPtr<ID3D12CommandQueue> outside_iqueue_;  // (set_intake_queue: the game's own queue - the intake in the game, step 2c)
-    ComPtr<ID3D12CommandAllocator> allocators_[kRing];
-    ComPtr<ID3D12GraphicsCommandList> list_, lists_[2];
-    ComPtr<ID3D12Fence> fences_[2];
-    // (the intake between the warps - see set_intake_gate: warp_fence_ counts the refreshes submitted, gate_requested_ the latest
-    // one an intake piece waits for; released by hand when no refresh comes - wait_idle, release_intake_gate)
-    ComPtr<ID3D12Fence> warp_fence_;
-    std::uint64_t warps_signaled_ = 0, gate_requested_ = 0;
-    bool quiet_skips_ = true, one_piece_ = true;
-    std::uint32_t quiet_skipped_ = 0;
-    bool gate_on_ = false;
     bool log_stamps_ = true;
-    std::int64_t gate_tick_ = 0, gate_period_ = 0, gate_last_end_ = 0, last_refresh_qpc_ = 0;
-    int gate_piece_ = 0;
-    int piece_of_slot_[kRing] = {};
-    double piece_ema_[4] = {}, warp_ema_ = 0.0;
-    std::uint32_t gate_gaps_[5] = {}, gate_released_ = 0;
-    void signal_refresh();
-    void release_intake_gate();
+    static constexpr int kRing = 3;
+    ComPtr<ID3D12Device> device_;
+    ComPtr<ID3D12CommandQueue> queue_;
+    ComPtr<ID3D12CommandAllocator> allocators_[kRing];
+    ComPtr<ID3D12GraphicsCommandList> list_;
+    ComPtr<ID3D12Fence> fence_;
     HANDLE fence_event_ = nullptr;
-    std::uint64_t fence_values_[2] = {}, frame_values_[kRing] = {};
-    int context_ = 0, ring_pos_[2] = {0, 0};
-    std::uint64_t timestamp_frequencies_[2] = {1, 1};
-    bool split_ = false;
-    std::uint64_t pending_show_ = 0;   // intake fence value after which the written set can be shown
-    std::uint64_t release_wait_ = 0;   // realtime fence value the intake waits for before rewriting (swap)
-    bool built_mask_ = false;
+    std::uint64_t fence_value_ = 0, frame_values_[kRing] = {};
     // Own motion estimation (games that give depth but no motion vectors): fills the motion texture from
     // the picture of this game frame and the previous one. Called by ingest, between the depth and the
     // motion samples.
@@ -701,8 +524,6 @@ private:
     bool partial_motion_ = false;  // ...the game's where it drew them, XPAR's own elsewhere (kPMotionGame: the game's as drawn)
     float partial_clear_[2] = {};  // (the game's value where nothing is drawn)
     Rect2 last_depth_rect_{};      // (its depth's valid region)
-    ID3D12CommandQueue* intake_queue() const { return outside_iqueue_ ? outside_iqueue_.Get() : iqueue_.Get(); }
-    ID3D12CommandQueue* context_queue() const { return context_ ? intake_queue() : queue_.Get(); }
     ComPtr<IDXGIFactory4> factory_;
     ComPtr<IDXGISwapChain3> swapchain_;
     ComPtr<IDCompositionDevice> dcomp_;
@@ -717,7 +538,7 @@ private:
     // Passes with the second constant block and 10 SRVs (the XPAR warp and the moving objects).
     void w_dispatch(ID3D12PipelineState* pso, const void* constants, const float w[kWConstants], UINT table, UINT groups_x, UINT groups_y);
     bool ensure_hud_gate();
-    ComPtr<ID3D12PipelineState> cs_hudless_clear_, cs_hudless_count_, cs_hudless_score_, cs_layer_hud_, cs_layer_check_clear_, cs_layer_check_, cs_layer_keep_, cs_obj_join_init_, cs_obj_join_, cs_obj_join_final_, cs_still_, cs_hold_fill_, cs_grow_init_, cs_grow_clear_, cs_grow_, cs_grow_final_, cs_copy4_;
+    ComPtr<ID3D12PipelineState> cs_hudless_clear_, cs_hudless_count_, cs_hudless_score_, cs_layer_hud_, cs_layer_check_clear_, cs_layer_check_, cs_layer_keep_, cs_obj_join_init_, cs_obj_join_, cs_obj_join_final_, cs_still_, cs_hold_fill_, cs_grow_init_, cs_grow_clear_, cs_grow_, cs_grow_final_;
     bool viewmodel_ = false;  // set_viewmodel
     int viewmodel_view_ = 0;
     float vm_range_[2] = {0, 0};  // (the first-person depth range of the frame last taken in - take_viewmodel)
@@ -738,15 +559,9 @@ private:
     bool flow_ui_ = false, flow_ui_masked_ = false, flow_ui_off_ = false;  // (the motion estimate this frame: the HUD layer given / left out - fl_under_hud)
     bool ui_synth_last_ = false, colour_unblend_ = true, unblend_exact_ = false;  // (kPUi holds the layer cs_hudless_ui made from the last frame)
     bool share_whole_ = false, att_smooth_ = true, att_hist_valid_ = false, ui_from_hudless_ = true, share_seam_ = false, hud_keep_check_ = false, attached_est_ = false, attached_carried_ = true, chars_carried_ = false, outline_scenery_ = false, carried_edge_ = true, outline_wide_ = false, game_vectors_ = false;
-    std::uint64_t shown_serial_ = 0;
     bool ret_cells_old_ = false;
     bool mask_smooth_ = false;
     bool att_absolute_ = false, motion_ref_ = false, ref_built_ = false, ref_frac_built_ = false;
-    // (what each set of shown textures holds - swapped with them: the frame's count, whether it follows the one before, and the
-    // count kPToPrev was written at)
-    struct SetInfo { std::uint64_t serial = 0; };
-    SetInfo info_p_, info_f_, info_b_;  // (private_, front_ and back_)
-    std::uint64_t ingest_serial_ = 0;
     bool share_scenery_ = true;
     std::uint32_t motion_channels_ = 0, srv_motion_channels_ = 0;  // (SlotMeta::motion_channels now, and in the view made)
     bool progressive_exact_ = true, flow_light_ = false;
@@ -761,7 +576,6 @@ private:
         std::uint32_t width[5] = {}, height[5] = {};
         bool has_stencil = false;
         std::uint64_t tag = 0, fence = 0;
-        int context = 0;
         bool has_ui = false;
         std::atomic<int> state{0};  // 0 free, 1 queued on a list, 2 submitted (its fence known) - see take_recorded
     };
@@ -806,9 +620,6 @@ private:
     // 0 none (the HUD map is the point's layer, a HUD-less picture's or the upscaler output's guess: never a reference).
     int hud_ref_ = 0;
     int probe_ref_kind_ = 0;  // (the reference the probes last compared with: a switch starts its size over - Rules::reference_reset)
-    // A probed frame and the HUD detection of the same game frame, paired by the game frame (intake_seq_), not by the ring
-    // slot: the two may be recorded in different command lists (split queues with the intake in pieces - "Fewer
-    // interruptions" off), each in a slot of its own, and then a probe was read with the next frame's verdict.
     std::uint64_t intake_seq_ = 0;  // (game frames taken in - ingest)
     std::uint64_t probe_pending_seq_[kRing] = {}, hud_pending_seq_[kRing] = {};
     fw::hudlearn::Pairing probe_pairing_;
@@ -854,13 +665,13 @@ private:
     std::uint64_t layer_covered_ = 0, layer_drawn_over_ = 0, layer_frames_ = 0;
     double layer_frame_samples_ = 0;  // samples per frame (every second pixel each way)
     // Textures released once the GPU is past them (no waiting: no hitch), see retire.
-    struct Retired { ComPtr<ID3D12Resource> texture; std::uint64_t after0, after1; };
+    struct Retired { ComPtr<ID3D12Resource> texture; std::uint64_t after; };
     std::vector<Retired> retired_;
     void retire_texture(ComPtr<ID3D12Resource>& r);
     void retire(PrivateId id);
     void collect_retired();
     // Command allocators the GPU may still be running (a wait that ran out before them): kept until their queue is past `after`.
-    struct RetiredAllocator { ComPtr<ID3D12CommandAllocator> allocator; int context; std::uint64_t after; };
+    struct RetiredAllocator { ComPtr<ID3D12CommandAllocator> allocator; std::uint64_t after; };
     std::vector<RetiredAllocator> retired_allocators_;
     std::uint64_t allocators_replaced_ = 0;
     void reset_allocator(std::uint64_t needed);  // this frame's allocator reset, or replaced if its queue has not reached `needed`
@@ -898,7 +709,7 @@ private:
     ComPtr<ID3D12DescriptorHeap> heap_, rtv_heap_;
     ComPtr<ID3D12DescriptorHeap> staging_;  // every descriptor as written; the shaders read copies (see table)
     std::uint64_t intakes_unallocated_ = 0;  // game frames left out: a texture they need could not be made (see ingest)
-    UINT bank_used_[6]{}, bank_peak_ = 0;
+    UINT bank_used_[kRing]{}, bank_peak_ = 0;
     std::uint64_t bank_overflows_ = 0;
     UINT descriptor_size_ = 0, rtv_size_ = 0;
     ComPtr<ID3D12QueryHeap> timestamps_;
@@ -921,7 +732,7 @@ private:
     int stages_marked_ = 0;
     bool stage_valid_[kRing] = {};
     GpuUsage usage_;
-    std::array<std::uint32_t, 2> submissions_{};
+    std::uint32_t submissions_{};
     static constexpr int kPassStamps = 32;
     ComPtr<ID3D12QueryHeap> pass_stamps_;
     ComPtr<ID3D12Resource> pass_readback_;
@@ -933,15 +744,10 @@ private:
     }
 
     Private private_[kPCount];
-    Private front_[kPCount];  // the shown set (split queues; shown_id textures only)
-    // (three_sets_, the intake in the game step 2a: the set shown before the shown one, kept whole - the two-frame blend's frame
-    // before - so the intake never writes a set a warp may read; set_three_sets, off by default: a third set of VRAM)
-    Private back_[kPCount];
-    bool three_sets_ = false;
     DWORD pid_ = 0;
     std::uint64_t session_ = 0;
     ComPtr<ID3D12Fence> fence_game_;
-    std::uint64_t pending_game_waits_[2] = {};  // game fence value the next submission of each context waits for
+    std::uint64_t pending_game_wait_ = 0;
     struct SharedTex { ComPtr<ID3D12Resource> resource; std::uint32_t generation = 0; };
     SharedTex shared_[kSlots][kTexCount];
     std::vector<ID3D12Resource*> reading_;  // shared textures transitioned for this frame
