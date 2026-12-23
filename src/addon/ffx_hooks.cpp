@@ -330,14 +330,8 @@ ffxReturnCode_t hk_create(ffxContext* context, ffxApiHeader* desc, const void* m
     return result;
 }
 
-// The HUD-less picture the game registered with frame generation's setup (the latest one), kept alive here: it is
-// copied where the generated images are (hk_dispatch), possibly on another thread than the setup's.
-std::mutex g_hudless_mutex;
-Microsoft::WRL::ComPtr<ID3D12Resource> g_hudless;
-std::uint32_t g_hudless_state = 0;
-
-// What the game hands to frame generation's setup: its HUD-less picture (kept for the capture), its UI layer
-// (both logged when they change).
+// What the game hands to frame generation's setup: its HUD-less picture, its UI layer (both
+// logged when they change).
 void log_frame_generation_setup(const ffxApiHeader* desc) {
     static std::atomic<std::uint64_t> said_hudless{~0ull}, said_ui{~0ull};
     auto key = [](const FfxApiResource& r) {
@@ -345,12 +339,6 @@ void log_frame_generation_setup(const ffxApiHeader* desc) {
     };
     char text[220];
     if (const auto* fg = find_desc<ffxConfigureDescFrameGeneration>(desc, kConfigureFrameGeneration)) {
-        {
-            std::lock_guard lock(g_hudless_mutex);
-            auto* r = static_cast<ID3D12Resource*>(fg->HUDLessColor.resource);
-            if (g_hudless.Get() != r) g_hudless = r;
-            g_hudless_state = fg->HUDLessColor.state;
-        }
         const std::uint64_t k = key(fg->HUDLessColor);
         if (said_hudless.exchange(k) != k) {
             if (fg->HUDLessColor.resource)
@@ -418,33 +406,9 @@ ffxReturnCode_t hk_dispatch(ffxContext* context, const ffxApiHeader* desc) {
     const ffxReturnCode_t result = reinterpret_cast<DispatchFn>(g_dispatch_hooks[I].original())(context, desc);
     --t_depth;
     if (up && result == 0) after_upscale(u, published);
-    // Frame generation (FSR 3.1): its images, taken right after it recorded them (with the frame itself).
-    if (t_depth == 0 && desc && desc->type == kDispatchFrameGeneration && g_producer && g_producer->shared()) {
-        if (result == 0) InterlockedIncrement(&g_producer->shared()->generation_calls);
-        // (diagnostics: why its images are not taken)
-        const auto* fg = reinterpret_cast<const ffxDispatchDescFrameGeneration*>(desc);
-        const GenSkip reason = result != 0 ? kGenSkipFailed : !g_producer->generation_wanted() ? kGenSkipNotWanted
-                               : !fg->commandList || !fg->numGeneratedFrames || !fg->outputs[0].resource ? kGenSkipNoOutput : GenSkip(0);
-        if (reason) push_event(g_producer->shared(), kEvFrameGen, result, 0x300 | (std::uint64_t(reason) << 16));
-    }
-    if (t_depth == 0 && result == 0 && desc && desc->type == kDispatchFrameGeneration && g_producer && g_producer->generation_wanted()) {
-        const auto* fg = reinterpret_cast<const ffxDispatchDescFrameGeneration*>(desc);
-        auto* list = static_cast<ID3D12GraphicsCommandList*>(fg->commandList);
-        const std::uint32_t n = std::min<std::uint32_t>(fg->numGeneratedFrames, 4);
-        // (the game's HUD-less picture from the setup, read by frame generation right here)
-        Microsoft::WRL::ComPtr<ID3D12Resource> hudless;
-        std::uint32_t hudless_state = 0;
-        {
-            std::lock_guard lock(g_hudless_mutex);
-            hudless = g_hudless;
-            hudless_state = g_hudless_state;
-        }
-        for (std::uint32_t i = 0; i < n && list; ++i)
-            if (fg->outputs[i].resource)
-                g_producer->on_generated(0, i + 1, n, static_cast<ID3D12Resource*>(fg->outputs[i].resource), d3d12_state(fg->outputs[i].state),
-                                         static_cast<ID3D12Resource*>(fg->presentColor.resource), d3d12_state(fg->presentColor.state), list,
-                                         hudless.Get(), d3d12_state(hudless_state));
-    }
+    // Frame generation (FSR 3.1): counted - the presenter steps aside while it is on.
+    if (t_depth == 0 && result == 0 && desc && desc->type == kDispatchFrameGeneration && g_producer && g_producer->shared())
+        InterlockedIncrement(&g_producer->shared()->generation_calls);
     return result;
 }
 

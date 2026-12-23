@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+**NVIDIA Latewarp 310.7 is the only warp.** An NVIDIA RTX GPU and a user-supplied `nvngx_latewarp.dll` version 310.7
+(verified by version and SHA-256) are required; version 310.2 is rejected. Where Latewarp is unavailable or fails 3
+evaluations in a row, the presenter hides its overlay so the game's own picture shows unwarped, and the XPAR panel says
+why (evaluation failures retry automatically after 1, 2, 5, 10, then every 30 s, or immediately on resize or toggling
+reprojection off and on).
+
+* **Runtime lookup and installer:** `nvngx_latewarp.dll` is searched in `FW_LATEWARP_DIR` (if set, it alone counts),
+  then beside `FrameWarpPresenter.exe` (only if verified as 310.7), then `Data\dependencies\latewarp\310.7` in up to 6
+  parent folders. `tools/install.ps1` and `tools/release/install.bat` now require a verified 310.7 DLL supplied by the
+  user and reject 310.2 with a clear message; `tools/package.ps1` never bundles NVIDIA's DLL.
+* **Exact viewmodel mask and generic fallback:** the NVIDIA Latewarp path is always active. With trusted HUD layers and
+  a game adapter's exact viewmodel coverage (`kCapFirstPerson`), Latewarp receives that R8 coverage as `NoWarpMask`;
+  without trusted HUD layers, FrameWarp falls back to the generic no-warp mask (HUD detection/learning, follow share,
+  character rules, and sight-window search).
+* Removed with XPAR's own warp engine, their saved values in `ReShade.ini` ignored: Warp engine, Forward-splat warp,
+  XPAR Frame Generation, Background memory and its resolution, Uncovered screen edges, Whole pixels, Overscan, Stretch
+  around character/weapon, Fill behind the HUD, Let the ground around the character move with the orbit, Weapon outline
+  view.
+* **Panel:** the *Warp* section is renamed to *Picture*; *Feature test (development)* keeps only the remaining
+  categories (*Weapon / character carried with the camera*, *HUD kept still*, *Camera from the engine*).
+* The game's own frame generation pauses XPAR and shows the game's own picture; its generated images are no longer
+  captured.
+* Removed the in-process presenter DLL target (`FrameWarpPresenterDll`), stencil capture, and the queue-load prototype.
+* Removed experiments that were off by default: FlowLight, MaskSmooth, AttachedEstimated, AttachedAbsolute, MotionReference
+  and AlwaysWarp.
+* Removed development keys: QueueLoad; InProcessPresenter, ShadowIntake, IntakeInGame and IntakeAtPresent; StencilDump and
+  StencilMask; ClaimsReuse, BesideMoved, MemoryTwoLayers, CarriedFree, MemoryPositions, ClaimsBesideHeld, EdgeDitherNoBand,
+  DitherHoles, IntakeBetweenWarps, FieldBlocksBySpeed, TetherLimit, TetherWidth, TetherDetail, TetherFill, TetherOutline,
+  ContinuousWarp and NvidiaHybrid (always on now).
+
 ## 2.5.0
 
 **The continuous warp no longer distorts scenery around moving objects**: the scenery beside the weapon, a character

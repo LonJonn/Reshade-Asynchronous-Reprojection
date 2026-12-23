@@ -30,7 +30,7 @@ target_include_directories(fw_options INTERFACE src)
 
 # In-game ReShade add-on (static CRT so it has no runtime dependency inside the game).
 add_library(FrameWarpAddon SHARED src/addon/addon.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/streamline_hooks.cpp
-            src/addon/ngx_hooks.cpp src/addon/ffx_hooks.cpp src/addon/reshade_feed.cpp src/addon/output_effects.cpp src/addon/depth_choice.cpp src/addon/ui_probe.cpp src/addon/mv_probe.cpp src/addon/camera_search.cpp src/addon/ui_layer.cpp src/addon/shader_scan.cpp src/addon/hud_learn.cpp src/addon/game_probe.cpp src/addon/frame_cap.cpp src/addon/fault_log.cpp src/addon/adapters/host.cpp src/addon/adapters/xray.cpp src/addon/adapters/xray_input.cpp src/addon/adapters/xray_mouse.cpp src/addon/adapters/xray_view.cpp src/addon/input_feed.cpp src/addon/viewmodel_cover.cpp src/common/inline_hook.cpp)
+            src/addon/ngx_hooks.cpp src/addon/ffx_hooks.cpp src/addon/reshade_feed.cpp src/addon/output_effects.cpp src/addon/depth_choice.cpp src/addon/ui_probe.cpp src/addon/mv_probe.cpp src/addon/camera_search.cpp src/addon/direct_camera.cpp src/addon/ui_layer.cpp src/addon/shader_scan.cpp src/addon/hud_learn.cpp src/addon/game_probe.cpp src/addon/frame_cap.cpp src/addon/fault_log.cpp src/addon/adapters/host.cpp src/addon/adapters/xray.cpp src/addon/adapters/xray_input.cpp src/addon/adapters/xray_mouse.cpp src/addon/adapters/xray_view.cpp src/addon/input_feed.cpp src/addon/viewmodel_cover.cpp src/addon/game_cost.cpp src/common/inline_hook.cpp)
 target_link_libraries(FrameWarpAddon PRIVATE fw_options d3d12 dxgi d3dcompiler ole32 oleaut32 advapi32)
 # Symbols (FrameWarp.pdb, kept in the build folder): the fault log's offsets resolve to functions and lines (fault_log.cpp)
 target_compile_options(FrameWarpAddon PRIVATE /Zi)
@@ -40,10 +40,14 @@ target_include_directories(FrameWarpAddon SYSTEM PRIVATE third_party/reshade/inc
 set_target_properties(FrameWarpAddon PROPERTIES OUTPUT_NAME "FrameWarp" PREFIX "" SUFFIX ".addon64"
                       MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
+# Development: a repeatable in-game measurement - scripted camera turns while XPAR's configuration is switched (E027).
+add_executable(fw_bench src/bench/fw_bench.cpp)
+target_link_libraries(fw_bench PRIVATE fw_options pdh winmm)
+
 # Out-of-process presenter (dynamic CRT to match NVIDIA's nvsdk_ngx_d.lib).
 add_library(fw_presenter_core STATIC src/presenter/renderer.cpp src/presenter/latewarp12.cpp src/presenter/output_effects.cpp)
 target_link_libraries(fw_presenter_core PUBLIC fw_options d3d12 dxgi dcomp d3dcompiler
-                      "${FW_NGX_LIB}" advapi32 shlwapi shell32 ole32)
+                      "${FW_NGX_LIB}" advapi32 bcrypt version shlwapi shell32 ole32)
 target_include_directories(fw_presenter_core SYSTEM PUBLIC "${FW_NGX_INCLUDE}")
 target_include_directories(fw_presenter_core SYSTEM PRIVATE third_party/reshade/include)  # (output_effects.cpp: ReShade loaded as a library)
 set_target_properties(fw_presenter_core PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
@@ -56,32 +60,31 @@ set_target_properties(shader_bake PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded
 set(FW_SHADER_PACK "${CMAKE_BINARY_DIR}/shaders.pack")
 add_custom_command(OUTPUT "${FW_SHADER_PACK}"
                    COMMAND shader_bake "${FW_SHADER_PACK}" "${CMAKE_BINARY_DIR}/shader_bake_cache"
-                   DEPENDS shader_bake src/presenter/renderer.cpp
+                   DEPENDS shader_bake src/presenter/renderer.cpp src/presenter/shaders.hpp
                    COMMENT "Compiling the presenter's shaders into shaders.pack")
 file(WRITE "${CMAKE_BINARY_DIR}/shaders.rc" "FW_SHADERS RCDATA \"${FW_SHADER_PACK}\"\n")
 set_source_files_properties("${CMAKE_BINARY_DIR}/shaders.rc" PROPERTIES OBJECT_DEPENDS "${FW_SHADER_PACK}")
 add_custom_target(shader_pack DEPENDS "${FW_SHADER_PACK}")  # (one target: two would run the bake at once on the same file)
 
-add_executable(FrameWarpPresenter WIN32 src/presenter/main.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
+add_executable(FrameWarpPresenter WIN32 src/presenter/main.cpp
+               src/presenter/intake.cpp
+               src/presenter/pacing.cpp
+               src/presenter/predict_step.cpp
+               src/presenter/status_log.cpp
+               src/presenter/capture_keys.cpp
+               src/presenter/latewarp_session.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
 target_link_libraries(FrameWarpPresenter PRIVATE fw_presenter_core user32 pdh xinput cabinet)
 add_dependencies(FrameWarpPresenter shader_pack)
 set_target_properties(FrameWarpPresenter PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL"
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/FrameWarp")
-# The presenter inside the game (2.2 Phase 0, development; the add-on loads it with InProcessPresenter=1, D3D12 only).
-add_library(FrameWarpPresenterDll SHARED src/presenter/main.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
-target_link_libraries(FrameWarpPresenterDll PRIVATE fw_presenter_core user32 pdh xinput cabinet)
-add_dependencies(FrameWarpPresenterDll shader_pack)
-target_compile_definitions(FrameWarpPresenterDll PRIVATE FW_PRESENTER_DLL)
-set_target_properties(FrameWarpPresenterDll PROPERTIES OUTPUT_NAME "FrameWarpPresenter" MSVC_RUNTIME_LIBRARY "MultiThreadedDLL"
-                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/FrameWarp")
-# Every build ends by checking the presenter it leaves is the one the sources make (fresh exe and dll, freshly baked
-# shaders built into both) - see cmake/verify_presenter.cmake. Runs on every build, also when nothing was rebuilt.
+# Every build ends by checking the presenter it leaves is the one the sources make (a fresh exe, freshly baked
+# shaders built into it) - see cmake/verify_presenter.cmake. Runs on every build, also when nothing was rebuilt.
 add_custom_target(verify_presenter ALL
                   COMMAND ${CMAKE_COMMAND} -DPACK=${FW_SHADER_PACK} -DEXE=$<TARGET_FILE:FrameWarpPresenter>
-                          -DDLL=$<TARGET_FILE:FrameWarpPresenterDll> -DSRC=${CMAKE_SOURCE_DIR}/src/presenter
+                          -DSRC=${CMAKE_SOURCE_DIR}/src/presenter
                           -P ${CMAKE_SOURCE_DIR}/cmake/verify_presenter.cmake
                   COMMENT "Checking the presenter is fresh and carries the current shaders")
-add_dependencies(verify_presenter FrameWarpPresenter FrameWarpPresenterDll)
+add_dependencies(verify_presenter FrameWarpPresenter)
 if(EXISTS "${LATEWARP_DLL}")
   add_custom_command(TARGET FrameWarpPresenter POST_BUILD
                      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${LATEWARP_DLL}" "$<TARGET_FILE_DIR:FrameWarpPresenter>")
@@ -95,6 +98,20 @@ if(BUILD_TESTING)
   add_executable(camera_search_tests tests/camera_search_tests.cpp)
   target_link_libraries(camera_search_tests PRIVATE fw_options)
   add_test(NAME camera_search COMMAND camera_search_tests)
+  # (E029: the add-on's own camera_search.cpp, compiled whole and driven through its callbacks on a fake Direct3D 11 device - what it
+  # sends pinned to E028's; --bench times the constant-buffer write path)
+  add_executable(camera_search_d3d11_tests tests/camera_search_d3d11_tests.cpp src/addon/game_cost.cpp src/common/inline_hook.cpp)
+  target_link_libraries(camera_search_d3d11_tests PRIVATE fw_options d3d12)
+  target_compile_definitions(camera_search_d3d11_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+  target_include_directories(camera_search_d3d11_tests SYSTEM PRIVATE third_party/reshade/include third_party/imgui third_party/vulkan/include)
+  set_target_properties(camera_search_d3d11_tests PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+  add_test(NAME camera_search_d3d11 COMMAND camera_search_d3d11_tests)
+  # (E030: the direct camera - the block, the add-on's pairing, the presenter's gate, followed into the estimator)
+  add_executable(direct_camera_tests tests/direct_camera_tests.cpp src/addon/direct_camera.cpp src/addon/game_cost.cpp)
+  target_link_libraries(direct_camera_tests PRIVATE fw_options)
+  target_include_directories(direct_camera_tests SYSTEM PRIVATE third_party/reshade/include third_party/imgui)
+  set_target_properties(direct_camera_tests PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+  add_test(NAME direct_camera COMMAND direct_camera_tests)
   add_executable(pose_tests tests/pose_tests.cpp)
   target_link_libraries(pose_tests PRIVATE fw_options)
   add_test(NAME pose COMMAND pose_tests)
@@ -131,26 +148,66 @@ if(BUILD_TESTING)
   target_link_libraries(memory_guard_tests PRIVATE fw_options)
   target_include_directories(memory_guard_tests PRIVATE src)
   add_test(NAME memory_guard COMMAND memory_guard_tests)
-  add_executable(refresh_budget_tests tests/refresh_budget_tests.cpp)
-  target_link_libraries(refresh_budget_tests PRIVATE fw_options)
-  target_include_directories(refresh_budget_tests PRIVATE src)
-  add_test(NAME refresh_budget COMMAND refresh_budget_tests)
+  add_executable(latewarp_state_tests tests/latewarp_state_tests.cpp)
+  target_link_libraries(latewarp_state_tests PRIVATE fw_options)
+  target_include_directories(latewarp_state_tests PRIVATE src)
+  add_test(NAME latewarp_state COMMAND latewarp_state_tests)
   add_executable(adapter_tests tests/adapter_tests.cpp src/addon/input_feed.cpp src/addon/adapters/xray.cpp)
   target_link_libraries(adapter_tests PRIVATE fw_options)
   target_include_directories(adapter_tests PRIVATE src)
   add_test(NAME adapter_host COMMAND adapter_tests)
+  # (E028: the game-thread cost recorder - exclusive accounting, threads, windows, the files' rows, no allocation while timing)
+  add_executable(game_cost_tests tests/game_cost_tests.cpp src/addon/game_cost.cpp)
+  target_link_libraries(game_cost_tests PRIVATE fw_options)
+  add_test(NAME game_cost COMMAND game_cost_tests)
   add_executable(mouse_arbiter_tests tests/mouse_arbiter_tests.cpp)
   target_link_libraries(mouse_arbiter_tests PRIVATE fw_options)
   add_test(NAME mouse_arbiter COMMAND mouse_arbiter_tests)
+  add_executable(frame_cap_tests tests/frame_cap_tests.cpp)
+  target_link_libraries(frame_cap_tests PRIVATE fw_options)
+  add_test(NAME frame_cap COMMAND frame_cap_tests)
   # (E022: the real observer on a real raw input registration in the test's own process; injects a few balanced relative moves
   # through SendInput - FW_TEST_MOUSE_MOVES=1 opts into those checks)
-  add_executable(foreground_mouse_tests tests/foreground_mouse_tests.cpp src/addon/adapters/xray_mouse.cpp)
+  add_executable(foreground_mouse_tests tests/foreground_mouse_tests.cpp src/addon/adapters/xray_mouse.cpp src/addon/game_cost.cpp)
   target_link_libraries(foreground_mouse_tests PRIVATE fw_options user32)
   add_test(NAME foreground_mouse COMMAND foreground_mouse_tests)
   set_tests_properties(foreground_mouse PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
 
+  # E033: pure-CPU verification of NVIDIA hybrid module checks and routing safeguards.
+  add_executable(latewarp_hybrid_tests tests/latewarp_hybrid_tests.cpp)
+  target_link_libraries(latewarp_hybrid_tests PRIVATE fw_presenter_core)
+  set_target_properties(latewarp_hybrid_tests PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+  add_test(NAME latewarp_hybrid COMMAND latewarp_hybrid_tests)
+
+  # E033: decisive GPU test for NVIDIA 310.7 NoWarpMask and trusted HUD semantics.
+  # Kept out of FrameWarp/ (so 310.2 next to the presenter cannot shadow --latewarp-dir) and out of default CTest
+  # (which runs parallel with 310.2); run serially with --latewarp-dir <310.7 folder>.
+  add_executable(latewarp_mask_tests tests/latewarp_mask_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
+  add_dependencies(latewarp_mask_tests shader_pack)
+  target_link_libraries(latewarp_mask_tests PRIVATE fw_presenter_core user32 dxgi)
+  target_include_directories(latewarp_mask_tests SYSTEM PRIVATE third_party/reshade/include third_party/vulkan/include)
+  set_target_properties(latewarp_mask_tests PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+
+  # E038: the parity harness - what reaches NVIDIA Latewarp in NVIDIA mode per scenario, written out to compare two builds.
+  # Not a CTest: it needs 310.7 (--latewarp-dir) and the GPU to itself. Outside FrameWarp/, as latewarp_mask_tests.
+  add_executable(latewarp_parity_harness tests/latewarp_parity_harness.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
+  add_dependencies(latewarp_parity_harness shader_pack)
+  target_link_libraries(latewarp_parity_harness PRIVATE fw_presenter_core user32 dxgi)
+  target_include_directories(latewarp_parity_harness SYSTEM PRIVATE third_party/reshade/include third_party/vulkan/include)
+  set_target_properties(latewarp_parity_harness PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL" LINK_FLAGS "/ENTRY:wmainCRTStartup")
+
+  # GPU coverage and previous-colour history tests.
+  add_executable(renderer_defer_tests tests/renderer_defer_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
+  add_dependencies(renderer_defer_tests shader_pack)
+  target_link_libraries(renderer_defer_tests PRIVATE fw_presenter_core user32 dxgi)
+  target_include_directories(renderer_defer_tests SYSTEM PRIVATE third_party/reshade/include third_party/vulkan/include)
+  set_target_properties(renderer_defer_tests PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL"
+                        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/FrameWarp")
+  add_test(NAME renderer_defer COMMAND renderer_defer_tests WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/FrameWarp")
+  set_tests_properties(renderer_defer PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+
   # End-to-end on the real GPU: producer on one device, presenter renderer + Latewarp on another.
-  add_executable(pipeline_tests tests/pipeline_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
+  add_executable(pipeline_tests tests/pipeline_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
   add_dependencies(pipeline_tests shader_pack)  # (the built-in shaders, as the presenter has them - checked below)
   target_link_libraries(pipeline_tests PRIVATE fw_presenter_core user32 dxgi)
   target_include_directories(pipeline_tests SYSTEM PRIVATE third_party/reshade/include third_party/vulkan/include)

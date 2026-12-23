@@ -5,11 +5,15 @@
 // (fault_log.cpp). Set from the shared settings at load and on every present (addon.cpp).
 #include <atomic>
 #include <reshade.hpp>
+#include "addon/game_cost.hpp"
 
 namespace fw {
 inline std::atomic<bool> g_diag{false};
 inline bool diag() { return g_diag.load(std::memory_order_relaxed); }
 inline void diag_log(reshade::log::level level, const char* text) {
-    if (diag()) reshade::log::message(level, text);
+    if (diag()) {
+        game_cost::Scope cost(game_cost::kDiagLog);  // (E028)
+        reshade::log::message(level, text);
+    }
 }
 }  // namespace fw

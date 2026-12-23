@@ -161,6 +161,10 @@ public:
     bool first_person_depth(float& lo, float& hi) const {
         return gives(kCapFirstPerson) && adapter_->first_person_depth(lo, hi) && lo >= 0 && hi <= 1 && hi > lo;
     }
+    // (E030) Whether draws on `context` may change what the adapter says (GameAdapter::draws_matter); no adapter or faulted:
+    // true - the host then passes them on as before, and dispatch drops them.
+    bool draws_matter(std::uint64_t context) const { return !adapter_ || faulted_ || adapter_->draws_matter(context); }
+    bool needs_target_details() const { return !adapter_ || adapter_->needs_target_details(); }
     // The adapter failed (a fault inside it): let go for the run.
     void detach() {
         faulted_ = true;
@@ -180,6 +184,7 @@ public:
         if (cap == kCapFirstPerson) return first_.state() == Health::kHealthy;
         if (cap == kCapInputFeed) return true;
         if (cap == kCapForegroundMouse) return true;  // (the presenter proves it before use - mouse_arbiter.hpp)
+        if (cap == kCapDirectCamera) return true;  // (each frame checked as captured, proven by the presenter before use - direct_camera.hpp)
         if (cap == kCapViewTurn) return (enabled_ & kCapInputFeed) != 0;
         return health_.state() == Health::kHealthy;
     }

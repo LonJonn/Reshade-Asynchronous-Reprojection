@@ -34,6 +34,13 @@ bool viewmodel_available();
 // The adapter gives the HUD (kCapHud, trusted) and `resource` is one of the swap chain's back buffers: what it says about
 // that back buffer's HUD comes before ui_layer's own fourth pattern there (addon.cpp).
 bool claims_back_buffer_hud(std::uint64_t resource);
+// (E030) The generic HUD paths a trusted adapter's HUD makes redundant now (kCapHud given): ui_layer's own Direct3D 11
+// discovery (ui_layer_aside.hpp) and HUD learning (paused as while the game gives its HUD). Each has its switch in
+// [FrameWarp]: HudDiscoveryAside=0, HudLearnAside=0 keep it running. Asked once a present; logs when it changes.
+struct HudAside {
+    bool discovery = false, learning = false;
+};
+HudAside hud_aside();
 
 struct Status {
     const char* name = nullptr;  // nullptr: no adapter for this game
@@ -43,6 +50,7 @@ struct Status {
     // kCapForegroundMouse: the observer's channel while it runs (its state, and the presenter's choice of source), else nullptr and why
     const fgmouse::Channel* fg_mouse = nullptr;
     const char* fg_mouse_error = nullptr;
+    const char* direct_error = nullptr;  // kCapDirectCamera: why the engine's camera is not hooked (nullptr: hooked)
 };
 Status status();
 

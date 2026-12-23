@@ -69,7 +69,6 @@ bool view_target(CameraUpdate& u, double target[2]) {
     const Shared* s = g_shared.load(std::memory_order_acquire);
     if (!s || u.requested != s->settings.predict_camera) { u.reason = kFeedOff; return false; }
     u.report_times = 1;  // (always since E020 - mouse_speed)
-    u.overscan_shown = forecast_margin_shown(s->presenter.overscan_state, s->presenter.overscan_shown);
     const double unread[2] = {u.unread[0], u.unread[1]};
     u.reason = view_status();
     if (u.reason != kFeedOn) return false;

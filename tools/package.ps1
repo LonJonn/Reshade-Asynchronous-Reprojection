@@ -1,6 +1,7 @@
 # Builds the release package: dist\FrameWarp-<version>\ and dist\FrameWarp-<version>.zip.
 #   powershell -ExecutionPolicy Bypass -File tools\package.ps1
-# nvngx_latewarp.dll (NVIDIA Reflex 2 Frame Warp) is not redistributable and is left out.
+# nvngx_latewarp.dll (NVIDIA Reflex 2 Frame Warp, version 310.7) is required at runtime, not redistributable,
+# and never bundled in the package; users supply it when running install.ps1 / install.bat.
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $version = [regex]::Match((Get-Content -Raw (Join-Path $root "CMakeLists.txt")), 'project\(FrameWarp VERSION ([0-9.]+)').Groups[1].Value
@@ -27,6 +28,9 @@ Copy-Item (Join-Path $root "README.md") $out
 Copy-Item (Join-Path $root "CHANGELOG.md") $out
 Copy-Item (Join-Path $root "THIRD_PARTY_NOTICES.md") $out
 if (Test-Path (Join-Path $root "LICENSE")) { Copy-Item (Join-Path $root "LICENSE") $out }
+if (Get-ChildItem -Recurse -File -Filter "nvngx_latewarp.dll" $out -ErrorAction SilentlyContinue) {
+    throw "Refusing to package nvngx_latewarp.dll (NVIDIA's file must not be bundled)."
+}
 
 # Windows' bsdtar writes standard zips (Compress-Archive in PowerShell 5.1 uses backslash separators).
 & "$env:SystemRoot\System32\tar.exe" -a -c -f "$out.zip" -C $dist $name

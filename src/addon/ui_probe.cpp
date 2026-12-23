@@ -1,4 +1,5 @@
 #include "addon/ui_probe.hpp"
+#include "addon/game_cost.hpp"
 #include <reshade.hpp>
 #include <windows.h>
 #include <atomic>
@@ -402,44 +403,44 @@ void write_file() {
 }  // namespace
 
 void init() {
-    reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(on_bind);
-    reshade::register_event<reshade::addon_event::begin_render_pass>(on_begin_pass);
-    reshade::register_event<reshade::addon_event::draw>(on_draw);
-    reshade::register_event<reshade::addon_event::bind_viewports>(on_viewports);
-    reshade::register_event<reshade::addon_event::execute_secondary_command_list>(on_secondary);
-    reshade::register_event<reshade::addon_event::draw_indexed>(on_draw_indexed);
-    reshade::register_event<reshade::addon_event::dispatch>(on_dispatch);
-    reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(on_indirect);
-    reshade::register_event<reshade::addon_event::copy_resource>(on_copy_resource);
-    reshade::register_event<reshade::addon_event::copy_texture_region>(on_copy_region);
-    reshade::register_event<reshade::addon_event::resolve_texture_region>(on_resolve);
-    reshade::register_event<reshade::addon_event::clear_render_target_view>(on_clear);
-    reshade::register_event<reshade::addon_event::barrier>(on_barrier);
-    reshade::register_event<reshade::addon_event::reset_command_list>(on_reset);
-    reshade::register_event<reshade::addon_event::execute_command_list>(on_execute);
-    reshade::register_event<reshade::addon_event::init_pipeline>(on_init_pipeline);
-    reshade::register_event<reshade::addon_event::destroy_pipeline>(on_destroy_pipeline);
-    reshade::register_event<reshade::addon_event::bind_pipeline>(on_bind_pipeline);
+    reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kDiagProbeEvents, on_bind));
+    reshade::register_event<reshade::addon_event::begin_render_pass>(FW_TIMED(kDiagProbeEvents, on_begin_pass));
+    reshade::register_event<reshade::addon_event::draw>(FW_TIMED(kDiagProbeEvents, on_draw));
+    reshade::register_event<reshade::addon_event::bind_viewports>(FW_TIMED(kDiagProbeEvents, on_viewports));
+    reshade::register_event<reshade::addon_event::execute_secondary_command_list>(FW_TIMED(kDiagProbeEvents, on_secondary));
+    reshade::register_event<reshade::addon_event::draw_indexed>(FW_TIMED(kDiagProbeEvents, on_draw_indexed));
+    reshade::register_event<reshade::addon_event::dispatch>(FW_TIMED(kDiagProbeEvents, on_dispatch));
+    reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(FW_TIMED(kDiagProbeEvents, on_indirect));
+    reshade::register_event<reshade::addon_event::copy_resource>(FW_TIMED(kDiagProbeEvents, on_copy_resource));
+    reshade::register_event<reshade::addon_event::copy_texture_region>(FW_TIMED(kDiagProbeEvents, on_copy_region));
+    reshade::register_event<reshade::addon_event::resolve_texture_region>(FW_TIMED(kDiagProbeEvents, on_resolve));
+    reshade::register_event<reshade::addon_event::clear_render_target_view>(FW_TIMED(kDiagProbeEvents, on_clear));
+    reshade::register_event<reshade::addon_event::barrier>(FW_TIMED(kDiagProbeEvents, on_barrier));
+    reshade::register_event<reshade::addon_event::reset_command_list>(FW_TIMED(kDiagProbeEvents, on_reset));
+    reshade::register_event<reshade::addon_event::execute_command_list>(FW_TIMED(kDiagProbeEvents, on_execute));
+    reshade::register_event<reshade::addon_event::init_pipeline>(FW_TIMED(kResourceEvents, on_init_pipeline));
+    reshade::register_event<reshade::addon_event::destroy_pipeline>(FW_TIMED(kResourceEvents, on_destroy_pipeline));
+    reshade::register_event<reshade::addon_event::bind_pipeline>(FW_TIMED(kDiagProbeEvents, on_bind_pipeline));
 }
 void shutdown() {
-    reshade::unregister_event<reshade::addon_event::bind_pipeline>(on_bind_pipeline);
-    reshade::unregister_event<reshade::addon_event::destroy_pipeline>(on_destroy_pipeline);
-    reshade::unregister_event<reshade::addon_event::init_pipeline>(on_init_pipeline);
-    reshade::unregister_event<reshade::addon_event::execute_command_list>(on_execute);
-    reshade::unregister_event<reshade::addon_event::reset_command_list>(on_reset);
-    reshade::unregister_event<reshade::addon_event::barrier>(on_barrier);
-    reshade::unregister_event<reshade::addon_event::clear_render_target_view>(on_clear);
-    reshade::unregister_event<reshade::addon_event::resolve_texture_region>(on_resolve);
-    reshade::unregister_event<reshade::addon_event::copy_texture_region>(on_copy_region);
-    reshade::unregister_event<reshade::addon_event::copy_resource>(on_copy_resource);
-    reshade::unregister_event<reshade::addon_event::draw_or_dispatch_indirect>(on_indirect);
-    reshade::unregister_event<reshade::addon_event::dispatch>(on_dispatch);
-    reshade::unregister_event<reshade::addon_event::draw_indexed>(on_draw_indexed);
-    reshade::unregister_event<reshade::addon_event::execute_secondary_command_list>(on_secondary);
-    reshade::unregister_event<reshade::addon_event::bind_viewports>(on_viewports);
-    reshade::unregister_event<reshade::addon_event::draw>(on_draw);
-    reshade::unregister_event<reshade::addon_event::begin_render_pass>(on_begin_pass);
-    reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(on_bind);
+    reshade::unregister_event<reshade::addon_event::bind_pipeline>(FW_TIMED(kDiagProbeEvents, on_bind_pipeline));
+    reshade::unregister_event<reshade::addon_event::destroy_pipeline>(FW_TIMED(kResourceEvents, on_destroy_pipeline));
+    reshade::unregister_event<reshade::addon_event::init_pipeline>(FW_TIMED(kResourceEvents, on_init_pipeline));
+    reshade::unregister_event<reshade::addon_event::execute_command_list>(FW_TIMED(kDiagProbeEvents, on_execute));
+    reshade::unregister_event<reshade::addon_event::reset_command_list>(FW_TIMED(kDiagProbeEvents, on_reset));
+    reshade::unregister_event<reshade::addon_event::barrier>(FW_TIMED(kDiagProbeEvents, on_barrier));
+    reshade::unregister_event<reshade::addon_event::clear_render_target_view>(FW_TIMED(kDiagProbeEvents, on_clear));
+    reshade::unregister_event<reshade::addon_event::resolve_texture_region>(FW_TIMED(kDiagProbeEvents, on_resolve));
+    reshade::unregister_event<reshade::addon_event::copy_texture_region>(FW_TIMED(kDiagProbeEvents, on_copy_region));
+    reshade::unregister_event<reshade::addon_event::copy_resource>(FW_TIMED(kDiagProbeEvents, on_copy_resource));
+    reshade::unregister_event<reshade::addon_event::draw_or_dispatch_indirect>(FW_TIMED(kDiagProbeEvents, on_indirect));
+    reshade::unregister_event<reshade::addon_event::dispatch>(FW_TIMED(kDiagProbeEvents, on_dispatch));
+    reshade::unregister_event<reshade::addon_event::draw_indexed>(FW_TIMED(kDiagProbeEvents, on_draw_indexed));
+    reshade::unregister_event<reshade::addon_event::execute_secondary_command_list>(FW_TIMED(kDiagProbeEvents, on_secondary));
+    reshade::unregister_event<reshade::addon_event::bind_viewports>(FW_TIMED(kDiagProbeEvents, on_viewports));
+    reshade::unregister_event<reshade::addon_event::draw>(FW_TIMED(kDiagProbeEvents, on_draw));
+    reshade::unregister_event<reshade::addon_event::begin_render_pass>(FW_TIMED(kDiagProbeEvents, on_begin_pass));
+    reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kDiagProbeEvents, on_bind));
 }
 
 void on_present(swapchain* chain, bool keys_on, std::uint64_t immediate_native) {

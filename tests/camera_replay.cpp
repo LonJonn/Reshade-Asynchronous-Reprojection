@@ -1,5 +1,6 @@
 // CPU-only historical probe. Input in QPC order: M qpc dx dy for each
-// raw report, V render_qpc read_qpc unread_x unread_y for a view decision.
+// raw report, optional H qpc auto_mode horizon_ms to update Settings::auto_prediction
+// and Settings::predict_horizon_ms, V render_qpc read_qpc unread_x unread_y for a view decision.
 // Keep the production decision functions here and scoring outside the product.
 // Output per decision, three columns as Research's evaluator reads them: late (the measured counts alone - the predictive view
 // with strength 0, what a frame without a forecast renders since E020 retired the Late view choice), fixed (the speed over the
@@ -29,6 +30,14 @@ int main() {
             const auto n = f.raw_count;
             f.raw[n % PredictFeed::kRing] = e;
             f.raw_count = n + 1;
+            continue;
+        }
+        if (type == 'H') {
+            std::uint32_t auto_mode = 0;
+            float horizon_ms = 0;
+            if (!(std::cin >> auto_mode >> horizon_ms)) return 7;
+            s.auto_prediction = auto_mode;
+            s.predict_horizon_ms = horizon_ms;
             continue;
         }
         std::int64_t read = 0;

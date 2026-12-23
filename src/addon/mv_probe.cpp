@@ -1,4 +1,5 @@
 #include "addon/mv_probe.hpp"
+#include "addon/game_cost.hpp"
 #include "addon/producer.hpp"
 #include <reshade.hpp>
 #include <windows.h>
@@ -535,36 +536,36 @@ void init() {
     if (g_search && reshade::get_config_value(nullptr, "FrameWarp", "MotionTarget", target, &size) && std::sscanf(target, "%u:%u", &g_saved_format, &g_saved_width) != 2)
         g_saved_format = g_saved_width = 0;
     if (!g_on && !g_search) return;
-    reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(on_bind);
-    reshade::register_event<reshade::addon_event::destroy_resource>(on_destroy_resource);
-    if (g_search) reshade::register_event<reshade::addon_event::barrier>(on_barrier);
-    if (g_search) reshade::register_event<reshade::addon_event::begin_render_pass>(on_census_pass);
-    if (g_search) reshade::register_event<reshade::addon_event::end_render_pass>(on_end_pass);
-    if (g_search) reshade::register_event<reshade::addon_event::close_command_list>(on_close_list);
-    if (g_search) reshade::register_event<reshade::addon_event::draw>(on_search_draw);
-    if (g_search) reshade::register_event<reshade::addon_event::draw_indexed>(on_search_draw_indexed);
-    if (g_search) reshade::register_event<reshade::addon_event::clear_render_target_view>(on_search_clear);
+    reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kMotionProbeEvents, on_bind));
+    reshade::register_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy_resource));
+    if (g_search) reshade::register_event<reshade::addon_event::barrier>(FW_TIMED(kMotionProbeEvents, on_barrier));
+    if (g_search) reshade::register_event<reshade::addon_event::begin_render_pass>(FW_TIMED(kMotionProbeEvents, on_census_pass));
+    if (g_search) reshade::register_event<reshade::addon_event::end_render_pass>(FW_TIMED(kMotionProbeEvents, on_end_pass));
+    if (g_search) reshade::register_event<reshade::addon_event::close_command_list>(FW_TIMED(kMotionProbeEvents, on_close_list));
+    if (g_search) reshade::register_event<reshade::addon_event::draw>(FW_TIMED(kMotionProbeEvents, on_search_draw));
+    if (g_search) reshade::register_event<reshade::addon_event::draw_indexed>(FW_TIMED(kMotionProbeEvents, on_search_draw_indexed));
+    if (g_search) reshade::register_event<reshade::addon_event::clear_render_target_view>(FW_TIMED(kMotionProbeEvents, on_search_clear));
     if (!g_on) return;
-    reshade::register_event<reshade::addon_event::draw>(on_draw);
-    reshade::register_event<reshade::addon_event::draw_indexed>(on_draw_indexed);
-    reshade::register_event<reshade::addon_event::present>(on_present);
-    reshade::register_event<reshade::addon_event::clear_render_target_view>(on_probe_clear);
+    reshade::register_event<reshade::addon_event::draw>(FW_TIMED(kMotionProbeEvents, on_draw));
+    reshade::register_event<reshade::addon_event::draw_indexed>(FW_TIMED(kMotionProbeEvents, on_draw_indexed));
+    reshade::register_event<reshade::addon_event::present>(FW_TIMED(kPresentMotionProbe, on_present));
+    reshade::register_event<reshade::addon_event::clear_render_target_view>(FW_TIMED(kMotionProbeEvents, on_probe_clear));
 }
 void shutdown() {
     if (!g_on && !g_search) return;
-    if (g_search) reshade::unregister_event<reshade::addon_event::clear_render_target_view>(on_search_clear);
-    if (g_search) reshade::unregister_event<reshade::addon_event::draw_indexed>(on_search_draw_indexed);
-    if (g_search) reshade::unregister_event<reshade::addon_event::draw>(on_search_draw);
-    if (g_search) reshade::unregister_event<reshade::addon_event::close_command_list>(on_close_list);
-    if (g_search) reshade::unregister_event<reshade::addon_event::end_render_pass>(on_end_pass);
-    if (g_search) reshade::unregister_event<reshade::addon_event::begin_render_pass>(on_census_pass);
-    if (g_search) reshade::unregister_event<reshade::addon_event::barrier>(on_barrier);
-    reshade::unregister_event<reshade::addon_event::destroy_resource>(on_destroy_resource);
-    reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(on_bind);
+    if (g_search) reshade::unregister_event<reshade::addon_event::clear_render_target_view>(FW_TIMED(kMotionProbeEvents, on_search_clear));
+    if (g_search) reshade::unregister_event<reshade::addon_event::draw_indexed>(FW_TIMED(kMotionProbeEvents, on_search_draw_indexed));
+    if (g_search) reshade::unregister_event<reshade::addon_event::draw>(FW_TIMED(kMotionProbeEvents, on_search_draw));
+    if (g_search) reshade::unregister_event<reshade::addon_event::close_command_list>(FW_TIMED(kMotionProbeEvents, on_close_list));
+    if (g_search) reshade::unregister_event<reshade::addon_event::end_render_pass>(FW_TIMED(kMotionProbeEvents, on_end_pass));
+    if (g_search) reshade::unregister_event<reshade::addon_event::begin_render_pass>(FW_TIMED(kMotionProbeEvents, on_census_pass));
+    if (g_search) reshade::unregister_event<reshade::addon_event::barrier>(FW_TIMED(kMotionProbeEvents, on_barrier));
+    reshade::unregister_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy_resource));
+    reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kMotionProbeEvents, on_bind));
     if (!g_on) return;
-    reshade::unregister_event<reshade::addon_event::clear_render_target_view>(on_probe_clear);
-    reshade::unregister_event<reshade::addon_event::present>(on_present);
-    reshade::unregister_event<reshade::addon_event::draw_indexed>(on_draw_indexed);
-    reshade::unregister_event<reshade::addon_event::draw>(on_draw);
+    reshade::unregister_event<reshade::addon_event::clear_render_target_view>(FW_TIMED(kMotionProbeEvents, on_probe_clear));
+    reshade::unregister_event<reshade::addon_event::present>(FW_TIMED(kPresentMotionProbe, on_present));
+    reshade::unregister_event<reshade::addon_event::draw_indexed>(FW_TIMED(kMotionProbeEvents, on_draw_indexed));
+    reshade::unregister_event<reshade::addon_event::draw>(FW_TIMED(kMotionProbeEvents, on_draw));
 }
 }  // namespace fw::mv_probe

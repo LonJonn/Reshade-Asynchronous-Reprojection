@@ -1,15 +1,15 @@
 #include "addon/reshade_feed.hpp"
+#include "addon/game_cost.hpp"
 #include "addon/depth_choice.hpp"
 #include "addon/ngx_hooks.hpp"
 #include "addon/mv_probe.hpp"
 #include "addon/camera_search.hpp"
+#include "addon/direct_camera.hpp"
 #include "addon/vk_transport.hpp"
 #include <reshade.hpp>
 #include <d3d12.h>
 #include <algorithm>
 #include <atomic>
-#include <mutex>
-#include <unordered_map>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -20,6 +20,34 @@ namespace {
 using namespace reshade::api;
 
 Producer* g_producer = nullptr;
+
+// E030: the direct camera (direct_camera.hpp) goes in front of the camera search's values; while the presenter has it proven and it holds,
+// the camera search sits out the next frame (its hooks return at once - E028 measured them at 2.1 ms a frame on Anomaly's game thread).
+// A frame it does not hold for goes with whatever the search found, and the search runs again from the next. Every pause and resume of
+// the search goes through set_search, so a present knows whether the search ran through the frame it presents.
+bool g_search_running = true;  // (the last set_search; the search starts unpaused)
+unsigned g_presents = 0, g_sat_out_at = 0;
+void set_search(bool on) {
+    if (on) camera_search::resume(); else camera_search::pause();
+    g_search_running = on;
+}
+// The search on - unless the direct camera decided at this present, or the one before, that the search sits out the next frame. (Not
+// renewed - no take of a direct camera at a present - the search comes back.)
+void search_on() { set_search(!(direct_camera::search_paused() && g_presents - g_sat_out_at <= 1)); }
+struct SearchArgs { const volatile long* held; long held_state; std::uint64_t frame; };
+std::uint32_t search_take(MatrixCandidate* out, std::uint32_t capacity, void* ctx) {
+    const auto* a = static_cast<const SearchArgs*>(ctx);
+    return camera_search::take(out, capacity, a->held, a->held_state, a->frame);
+}
+// The frame's camera values: the direct block, then the search's (if it ran through the frame). searched: g_search_running at the present's
+// start, before anything here changed it.
+std::uint32_t camera_values(Shared* sh, MatrixCandidate* out, std::uint64_t frame, bool searched) {
+    SearchArgs args{sh ? sh->camera_held : nullptr, sh ? sh->camera_held_state : 0, frame};
+    const std::uint32_t n = direct_camera::take(out, kMatrixCandidates, sh, searched, &search_take, &args);
+    if (direct_camera::search_paused()) g_sat_out_at = g_presents;
+    search_on();
+    return n;
+}
 
 struct State {
     bool scanned = false;
@@ -74,79 +102,6 @@ bool feed_needs_user_effects(effect_runtime* runtime) {
     return runtime->get_technique_state(g.feed);
 }
 
-// StencilDump=1 (development, plan_character_coordinates.md option 2): whether the game marks its characters in its depth's stencil. The
-// depth an upscaler is handed and the one ReShade gives effects are copies without it (Requiem: format 41 both): the stencil is only in the
-// game's own depth-stencil while it draws. So every 60th frame, each time the game stops drawing into a depth-stencil with a stencil plane
-// (another bound in its place on that list), up to 8 times a frame, its stencil is copied there - in the depth-write state it was bound in.
-namespace {
-std::mutex g_stencil_mutex;
-std::unordered_map<std::uint64_t, std::uint64_t> g_stencil_bound;  // (list -> the depth-stencil resource bound on it)
-std::atomic<std::uint64_t> g_stencil_frame{0};
-std::atomic<std::uint32_t> g_stencil_taken{0};
-bool stencil_on() {
-    static std::atomic<int> on{-1};
-    static std::atomic<std::uint64_t> checked{0};
-    const std::uint64_t f = g_stencil_frame.load(std::memory_order_relaxed);
-    if (on.load() < 0 || f - checked.load() > 60) { on = GetEnvironmentVariableW(L"FW_STENCIL_DUMP", nullptr, 0) ? 1 : 0; checked = f; }
-    return on.load() == 1;
-}
-// (StencilMask=1, development: every frame, the stencil kept for the presenter's character mask - see Producer::stencil_stage)
-std::atomic<std::uint32_t> g_stencil_staged{0};
-bool stencil_mask_on() {
-    static std::atomic<int> on{-1};
-    static std::atomic<std::uint64_t> checked{0};
-    const std::uint64_t f = g_stencil_frame.load(std::memory_order_relaxed);
-    if (on.load() < 0 || f - checked.load() > 60) { on = GetEnvironmentVariableW(L"FW_STENCIL_MASK", nullptr, 0) ? 1 : 0; checked = f; }
-    return on.load() == 1;
-}
-void on_stencil_bind(command_list* cmd, uint32_t, const resource_view*, resource_view dsv) {
-    if (!cmd || !g_producer || cmd->get_device()->get_api() != device_api::d3d12) return;
-    const bool dump = stencil_on(), mask = stencil_mask_on();
-    if (!dump && !mask) return;
-    const std::uint64_t frame = g_stencil_frame.load(std::memory_order_relaxed);
-    device* dev = cmd->get_device();
-    const std::uint64_t now = dsv.handle ? dev->get_resource_from_view(dsv).handle : 0;
-    std::uint64_t before = 0;
-    {
-        std::lock_guard<std::mutex> lock(g_stencil_mutex);
-        auto& b = g_stencil_bound[cmd->get_native()];
-        before = b; b = now;
-    }
-    if (!before || before == now) return;
-    auto* res = reinterpret_cast<ID3D12Resource*>(before);
-    const D3D12_RESOURCE_DESC d = res->GetDesc();
-    if (d.Format != DXGI_FORMAT_R32G8X24_TYPELESS && d.Format != DXGI_FORMAT_D32_FLOAT_S8X24_UINT && d.Format != DXGI_FORMAT_R24G8_TYPELESS && d.Format != DXGI_FORMAT_D24_UNORM_S8_UINT) return;
-    if (d.Width < 640) return;
-    // (at most 4 a frame: the latest before the depth tag is handed over - Requiem's 5 snapshots a frame were alike)
-    if (mask && g_stencil_staged.fetch_add(1) < 4)
-        g_producer->stage_stencil(res, reinterpret_cast<ID3D12GraphicsCommandList*>(cmd->get_native()));
-    if (!dump || frame % 60 != 30) return;
-    const std::uint32_t k = g_stencil_taken.fetch_add(1);
-    if (k >= 8) return;
-    g_producer->dump_stencil(frame, k, res, D3D12_RESOURCE_STATE_DEPTH_WRITE, reinterpret_cast<ID3D12GraphicsCommandList*>(cmd->get_native()));
-}
-void on_stencil_present(command_queue*, swapchain*, const rect*, const rect*, uint32_t, const rect*) {
-    g_stencil_frame.fetch_add(1, std::memory_order_relaxed);
-    g_stencil_taken = 0;
-    g_stencil_staged = 0;
-    if (g_producer && stencil_on()) g_producer->collect_stencil();
-}
-}  // namespace
-// (only with StencilDump=1 or StencilMask=1 - their keys reach the environment as the presenter is started, so this is called again
-// then: off, nothing is hooked, not even a callback on the game's every depth-stencil bind)
-namespace { bool g_stencil_events = false; }
-void register_stencil_dump_events() {
-    if (g_stencil_events || (!GetEnvironmentVariableW(L"FW_STENCIL_DUMP", nullptr, 0) && !GetEnvironmentVariableW(L"FW_STENCIL_MASK", nullptr, 0))) return;
-    reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(on_stencil_bind);
-    reshade::register_event<reshade::addon_event::present>(on_stencil_present);
-    g_stencil_events = true;
-}
-void unregister_stencil_dump_events() {
-    if (!g_stencil_events) return;
-    reshade::unregister_event<reshade::addon_event::present>(on_stencil_present);
-    reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(on_stencil_bind);
-    g_stencil_events = false;
-}
 const char* reshade_feed_status() { return g.status; }
 
 void on_reshade_reloaded_effects(effect_runtime*) { g.scanned = false; }  // (every handle from before is gone)
@@ -154,6 +109,8 @@ void on_reshade_reloaded_effects(effect_runtime*) { g.scanned = false; }  // (ev
 void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, resource_view, resource_view) {
     Producer* p = g_producer;
     if (!p || !p->ready() || !runtime || !cmd_list) return;
+    ++g_presents;
+    const bool searched = g_search_running;  // (the camera search ran through the frame this present shows - E030)
     device* dev = runtime->get_device();
     if (!dev || (dev->get_api() != device_api::d3d12 && !(dev->get_api() == device_api::d3d11 && p->d3d11()) &&
                  !(dev->get_api() == device_api::vulkan && p->vulkan())))
@@ -163,47 +120,30 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
     // the start or in the middle of a session), and it is out from the first frame an upscaler gives. It
     // starts after 600 frames without any, so that a game whose upscaler is on does not see it while it
     // loads or in a short pause; what was learned from the one source is dropped for the other (presenter).
-    // Not while the game's frame generation is in use either: its frames come from there (the generated images
-    // are taken for the game's own frames), and the feed - run per presented image, on frame generation's own
-    // present thread - would fill the frame slots with frames of its own, leaving the generated images nowhere
-    // to go (Cyberpunk 2077 with FSR frame generation and DLSS not running: nothing shown at all).
-    const bool wanted = p->shared()->settings.enabled && !p->game_depth_seen() && !p->generation_active();
+    const bool wanted = p->shared()->settings.enabled && !p->game_depth_seen();
     if (!g.scanned) scan(runtime);
-    if (GetEnvironmentVariableW(L"FW_STENCIL_DUMP", nullptr, 0)) {
-        static unsigned stencil_said = 0;
-        if (++stencil_said % 300 == 1) {
-            resource_view view{0}, unused_view{0};
-            if (g.depth.handle) runtime->get_texture_binding(g.depth, &view, &unused_view);
-            const std::string text = "XPAR: StencilDump: api " + std::to_string(int(dev->get_api())) + ", XPAR_Depth " + std::to_string(g.depth.handle != 0) +
-                                     ", bound " + std::to_string(view.handle != 0) + ", " + p->stencil_status();
-            fw::diag_log(reshade::log::level::info, text.c_str());
-        }
-    }
     // The camera search also while an upscaler gives depth and motion but not the game's camera (NGX or FSR without Streamline): the camera is
-    // estimated there otherwise. Its values go with the frame the present closes (Producer::set_present_matrices) - with the game's frame
-    // generation, with the frame whose images were taken last (its presents are frame generation's). Paused once the game's own camera
+    // estimated there otherwise. Its values go with the frame the present closes (Producer::set_present_matrices). Paused once the game's own camera
     // comes (Streamline). (Off during frame generation until 2026-11-13: Returnal's camera stayed estimated while it ran.)
     const bool upscaler_search = p->shared()->settings.enabled && !wanted && p->upscaler_camera_estimated();
-    if (wanted) { track_depth_buffers(); camera_search::resume(); } else release_depth_choice(runtime);
+    if (wanted) { track_depth_buffers(); search_on(); } else release_depth_choice(runtime);
     if (upscaler_search) {
-        camera_search::resume();
-        Shared* ush = p->shared();
         static MatrixCandidate upscaler_matrices[kMatrixCandidates];
-        const std::uint32_t count = camera_search::take(upscaler_matrices, kMatrixCandidates, ush->camera_held, ush->camera_held_state);
+        const std::uint32_t count = camera_values(p->shared(), upscaler_matrices, 0, searched);
         if (count) p->set_present_matrices(upscaler_matrices, count);
     }
     // (an upscaler's data now: nothing of the motion search stays - its scale, its timing, its hooks at work on every target. Found again if the feed comes back)
     if (!wanted) {
         mv_probe::pause();
-        if (!upscaler_search) camera_search::pause();
+        if (!upscaler_search) set_search(false);
         if (p->shared()->motion_found) { InterlockedExchange(&p->shared()->motion_found, 0); InterlockedIncrement(&p->shared()->motion_restarts); }
     }
     // (why the feed has not started, every 300 frames while it has not: a game that stays without depth says what holds it)
     static unsigned s_said = 0;
     if ((!wanted || g.waited < 600) && ++s_said % 300 == 0) {
         char text[200];
-        std::snprintf(text, sizeof(text), "XPAR: ReShade feed waiting: on %d, the game's depth seen %d, frame generation %d, depth buffers bound a frame %.0f, frames of a 3D scene %u of 600, XPAR.fx %d",
-                      int(p->shared()->settings.enabled), int(p->game_depth_seen()), int(p->generation_active()), depth_binds_per_frame(), g.waited, int(g.feed.handle != 0));
+        std::snprintf(text, sizeof(text), "XPAR: ReShade feed waiting: on %d, the game's depth seen %d, depth buffers bound a frame %.0f, frames of a 3D scene %u of 600, XPAR.fx %d",
+                      int(p->shared()->settings.enabled), int(p->game_depth_seen()), depth_binds_per_frame(), g.waited, int(g.feed.handle != 0));
         fw::diag_log(reshade::log::level::info, text);
     }
     if (!wanted) {
@@ -394,7 +334,7 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
     // before - every picture paired with the depth and motion of the frame before it (Enshrouded: colour fitted the next index's motion in 27 of 27 frames).
     {
         static MatrixCandidate matrices[kMatrixCandidates];
-        if (const std::uint32_t count = camera_search::take(matrices, kMatrixCandidates, sh ? sh->camera_held : nullptr, sh ? sh->camera_held_state : 0, frame)) p->set_matrices(frame, matrices, count);
+        if (const std::uint32_t count = camera_values(sh, matrices, frame, searched)) p->set_matrices(frame, matrices, count);
     }
     p->on_present_marker(frame);
     char text[200];

@@ -1,7 +1,7 @@
 # Installs (or removes) FrameWarp into any game that already has ReShade with full add-on support.
-#   powershell -ExecutionPolicy Bypass -File tools\install.ps1 -Game "Expedition 33"        # Steam folder name (prefix ok)
-#   powershell -ExecutionPolicy Bypass -File tools\install.ps1 -GameDir "D:\Games\Foo"       # game folder or its exe
-#   powershell -ExecutionPolicy Bypass -File tools\install.ps1 -Game "Expedition 33" -Latewarp "C:\Downloads\nvngx_latewarp.dll"
+# Requires an NVIDIA RTX GPU and a user-supplied nvngx_latewarp.dll version 310.7 (not downloaded or bundled).
+#   powershell -ExecutionPolicy Bypass -File tools\install.ps1 -Game "Expedition 33" -Latewarp "C:\path\to\nvngx_latewarp.dll"
+#   powershell -ExecutionPolicy Bypass -File tools\install.ps1 -GameDir "D:\Games\Foo" -Latewarp "C:\path\to\310.7"
 #   powershell -ExecutionPolicy Bypass -File tools\install.ps1 -Game "Expedition 33" -Uninstall
 #   powershell -ExecutionPolicy Bypass -File tools\install.ps1 -UpdateAll                    # every older FrameWarp found
 # Every folder installed to is also listed in %LOCALAPPDATA%\FrameWarp\installs.txt, so -UpdateAll finds
@@ -25,7 +25,102 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $build = if (Test-Path (Join-Path $PSScriptRoot "FrameWarp.addon64")) { $PSScriptRoot } else { Join-Path $root "build\Release" }
 $cvar = "r.Streamline.ForceTagging=1"
+# Pinned NVIDIA Latewarp 310.7 runtime requirement (matches src/presenter/nvidia_hybrid.hpp).
+$latewarpMinMajor = 310
+$latewarpMinMinor = 7
+$latewarp310_7Sha256 = "4CD075C1602458F731480DB39C8C84965FB15C36E77C5ECC3304A6C199A893D2"
 $reshadeNames = @("dxgi.dll", "d3d12.dll", "d3d11.dll", "dinput8.dll", "ReShade64.dll")
+
+function Test-LatewarpDll([string]$path) {
+    if (-not $path -or -not (Test-Path -PathType Leaf -LiteralPath $path)) {
+        return [pscustomobject]@{ Ok = $false; Exists = $false; Is310_2 = $false; Path = $path; Version = ""; Sha256 = ""; Reason = "no nvngx_latewarp.dll at $path" }
+    }
+    $resolved = (Resolve-Path -LiteralPath $path).Path
+    $vi = (Get-Item -LiteralPath $resolved).VersionInfo
+    $maj = [int]$vi.FileMajorPart
+    $min = [int]$vi.FileMinorPart
+    $verStr = "$maj.$min.$($vi.FileBuildPart).$($vi.FilePrivatePart)"
+    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $resolved).Hash.ToUpperInvariant()
+    $is310_2 = ($maj -eq 310 -and $min -eq 2)
+    if ($is310_2) {
+        return [pscustomobject]@{
+            Ok = $false; Exists = $true; Is310_2 = $true; Path = $resolved; Version = $verStr; Sha256 = $hash
+            Reason = "nvngx_latewarp.dll at $resolved is version $verStr (310.2), which is rejected. FrameWarp requires NVIDIA Latewarp 310.7 (SHA-256 $latewarp310_7Sha256)."
+        }
+    }
+    $verOk = ($maj -gt $latewarpMinMajor) -or ($maj -eq $latewarpMinMajor -and $min -ge $latewarpMinMinor)
+    if (-not $verOk) {
+        return [pscustomobject]@{
+            Ok = $false; Exists = $true; Is310_2 = $false; Path = $resolved; Version = $verStr; Sha256 = $hash
+            Reason = "nvngx_latewarp.dll at $resolved has version $verStr, below required $latewarpMinMajor.$latewarpMinMinor."
+        }
+    }
+    if ($hash -ne $latewarp310_7Sha256) {
+        return [pscustomobject]@{
+            Ok = $false; Exists = $true; Is310_2 = $false; Path = $resolved; Version = $verStr; Sha256 = $hash
+            Reason = "nvngx_latewarp.dll at $resolved SHA-256 mismatch: got $hash, expected $latewarp310_7Sha256."
+        }
+    }
+    return [pscustomobject]@{ Ok = $true; Exists = $true; Is310_2 = $false; Path = $resolved; Version = $verStr; Sha256 = $hash; Reason = "verified" }
+}
+
+# Bounded ancestor search matching find_permanent_latewarp_310_7_dir() in src/presenter/nvidia_hybrid.hpp.
+function Find-PermanentLatewarp310_7([string]$startDir) {
+    if (-not $startDir) { return $null }
+    $cur = $startDir
+    try { if (Test-Path -LiteralPath $cur) { $cur = (Resolve-Path -LiteralPath $cur).Path } } catch {}
+    for ($depth = 0; $depth -le 6 -and $cur; ++$depth) {
+        $cand = Join-Path $cur "Data\dependencies\latewarp\310.7\nvngx_latewarp.dll"
+        if (Test-Path -PathType Leaf -LiteralPath $cand) { return $cand }
+        $parent = Split-Path -Parent $cur
+        if (-not $parent -or $parent -eq $cur) { break }
+        $cur = $parent
+    }
+    return $null
+}
+
+# Lookup order matching choose_latewarp() in src/presenter/nvidia_hybrid.hpp:
+#   1. Explicit -Latewarp argument (if supplied, it alone counts).
+#   2. FW_LATEWARP_DIR environment variable (if set, it alone counts).
+#   3. Beside the presenter/package/target (only if verified as 310.7; another version is passed over).
+#   4. Bounded ancestor search for Data\dependencies\latewarp\310.7\nvngx_latewarp.dll.
+function Resolve-LatewarpDll([string]$explicitPath, [string]$targetDir) {
+    $help = "Supply NVIDIA Latewarp 310.7 (nvngx_latewarp.dll, SHA-256 $latewarp310_7Sha256) via -Latewarp <path>, FW_LATEWARP_DIR, or by placing it next to install.bat. NVIDIA's DLL is not downloaded or bundled."
+    if ($explicitPath) {
+        $p = if (Test-Path -PathType Container -LiteralPath $explicitPath) { Join-Path $explicitPath "nvngx_latewarp.dll" } else { $explicitPath }
+        $res = Test-LatewarpDll $p
+        if (-not $res.Ok) { throw "$($res.Reason) $help" }
+        return $res
+    }
+    if ($env:FW_LATEWARP_DIR) {
+        $p = Join-Path $env:FW_LATEWARP_DIR "nvngx_latewarp.dll"
+        $res = Test-LatewarpDll $p
+        if (-not $res.Ok) { throw "FW_LATEWARP_DIR: $($res.Reason) $help" }
+        return $res
+    }
+    $rejected = $null
+    $adjacentCandidates = @(
+        (Join-Path $targetDir "nvngx_latewarp.dll"),
+        (Join-Path $build "FrameWarp\nvngx_latewarp.dll"),
+        (Join-Path $build "nvngx_latewarp.dll"),
+        (Join-Path $root "third_party\latewarp\nvngx_latewarp.dll")
+    ) | Select-Object -Unique
+    foreach ($cand in $adjacentCandidates) {
+        $res = Test-LatewarpDll $cand
+        if ($res.Ok) { return $res }
+        if ($res.Exists -and -not $rejected) { $rejected = $res }
+    }
+    foreach ($start in @($targetDir, $build)) {
+        $perm = Find-PermanentLatewarp310_7 $start
+        if ($perm) {
+            $res = Test-LatewarpDll $perm
+            if ($res.Ok) { return $res }
+            if ($res.Exists -and -not $rejected) { $rejected = $res }
+        }
+    }
+    if ($rejected) { throw "$($rejected.Reason) $help" }
+    throw "Required nvngx_latewarp.dll (version 310.7) not found. $help"
+}
 # Upscalers FrameWarp takes its data from: DLSS (Streamline, or called directly) and FSR 2 / 3 / 4 (their DLLs).
 $upscalerNames = @("sl.interposer.dll", "nvngx_dlss.dll", "amd_fidelityfx_dx12.dll", "amd_fidelityfx_loader_dx12.dll",
                    "amd_fidelityfx_upscaler_dx12.dll", "ffx_fsr3upscaler_x64.dll", "ffx_fsr2_api_x64.dll")
@@ -332,15 +427,10 @@ if ($Uninstall) {
 foreach ($f in @("FrameWarp.addon64", "FrameWarp\FrameWarpPresenter.exe")) {
     if (-not (Test-Path (Join-Path $build $f))) { throw "Missing $f in $build - build Release first." }
 }
-# NVIDIA Latewarp is optional (FrameWarp's own warp engine is used without it). nvngx_latewarp.dll is
-# NVIDIA's and not redistributable: take it from -Latewarp, the package/build folder,
-# third_party\latewarp in the source tree, or an existing install.
-$latewarpCandidates = @()
-if ($Latewarp) { $latewarpCandidates += $(if (Test-Path -PathType Container $Latewarp) { Join-Path $Latewarp "nvngx_latewarp.dll" } else { $Latewarp }) }
-$latewarpCandidates += @((Join-Path $build "FrameWarp\nvngx_latewarp.dll"), (Join-Path $build "nvngx_latewarp.dll"),
-                         (Join-Path $root "third_party\latewarp\nvngx_latewarp.dll"),
-                         (Join-Path $target "nvngx_latewarp.dll"))
-$latewarpDll = $latewarpCandidates | Where-Object { Test-Path -PathType Leaf $_ } | Select-Object -First 1
+# NVIDIA Latewarp 310.7 is required (the only warp engine). nvngx_latewarp.dll is NVIDIA's and is not
+# downloaded or bundled; verify the user-supplied DLL before changing anything in the game folder.
+$latewarpInfo = Resolve-LatewarpDll $Latewarp $target
+$latewarpDll = $latewarpInfo.Path
 if (-not (Test-Path (Join-Path $env:SystemRoot "System32\msvcp140.dll"))) {
     Write-Warning "Microsoft Visual C++ 2015-2022 Redistributable (x64) not found: the presenter needs it (https://aka.ms/vs/17/release/vc_redist.x64.exe)."
 }
@@ -372,7 +462,7 @@ if ($feed -and (Test-Path -PathType Container $shaderDir)) {
     Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $shaderDir "XPAR.fx")  # (the effect before 2.4: both loaded would be two XPAR_Feed techniques)
 }
 $latewarpTarget = Join-Path $target "nvngx_latewarp.dll"
-if ($latewarpDll -and (Resolve-Path $latewarpDll).Path -ne $latewarpTarget) { Copy-Item -Force $latewarpDll $latewarpTarget }
+if ($latewarpDll -and ((Resolve-Path -LiteralPath $latewarpDll).Path -ine $latewarpTarget)) { Copy-Item -Force -LiteralPath $latewarpDll -Destination $latewarpTarget }
 # The previous prototype's add-on captures every frame through an effect; park it (reversible).
 $old = Join-Path $binDir "ReprojectionDiagnostics.addon64"
 if (Test-Path $old) {
@@ -381,8 +471,7 @@ if (Test-Path $old) {
 }
 Write-Host "Installed to $binDir (ReShade: $reshadeKind)"
 if ($feedInstalled) { Write-Host "XPAR.addonfx: installed in $shaderDir (games without DLSS or FSR: the add-on picks ReShade's depth buffer itself)" }
-if ($latewarpDll) { Write-Host "NVIDIA Latewarp: installed (optional warp engine, NVIDIA GPUs)" }
-else { Write-Host "NVIDIA Latewarp: not included (optional) - FrameWarp's own warp engine is used" }
+Write-Host "NVIDIA Latewarp 310.7: verified ($($latewarpInfo.Version)) and installed at $latewarpTarget"
 
 # FrameWarp takes its data from DLSS (through Streamline: camera, depth, motion and HUD tags; or called
 # directly: depth and motion vectors, the presenter works out the camera) or from FSR (its DLLs).
@@ -393,7 +482,7 @@ if ($streamline) { Write-Host "Streamline: $($streamline.FullName)" }
 elseif ($dlss) { Write-Host "DLSS without Streamline: $($dlss.FullName) (the camera is worked out from DLSS's motion vectors)" }
 if ($fsr) { Write-Host "FSR: $($fsr.FullName)" }
 if (-not $streamline -and -not $dlss -and -not $fsr) {
-    Write-Host "No DLSS or FSR found: XPAR takes the depth from ReShade and works out the motion itself (DirectX 11 and 12)."
+    Write-Host "No DLSS or FSR found: XPAR takes the depth from ReShade and works out the motion itself (DirectX 11, DirectX 12 and Vulkan)."
 }
 
 $ini = $null

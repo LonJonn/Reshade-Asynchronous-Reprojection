@@ -1,4 +1,5 @@
 #include "addon/shader_scan.hpp"
+#include "addon/game_cost.hpp"
 #include <reshade.hpp>
 #include <algorithm>
 #include <atomic>
@@ -68,11 +69,11 @@ void on_destroy_device(device*) {
 }  // namespace
 
 void init() {
-    reshade::register_event<reshade::addon_event::init_pipeline>(on_init_pipeline);
-    reshade::register_event<reshade::addon_event::destroy_device>(on_destroy_device);
+    reshade::register_event<reshade::addon_event::init_pipeline>(FW_TIMED(kShaderScan, on_init_pipeline));
+    reshade::register_event<reshade::addon_event::destroy_device>(FW_TIMED(kShaderScan, on_destroy_device));
 }
 void shutdown() {
-    reshade::unregister_event<reshade::addon_event::init_pipeline>(on_init_pipeline);
-    reshade::unregister_event<reshade::addon_event::destroy_device>(on_destroy_device);
+    reshade::unregister_event<reshade::addon_event::init_pipeline>(FW_TIMED(kShaderScan, on_init_pipeline));
+    reshade::unregister_event<reshade::addon_event::destroy_device>(FW_TIMED(kShaderScan, on_destroy_device));
 }
 }  // namespace fw::shader_scan

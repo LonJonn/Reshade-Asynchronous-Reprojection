@@ -1,4 +1,5 @@
 #include "addon/ngx_hooks.hpp"
+#include "addon/game_cost.hpp"
 #include "addon/streamline_hooks.hpp"
 #include "addon/ui_probe.hpp"
 #include "common/inline_hook.hpp"
@@ -266,7 +267,6 @@ std::uint32_t before_evaluate(NgxStats* s, const NVSDK_NGX_Handle* handle, const
 NVSDK_NGX_Result NVSDK_CONV hk_evaluate(ID3D12GraphicsCommandList* list, const NVSDK_NGX_Handle* handle, const NVSDK_NGX_Parameter* params,
                                         PFN_NVSDK_NGX_ProgressCallback callback) {
     DlssOutput<ID3D12Resource> out;
-    struct Generation { ID3D12Resource *image = nullptr, *real = nullptr; std::uint64_t frame = 0; std::uint32_t index = 0, per_frame = 1; } generation;
     if (auto* s = stats()) {
         // (DLSS inputs are in a shader-resource state when evaluated)
         const std::uint32_t feature = before_evaluate(s, handle, params, out, [list](std::uint64_t frame, Tex kind, ID3D12Resource* r, std::uint32_t w, std::uint32_t h) {
@@ -285,15 +285,6 @@ NVSDK_NGX_Result NVSDK_CONV hk_evaluate(ID3D12GraphicsCommandList* list, const N
             }
             push_event(g_producer->shared(), kEvFrameGen, id, 7 | (std::uint64_t(index) << 8) | (std::uint64_t(count) << 16) | (std::uint64_t(enable) << 24));
             if (enable) InterlockedIncrement(&g_producer->shared()->generation_calls);
-            ID3D12Resource *image = nullptr, *real = nullptr;
-            const auto skip = [&](GenSkip reason) { push_event(g_producer->shared(), kEvFrameGen, 0, 0x300 | (std::uint64_t(reason) << 16)); };
-            if (enable && !g_producer->generation_wanted()) skip(kGenSkipNotWanted);
-            else if (enable && (params->Get("DLSSG.OutputInterpolated", &image) != NVSDK_NGX_Result_Success || !image)) skip(kGenSkipNoOutput);
-            if (enable && g_producer->generation_wanted() && image) {
-                params->Get("DLSSG.Backbuffer", &real);
-                // (the frame: the one whose present started last; BackbufferFrameID is only logged. MultiFrameIndex: 1 .. count)
-                generation = {image, real, 0, index <= count ? index : 0u, count ? count : 1u};
-            }
         }
     }
     fw::ui_probe::mark(reinterpret_cast<std::uint64_t>(list), "upscaler: NGX evaluate (DLSS)");
@@ -302,13 +293,6 @@ NVSDK_NGX_Result NVSDK_CONV hk_evaluate(ID3D12GraphicsCommandList* list, const N
     // resource, recorded on this list just now.
     if (out.frame && out.resource && result == NVSDK_NGX_Result_Success)
         g_producer->on_tag(out.frame, kScene, out.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 0, 0, out.w, out.h, list);
-    // DLSS Frame Generation: one evaluation per generated image (MultiFrameIndex of MultiFrameCount), written
-    // as an unordered-access output, from the frame's picture (an input, shader-readable like DLSS's).
-    if (generation.image && result != NVSDK_NGX_Result_Success)
-        push_event(g_producer->shared(), kEvFrameGen, static_cast<std::uint32_t>(result), 0x300 | (std::uint64_t(kGenSkipFailed) << 16));
-    if (generation.image && result == NVSDK_NGX_Result_Success)
-        g_producer->on_generated(generation.frame, generation.index, generation.per_frame, generation.image, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, generation.real,
-                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, list);
     return result;
 }
 
@@ -317,6 +301,7 @@ NVSDK_NGX_Result NVSDK_CONV hk_evaluate(ID3D12GraphicsCommandList* list, const N
 // generation: DLSS's needs Direct3D 12.
 NVSDK_NGX_Result NVSDK_CONV hk_d3d11_evaluate(ID3D11DeviceContext* context, const NVSDK_NGX_Handle* handle, const NVSDK_NGX_Parameter* params,
                                               PFN_NVSDK_NGX_ProgressCallback callback) {
+    game_cost::Scope cost(game_cost::kUpscalerHook);  // (E028: ours; DLSS's evaluation itself under game_original)
     DlssOutput<ID3D11Resource> out;
     const bool immediate = context && context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE;
     if (auto* s = stats(); s && immediate) {
@@ -325,7 +310,11 @@ NVSDK_NGX_Result NVSDK_CONV hk_d3d11_evaluate(ID3D11DeviceContext* context, cons
         });
     }
     fw::ui_probe::mark(reinterpret_cast<std::uint64_t>(context), "upscaler: NGX evaluate (DLSS, D3D11)");
-    const NVSDK_NGX_Result result = reinterpret_cast<EvaluateD3D11Fn>(g_d3d11_evaluate_hook.original())(context, handle, params, callback);
+    NVSDK_NGX_Result result;
+    {
+        game_cost::Scope game(game_cost::kGameOriginal);
+        result = reinterpret_cast<EvaluateD3D11Fn>(g_d3d11_evaluate_hook.original())(context, handle, params, callback);
+    }
     if (out.frame && out.resource && result == NVSDK_NGX_Result_Success)
         g_producer->on_tag_d3d11(out.frame, kScene, out.resource, 0, 0, out.w, out.h, context);
     return result;

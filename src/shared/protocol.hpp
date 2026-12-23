@@ -11,7 +11,7 @@ inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); re
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
 constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
-constexpr std::uint32_t kVersion = 108;  // (108: per-frame camera pair, CameraUpdate - E020 kept the layout: legacy mouse input, PredictUseMargin, PredictReportTimes and ViewmodelMask retired, their fields reserved; 107: Settings::predict_view_only, view_test_deg; 106: Settings::predict_report_times; 105: FeedReason without kFeedNoFreshFrame; 104: Settings::predict_smooth_ms, predict_cap_deg and PredictFeed::lead_cap gone; 103: Settings::predict_cap_deg, PredictFeed::lead_cap; 102: Settings::predict_smooth_ms for predict_window_ms and predict_accel; 101: Settings::predict_window_ms, predict_accel; 100: PredictFeed::kRing 1024; 99: Settings::predict_*, Shared::feed (the predicted camera); 98: Tex kViewmodel, SlotMeta::fp_depth, Settings::viewmodel_*, PresenterStatus::viewmodel_*; 97: Settings::movement_frames; 96: Settings::overscan_pct, PresenterStatus::overscan_*; 95: Shared::handoff, the intake in the game; 94: Settings::dev_features_off; 93: Settings::whole_pixels; 92: Settings::even_pacing; 90: a test build installed 2026-11-12, never committed)
+constexpr std::uint32_t kVersion = 111;  // E038: NVIDIA-only layout. 110 was used by E042/E043.
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -20,19 +20,14 @@ constexpr int kSlots = 4;
 
 // Streamline buffer kinds we capture. Values are our own; tags are classified by BufferType + format.
 // kScene: the upscaler's output (games without Streamline): the scene before post-processing and HUD.
-// kGen0..2: the game's frame generation (DLSS / FSR), the images it generated between the previous frame
-// and this one, in order (SlotMeta::generated).
 // kHudProbe: HUD learning (hud_learn.hpp) - where the final picture differs from a copy of it taken at one candidate point
 // of the frame (R8, 1 differs), for scoring only (SlotMeta::hud_candidate).
 // kMotionProbe: the motion search (motion_search.hpp) - one of the game's render targets, tried as its motion vectors.
-// kStencil: the stencil of the game's depth-stencil (R8, StencilMask=1, development - see Producer::stencil_stage): where the game marks its
-// characters, for the character mask (Renderer::stencil_character).
 // kViewmodel: the first-person models' exact coverage at the picture's size (R8, in 1/8 steps: how much of each pixel they cover),
 // from a game adapter's first-person draws drawn again (viewmodel_cover.hpp); with SlotMeta::fp_depth, for the viewmodel mask.
-enum Tex : int { kBackbuffer = 0, kHudless, kUi, kDepth, kMotion, kScene, kGen0, kGen1, kGen2, kHudProbe, kMotionProbe, kStencil, kViewmodel, kTexCount };
-constexpr int kMaxGenerated = 3;
+enum Tex : int { kBackbuffer = 0, kHudless, kUi, kDepth, kMotion, kScene, kHudProbe, kMotionProbe, kViewmodel, kTexCount };
 inline const char* tex_name(int t) {
-    static const char* n[] = {"backbuffer", "hudless", "ui", "depth", "motion", "scene", "gen0", "gen1", "gen2", "hudprobe", "motionprobe", "stencil", "viewmodel"};
+    static const char* n[] = {"backbuffer", "hudless", "ui", "depth", "motion", "scene", "hudprobe", "motionprobe", "viewmodel"};
     return t >= 0 && t < kTexCount ? n[t] : "?";
 }
 
@@ -85,7 +80,6 @@ struct CameraUpdate {
     std::uint32_t requested, active;
     LONG reason;
     std::uint32_t report_times;
-    float overscan_shown;  // actual shown fraction used to reduce forecast (zero when unused)
     std::int64_t read_qpc, render_qpc, report_qpc;
     float unread[2], forecast[2], applied[2];  // counts, counts and radians
     ViewAxes game, render;
@@ -102,13 +96,6 @@ struct SlotMeta {
     CameraUpdate update;
     Camera camera;
     TexInfo tex[kTexCount];
-    // Frame generation: images generated between the previous frame and this one, `per_frame` of them per frame
-    // (2x: 1, 4x: 3, 6x: 5), of which `generated` are taken (kGen0.., at most kMaxGenerated, spread evenly).
-    // Taken image i is the game's image number gen_index[i] (1 .. per_frame), showing the moment
-    // gen_index[i] / (per_frame + 1) of the way from the previous frame to this one. gen_last: the highest
-    // image number seen so far (all seen: gen_last == per_frame). 0: none (no frame generation).
-    std::uint32_t generated, per_frame, gen_last;
-    std::uint32_t gen_index[kMaxGenerated];
     std::uint32_t hud_candidate;  // HUD learning: the candidate kHudProbe was taken at (the fingerprint of the drawing that follows it)
     std::uint32_t hud_learned;    // ...kUi is the learned point's coverage (1), or empty: that point did not draw this frame (2)
     std::uint32_t motion_candidate;  // the motion search: the candidate kMotionProbe holds (0: none)
@@ -143,51 +130,36 @@ struct Settings {
     std::uint32_t gpu_priority;    // presenter GPU scheduling class: 0 realtime (default), 1 high, 2 normal
     std::uint32_t no_warp_mask;    // games without HUD layers: detect the HUD and keep it unwarped
     std::uint32_t show_mask;       // debug: tint the no-warp mask (magenta) and the HUD score still learning (green)
-    std::uint32_t floor_release;   // option, on by default (saved per game): while turns are predicted around a measured orbit pivot, the
-                                   // turn rule does not hold the ground around the character (near the pivot's distance)
-    std::uint32_t hold_reticles;   // option, on by default (saved per game): a sight's reticle drawn without depth of its own moves
-                                   // with the gun (what is on the glass, learned as a layer; see cs_ret_layer)
+    std::uint32_t hold_reticles;   // option, on by default (saved per game): search sight windows for reticles to keep still in the mask
     std::uint32_t hud_from_scene;  // HUD detection, saved per game in ReShade.ini: 0 learned, 1 from the upscaler's output,
                                    // 2 (default) from the upscaler's output where the pixels do not follow the world (combined);
                                    // without an upscaler output the learned detection is used
     std::uint32_t keep_attached;   // keep what moves with the camera (third-person character, first-person weapon) unwarped, every game
-    std::uint32_t warp_engine;     // 0: NVIDIA Latewarp, 1: own engine (default; also used when Latewarp is missing)
     std::uint32_t record_diagnostics;  // opt-in: detailed CSV recordings in logs\ (saved per game in ReShade.ini)
-    std::uint32_t hud_fill;            // default on (own warp, HUD from the upscaler's output): fill what the HUD covers from the upscaler's output (saved per game)
     std::uint32_t turn_rule;           // default on: what stays nearly still on screen while the camera turns is held (orbit cameras; saved per game)
-    std::uint32_t background_memory;   // default on, own warp: uncovered areas shown from the scenery last seen there (saved per game)
-    std::uint32_t stretch_width;       // own warp: render px the scenery around the character/weapon stretches over, 0 off, default 1 (saved per game)
     std::uint32_t near_camera_rule;    // character/weapon detection: near-camera pixels moving against the camera count (default on, saved per game)
     std::uint32_t use_controller;      // the controller's right stick drives rotation too (option, on by default, saved per game)
     std::uint32_t present_lead_auto;   // default on: the present lead follows the measured warp time (present_lead_ms unused)
-    std::uint32_t edge_fill;           // own warp, what a turn uncovers past the frame's edge: 0 extended edge pixels, 1 soft, 2 dithered (default; saved per game)
     float edge_limit_pct;              // Auto latency "camera as of now": the most of the screen's width (percent) the warp may uncover
                                        // beyond what the regular Auto latency uncovers lately (0: no more than it; saved per game)
     std::uint32_t edge_unlimited;      // ...or no limit at all (saved per game)
     std::uint32_t frame_cap;           // default on: prevent GPU queueing (hold the game just below its GPU rate) while its NVIDIA Reflex is off (add-on; saved per game)
     std::uint32_t game_hud_layers;     // default on: the HUD from the game's own HUD layer / a HUD-less copy of its final picture where the add-on
-                                       // finds one (Direct3D 12; ui_layer.hpp); off: HUD detection only (add-on; saved per game)
-    std::uint32_t warp_splat;          // default off: the XPAR warp by forward splat (every rendered pixel claims where it lands, the nearest
-                                       // winning) instead of the search from each displayed pixel alone (saved per game)
+                                       // finds one (Direct3D 11, Direct3D 12 and Vulkan; ui_layer.hpp); off: HUD detection only (add-on; saved per game)
     std::uint32_t hold_characters;     // default on: what stays in place on screen over several frames while the camera moves is
                                        // held, and the character's limbs with it (Renderer::hold_characters; saved per game)
     std::uint32_t hud_learn;           // default on: learn where the game draws its HUD (hud_learn.hpp) and take the HUD from there
     std::uint32_t hud_relearn;         // incremented by the panel: learn again
     std::uint32_t follow_share;        // default on: the character/weapon by how much of the camera's turn each spot follows
-                                       // (Renderer::follow_share) instead of held whole (hold_characters, the stretch; saved per game)
+                                       // (Renderer::follow_share) instead of held whole (hold_characters; saved per game)
     std::uint32_t share_from_input;    // default on: ...measured against the turn the input explains (what the warp applies), not
                                        // the game camera's whole turn (a car's steering, a gun's own animation; saved per game)
-    std::uint32_t memory_resolution;   // background memory: 0 the picture's own resolution, 1 half, 2 a quarter (default) - less
-                                       // video memory and GPU time, softer where it fills (saved per game)
     std::uint32_t fps_counter;         // the presenter's frame counter in a corner of its picture - the game's frames and the
                                        // refreshes shown a second: 0 off, 1 top left, 2 top right (default), 3 bottom left, 4 bottom
                                        // right (saved per game; the Steam overlay's own counter is not drawn on the presenter)
     std::uint32_t reshade_on_output;   // default on: the game's ReShade effects drawn on XPAR's own picture, every refresh, instead of on the
                                        // game's (output_effects.hpp) - the picture shown then has them whichever way the frame was taken in
-                                       // (back buffer, HUD-less picture, frame generation). Read when the presenter starts (saved per game)
-    std::uint32_t object_interp;       // default 2, on (0 off; 1 the newest frame shifted, development): what moves on its own - characters, other movers - shown between game
-                                       // frames where it was at the moment the camera's position is shown for, as the first-person weapon
-                                       // is (Renderer::set_objects_between; XPAR engine, follow share; saved per game)
+                                       // (back buffer or HUD-less picture). Read when the presenter starts (saved per game)
     float ui_scale;                    // the XPAR panel's text and controls, 1 (default) .. 4 times (add-on only; saved per game)
     std::uint32_t fps_counter_scale;   // the frame counter's size, 1 (default) .. 4 times (saved per game)
     std::uint32_t latency_counter;     // default off: two rows under the frame counter - FT, the game's frame time (ms, 1000 /
@@ -197,66 +169,30 @@ struct Settings {
     std::uint32_t even_pacing;         // default on: while the controller's right stick turns the camera, the turn shown goes with the stick,
                                        // fitted to the game's camera over its last frames, not with when the game's frames came - even at any
                                        // frame rate, also where frames carry uneven game time (PoseSettings::input_paced; saved per game)
-    std::uint32_t whole_pixels;        // default on: the warp's picture from the nearest of the game's pixels, never a blend of neighbours -
-                                       // a blend softened fine detail by how far between pixels the warp landed, a turn going sharp and soft
-                                       // with its speed (Renderer::set_whole_pixels; saved per game)
     std::uint32_t dev_features_off;    // development (the panel's "Feature test", shown with ShowAllSettings=1; never saved, 0 each launch):
                                        // categories of work switched off by what they do in the picture - DevFeature bits, applied over the
                                        // settings above by the presenter (main.cpp, apply_feature_test) and the add-on's HUD capture
-    float overscan_pct;                // default 0 (off): the game renders a wider view than is shown - its field of view raised by the
-                                       // user so that this much of the shown width lies beyond each side (percent; the same share of the
-                                       // height). The presenter shows the centre, scaled up to the screen, and a turn uncovers the margin
-                                       // instead of the frame's edge; the HUD stays as the game lays it out (Renderer::set_overscan; XPAR
-                                       // engine, continuous warp; saved per game)
     std::uint32_t movement_frames;     // default kMovementNoLimit: the most refreshes after a game frame over which walking and strafing are
                                        // interpolated; the camera's turns always are. 0: none - movement steps at the game's frame rate
                                        // (PoseSettings::movement_refreshes; saved per game)
     std::uint32_t viewmodel_mask;      // automatic (E020, not saved; the old ViewmodelMask key is ignored): set by the add-on at each present
                                        // to 1 while the game adapter offers its first-person draws (kCapFirstPerson, enabled, not detached).
-                                       // The first-person models kept still by their exact outline (Tex kViewmodel + SlotMeta::fp_depth):
-                                       // the warp's field cut at their edge, wholly covered pixels held, edge pixels taken apart against the
-                                       // scenery behind them (Renderer::set_viewmodel). A frame without coverage warps as without it
-    std::uint32_t viewmodel_view;      // (debug, not saved) 0 off, 1 the coverage, 2 the scenery estimated behind the edge pixels
+                                       // The NVIDIA mask uses the adapter coverage (kViewmodel) and first-person depth range (fp_depth).
     std::uint32_t predict_camera;      // kCameraOff or kCameraPredict ("Predictive view"), saved as CameraUpdate (camera_selection). Never
                                        // changes what the game reads: only the rendered camera is turned.
     float predict_strength;            // 0..1.5, default 1: the share of the forecast applied (saved)
     float predict_horizon_ms;          // the forecast's horizon, ms; 0: auto, the presenter's (PredictFeed::horizon_ms) (saved)
-    std::uint32_t retired_use_margin;  // (reserved since E020: active overscan is always taken before forecasting - forecast_margin_shown)
-    std::uint32_t retired_report_times;  // (reserved since E020: the speed always comes from the reports' own times - mouse_speed)
 };
 // (Settings::dev_features_off: each bit one category, by what it does in the final picture)
 enum DevFeature : std::uint32_t {
     kDevCarried = 1u,    // the weapon / character carried with the camera moves with it (follow share, attached, hold, sight reticles)
-    kDevTether = 2u,     // no tears between near and far (the continuous warp's field; off: the old holding way)
-    kDevHud = 4u,        // the HUD kept still (game HUD layers, HUD detection and learning, fill behind the HUD)
-    kDevMemory = 8u,     // what a turn uncovers shown from the scenery seen before (background memory)
-    kDevBetween = 16u,   // what moves on its own shown between game frames (two frames blended, the weapon's own motion)
-    kDevEdges = 32u,     // the screen's edges past the frame dithered (off: the frame's edge pixels extended)
-    kDevLimits = 64u,    // not a picture category: each pass only where it can change its result (Renderer::set_pass_limits,
-                         // set_tether_skip) - the same picture (the solve's skip: but for a few pixels at the screen's edge);
-                         // off: every pass over the whole picture, as before, for the A/B
-    // (variants - set: tried instead of the shipped way)
-    kDevNearSolve = 128u,  // (no box: the near-steps solve, 8 x 2, 4 x 3, is the shipped one since 2026-11-20)
-    // (a category since 2026-11-25 - set: off, as before; was a variant) the frame before blended in only where something moves on
-    // its own within reach, not on scenery whose vectors differ a little from the camera's
-    kDevBlendNear = 256u,
-    kDevAdaptSolve = 512u,  // (no box: tried 2026-11-20, came out as the shipped solve) the field solve's steps chosen per area
-    // (a category again - set: off) the progressive work of 2026-11-20 - the field solve's blocks by the camera's speed, the
-    // learned HUD detection by tile, the solve's untorn blocks skipped, the search pass with a sight-reticle layer; off: each as
-    // before, for the A/B in game. (What gives the same picture bit for bit - the sight search near the centre, the pick in
-    // pieces, the HUD work packed - has no way back)
-    kDevProgressive = 1024u,
-    // (a category - set: off) fewer interruptions of the game, 2026-11-21: a refresh with nothing new sends nothing to the GPU, a
-    // game frame's analysis and HUD/mask/memory go as one intake piece (Renderer::set_quiet_skips, set_one_piece); off: as before
-    kDevFewerSubmits = 2048u,
-    // (a category since 2026-11-29, the user's verdict "dramatically better" in every game tested - set: off, stretched as before;
-    // was a variant 2026-11-28) the continuous warp's field decides what holds, but nothing is shown stretched: what the field
-    // dragged is shown where its own motion lands it, the gaps filled steady from behind (Renderer::set_tether_dither)
-    kDevTetherDither = 4096u,
+    kDevHud = 4u,        // the HUD kept still (game HUD layers, HUD detection and learning)
+    kDevLimits = 64u,    // limit passes to the regions they affect
+    kDevProgressive = 1024u,  // sparse HUD work and progressive exact mask passes
+    // (a category since E030 - set: off) the engine's own camera handed with each frame (shared/direct_camera.hpp): proven, the camera
+    // search skipped in the game and followed in the presenter without discovery or fitting; off: the search and the fit as before
+    kDevDirectCamera = 8192u,
 };
-// (the no-stretch test's picks, in dev_features_off's high bits - 0: the default / the env's. Fill bits 16-19: 1 + the fill 0-7
-// (Renderer::set_tether_fill); outline bits 20-22: 1 + the outline 0-3 (set_tether_outline). dev/PLAN_fill_visibility.md)
-constexpr std::uint32_t kDevFillShift = 16u, kDevOutlineShift = 20u, kDevPicks = 0x7F0000u;
 inline bool dev_off(const Settings& s, std::uint32_t bit) { return (s.dev_features_off & bit) != 0; }
 // (the add-on's HUD capture - the game's HUD layers and HUD learning - as the feature test leaves it)
 inline bool hud_layers_on(const Settings& s) { return s.game_hud_layers != 0 && !dev_off(s, kDevHud); }
@@ -273,20 +209,20 @@ struct PresenterStatus {
     std::uint32_t calibrated_x, calibrated_y;
     std::uint32_t frames_presented, frames_warped, sources_consumed;
     std::uint32_t frame_generation;  // 1: the game presents more images than it renders (frame generation): stepped aside
-    float tau_x_ms, tau_y_ms, latency_ms, orbit_cm;
+    float tau_x_ms, tau_y_ms, latency_ms;
     float frame_interval_ms, effective_prediction_ms;
     float display_hz;  // measured refresh rate of the display the overlay is on (0 = not measured yet)
     float mv_scale_x, mv_scale_y;  // fitted game motion vector -> uv scale (0: not fitted)
     float mv_fit_quality;          // R^2 of the fit on the latest frames
     float moving_fraction;         // share of pixels flagged as moving objects
-    std::uint32_t latewarp;        // NVIDIA Latewarp: 0 not known yet, 1 not available (no DLL, or not an NVIDIA GPU), 2 ready
+    std::uint32_t latewarp;        // NVIDIA Latewarp: 0 starting, 1 unavailable (message says why), 2 ready
     // Video memory nearly full (within the last 10 s): Windows left the presenter less than a quarter more than
     // it uses, as when the game and XPAR together need more than the GPU has. MB: the adapter's total use (all
     // processes, -1 unknown) and its size; the presenter's use and budget.
     std::uint32_t vram_pressure;
     float vram_adapter_mb, vram_adapter_size_mb, vram_own_mb, vram_budget_mb;
     // The presenter's video memory guard (main.cpp, MemoryGuard): 0 everything in use; close to its budget, let go of -
-    // 1 the sight reticle layers, 2 the background memory too, 3 XPAR stepped aside (the game shown as it is).
+    // 1 disables the sight window search, 3 steps aside and shows the game as it is.
     std::uint32_t memory_guard;
     // Output held below the refresh rate by something outside XPAR (fps, 0: not seen): for 3 s the presents
     // themselves were held back while XPAR had little to do - a frame rate cap of the graphics driver, such as
@@ -308,7 +244,6 @@ struct PresenterStatus {
     // the last 5 s, ours included: 1 = nothing queued ahead of it; 0: not measured).
     float present_lead_ms;
     float presents_queued;
-    std::uint32_t orbit_in_use;  // turns are predicted around the measured orbit pivot right now (the game's own camera, a consistent orbit)
     // Where the HUD of the frames taken in comes from (the panel says it): 0 none (not kept still, or not known yet),
     // 1 the game's HUD layers (HUD-less picture + UI layer), 2 the game's HUD-less picture, 3 the game's own HUD layer
     // (found by the add-on), 4 the upscaler's output, 5 the upscaler's output + camera motion check, 6 learned, 7 the HUD point
@@ -321,9 +256,7 @@ struct PresenterStatus {
     // HUD learning: the presenter's pick of the candidates scored so far (0: none yet), and the learned point that stopped
     // behaving like a HUD (0: none) - the add-on learns again.
     std::uint32_t hud_learn_pick, hud_learn_fail;
-    // Where the character mask comes from (the panel says it): 0 estimated from the motion, 1 the game's depth-stencil marks the character
-    // (StencilMask=1, development - Renderer::stencil_character), 2 the viewmodel mask's first-person depth slice (Settings::viewmodel_mask,
-    // with a game adapter's coverage - Renderer::viewmodel_character)
+    // Character mask source: 0 estimated from motion, 2 first-person depth and adapter coverage.
     std::uint32_t character_source;
     // The game's ReShade effects on the presenter's picture (Settings::reshade_on_output, output_effects.hpp): 0 off (the setting off when
     // the presenter started), 1 not available (reshade_note says why), 2 ready - not drawing (no effects on in the game, its ReShade menu
@@ -336,12 +269,8 @@ struct PresenterStatus {
     // (development, TestBench: the XPAR test game asks HUD learning to start again - its HUD cycle switches how the HUD is drawn;
     // added to the panel's Relearn counter by the add-on)
     std::uint32_t bench_relearn;
-    // Overscan (Settings::overscan_pct): 0 off, 1 in use, 2 asked for but not possible (overscan_note says why)
-    std::uint32_t overscan_state;
-    float overscan_shown;
-    char overscan_note[96];
     // The viewmodel mask (Settings::viewmodel_mask): 0 off, 1 in use, 2 asked for but not in use (viewmodel_note says why); the
-    // refreshes of the last 10 s that used it, and the warp's
+    // refreshes while requested in the last 10 s and the warps that used the mask.
     std::uint32_t viewmodel_state;
     std::uint32_t viewmodel_refreshes, viewmodel_warped;
     char viewmodel_note[96];
@@ -383,23 +312,9 @@ struct HookStats {
 // Frame generation (diagnostics): kEvFrameGen per call into it (extra: the source, see ffx_hooks.cpp /
 // ngx_hooks.cpp; FFX API calls carry the description type above the low byte), kEvImage per reshade_present
 // (frame: the effect runtime, extra: its back buffer), kEvSwapPresent per present ReShade sees (frame: the
-// swapchain, extra: its current back buffer). An image of the game's frame generation not taken: kEvFrameGen
-// with extra 0x300 | reason << 16 (kGenSkip...; frame: the frame it was for, 0 when not known yet).
+// swapchain, extra: its current back buffer).
 enum EventKind : std::uint32_t { kEvConstants = 1, kEvTag = 2, kEvSimStart = 3, kEvPresentMarker = 4, kEvPresent = 5, kEvPublished = 6,
                                  kEvFrameGen = 7, kEvImage = 8, kEvSwapPresent = 9 };
-enum GenSkip : std::uint32_t {
-    kGenSkipNotReady = 1,      // the add-on has no device, fence or marker buffer (or no image / list)
-    kGenSkipNotWanted = 2,     // reprojection off, or NVIDIA Latewarp as the warp engine
-    kGenSkipNoSlot = 3,        // no frame waiting for it (the frame named and the next one)
-    kGenSkipNoCamera = 4,      // the frame has no camera yet
-    kGenSkipOrder = 5,         // image number out of order or repeated
-    kGenSkipNotKept = 6,       // more images per frame than taken (6x)
-    kGenSkipNoList2 = 7,       // the command list cannot write the marker (no ID3D12GraphicsCommandList2)
-    kGenSkipComputeState = 8,  // a compute list, the image in a graphics-only state
-    kGenSkipTexture = 9,       // the shared texture could not be created
-    kGenSkipNoOutput = 10,     // the frame generation call had no image (hook side)
-    kGenSkipFailed = 11,       // the frame generation call failed (hook side)
-};
 struct TimelineEvent {
     std::int64_t qpc;
     std::uint32_t kind, tid;
@@ -441,47 +356,9 @@ struct FsrStats {
     std::uint32_t masks, reactive_w, reactive_h, composition_w, composition_h;
 };
 
-// The intake in the game (dev/PLAN_intake_in_game.md, step 2c): the presenter DLL inside the game takes frames in on the game's
-// own queue and hands each finished set to FrameWarpPresenter.exe, which only warps. A set's textures are named shared handles
-// (object_name(pid, session, "set", -1, id, generation)); its metadata is the Renderer's, as bytes (presenter types).
-constexpr int kHandoffSets = 3, kHandoffTex = 40;
-enum HandoffState : LONG { kSetFree = 0, kSetWriting = 1, kSetReady = 2, kSetShown = 3 };
-struct HandoffTex { std::int32_t id; std::uint32_t generation, width, height; std::int32_t format; };
-struct HandoffSet {
-    volatile LONG state;              // HandoffState: the game side Free -> Writing -> Ready, the exe Ready -> Shown -> Free
-    std::uint32_t count;              // textures in tex
-    HandoffTex tex[kHandoffTex];
-    std::uint8_t meta[96], info[32];  // Renderer::FrameMeta, SetInfo
-    std::uint8_t source[128];         // IngestedSource
-    CameraUpdate update;
-    Camera camera;                    // the frame's camera, as taken in
-    std::uint64_t frame_id, serial;
-    std::uint64_t intake_fence;       // the game side's intake fence value after which the set is complete
-    std::uint64_t warp_release;       // the exe's warp fence value after which no warp reads the set (written when it leaves Shown)
-    // What the exe's refresh reads of the frame besides the Renderer's (main.cpp's source_* and the pose model's add_source):
-    double source_time;               // the frame's time for the pose model (seconds, the presenter's clock)
-    std::int64_t taken_qpc;           // when it was taken in
-    std::uint32_t flags;              // 1 has_sim, 2 camera trusted, 4 camera reset, 8 motion estimated, 16 game HUD layers, 32 mv scale valid
-    std::uint32_t position_epoch;
-    float mv_scale[2];                // the game's vectors to pixels, x and y (mv_scale.scale at the depth's size)
-};
-struct Handoff {
-    volatile LONG game_side;          // 1: the game side takes frames in (the exe warps only); 0: today's path
-    volatile LONG reason;             // why the game side is not running (0 none - see main.cpp)
-    std::uint32_t sets, pad;          // sets in use: 2 or 3
-    std::uint64_t warp_fence_value;   // the exe's warp fence (a shared fence, name object_name(pid, session, "warpfence")): completed value
-    HandoffSet set[kHandoffSets];
-    // The exe's per-display values the intake reads (see Renderer: held_between_, objects_between_, warp_ahead_)
-    volatile LONG held_between, objects_between;
-    float held_back, objects_back, warp_ahead, pad2;
-    volatile LONG64 frames_skipped;   // game frames not taken in: no set free
-    volatile LONG64 game_beat_qpc;    // the game side's last pass (QPC): older than half a second, the exe takes frames in again
-};
-
 // The predicted camera (Settings::predict_camera; shared/input_feed.hpp), the presenter's record: each raw mouse event as it takes
 // it (raw ring), how far ahead to forecast (horizon_ms, from its pacing), and whether to (ok, with reason when not; pitch_ok) -
-// published every refresh (published_qpc). The add-on side's fed ring and totals belonged to the legacy mouse input, retired in
-// E020: kept for the layout, never written (always 0).
+// published every refresh (published_qpc).
 struct MouseEvent { std::int64_t qpc; std::int32_t dx, dy; };
 enum FeedReason : LONG {
     kFeedOn = 0, kFeedOff, kFeedNoPresenter, kFeedNotFollowing, kFeedMenu, kFeedNothing, kFeedNotTrusted,
@@ -526,10 +403,25 @@ struct PredictFeed {
     float horizon_ms;
     volatile LONG ok, pitch_ok, reason;
     volatile LONG64 published_qpc;
-    volatile LONG64 fed_count;  // (retired: the legacy mouse input's record, never written)
-    MouseEvent fed[kRing];
-    volatile LONG fed_x, fed_y;
-    volatile LONG reads, fed_reads, missed;
+};
+
+// E030: the engine's own camera handed with each frame (shared/direct_camera.hpp). The presenter's verdict, which the add-on goes by (it
+// skips the camera search only while the camera is proven), why the last frame had none on each side (direct_camera::Reason), and counts
+// since start: the add-on's per present, the presenter's per frame taken in with an estimated camera.
+enum DirectVerdict : LONG { kDirectChecking = 0, kDirectProven = 1, kDirectRejected = 2 };
+struct DirectStatus {
+    volatile LONG verdict;           // presenter: DirectVerdict
+    volatile LONG addon_reason;      // add-on: at the last present
+    volatile LONG presenter_reason;  // presenter: at the last frame taken in
+    volatile LONG pad;
+    // add-on: frames the engine rendered with a camera captured, presents that sent one, presents whose frame skipped the camera search,
+    // presents that sent none (by why)
+    volatile LONG64 captured, sent, search_skipped, addon_fallback;
+    volatile LONG64 addon_by_reason[24];
+    // presenter: frames followed by the direct camera, frames it was checked against the measured motion and agreed, disagreed, frames
+    // that went the generic way (by why), cuts followed as one
+    volatile LONG64 used, verified, disagreed, presenter_fallback, cuts;
+    volatile LONG64 presenter_by_reason[24];
 };
 
 struct Shared {
@@ -581,10 +473,10 @@ struct Shared {
     // user's techniques is enabled; the preset as the game has it now, written to FrameWarp\ReShadePreset.ini - +1 each time it is written.
     volatile LONG reshade_fx_active;
     volatile LONG reshade_preset_serial;
-    Handoff handoff;  // (the intake in the game - see Handoff)
     PredictFeed feed;  // (the predicted camera - see PredictFeed)
     volatile LONG64 timeline_count;
     TimelineEvent timeline[kTimeline];
+    DirectStatus direct;  // (E030: the direct camera - see DirectStatus)
 };
 
 inline void push_event(Shared* s, EventKind kind, std::uint64_t frame, std::uint64_t extra = 0) {

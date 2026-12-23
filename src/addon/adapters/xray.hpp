@@ -23,6 +23,7 @@
 // Input feed (kCapInputFeed): X-Ray reads its mouse through DirectInput 8 - xray_input.hpp.
 // View turn (kCapViewTurn): the rendered camera turned without the game's aim, by hooks on the engine - xray_view.hpp.
 // Foreground mouse (kCapForegroundMouse): the raw input DirectInput takes the mouse from, observed on its thread - xray_mouse.hpp.
+// Direct camera (kCapDirectCamera, E030): Device's verified camera captured as each frame's rendering starts - xray_view.hpp.
 #include "addon/adapters/adapter.hpp"
 #include "addon/fourth_pattern.hpp"
 #include <unordered_map>
@@ -35,12 +36,18 @@ public:
 
     static constexpr float kFirstPersonMaxDepth = 0.0201f;
 
-    std::uint32_t capabilities() const override { return kCapHud | kCapFirstPerson | kCapInputFeed | kCapViewTurn | kCapForegroundMouse; }
+    std::uint32_t capabilities() const override {
+        return kCapHud | kCapFirstPerson | kCapInputFeed | kCapViewTurn | kCapForegroundMouse | kCapDirectCamera;
+    }
     void on_event(const AdapterEvent& event, Output& out) override;
     Verdict end_frame() override;
     void reset() override;
     bool first_person_draw(const AdapterEvent& e) const override;
     bool first_person_depth(float& lo, float& hi) const override { lo = 0.0f; hi = kFirstPersonMaxDepth; return true; }
+    // (E030) A draw matters only on a context with a back buffer bound (the HUD's steps) or with viewport 0 squashed into the
+    // near depth (first person): every other draw - the 3D scene, shadows, post-processing - leaves the adapter as it is.
+    bool draws_matter(std::uint64_t context) const override;
+    bool needs_target_details() const override { return false; }  // (render target 0's handle and back-buffer bit, and the depth buffer's handle)
 
 private:
     struct Bound {
@@ -48,11 +55,20 @@ private:
         bool back_buffer = false;
         bool depth = false;  // a depth-stencil bound
     };
+    // What each context was told: its targets (once bound) and whether viewport 0 is squashed into the near depth.
+    struct Ctx {
+        Bound bound;
+        bool bound_known = false;
+        bool near_view = false;
+    };
     void drawn(const AdapterEvent& e, Output& out);
     void presented(Output& out);
+    Ctx& ctx(std::uint64_t context);
+    const Ctx* find(std::uint64_t context) const;
 
-    std::unordered_map<std::uint64_t, Bound> bound_;              // per context
-    std::unordered_map<std::uint64_t, bool> near_;                // per context: viewport 0 squashed into the near depth
+    std::unordered_map<std::uint64_t, Ctx> ctx_;  // per context (nodes stay put: the last one looked up is kept below)
+    mutable std::uint64_t last_id_ = 0;
+    mutable Ctx* last_ = nullptr;
     std::unordered_map<std::uint64_t, fw::fourth::State> steps_;  // per back buffer, this frame
     bool seen_ = false;               // the HUD has been seen drawn this way (before that, "no HUD" is never said)
     std::uint64_t hud_context_ = 0;   // the context the HUD was last drawn on

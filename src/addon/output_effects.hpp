@@ -23,9 +23,8 @@ void unregister_events();
 // Before the presenter starts (launch_presenter; framewarp_dir: the folder FrameWarpPresenter.exe is in). Nothing when the setting is off.
 void prepare(Shared* sh, const std::wstring& framewarp_dir);
 // The game's swap chain presented a picture (reshade_present, after ReShade's own effects): the preset written when it changed, whether
-// any effect is on, the game's effects switched off or back on for the next picture. presenter_alive: the presenter process runs;
-// in_process: the development presenter inside the game (none of this there).
-void after_present(reshade::api::effect_runtime* runtime, Shared* sh, bool presenter_alive, bool in_process);
+// any effect is on, the game's effects switched off or back on for the next picture. presenter_alive: the presenter process runs.
+void after_present(reshade::api::effect_runtime* runtime, Shared* sh, bool presenter_alive);
 // For the panel: the game's effects are switched off right now (the presenter draws them).
 bool game_effects_off();
 // For the panel: the depth feed runs from the old XPAR.fx (before 2.4) - the effects stay the game's until XPAR.addonfx is installed.

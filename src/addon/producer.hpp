@@ -73,8 +73,6 @@ public:
     bool attach_d3d11(reshade::api::device* device);
     void detach_d3d11();
     bool d3d11() const { return d11_ != nullptr; }
-    // The game's own D3D12 device (not for D3D11 or Vulkan games: their device is the add-on's own) - see InProcessPresenter
-    ID3D12Device* game_d3d12_device() const { return d11_ || vk_ ? nullptr : device_.Get(); }
     // The game's motion (found, or a candidate) at the depth's size, every channel in half floats: 66 MB for the four slots at 1080p, against 265 MB for a
     // G-buffer target at 4K as it is - which took the background memory out of the budget of an 8 GB card. One format for all candidates: no new textures while searching.
     // Direct3D 12: the target as the game finished writing it - its own barrier from writing to reading tells when, and the state - copied in the game's
@@ -130,26 +128,6 @@ public:
         while (!open_frames_.empty() && open_frames_.front() <= frame) open_frames_.erase(open_frames_.begin());
     }
     // Records a copy of one tagged buffer for `frame` into the game's command list.
-    // (StencilDump=1: the stencil of the depth buffer ReShade hands its effects - the game's own, with its stencil plane; an upscaler's depth is a copy without)
-    // (the game's depth-stencil as the game stops drawing into it - snapshot k of frame - see reshade_feed.cpp's stencil hooks)
-    void dump_stencil(std::uint64_t frame, std::uint32_t k, ID3D12Resource* depth, D3D12_RESOURCE_STATES state, ID3D12GraphicsCommandList* list) {
-        std::lock_guard lock(mutex_);
-        ++stencil_frames_;
-        if (ready() && depth && list && device_) stencil_dump(frame, k, depth, state, list);
-    }
-    void collect_stencil() { std::lock_guard lock(mutex_); stencil_collect(); }
-    // StencilMask=1 (development): the game's depth-stencil's stencil as the game stops drawing into it, every frame - handed to the
-    // presenter with the depth (kStencil, see on_tag)
-    void stage_stencil(ID3D12Resource* depth, ID3D12GraphicsCommandList* list) { std::lock_guard lock(mutex_); stencil_stage(depth, list); }
-    // (for the log: copies made, waiting, written; the GPU's fence against ours; the last depth's format)
-    std::string stencil_status() {
-        std::lock_guard lock(mutex_);
-        char t[200];
-        std::snprintf(t, sizeof(t), "calls %llu, copies %d, waiting %zu, written %d, not mapped %d, fence %llu of %llu, depth format %u",
-                      (unsigned long long)stencil_frames_, stencil_dumps_, stencil_reads_.size(), stencil_written_, stencil_failed_,
-                      (unsigned long long)(fence_ ? fence_->GetCompletedValue() : 0), (unsigned long long)fence_value_, stencil_format_);
-        return t;
-    }
     void on_tag(std::uint64_t frame, Tex kind, ID3D12Resource* source, D3D12_RESOURCE_STATES state,
                 std::uint32_t ext_x, std::uint32_t ext_y, std::uint32_t ext_w, std::uint32_t ext_h,
                 ID3D12GraphicsCommandList* list);
@@ -205,45 +183,7 @@ public:
     // (where informational lines go - ReShade's log, set by the add-on; none in the replay tools)
     void (*log_line)(const char* text) = nullptr;
 
-    // Frame generation (the game's DLSS / FSR frame generation): image number `index` (1 .. per_frame, 0: the
-    // next one) of the `per_frame` it generates between the previous frame and `frame`, copied right where it is
-    // generated (recorded on `list`, after the generation) - at most kMaxGenerated of them per frame, spread
-    // evenly; `real` is the frame's own picture (taken with the first). `frame` 0 or unknown: the frame whose
-    // present the game started last. Once its last image is seen, the frame is published as soon as the GPU
-    // has run `list` that far (wherever it is submitted).
-    // `hudless`: the frame's picture without the HUD, when frame generation has one (FSR's setup) - taken with
-    // the frame's own picture, unless the frame has one already (Streamline's).
-    void on_generated(std::uint64_t frame, std::uint32_t index, std::uint32_t per_frame, ID3D12Resource* image, D3D12_RESOURCE_STATES image_state,
-                      ID3D12Resource* real, D3D12_RESOURCE_STATES real_state, ID3D12GraphicsCommandList* list,
-                      ID3D12Resource* hudless = nullptr, D3D12_RESOURCE_STATES hudless_state = D3D12_RESOURCE_STATE_COMMON);
-    // The game's frame generation is used (its images taken) with XPAR's own warp engine, the one that shows
-    // them; with NVIDIA Latewarp the presenter steps aside while frame generation is on.
-    bool generation_wanted() const {
-        return shared_ && shared_->settings.enabled && (shared_->settings.warp_engine == 1 || shared_->presenter.latewarp != 2);
-    }
-    // The game called its frame generation, its images wanted, within the last half second: frames are published
-    // from there, and the presents (generated and real images in frame generation's own order) publish nothing.
-    bool generation_active() const {
-        const std::int64_t last = generated_qpc_.load();
-        return last && shared_ && qpc_now() - last < shared_->qpc_frequency / 2;
-    }
-
 private:
-    std::atomic<std::int64_t> generated_qpc_{0};
-    // Frame generation: frames waiting for the GPU to reach their marker (see on_generated).
-    struct PendingPublish { std::uint64_t frame; std::uint32_t marker; std::int64_t qpc; };
-    std::vector<PendingPublish> pending_publish_;
-    std::atomic<int> pending_count_{0};
-    static constexpr int kMarkers = 64;
-    Microsoft::WRL::ComPtr<ID3D12Resource> markers_;  // readback buffer the marker values are written into
-    volatile std::uint32_t* marker_values_ = nullptr;
-    std::uint32_t marker_counter_ = 0;
-    HANDLE marker_event_ = nullptr;
-    bool marker_thread_started_ = false;
-    std::atomic<bool> stop_markers_{false};
-    bool ensure_markers();
-    void poll_markers();
-    void release_generated_if_idle();
     void publish(int slot, ID3D12CommandQueue* queue);  // signals the fence on `queue`, marks the slot ready
     std::atomic<std::uint64_t> highest_frame_{0}, rendering_frame_{0};
     // Each slot's last tag's command list, and whether it was handed to the GPU since (under mutex_).
@@ -258,7 +198,6 @@ private:
     std::atomic<std::int64_t> estimated_upscaler_qpc_{0};
     MatrixCandidate present_matrices_[kMatrixCandidates]{};
     std::uint32_t present_matrix_count_ = 0;
-    std::uint64_t matrices_frame_ = 0;  // (frame generation: the frame the next present's search values go with - set_present_matrices)
     std::atomic<std::int64_t> feed_qpc_{0};
     void note_frame(std::uint64_t f) { std::uint64_t h = highest_frame_.load(); while (f > h && !highest_frame_.compare_exchange_weak(h, f)) {} }
     std::uint64_t last_counted_frame_ = 0;  // frames_total counts each rendered frame once
@@ -406,23 +345,6 @@ private:
     std::uint64_t fence_value_ = 0;
     Texture textures_[kSlots][kTexCount];
     std::vector<Retired> retired_;
-    // (StencilDump=1, development - plan_character_coordinates.md: the depth's stencil, every 60th frame up to 40, to logs/stencil_<frame>.bin:
-    // whether the game marks its characters there. Read back once the GPU is past it)
-    struct StencilRead { Microsoft::WRL::ComPtr<ID3D12Resource> buffer; std::uint64_t after = 0, frame = 0; std::uint32_t w = 0, h = 0, pitch = 0, k = 0; std::uint64_t offset = 0; };
-    std::vector<StencilRead> stencil_reads_;
-    int stencil_dumps_ = 0, stencil_tags_ = 0;
-    std::uint64_t stencil_frames_ = 0;
-    int stencil_written_ = 0, stencil_failed_ = 0;
-    unsigned stencil_format_ = 0;
-    void stencil_dump(std::uint64_t frame, std::uint32_t k, ID3D12Resource* source, D3D12_RESOURCE_STATES state, ID3D12GraphicsCommandList* list);
-    void stencil_collect();
-    // (StencilMask=1: the stencil kept for the frame's depth tag - its plane's footprint; staged: copied since the last tag)
-    Microsoft::WRL::ComPtr<ID3D12Resource> stencil_stage_;
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT stencil_fp_{};
-    std::uint64_t stencil_stage_bytes_ = 0;
-    bool stencil_staged_ = false;
-    void stencil_stage(ID3D12Resource* source, ID3D12GraphicsCommandList* list);
-    void stencil_hand(int slot, ID3D12GraphicsCommandList* list, const D3D12_RESOURCE_DESC& depth);
     std::uint64_t pending_present_frame_ = 0;  // from the PCL present-start marker
     bool have_present_marker_ = false;
     std::uint64_t sim_start_frame_[64]{};

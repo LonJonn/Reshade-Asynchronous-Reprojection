@@ -1,4 +1,5 @@
 #include "addon/hud_learn.hpp"
+#include "addon/game_cost.hpp"
 #include <reshade.hpp>
 #include <algorithm>
 #include <atomic>
@@ -450,38 +451,38 @@ void init(Probe probe, std::function<void()> none) {
     g_probe = std::move(probe);
     g_none = std::move(none);
     for (auto& w : g_watch) w = 0;
-    reshade::register_event<reshade::addon_event::init_pipeline>(on_init_pipeline);
-    reshade::register_event<reshade::addon_event::destroy_pipeline>(on_destroy_pipeline);
-    reshade::register_event<reshade::addon_event::bind_pipeline>(on_bind_pipeline);
-    reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(on_bind);
-    reshade::register_event<reshade::addon_event::begin_render_pass>(on_begin_pass);
-    reshade::register_event<reshade::addon_event::end_render_pass>(on_end_pass);
-    reshade::register_event<reshade::addon_event::draw>(on_draw);
-    reshade::register_event<reshade::addon_event::draw_indexed>(on_draw_indexed);
-    reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(on_draw_indirect);
-    reshade::register_event<reshade::addon_event::copy_resource>(on_copy_resource);
-    reshade::register_event<reshade::addon_event::copy_texture_region>(on_copy_region);
-    reshade::register_event<reshade::addon_event::execute_command_list>(on_execute);
-    reshade::register_event<reshade::addon_event::barrier>(on_barrier);
-    reshade::register_event<reshade::addon_event::destroy_resource>(on_destroy_resource);
-    reshade::register_event<reshade::addon_event::reset_command_list>(on_reset);
+    reshade::register_event<reshade::addon_event::init_pipeline>(FW_TIMED(kResourceEvents, on_init_pipeline));
+    reshade::register_event<reshade::addon_event::destroy_pipeline>(FW_TIMED(kResourceEvents, on_destroy_pipeline));
+    reshade::register_event<reshade::addon_event::bind_pipeline>(FW_TIMED(kHudLearnEvents, on_bind_pipeline));
+    reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kHudLearnEvents, on_bind));
+    reshade::register_event<reshade::addon_event::begin_render_pass>(FW_TIMED(kHudLearnEvents, on_begin_pass));
+    reshade::register_event<reshade::addon_event::end_render_pass>(FW_TIMED(kHudLearnEvents, on_end_pass));
+    reshade::register_event<reshade::addon_event::draw>(FW_TIMED(kHudLearnEvents, on_draw));
+    reshade::register_event<reshade::addon_event::draw_indexed>(FW_TIMED(kHudLearnEvents, on_draw_indexed));
+    reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(FW_TIMED(kHudLearnEvents, on_draw_indirect));
+    reshade::register_event<reshade::addon_event::copy_resource>(FW_TIMED(kHudLearnEvents, on_copy_resource));
+    reshade::register_event<reshade::addon_event::copy_texture_region>(FW_TIMED(kHudLearnEvents, on_copy_region));
+    reshade::register_event<reshade::addon_event::execute_command_list>(FW_TIMED(kHudLearnEvents, on_execute));
+    reshade::register_event<reshade::addon_event::barrier>(FW_TIMED(kHudLearnEvents, on_barrier));
+    reshade::register_event<reshade::addon_event::destroy_resource>(FW_TIMED(kHudLearnEvents, on_destroy_resource));
+    reshade::register_event<reshade::addon_event::reset_command_list>(FW_TIMED(kHudLearnEvents, on_reset));
 }
 void shutdown() {
-    reshade::unregister_event<reshade::addon_event::init_pipeline>(on_init_pipeline);
-    reshade::unregister_event<reshade::addon_event::destroy_pipeline>(on_destroy_pipeline);
-    reshade::unregister_event<reshade::addon_event::bind_pipeline>(on_bind_pipeline);
-    reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(on_bind);
-    reshade::unregister_event<reshade::addon_event::begin_render_pass>(on_begin_pass);
-    reshade::unregister_event<reshade::addon_event::end_render_pass>(on_end_pass);
-    reshade::unregister_event<reshade::addon_event::draw>(on_draw);
-    reshade::unregister_event<reshade::addon_event::draw_indexed>(on_draw_indexed);
-    reshade::unregister_event<reshade::addon_event::draw_or_dispatch_indirect>(on_draw_indirect);
-    reshade::unregister_event<reshade::addon_event::copy_resource>(on_copy_resource);
-    reshade::unregister_event<reshade::addon_event::copy_texture_region>(on_copy_region);
-    reshade::unregister_event<reshade::addon_event::execute_command_list>(on_execute);
-    reshade::unregister_event<reshade::addon_event::barrier>(on_barrier);
-    reshade::unregister_event<reshade::addon_event::destroy_resource>(on_destroy_resource);
-    reshade::unregister_event<reshade::addon_event::reset_command_list>(on_reset);
+    reshade::unregister_event<reshade::addon_event::init_pipeline>(FW_TIMED(kResourceEvents, on_init_pipeline));
+    reshade::unregister_event<reshade::addon_event::destroy_pipeline>(FW_TIMED(kResourceEvents, on_destroy_pipeline));
+    reshade::unregister_event<reshade::addon_event::bind_pipeline>(FW_TIMED(kHudLearnEvents, on_bind_pipeline));
+    reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kHudLearnEvents, on_bind));
+    reshade::unregister_event<reshade::addon_event::begin_render_pass>(FW_TIMED(kHudLearnEvents, on_begin_pass));
+    reshade::unregister_event<reshade::addon_event::end_render_pass>(FW_TIMED(kHudLearnEvents, on_end_pass));
+    reshade::unregister_event<reshade::addon_event::draw>(FW_TIMED(kHudLearnEvents, on_draw));
+    reshade::unregister_event<reshade::addon_event::draw_indexed>(FW_TIMED(kHudLearnEvents, on_draw_indexed));
+    reshade::unregister_event<reshade::addon_event::draw_or_dispatch_indirect>(FW_TIMED(kHudLearnEvents, on_draw_indirect));
+    reshade::unregister_event<reshade::addon_event::copy_resource>(FW_TIMED(kHudLearnEvents, on_copy_resource));
+    reshade::unregister_event<reshade::addon_event::copy_texture_region>(FW_TIMED(kHudLearnEvents, on_copy_region));
+    reshade::unregister_event<reshade::addon_event::execute_command_list>(FW_TIMED(kHudLearnEvents, on_execute));
+    reshade::unregister_event<reshade::addon_event::barrier>(FW_TIMED(kHudLearnEvents, on_barrier));
+    reshade::unregister_event<reshade::addon_event::destroy_resource>(FW_TIMED(kHudLearnEvents, on_destroy_resource));
+    reshade::unregister_event<reshade::addon_event::reset_command_list>(FW_TIMED(kHudLearnEvents, on_reset));
     g_probe = nullptr;
     g_none = nullptr;
 }

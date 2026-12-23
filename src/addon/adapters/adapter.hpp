@@ -27,10 +27,14 @@ enum Capability : std::uint32_t {
     kCapForegroundMouse = 1u << 6,  // the game's own raw mouse input observed as it arrives, never changed, for the presenter's pose
                                     // and the predictive feed between game frames (shared/foreground_mouse.hpp, E022); the presenter
                                     // keeps its background source wherever this is off, unproven or failing
-    kCapabilityCount = 7,
+    kCapDirectCamera = 1u << 7,  // the engine's own verified world view and projection captured as each frame's rendering starts, sent with
+                                 // that frame (shared/direct_camera.hpp, E030): proven by the presenter against the frame's motion, it stands
+                                 // in for the camera search and the fit; whatever does not hold goes the generic way
+    kCapabilityCount = 8,
 };
 inline const char* capability_name(int bit) {
-    static const char* names[kCapabilityCount] = {"Hud", "FirstPerson", "SceneBehind", "Overlays", "InputFeed", "ViewTurn", "ForegroundMouse"};
+    static const char* names[kCapabilityCount] = {"Hud", "FirstPerson", "SceneBehind", "Overlays", "InputFeed", "ViewTurn", "ForegroundMouse",
+                                                  "DirectCamera"};
     return bit >= 0 && bit < kCapabilityCount ? names[bit] : "?";
 }
 
@@ -110,6 +114,14 @@ public:
     // drawn before this frame's HUD; and the depth range, as the depth buffer holds it, they are drawn into (false: none known).
     virtual bool first_person_draw(const AdapterEvent&) const { return false; }
     virtual bool first_person_depth(float& lo, float& hi) const { (void)lo; (void)hi; return false; }
+    // (E030, the host's draw filter) Whether a kDraw on `context` could change anything the adapter says - its HUD steps, its
+    // verdict, first_person_draw - given what it was told of that context so far. Asked after each kBindTargets and kViewport
+    // of the context; false lets the host leave that context's draws out until the next one. Say false only where on_event
+    // would leave the adapter as it is and first_person_draw would be false for any draw. Default: every draw goes in.
+    virtual bool draws_matter(std::uint64_t context) const { (void)context; return true; }
+    // (E030) Whether kBindTargets needs every target's size, format and samples, and targets 1-7. false: only
+    // targets[0].resource and .back_buffer and depth.resource are filled (fewer device queries at each bind).
+    virtual bool needs_target_details() const { return true; }
 };
 
 struct AdapterDescriptor {
@@ -127,6 +139,9 @@ struct AdapterDescriptor {
     // the game at a present once the capability is given, whatever the predictive view; remove: when given up and before the add-on goes.
     const char* (*install_foreground_mouse)() = nullptr;
     void (*remove_foreground_mouse)() = nullptr;
+    // kCapDirectCamera: hooks the engine's camera to capture it (once; nullptr: installed, else why not) - the host calls it in the game at
+    // a present once the capability is given, whatever the predictive view; remove_view_turn takes those hooks out too (the same hooks).
+    const char* (*install_direct_camera)() = nullptr;
 };
 
 }  // namespace fw::adapters

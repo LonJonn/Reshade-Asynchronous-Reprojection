@@ -1,4 +1,5 @@
 #include "addon/camera_search.hpp"
+#include "addon/game_cost.hpp"
 #include "common/inline_hook.hpp"
 #include <reshade.hpp>
 #include <windows.h>
@@ -96,12 +97,7 @@ Once g_labelled;
 // (game: Vulkan's, read through the game's own pointer - never unmapped by us)
 struct Mapped { std::uint8_t* data = nullptr; std::uint64_t size = 0; std::uint32_t heap = 0, version = 0; bool copy = false, game = false; };
 std::unordered_map<std::uint64_t, Mapped> g_mapped;                // (Direct3D 12: upload buffers, mapped for reading; data 0: unreadable, or gone)
-std::unordered_map<std::uint64_t, std::pair<std::uint8_t*, std::uint64_t>> g_writing;  // (Direct3D 11: the buffer being filled)
-std::unordered_map<std::uint64_t, std::vector<std::uint8_t>> g_copies;                 // (Direct3D 11: what each constant buffer was last filled with)
 std::uint64_t g_copied_bytes = 0;                                  // (Direct3D 11, for the log)
-// (Direct3D 11, between searches: only the buffers bound to the slots of the places held are copied as the game writes them - Dark Souls copied all 2000 a frame, 0.5-1.6
-// ms, to read a few. Any other's copy is dropped at once, never read stale: if the camera moves on to it, the places held miss and the search starts again)
-std::unordered_set<std::uint64_t> g_held_buffers;
 // (Direct3D 11) Each constant buffer: the slot it was last bound to, and whether it was bound since its last write. Most games bind a
 // buffer after filling it, and it is read there; a game that binds its buffers once and refills them in place (Metro 2033 Redux: 14
 // buffers, about 1400 writes a frame, no binds at all) is read at the write instead - a write with no bind since the one before. Its own
@@ -109,6 +105,28 @@ std::unordered_set<std::uint64_t> g_held_buffers;
 struct D3D11Buffer { std::uint32_t key = 0; bool keyed = false, bound = false, written = false; };
 std::mutex g_d3d11_mutex;
 std::unordered_map<std::uint64_t, D3D11Buffer> g_d3d11;
+// (Direct3D 11, under g_mutex) Each constant buffer the game fills, in one place: its pointer between the game's map and unmap, what it was last
+// filled with, whether it is one of the held buffers, and where it is in g_mapped and g_d3d11 - one lookup at a write. (E029: five maps for
+// these, an entry made and freed at every map, were most of Anomaly's 0.3 us at each of its ~4700 unmaps a frame - 1.4 ms in the hooks)
+// Held: between searches only the buffers bound to the slots of the places held are copied as the game writes them - Dark Souls copied all
+// 2000 a frame, 0.5-1.6 ms, to read a few. Any other's copy is dropped at once, never read stale: if the camera moves on to it, the places
+// held miss and the search starts again. A buffer is held while its mark is g_held_generation: the places held change, a new generation.
+struct Kept {
+    std::uint8_t* writing = nullptr;  // (the game's pointer, from its map to its unmap: none, not being filled)
+    std::uint64_t writing_size = 0;
+    std::vector<std::uint8_t> copy;  // (what it was last filled with)
+    Mapped* mapped = nullptr;        // (its g_mapped entry, once it has one: never erased there, the pointer stays good)
+    D3D11Buffer* bind = nullptr;     // (its g_d3d11 entry, read under g_d3d11_mutex: erased only by on_destroy, which holds both locks and forgets it here)
+    std::uint32_t held = 0;
+};
+std::unordered_map<std::uint64_t, Kept> g_kept;
+std::uint32_t g_held_generation = 1;
+void hold_buffer(std::uint64_t handle) { g_kept[handle].held = g_held_generation; }
+void forget_held_buffers() {
+    if (++g_held_generation) return;
+    for (auto& [handle, k] : g_kept) k.held = 0;
+    g_held_generation = 1;
+}
 std::uint64_t g_bytes = 0, g_ranges = 0;
 std::atomic<bool> g_budget_spent{false};
 std::uint32_t g_rotate = 0;
@@ -792,7 +810,7 @@ void on_push_descriptors(command_list* cmd, shader_stage stage, pipeline_layout 
         if (ranges[i].size == UINT64_MAX) g_unsized.fetch_add(1, std::memory_order_relaxed);
         else if (ranges[i].size >= kRangeBytes) g_large.fetch_add(1, std::memory_order_relaxed);
         if (!wanted(mix(base, update.binding + i))) continue;
-        if (d3d11 && ranges[i].buffer.handle && !g_searching.load(std::memory_order_relaxed)) g_held_buffers.insert(ranges[i].buffer.handle);
+        if (d3d11 && ranges[i].buffer.handle && !g_searching.load(std::memory_order_relaxed)) hold_buffer(ranges[i].buffer.handle);
         read_range(ranges[i], mix(base, update.binding + i));
     }
 }
@@ -914,31 +932,36 @@ void on_bind_tables(command_list* cmd, shader_stage, pipeline_layout layout, uin
 // Direct3D 11: constants are written through a map or an update: a copy kept as the game finishes, read where it is bound (the key needs the slot: by the buffer's size
 // alone RE2's camera was off 15-131 times the motion).
 // (under the lock) What a constant buffer was filled with, from offset on, kept for its binds.
-void keep(resource res, const std::uint8_t* data, std::uint64_t offset, std::uint64_t size) {
+void keep(Kept& k, resource res, const std::uint8_t* data, std::uint64_t offset, std::uint64_t size) {
     if (offset >= kRangeBytes) return;
     // (refilled with no bind since the last write: read here, under the slot it was last bound to - or the buffer's own, never bound)
     bool read_here = false;
     std::uint32_t key = 0;
     {
         std::lock_guard<std::mutex> lock(g_d3d11_mutex);
-        D3D11Buffer& d = g_d3d11[res.handle];
+        if (!k.bind) k.bind = &g_d3d11[res.handle];
+        D3D11Buffer& d = *k.bind;
         read_here = d.written && !d.bound;
         d.written = true; d.bound = false;
         key = d.keyed ? d.key : mix(mix(8, std::uint32_t(res.handle)), std::uint32_t(res.handle >> 32));
     }
     read_here = read_here && wanted(key);
-    if (read_here && !g_searching.load(std::memory_order_relaxed)) g_held_buffers.insert(res.handle);
-    if (!g_searching.load(std::memory_order_relaxed) && g_held_count.load(std::memory_order_relaxed) && !g_held_buffers.count(res.handle)) {
-        const auto it = g_mapped.find(res.handle);
-        if (it != g_mapped.end() && it->second.data) { it->second.data = nullptr; ++it->second.version; }
+    if (read_here && !g_searching.load(std::memory_order_relaxed)) k.held = g_held_generation;
+    if (!g_searching.load(std::memory_order_relaxed) && g_held_count.load(std::memory_order_relaxed) && k.held != g_held_generation) {
+        if (!k.mapped) {  // (none until its first copy - or one of before it was destroyed and made again)
+            const auto it = g_mapped.find(res.handle);
+            if (it != g_mapped.end()) k.mapped = &it->second;
+        }
+        if (k.mapped && k.mapped->data) { k.mapped->data = nullptr; ++k.mapped->version; }
         return;
     }
     size = std::min(size, kRangeBytes - offset);
-    std::vector<std::uint8_t>& copy = g_copies[res.handle];
+    std::vector<std::uint8_t>& copy = k.copy;
     if (copy.size() < offset + size) copy.resize(offset + size);
     wc_copy(copy.data() + offset, data, size);
     g_copied_bytes += size;
-    Mapped& m = g_mapped[res.handle];
+    if (!k.mapped) k.mapped = &g_mapped[res.handle];
+    Mapped& m = *k.mapped;
     m.data = copy.data();
     m.size = copy.size();
     m.copy = true;
@@ -950,16 +973,20 @@ void on_map(device* dev, resource res, uint64_t, uint64_t size, map_access acces
     const resource_desc desc = dev->get_resource_desc(res);
     if (desc.type != resource_type::buffer || (desc.usage & resource_usage::constant_buffer) == 0) return;
     std::lock_guard<std::mutex> lock(g_mutex);
-    g_writing[res.handle] = {static_cast<std::uint8_t*>(*data), size == UINT64_MAX ? desc.buffer.size : size};
+    Kept& k = g_kept[res.handle];
+    k.writing = static_cast<std::uint8_t*>(*data);
+    k.writing_size = size == UINT64_MAX ? desc.buffer.size : size;
 }
 void on_unmap(device* dev, resource res) {
     if (g_paused.load(std::memory_order_relaxed) || dev->get_api() != device_api::d3d11) return;
     Timed timed(kD3D11);
     std::lock_guard<std::mutex> lock(g_mutex);
-    const auto it = g_writing.find(res.handle);
-    if (it == g_writing.end()) return;
-    keep(res, it->second.first, 0, it->second.second);
-    g_writing.erase(it);
+    const auto it = g_kept.find(res.handle);
+    if (it == g_kept.end() || !it->second.writing) return;
+    Kept& k = it->second;
+    keep(k, res, k.writing, 0, k.writing_size);
+    k.writing = nullptr;
+    k.writing_size = 0;
 }
 bool on_update_buffer(device* dev, const void* data, resource dest, uint64_t offset, uint64_t size) {
     if (g_paused.load(std::memory_order_relaxed) || dev->get_api() != device_api::d3d11 || !data) return false;
@@ -967,19 +994,30 @@ bool on_update_buffer(device* dev, const void* data, resource dest, uint64_t off
     if (desc.type != resource_type::buffer || (desc.usage & resource_usage::constant_buffer) == 0) return false;
     Timed timed(kD3D11);
     std::lock_guard<std::mutex> lock(g_mutex);
-    keep(dest, static_cast<const std::uint8_t*>(data), offset, size == UINT64_MAX ? desc.buffer.size - offset : size);
+    if (offset >= kRangeBytes) return false;
+    keep(g_kept[dest.handle], dest, static_cast<const std::uint8_t*>(data), offset, size == UINT64_MAX ? desc.buffer.size - offset : size);
     return false;
 }
 void on_destroy(device* dev, resource res) {
     std::lock_guard<std::mutex> lock(g_mutex);
+    // (Direct3D 11: what is kept of it goes, unless a map of it is open or it is one of the held buffers - those stay, as they always have, for
+    // whatever is made under its handle next)
+    const auto kept = g_kept.find(res.handle);
+    const bool stays = kept != g_kept.end() && (kept->second.writing || kept->second.held == g_held_generation);
     const auto it = g_mapped.find(res.handle);
-    if (it == g_mapped.end()) return;
+    if (it == g_mapped.end()) {
+        if (kept != g_kept.end() && !stays) g_kept.erase(kept);  // (never copied: nothing else to forget - its bind state stays)
+        return;
+    }
     if (it->second.data && !it->second.copy && !it->second.game) dev->unmap_buffer_region(res);
     if (it->second.game) vk::g_buffers.erase(res.handle);  // (its memory's list keeps the handle: refresh checks the memory still matches)
     it->second = Mapped{};  // (kept: views to it are still listed)
-    g_copies.erase(res.handle);
     std::lock_guard<std::mutex> d3d11_lock(g_d3d11_mutex);
     g_d3d11.erase(res.handle);
+    if (kept == g_kept.end()) return;
+    if (!stays) { g_kept.erase(kept); return; }
+    std::vector<std::uint8_t>().swap(kept->second.copy);
+    kept->second.bind = nullptr;
 }
 }  // namespace
 
@@ -1118,7 +1156,7 @@ std::uint32_t take(MatrixCandidate* out, std::uint32_t capacity, const volatile 
     std::copy(g_held, g_held + count, now);
     std::sort(now, now + count);
     std::sort(before, before + had);
-    if (count != had || !std::equal(now, now + count, before)) { g_held_slots = 0; g_held_mask = 0; g_held_buffers.clear(); }  // (other places, not the same in another order: their slots are found again)
+    if (count != had || !std::equal(now, now + count, before)) { g_held_slots = 0; g_held_mask = 0; forget_held_buffers(); }  // (other places, not the same in another order: their slots are found again)
     static std::uint32_t frames = 0;
     static std::uint32_t searched = 0;
     if (g_searching && ++searched % 2 == 0) g_window = g_full_at;  // (0 when the frame fitted: round to the start)
@@ -1140,7 +1178,7 @@ void pause() {
     // (what a map began is forgotten: an unmap after resume() of a map made while paused finds nothing to copy, never a pointer
     // from before - its buffer may be mapped elsewhere by then)
     std::lock_guard<std::mutex> lock(g_mutex);
-    g_writing.clear();
+    for (auto& [handle, k] : g_kept) { k.writing = nullptr; k.writing_size = 0; }
 }
 void resume() { g_paused.store(false, std::memory_order_relaxed); }
 void init() {
@@ -1159,30 +1197,30 @@ void init() {
         for (int i = 0; i < 1000; ++i) { QueryPerformanceCounter(&a); QueryPerformanceCounter(&b); least = std::min<std::int64_t>(least, b.QuadPart - a.QuadPart); }
         g_clock_cost = least;
     }
-    reshade::register_event<reshade::addon_event::init_device>(vk::on_init_device);
-    reshade::register_event<reshade::addon_event::init_swapchain>(vk::on_init_swapchain);
-    reshade::register_event<reshade::addon_event::push_constants>(on_push_constants);
-    reshade::register_event<reshade::addon_event::push_descriptors>(on_push_descriptors);
-    reshade::register_event<reshade::addon_event::update_descriptor_tables>(on_update_tables);
-    reshade::register_event<reshade::addon_event::copy_descriptor_tables>(on_copy_tables);
-    reshade::register_event<reshade::addon_event::bind_descriptor_tables>(on_bind_tables);
-    reshade::register_event<reshade::addon_event::map_buffer_region>(on_map);
-    reshade::register_event<reshade::addon_event::unmap_buffer_region>(on_unmap);
-    reshade::register_event<reshade::addon_event::update_buffer_region>(on_update_buffer);
-    reshade::register_event<reshade::addon_event::destroy_resource>(on_destroy);
+    reshade::register_event<reshade::addon_event::init_device>(FW_TIMED(kOther, vk::on_init_device));
+    reshade::register_event<reshade::addon_event::init_swapchain>(FW_TIMED(kOther, vk::on_init_swapchain));
+    reshade::register_event<reshade::addon_event::push_constants>(FW_TIMED(kCameraSearchEvents, on_push_constants));
+    reshade::register_event<reshade::addon_event::push_descriptors>(FW_TIMED(kCameraSearchEvents, on_push_descriptors));
+    reshade::register_event<reshade::addon_event::update_descriptor_tables>(FW_TIMED(kCameraSearchEvents, on_update_tables));
+    reshade::register_event<reshade::addon_event::copy_descriptor_tables>(FW_TIMED(kCameraSearchEvents, on_copy_tables));
+    reshade::register_event<reshade::addon_event::bind_descriptor_tables>(FW_TIMED(kCameraSearchEvents, on_bind_tables));
+    reshade::register_event<reshade::addon_event::map_buffer_region>(FW_TIMED(kCameraSearchEvents, on_map));
+    reshade::register_event<reshade::addon_event::unmap_buffer_region>(FW_TIMED(kCameraSearchEvents, on_unmap));
+    reshade::register_event<reshade::addon_event::update_buffer_region>(FW_TIMED(kCameraSearchEvents, on_update_buffer));
+    reshade::register_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy));
 }
 void shutdown() {
     if (!g_on) return;
-    reshade::unregister_event<reshade::addon_event::destroy_resource>(on_destroy);
-    reshade::unregister_event<reshade::addon_event::update_buffer_region>(on_update_buffer);
-    reshade::unregister_event<reshade::addon_event::unmap_buffer_region>(on_unmap);
-    reshade::unregister_event<reshade::addon_event::map_buffer_region>(on_map);
-    reshade::unregister_event<reshade::addon_event::bind_descriptor_tables>(on_bind_tables);
-    reshade::unregister_event<reshade::addon_event::copy_descriptor_tables>(on_copy_tables);
-    reshade::unregister_event<reshade::addon_event::update_descriptor_tables>(on_update_tables);
-    reshade::unregister_event<reshade::addon_event::push_descriptors>(on_push_descriptors);
-    reshade::unregister_event<reshade::addon_event::push_constants>(on_push_constants);
-    reshade::unregister_event<reshade::addon_event::init_swapchain>(vk::on_init_swapchain);
-    reshade::unregister_event<reshade::addon_event::init_device>(vk::on_init_device);
+    reshade::unregister_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy));
+    reshade::unregister_event<reshade::addon_event::update_buffer_region>(FW_TIMED(kCameraSearchEvents, on_update_buffer));
+    reshade::unregister_event<reshade::addon_event::unmap_buffer_region>(FW_TIMED(kCameraSearchEvents, on_unmap));
+    reshade::unregister_event<reshade::addon_event::map_buffer_region>(FW_TIMED(kCameraSearchEvents, on_map));
+    reshade::unregister_event<reshade::addon_event::bind_descriptor_tables>(FW_TIMED(kCameraSearchEvents, on_bind_tables));
+    reshade::unregister_event<reshade::addon_event::copy_descriptor_tables>(FW_TIMED(kCameraSearchEvents, on_copy_tables));
+    reshade::unregister_event<reshade::addon_event::update_descriptor_tables>(FW_TIMED(kCameraSearchEvents, on_update_tables));
+    reshade::unregister_event<reshade::addon_event::push_descriptors>(FW_TIMED(kCameraSearchEvents, on_push_descriptors));
+    reshade::unregister_event<reshade::addon_event::push_constants>(FW_TIMED(kCameraSearchEvents, on_push_constants));
+    reshade::unregister_event<reshade::addon_event::init_swapchain>(FW_TIMED(kOther, vk::on_init_swapchain));
+    reshade::unregister_event<reshade::addon_event::init_device>(FW_TIMED(kOther, vk::on_init_device));
 }
 }  // namespace fw::camera_search
