@@ -30,6 +30,9 @@ struct Rect { std::uint32_t x = 0, y = 0, w = 0, h = 0; };
 // colour, read as raw bits (a format with no such reading: refused). ext: the frame's area in it. false: the frame has no whole copy.
 bool take(std::uint64_t frame, ID3D12Resource* source, D3D12_RESOURCE_STATES state, ID3D12GraphicsCommandList* list, bool stencil, Rect ext);
 
+// Whether `frame` has a whole copy, of this area.
+bool whole(std::uint64_t frame, Rect ext);
+
 struct Mark { std::uint32_t channel = 0, mask = 0, value = 0; };  // (marked: (plane[channel] & mask) == value)
 struct Frame {
     std::uint64_t frame = 0;
@@ -44,11 +47,14 @@ struct Frame {
     float near_depth = 0;           // the depth value of the furthest a first-person model reaches
     bool depth_inverted = true;
     Mark mark;
+    // With a plane: count the near pixels by distance as well (Measured::bins); and cover only what is marked AND nearer than near_depth, in a
+    // frame whose own numbers say that nearly all marks are that near (else the coverage comes out empty).
+    bool bins = false, near_only = false;
     bool by_depth = false;          // no plane: marked = nearer than near_depth (0: nothing yet, only measured)...
     float guard_depth = 0;          // ...if at most guard_limit pixels lie between near_depth and this
     std::uint32_t guard_limit = 0, most = 0;  // ...and at most this many are marked
     float margin = 0;               // the coverage reaches this many rendered pixels past the marks (at most 1.25)
-    float distance[2] = {};         // a depth value d lies at |distance[0] / (d + distance[1])|, in the camera's units
+    float distance[2] = {};         // (by_depth, bins) a depth value d lies at |distance[0] / (d + distance[1])|, in the camera's units
 };
 // By distance (by_depth): kBins of them, kBinsPerOctave to a doubling from 1 unit on; what lies beyond is not counted.
 constexpr unsigned kBins = 48, kBinsPerOctave = 6;
@@ -65,7 +71,7 @@ struct Measured {
     // where the camera's own motion is past 2 px (only there can the two be told apart):
     std::uint32_t marked_tested = 0, marked_carried = 0, marked_world = 0;  // marked: standing with the camera / moving as the scenery
     std::uint32_t rest_tested = 0, rest_carried = 0;                        // near but not marked: ...standing with the camera (left out)
-    bool by_depth = false;
+    bool by_depth = false;  // (bins: filled then, and with Frame::bins)
     Bin bins[kBins] = {};
 };
 bool poll(Measured& m);  // the next finished one, oldest first

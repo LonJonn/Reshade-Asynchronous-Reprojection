@@ -19,7 +19,8 @@ cbuffer C : register(b0) {
     uint4 ext;                           // the frame's area in the plane, depth and motion
     uint4 pic;                           // the picture's rectangle in the coverage
     uint channel, mask, value, seq;
-    float near_depth; uint flags; float2 distance;  // flags: 1 depth inverted, 2 motion given, 4 picture given, 8 by depth, 16 the plane read as colour
+    float near_depth; uint flags; float2 distance;  // flags: 1 depth inverted, 2 motion given, 4 picture given, 8 by depth, 16 the plane read as colour,
+                                                       // 32 count by distance too, 64 cover the near marks only
     float guard_depth; uint guard_limit; uint most; float margin;  // (margin: rendered pixels the marks are grown by)
 };
 Texture2D<uint4> id_t : register(t0);
@@ -36,6 +37,14 @@ uint marked(int2 p) {
     if (flags & 8) return near_depth > 0 && nearer(depth_t.Load(int3(p + int2(ext.xy), 0)), near_depth) ? 1 : 0;
     if (flags & 16) return (uint(colour_t.Load(int3(p + int2(ext.xy), 0))[channel] * 255.0 + 0.5) & mask) == value ? 1 : 0;
     return (id_t.Load(int3(p + int2(ext.xy), 0))[channel] & mask) == value ? 1 : 0;
+}
+
+// (what cs_cover covers)
+uint covers(int2 p) {
+    if (!(flags & 64)) return marked(p);
+    p = clamp(p, 0, int2(ext.zw) - 1);
+    [branch] if (!nearer(depth_t.Load(int3(p + int2(ext.xy), 0)), near_depth)) return 0;  // (nearly all of a picture: the plane is not read there)
+    return marked(p);
 }
 
 [numthreads(1, 1, 1)] void cs_begin() {
@@ -60,10 +69,10 @@ groupshared uint g_bin[48];  // (pixels, carried, world: 10 bits each - at most 
         const bool near = near_depth > 0 && nearer(d, near_depth);
         const bool m = marked(int2(id.xy)) != 0;
         uint ignored, bin = 48;
-        if (flags & 8) {
+        if (flags & 40) {
             const float z = abs(distance.x / (d + distance.y));
             if (z < 256) bin = uint(clamp(log2(max(z, 1.0)) * 6, 0, 47));
-            if (!near && nearer(d, guard_depth)) InterlockedAdd(g_guard, 1, ignored);
+            if ((flags & 8) && !near && nearer(d, guard_depth)) InterlockedAdd(g_guard, 1, ignored);
         }
         uint sort = 1;
         if (m) InterlockedAdd(g_n[0], 1, ignored);
@@ -126,17 +135,24 @@ groupshared uint g_bin[48];  // (pixels, carried, world: 10 bits each - at most 
 // a sixth at two). The marks round a group are read once, for all of its pixels.
 groupshared uint g_count;
 groupshared uint g_marks[256];  // (16x16: 8 output pixels, at most a rendered one each, and 3 more either side)
+int2 marks_size() { return min(16, int2(ceil(8 * float2(ext.zw) / float2(pic.zw))) + 7); }  // (of them needed, and read: 11x11 at half resolution)
 int2 marks_from(uint2 group) { return int2(floor((float2(int2(group * 8) - int2(pic.xy)) + 0.5) * float2(ext.zw) / float2(pic.zw) + jitter - 0.5)) - 3; }
-uint mark_at(int2 q, int2 from) {
+uint mark_at(int2 q, int2 from, int2 size) {
     const int2 i = q - from;
-    return all(i >= 0) && all(i < 16) ? g_marks[i.y * 16 + i.x] : marked(q);
+    return all(i >= 0) && all(i < size) ? g_marks[i.y * 16 + i.x] : covers(q);
 }
 [numthreads(8, 8, 1)] void cs_cover(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint gi : SV_GroupIndex) {
-    const int2 from = marks_from(group.xy);
+    const int2 from = marks_from(group.xy), size = marks_size();
     if (gi == 0) g_count = 0;
     GroupMemoryBarrierWithGroupSync();
     uint mine = 0, before;
-    for (uint n = gi; n < 256; n += 64) { const uint one = marked(from + int2(n % 16, n / 16)); g_marks[n] = one; mine += one; }
+    const uint area = size.x * size.y;
+    for (uint n = gi; n < area; n += 64) {
+        const int2 i = int2(n % size.x, n / size.x);
+        const uint one = covers(from + i);
+        g_marks[i.y * 16 + i.x] = one;
+        mine += one;
+    }
     if (mine) InterlockedAdd(g_count, mine, before);
     GroupMemoryBarrierWithGroupSync();
     uint w, h;
@@ -145,17 +161,19 @@ uint mark_at(int2 q, int2 from) {
     const int2 p = int2(id.xy) - int2(pic.xy);
     // (by depth: this very frame's numbers - something between the weapon and the scenery, or not this frame's: no mask)
     const bool open = !(flags & 8) || (m_u.Load(0) == seq && m_u.Load(44) <= guard_limit && m_u.Load(8) <= most);
-    if (!open || any(p < 0) || any(p >= int2(pic.zw))) { cover_u[id.xy] = 0; return; }
+    // (near marks only: this frame's numbers too - marks further off as well are not (only) the hands, and nothing of theirs is covered)
+    const bool hands = !(flags & 64) || (m_u.Load(0) == seq && m_u.Load(8) >= m_u.Load(4) / 50 * 49 && m_u.Load(8) <= most);
+    if (!open || !hands || any(p < 0) || any(p >= int2(pic.zw))) { cover_u[id.xy] = 0; return; }
     const float2 to_render = float2(ext.zw) / float2(pic.zw);
     // (no edge near: nearly every group. Not where a rendered pixel is smaller than one of the picture: the 16 may not reach)
-    if (all(to_render <= 1) && (g_count == 0 || g_count == 256)) { cover_u[id.xy] = g_count ? 1 : 0; return; }
+    if (all(to_render <= 1) && (g_count == 0 || g_count == area)) { cover_u[id.xy] = g_count ? 1 : 0; return; }
     const float2 u = (float2(p) + 0.5) * to_render + jitter - 0.5;
     const int2 base = int2(floor(u));
     uint sum = 0;
     float m[16];
     int k;
     for (k = 0; k < 16; ++k) {
-        const uint one = mark_at(base + int2(k % 4, k / 4) - 1, from);
+        const uint one = mark_at(base + int2(k % 4, k / 4) - 1, from, size);
         sum += one;
         m[k] = one;
     }
@@ -167,7 +185,7 @@ uint mark_at(int2 q, int2 from) {
         for (k = 0; k < 36; ++k) {
             const int2 q = base + int2(k % 6, k / 6) - 2;
             const float2 d = float2(q) - u;
-            if (mark_at(q, from)) nearest = min(nearest, dot(d, d));
+            if (mark_at(q, from, size)) nearest = min(nearest, dot(d, d));
         }
         grown = saturate((min(margin, 1.25) + 0.5 - sqrt(nearest)) / max(to_render.x, 1e-3) + 0.5);
     }
@@ -228,7 +246,7 @@ struct Back {
     std::uint32_t seq = 0;  // 0: nothing on its way
     std::uint64_t frame = 0;
     std::uint32_t pixels = 0;
-    bool took = false, covered = false, by_depth = false;
+    bool took = false, covered = false, by_depth = false, bins = false;
 };
 struct State {
     ComPtr<ID3D12Device> device;
@@ -426,7 +444,7 @@ void bind(ID3D12GraphicsCommandList* list, const Frame& f, const Plane& p, unsig
     std::memcpy(c.pic, pic, sizeof(pic));
     c.channel = f.mark.channel & 3; c.mask = f.mark.mask; c.value = f.mark.value; c.seq = seq;
     c.near_depth = f.near_depth;
-    c.flags = (f.depth_inverted ? 1u : 0u) | (f.motion ? 2u : 0u) | (f.picture ? 4u : 0u) | (f.by_depth ? 8u : 0u) | (colour ? 16u : 0u);
+    c.flags = (f.depth_inverted ? 1u : 0u) | (f.motion ? 2u : 0u) | (f.picture ? 4u : 0u) | (f.by_depth ? 8u : 0u) | (colour ? 16u : 0u) | (f.bins ? 32u : 0u) | (f.near_only ? 64u : 0u);
     c.distance[0] = f.distance[0]; c.distance[1] = f.distance[1];
     c.guard_depth = f.guard_depth; c.guard_limit = f.guard_limit; c.most = f.most; c.margin = f.margin;
     ID3D12DescriptorHeap* heaps[] = {g.heap.Get()};
@@ -506,6 +524,13 @@ bool take(std::uint64_t frame, ID3D12Resource* source, D3D12_RESOURCE_STATES sta
     return true;
 }
 
+bool whole(std::uint64_t frame, Rect ext) {
+    std::lock_guard lock(g_mutex);
+    for (const Plane& p : g.planes)
+        if (p.texture && p.frame == frame) return p.whole && p.ext.x == ext.x && p.ext.y == ext.y && same_size(p.ext, ext);
+    return false;
+}
+
 bool measure(const Frame& f, ID3D12GraphicsCommandList* list) {
     std::lock_guard lock(g_mutex);
     for (auto it = g.old.begin(); it != g.old.end();) it = --it->second <= 0 ? g.old.erase(it) : it + 1;
@@ -519,7 +544,7 @@ bool measure(const Frame& f, ID3D12GraphicsCommandList* list) {
     const unsigned ring = g.ring = (g.ring + 1) % kRing;
     if (!++g.seq) ++g.seq;
     Back& back = g.back[ring];
-    back = {g.seq, f.frame, p->ext.w * p->ext.h, p->stamped, false, f.by_depth};
+    back = {g.seq, f.frame, p->ext.w * p->ext.h, p->stamped, false, f.by_depth, f.by_depth || f.bins};
     D3D12_RESOURCE_BARRIER b[4];
     UINT n = 0;
     const auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -557,7 +582,8 @@ ID3D12Resource* cover(const Frame& f, ID3D12GraphicsCommandList* list) {
     none.ext = f.depth_ext;
     const Plane* p = f.by_depth ? &none : plane_of(f);
     if (!usable(f, p)) return nullptr;
-    if (f.by_depth && (!(f.near_depth > 0) || !g.back[g.ring].seq || g.back[g.ring].frame != f.frame)) { g.reason = "the frame was not measured"; return nullptr; }
+    const bool own_numbers = f.by_depth || f.near_only;
+    if (own_numbers && (!(f.near_depth > 0) || !g.back[g.ring].seq || g.back[g.ring].frame != f.frame)) { g.reason = "the frame was not measured"; return nullptr; }
     const Rect& r = f.picture_rect;
     if (!f.out_w || !f.out_h || !r.w || !r.h || r.x + r.w > f.out_w || r.y + r.h > f.out_h) { g.reason = "the picture's place on the back buffer is not known"; return nullptr; }
     if (f.picture) {
@@ -569,7 +595,7 @@ ID3D12Resource* cover(const Frame& f, ID3D12GraphicsCommandList* list) {
     UINT n = 0;
     const auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     if (p->texture) b[n++] = change(p->texture.Get(), D3D12_RESOURCE_STATE_COMMON, kRead);
-    if (f.by_depth) {
+    if (own_numbers) {
         b[n++] = change(f.depth, D3D12_RESOURCE_STATE_COMMON, kRead);
         b[n++] = change(g.numbers.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     }
@@ -619,7 +645,7 @@ bool poll(Measured& m) {
     m.rest_tested = v[9]; m.rest_carried = v[10];
     m.by_depth = oldest->by_depth;
     static_assert(sizeof(m.bins) == 640 - 64);
-    if (m.by_depth) std::memcpy(m.bins, at + 64, sizeof(m.bins));
+    if (oldest->bins) std::memcpy(m.bins, at + 64, sizeof(m.bins));
     oldest->seq = 0;
     return true;
 }

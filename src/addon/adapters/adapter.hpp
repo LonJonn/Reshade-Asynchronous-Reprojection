@@ -96,14 +96,21 @@ struct PlaneSignal {
     float gap = 0;                      // kDepth: ...marked only in a frame with nothing between near_distance and this...
     float margin = 0;                   // rendered pixels the coverage reaches past the marks: how far the upscaler spreads their edge
     std::uint32_t most = 0;             // ...and no more than this many pixels nearer (a wall come close all at once)
+    // (E052) kStencil or kTarget with kDepth to stand in: a frame with no whole copy of the plane goes by distance, with these three as
+    // near_distance, gap and most above. The near pixels are then counted by distance in every frame, and only marks nearer than
+    // near_distance are covered - while use_marks; which of the two a frame went by, PlaneMeasure::by_depth says.
+    bool depth_too = false, use_marks = true;
+    float else_near = 0, else_gap = 0;
+    std::uint32_t else_most = 0;
 };
 struct PlaneMeasure {  // (viewmodel_cover12::Measured, but for the bins; "tested": where the camera's own motion is past 2 px)
     std::uint32_t pixels = 0, marked = 0, marked_near = 0, near_all = 0;
     float depth_min = 0, depth_max = 0;  // of the marked near ones, as the depth buffer holds it
     std::uint32_t marked_tested = 0, marked_carried = 0, marked_world = 0;  // marked: standing with the camera / moving as the scenery
     std::uint32_t rest_tested = 0, rest_carried = 0;                        // near, not marked: ...standing with the camera
-    // kDepth: the frame's near pixels by distance - bin i from 2^(i / 6) of the camera's units on, 48 of them, up to 256.
+    // kDepth, depth_too: the frame's near pixels by distance - bin i from 2^(i / 6) of the camera's units on, 48 of them, up to 256.
     struct Bin { std::uint32_t pixels = 0, carried = 0, world = 0; } bins[48] = {};
+    bool by_depth = false;
 };
 
 // An adapter's verdict on one frame: whether what it claims was seen and held (confirmed), seen and broken

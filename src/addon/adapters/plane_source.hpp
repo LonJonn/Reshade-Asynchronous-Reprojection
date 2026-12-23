@@ -58,16 +58,22 @@ public:
             PlaneMeasure pm{m.pixels, m.marked, m.marked_near, m.near_all, m.depth_min, m.depth_max, m.marked_tested, m.marked_carried,
                                   m.marked_world, m.rest_tested, m.rest_carried};
             // (measured before the signal was changed for another: says nothing of this one)
-            if (m.by_depth != (s.source == PlaneSignal::kDepth)) continue;
+            if (!s.depth_too && m.by_depth != (s.source == PlaneSignal::kDepth)) continue;
+            pm.by_depth = m.by_depth;
             static_assert(sizeof(pm.bins) == sizeof(m.bins) && viewmodel_cover12::kBinsPerOctave == 6);
             for (unsigned i = 0; i < viewmodel_cover12::kBins; ++i) pm.bins[i] = {m.bins[i].pixels, m.bins[i].carried, m.bins[i].world};
             run_([&] { core_.first_person_measured(pm); });
             measured_frame_ = m.frame;
         }
         if (!signal(s)) return false;  // (kDepth: how near is what the numbers above made it)
-        const bool by_depth = s.source == PlaneSignal::kDepth;
         const Camera& c = p.meta->camera;
         const TexInfo &d = p.meta->tex[kDepth], &b = p.meta->tex[kBackbuffer];
+        const bool marks_near = s.depth_too && viewmodel_cover12::whole(p.meta->frame_id, {d.ext_x, d.ext_y, d.ext_w, d.ext_h});
+        if (s.depth_too && !marks_near) {  // (no copy of this frame: by distance)
+            s.source = PlaneSignal::kDepth;
+            s.near_distance = s.else_near; s.gap = s.else_gap; s.most = s.else_most;
+        }
+        const bool by_depth = s.source == PlaneSignal::kDepth;
         // (the game's own camera and full motion only: an estimated one was made from the very pixels judged by it)
         const bool camera = c.valid && !c.estimated && !c.reset;
         const float limit = camera && s.near_distance > 0 ? depth_at(c.view_to_clip, s.near_distance) : -1.0f;
@@ -84,10 +90,11 @@ public:
         f.jitter_sign = s.jitter_sign;
         f.margin = s.margin;
         f.near_depth = by_depth && !(guard > 0) ? 0.0f : limit;
-        if (by_depth) {
+        if (by_depth || marks_near) {
             const float (&m)[16] = c.view_to_clip;
             if (!(std::abs(m[11]) > 0) || !(std::abs(m[14]) > 0)) return false;
-            f.by_depth = true;
+            f.by_depth = by_depth;
+            f.bins = f.near_only = marks_near;
             f.guard_depth = guard;
             f.guard_limit = d.ext_w * d.ext_h / kGapStray;
             f.most = s.most;
@@ -100,9 +107,9 @@ public:
         // (the last judgement at most 8 frames old: a stall, or the numbers no longer coming, and it says nothing of this frame)
         bool given = false;
         run_([&] { given = core_.first_person_depth(out.lo, out.hi); });
-        if (!given || f.frame - measured_frame_ > 8 || !(f.near_depth > 0)) return false;
-        // (by depth: the slice is what is marked, not a range measured on an earlier frame)
-        if (by_depth) { out.lo = f.depth_inverted ? limit : 0.0f; out.hi = f.depth_inverted ? 1.0f : limit; }
+        if (!given || f.frame - measured_frame_ > 8 || !(f.near_depth > 0) || (marks_near && !s.use_marks)) return false;
+        // (the slice is what may be marked, not a range measured on an earlier frame)
+        if (by_depth || marks_near) { out.lo = f.depth_inverted ? limit : 0.0f; out.hi = f.depth_inverted ? 1.0f : limit; }
         out.texture = viewmodel_cover12::cover(f, p.list);
         return out.texture != nullptr;
     }
