@@ -5939,11 +5939,6 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
             srv_resource_[kSrcSrv + s * kTexCount + kScene] = nullptr;
         }
     }
-    // The game's own frame generation: how many images it makes for each frame (the presenter shows the frames alone).
-    if (m.generated && out.has_depth) {
-        out.generated = std::min<int>(int(m.generated), kMaxGenerated);
-        out.per_frame = std::max<int>(int(m.per_frame), out.generated);
-    }
     ingested_ = true;
     last_had_hudless_ = out.has_hudless;
     mark_stage();

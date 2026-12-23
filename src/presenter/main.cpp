@@ -1861,7 +1861,7 @@ void render_thread() {
                     wr(g_app.csv_sources, ",0,0,%llu,%s,%s,%ld,%lld,%lld,%lld,%.0f,%.0f,%.0f,%.0f,%.8f,%.8f,%u,%.6f\n",
                        static_cast<unsigned long long>(sh.session),
                        camera_mode_name(u.requested), camera_mode_name(u.active), u.reason, u.read_qpc, u.render_qpc, u.report_qpc,
-                       u.unread[0], u.unread[1], u.forecast[0], u.forecast[1], u.applied[0], u.applied[1], u.report_times, u.overscan_shown);
+                       u.unread[0], u.unread[1], u.forecast[0], u.forecast[1], u.applied[0], u.applied[1], u.report_times, 0.0);
                 }
                 game_has_hud_layers = s.has_hudless && s.has_ui && settings.use_ui_tags;
                 // With trusted HUD layers the NVIDIA path routes the exact viewmodel mask directly to
@@ -1881,15 +1881,6 @@ void render_thread() {
                 // vector scale and checks the game's camera (camera_check.hpp), which every game needs. (It does
                 // nothing without depth or motion vectors.)
                 renderer.pass_stamp(Renderer::kPassStart);
-                // Floor release (debug test): only while turns are predicted around a measured orbit pivot - its depth
-                // value through the frame's projection (row vector: clip = (0, 0, z, 1) * view_to_clip).
-                float floor_pivot_depth = 0.0f;
-                if (settings.floor_release && measured_orbit() && g_app.model.orbit() > 0) {
-                    const float* p = cam.view_to_clip;
-                    const double z = g_app.model.orbit() * view_z_sign(p);
-                    const double cz = z * p[10] + p[14], cw = z * p[11] + p[15];
-                    if (std::fabs(cw) > 1e-9 && cz / cw > 0) floor_pivot_depth = float(cz / cw);
-                }
                 renderer.set_rig_check(true);  // (objects the player follows by turning are not held: see cs_analyze)
                 // (after the camera search judged this frame against the motion sampled at ingest: never against motion made from the camera judged)
                 if (camera_followed_now && mv_scale.valid)
@@ -1897,7 +1888,7 @@ void render_thread() {
                 camera_followed_now = false;
                 renderer.analyze_motion(s, cam.clip_to_prev_clip, float(mv_scale.scale(0, s.depth_rect.w)),
                                         float(mv_scale.scale(1, s.depth_rect.h)), mv_scale.valid, cam.depth_inverted != 0,
-                                        settings.near_camera_rule != 0, settings.turn_rule != 0, m.frame_id, floor_pivot_depth,
+                                        settings.near_camera_rule != 0, settings.turn_rule != 0, m.frame_id, 0.0f,
                                         analyze_fit_only);
                 // (2: the viewmodel mask's first-person depth slice - Renderer::viewmodel_character, with the mask on and its coverage in)
                 sh.presenter.character_source = renderer.character_source();
@@ -2384,7 +2375,7 @@ void render_thread() {
                 last_pause_log = now_seconds();
                 const auto latest = static_cast<std::uint64_t>(sh.latest_ready_frame);
                 int latest_generated = -1;
-                for (const auto& m : sh.slots) if (m.frame_id == latest && m.state != kFree) latest_generated = int(m.generated);
+                for (const auto& m : sh.slots) if (m.frame_id == latest && m.state != kFree) latest_generated = 0;
                 logf("paused: visible %d, stepped aside %d (video memory %d), reprojection %s, frame generation %d (last generated image %.1f s ago), newest frame %llu "
                      "with %d generated images, ReShade menu %s", int(g_app.visible), int(aside), int(memory_aside), settings.enabled ? "on" : "off", int(frame_generation),
                      now_seconds() - fg_per_frame_t, static_cast<unsigned long long>(latest), latest_generated, sh.overlay_open ? "open" : "closed");
@@ -3005,8 +2996,6 @@ void render_thread() {
             st.delay_ms = float(px.delay * 1000.0);
             st.tau_x_ms = float(std::max(0.0, px.tau) * 1000.0); st.tau_y_ms = float(std::max(0.0, py.tau) * 1000.0);  // (kNoSmoothing shown as 0)
             st.latency_ms = float(g_app.model.latency() * 1000.0);
-            st.orbit_cm = float(g_app.model.consistent_orbit());
-            st.orbit_in_use = measured_orbit() && g_app.model.orbit() > 0;
             st.frame_interval_ms = float(g_app.model.frame_interval() * 1000.0);
             st.effective_prediction_ms = float(g_app.model.effective_prediction() * 1000.0);
             st.mv_scale_x = mv_scale.valid ? float(mv_scale.scale(0, source.depth_rect.w)) : 0.0f;

@@ -36,16 +36,13 @@ DXGI_FORMAT copy_format(DXGI_FORMAT f) {
 void default_settings(Settings& s) {
     s = Settings{};
     s.enabled = 1; s.use_mouse = 1; s.use_ui_tags = 1;
-    // (left at 0 by the reset above, the fields of XPAR's own warp engine, which is gone: warp_engine - 0 is NVIDIA Latewarp, the only
-    // warp - warp_splat, floor_release, overscan_pct, edge_fill, hud_fill, stretch_width, background_memory, memory_resolution,
-    // object_interp, whole_pixels, viewmodel_view)
     s.rotation_extrapolation = 1.0f;
     s.max_horizon_ms = 100.0f;
     s.prediction_ms = -16.0f;  // manual value, used when auto is off
     s.present_lead_ms = 6.0f;  // manual value, used when the automatic lead is off
     s.present_lead_auto = 1;
     s.frame_cap = 1;  // prevent GPU queueing, standing aside while the game's Reflex is on
-    s.hold_reticles = 1;  // sight reticles drawn without depth move with the gun (acts only inside a sight's window)
+    s.hold_reticles = 1;  // look for sight windows to hold reticles drawn without depth
     s.game_hud_layers = 1;  // the HUD from the game's own HUD layer / final picture where found
     s.hold_characters = 1;  // whole characters held
     s.hud_learn = 1;  // learn where the game draws its HUD
@@ -160,7 +157,6 @@ int Producer::slot_for_frame(std::uint64_t frame, bool create) {
         m.camera.valid = 0;
         m.update = {};
         for (auto& t : m.tex) t.valid = 0;
-        m.generated = m.per_frame = m.gen_last = 0;
         m.hud_candidate = 0; m.hud_learned = 0;
         m.fp_depth[0] = m.fp_depth[1] = 0;
         return true;
