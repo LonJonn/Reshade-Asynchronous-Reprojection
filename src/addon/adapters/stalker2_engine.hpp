@@ -6,8 +6,10 @@
 // - a class: `lea rdx, L"<name>"; lea r8, <where its UClass pointer is kept>` at each place that may register it;
 // - a property: a constant record {name, notify name, flags, kind, object flags, setter, getter, count, offset}, a bool's with a small
 //   function `or byte [rcx+offset], mask` instead of the offset.
-// So offsets are looked up by name, not written down here. Four functions are told by their first bytes, each required exactly once; the
-// function table is read from the constructor of UGSCLocalPlayer, and must hold the other three in the slots expected.
+// So offsets are looked up by name, not written down here. Seven functions are told by their first bytes, each required exactly once; the
+// function table is read from the constructor of UGSCLocalPlayer, and must hold the view's three in the slots expected. The other three
+// are how a mesh's place reaches the renderer (stalker2_turn.hpp): their bytes hold the few offsets no property names, and each must
+// refer to the next.
 #include "addon/adapters/adapter.hpp"
 #include "addon/adapters/host_logic.hpp"
 #include "shared/protocol.hpp"
@@ -34,10 +36,13 @@ struct Layout {
     std::uint32_t calc_scene_view = 0, init_options = 0, projection_data = 0;  // functions
     std::uint32_t player_controller_class = 0, scene_class = 0, primitive_class = 0, skeletal_class = 0, input_settings_class = 0;  // UClass* kept there
     std::uint32_t control_rotation = 0, pawn = 0, camera_manager = 0, camera_cache = 0, root = 0;
+    std::uint32_t view_target = 0;  // (its first member: the actor looked from)
+    std::uint32_t render_updates = 0, send_transform = 0, scene_update = 0;  // functions: see kPatterns
     std::uint32_t attach_parent = 0, attach_children = 0, relative_location = 0, first_person_type = 0, first_person_fov = 0, first_person_scale = 0;
     Flag use_first_person, only_owner_see, mouse_smoothing;
 };
 
+constexpr std::uint32_t kUpdatesSendAt = 74, kSendSceneCallAt = 0x11d;  // (where the 1st refers to the 2nd, and that calls the 3rd)
 constexpr int kSlotInitOptions = 0x2f0 / 8, kSlotCalcSceneView = 0x2f8 / 8, kSlotProjectionData = 0x378 / 8;
 constexpr std::uint32_t kPlayerController = 0x30;                     // UPlayer::PlayerController (checked live by its class)
 constexpr std::uint32_t kObjectClass = 0x10, kObjectName = 0x18, kSuper = 0x40, kDefaultObject = 0x110;  // (checked live)
@@ -62,8 +67,31 @@ constexpr Pattern kPatterns[] = {
      "0E 00 00 66 44 0F 29 A4 24 A0 0E 00 00 66 44 0F 29 9C 24 90 0E 00 00 66 44 0F 29 94 24 80 0E 00 00 66 44 0F 29 8C 24 70 0E 00 00 66 44 0F "
      "29 84 24 60 0E 00 00 66 0F 29 BC 24 50 0E 00 00 66 0F 29 B4 24 40 0E 00 00 44 89 4C 24 7C 4C 89 44 24 38 48 8B 05 ?? ?? ?? ?? 48 31 E0 48 "
      "89 84 24 38 0E 00 00 48 85 D2 0F 84 ?? ?? ?? ?? 49 89 CC 48 83 79 30 00"},
+    {"UActorComponent::DoDeferredRenderUpdates_Concurrent",
+     "56 57 53 48 83 EC 60 48 89 CE 48 8B 05 ?? ?? ?? ?? 48 31 E0 48 89 44 24 58 8A 81 90 00 00 00 A8 01 0F 84 ?? ?? ?? ?? 84 C0 0F 88 ?? ?? "
+     "?? ?? 8A 86 91 00 00 00 A8 01 0F 84 ?? ?? ?? ?? 48 8B 0E 48 8B 81 68 03 00 00 48 8D 15 ?? ?? ?? ?? 48 39 D0"},
+    {"UPrimitiveComponent::SendRenderTransform_Concurrent",
+     "56 57 53 48 83 EC 60 48 89 CE 48 8B 05 ?? ?? ?? ?? 48 31 E0 48 89 44 24 58 48 8B 01 48 8B 80 78 05 00 00 48 8D 0D ?? ?? ?? ?? 48 39 C8 "
+     "0F 85 ?? ?? ?? ?? F6 86 91 01 00 00 20 0F 85 ?? ?? ?? ?? 48 8B 86 A0 00 00 00 48 85 C0 0F 84 ?? ?? ?? ?? 0F B6 80 3A 01 00 00 83 F8 01 "
+     "0F 85 ?? ?? ?? ?? 80 BE 91 01 00 00 00 0F 88 ?? ?? ?? ?? 4C 8D 86 D0 01 00 00 48 8B 06 48 8D 7C 24 20 48 89 F1 48 89 FA FF 90 60 05 00 "
+     "00 48 8B 47 30 48 89 86 28 01 00 00 0F 10 07 0F 10 4F 10 0F 10 57 20 0F 11 96 18 01 00 00 0F 11 8E 08 01 00 00 0F 11 86 F8 00 00 00 8A "
+     "86 91 01 00 00 C0 E8 07 8A 8E 92 01 00 00 80 E1 FE 08 C1 88 8E 92 01 00 00"},
+    {"FScene::UpdatePrimitiveTransform",
+     "41 57 41 56 41 55 41 54 56 57 55 53 48 81 EC 48 06 00 00 66 44 0F 29 BC 24 30 06 00 00 66 44 0F 29 B4 24 20 06 00 00 66 44 0F 29 AC 24 10 "
+     "06 00 00 66 44 0F 29 A4 24 00 06 00 00 66 44 0F 29 9C 24 F0 05 00 00 66 44 0F 29 94 24 E0 05 00 00 66 44 0F 29 8C 24 D0 05 00 00 66 44 0F "
+     "29 84 24 C0 05 00 00 66 0F 29 BC 24 B0 05 00 00 66 0F 29 B4 24 A0 05 00 00 49 89 D6 48 89 CB 48 8B 05 ?? ?? ?? ?? 48 31 E0 48 89 84 24 98 "
+     "05 00 00 48 83 BA F0 02 00 00 00"},
 };
-constexpr int kPatternCount = 4;
+constexpr int kPatternCount = 7;
+
+// What those last three patterns hold (so a match is the check of these numbers):
+constexpr int kSlotSendTransform = 0x368 / 8;   // the component's virtual SendRenderTransform_Concurrent
+constexpr std::uint32_t kRenderState = 0x90;    // bit 0 registered, 1 the renderer has it, 7 the whole of it is to be made again
+constexpr std::uint32_t kRenderDirty = 0x91;    // bit 0 its place is to be sent (cleared by sending it)
+constexpr std::uint32_t kComponentPose = 0x1d0; // ComponentToWorld (checked live: find_pose_offset)
+constexpr std::uint32_t kBounds = 0xf8, kBoundsSize = 0x38;  // written by the sending, from ComponentToWorld
+constexpr std::uint32_t kBoundsOnce = 0x192;    // bit 0: they were computed once and for all (written with them)
+constexpr std::uint32_t kSceneProxy = 0x2f0;    // the renderer's own half of the component
 
 template <class T> T load(const std::uint8_t* p) { T v; std::memcpy(&v, p, sizeof v); return v; }
 
@@ -104,13 +132,13 @@ struct Wanted {
     int near_to;  // the entry of the same class that says which record of this name is meant; -1: the name must be the only one
 };
 enum Name { kControlRotation, kPawn, kAcknowledged, kManager, kCache, kRoot, kChildren, kParent, kRelative, kFpType, kFpFov, kFpScale, kUseFp, kOwnerSee,
-            kSmoothing, kNameCount };
+            kSmoothing, kViewTarget, kNameCount };
 constexpr Wanted kWanted[kNameCount] = {
     {"ControlRotation", kStruct, -1}, {"Pawn", kObject, kControlRotation}, {"AcknowledgedPawn", kObject, -1},
     {"PlayerCameraManager", kObject, kAcknowledged}, {"CameraCachePrivate", kStruct, -1}, {"RootComponent", kObject, -1},
     {"AttachChildren", kArray, -1}, {"AttachParent", kObject, kChildren}, {"RelativeLocation", kStruct, kChildren},
     {"FirstPersonPrimitiveType", kEnum, -1}, {"FirstPersonFOV", kFloat, -1}, {"FirstPersonScale", kFloat, kFpFov},
-    {"bUseFirstPersonParameters", kBool, -1}, {"bOnlyOwnerSee", kBool, -1}, {"bEnableMouseSmoothing", kBool, -1},
+    {"bUseFirstPersonParameters", kBool, -1}, {"bOnlyOwnerSee", kBool, -1}, {"bEnableMouseSmoothing", kBool, -1}, {"ViewTarget", kStruct, kCache},
 };
 constexpr std::uint32_t kSameClass = 0x600;  // (records of one class lie together)
 
@@ -138,7 +166,7 @@ inline std::string find_engine(const Image& m, Layout& out) {
     std::vector<std::uint32_t> found[kPatternCount];
     for (int i = 0; i < kPatternCount; ++i) {
         bytes[i] = parse(kPatterns[i].bytes);
-        head[i] = load<std::uint32_t>(bytes[i].value.data());  // (all four begin with four known bytes)
+        head[i] = load<std::uint32_t>(bytes[i].value.data());  // (all begin with four known bytes)
     }
     std::uint32_t globals[kClassCount] = {};
     for (const std::uint8_t* p = text; p + 256 < text_end; ++p) {
@@ -182,6 +210,13 @@ inline std::string find_engine(const Image& m, Layout& out) {
     auto slot = [&](int i) { return load<std::uint64_t>(m.base + out.vtable + i * 8) - m.pointers; };
     if (slot(kSlotInitOptions) != out.init_options || slot(kSlotCalcSceneView) != out.calc_scene_view || slot(kSlotProjectionData) != out.projection_data)
         return "UGSCLocalPlayer's function table does not hold the view functions in the slots known";
+    out.render_updates = found[4][0];
+    out.send_transform = found[5][0];
+    out.scene_update = found[6][0];
+    auto refers = [&](std::uint32_t at) { return at + 4 + static_cast<std::uint32_t>(load<std::int32_t>(m.base + at)); };
+    if (refers(out.render_updates + kUpdatesSendAt) != out.send_transform || m.base[out.send_transform + kSendSceneCallAt] != 0xE8 ||
+        refers(out.send_transform + kSendSceneCallAt + 1) != out.scene_update)
+        return "the functions that send a mesh's place to the renderer do not refer to each other as known";
 
     // The properties: the names' places, then one pass over the constants for records that point at them.
     std::vector<std::pair<std::uint64_t, int>> pointers;
@@ -247,6 +282,7 @@ inline std::string find_engine(const Image& m, Layout& out) {
     out.first_person_scale = chosen[kFpScale].offset;
     out.use_first_person = chosen[kUseFp].flag;
     out.only_owner_see = chosen[kOwnerSee].flag;
+    out.view_target = chosen[kViewTarget].offset;
     out.mouse_smoothing = chosen[kSmoothing].flag;
     return {};
 }

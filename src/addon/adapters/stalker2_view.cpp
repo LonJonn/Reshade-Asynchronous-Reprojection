@@ -1,11 +1,13 @@
 // The S.T.A.L.K.E.R. 2 adapter's live side: see stalker2_view.hpp.
 #include "addon/adapters/stalker2_view.hpp"
 #include "addon/adapters/rtti.hpp"
-#include "addon/adapters/stalker2_engine.hpp"
+#include "addon/adapters/stalker2_turn.hpp"
 #include "addon/adapters/xray_input_capture.hpp"
 #include "addon/adapters/xray_mouse.hpp"
+#include "addon/adapters/xray_view_math.hpp"
 #include "addon/diag.hpp"
 #include "addon/frame_points.hpp"
+#include "addon/input_feed.hpp"
 #include <reshade.hpp>
 
 #include <algorithm>
@@ -25,9 +27,12 @@ using CalcSceneViewFn = void* (*)(void* self, void* family, void* location, void
 using ProjectionDataFn = bool (*)(const void* self, void* viewport, void* data, int stereo);
 
 std::int64_t qpc() { LARGE_INTEGER q; QueryPerformanceCounter(&q); return q.QuadPart; }
+std::int64_t qpc_frequency() {
+    static const std::int64_t f = [] { LARGE_INTEGER q; QueryPerformanceFrequency(&q); return q.QuadPart; }();
+    return f;
+}
 double milliseconds(std::int64_t ticks) {
-    static const double f = [] { LARGE_INTEGER q; QueryPerformanceFrequency(&q); return double(q.QuadPart); }();
-    return double(ticks) * 1e3 / f;
+    return double(ticks) * 1e3 / double(qpc_frequency());
 }
 void say(reshade::log::level level, const char* format, ...) {
     char text[900];
@@ -40,7 +45,7 @@ void say(reshade::log::level level, const char* format, ...) {
 }
 
 // What one image's view was, and what it came from. Plain: filled under a fault guard.
-constexpr int kNodes = 128, kHands = 4;
+constexpr int kNodes = 128, kHands = 4, kMost = 64;
 struct Node { const std::uint8_t *object, *type, *parent; std::uint32_t name; std::uint8_t first_person; bool primitive, skeletal, owner_only; float distance; };
 struct Hand { std::uint32_t name = 0; int first_person = -1; Seen seen{}; };
 struct Row {
@@ -53,6 +58,39 @@ struct Row {
     std::int64_t dx = 0, dy = 0, mouse_qpc = 0;  // all counts the game has taken so far, and when it took the last
     Hand hands[kHands];
     int hand_count = 0, node_count = 0;
+    const std::uint8_t *pawn = nullptr, *target = nullptr;  // the player's, and the actor the camera manager looks from
+    float unread[2]{};
+    double pending = 0;
+};
+
+// One view while it is made (the game's thread): what it was, and the turn it gets.
+struct Making {
+    Row row;
+    CameraUpdate update{};
+    EngineView rendered;
+    Rotation by;
+    bool wanted = false, read = false, fault = false, turned = false, paired = false, trusted = false, same_player = false;
+    double aim_change[2]{};  // radians, since the view before
+    long counts[2]{};        // taken by the game since the view before
+    double off_turned = 0, off_plain = 0;
+    int looks = 0;
+    std::int64_t cost = 0;
+};
+using SendFn = void (*)(void* component);
+// Sending places to the renderer: the components, and what is put back.
+struct Send {
+    SendFn send = nullptr;
+    int count = 0, saved = 0;
+    std::uint8_t* object[kMost]{};
+    Pose place[kMost]{};
+    std::uint8_t bounds[kMost][kBoundsSize]{}, once[kMost]{};
+};
+constexpr int kReasons = kViewHands + 1;
+struct TurnTotals {
+    std::uint64_t views = 0, turned = 0, sent = 0, sent_back = 0, cost = 0, longest = 0, looks = 0;
+    std::uint64_t reasons[kReasons]{};
+    double yaw = 0, pitch = 0, largest = 0, off_turned = 0, off_plain = 0;
+    int components = 0, other = 0;
 };
 
 struct Totals {
@@ -77,7 +115,25 @@ struct Probe {
     DWORD view_thread = 0;
     Node nodes[kNodes];
     int node_count = 0;
+    const std::uint8_t* controller = nullptr;  // (of the view before, with its aim, its time and its shape)
+    EngineView before, plain_views[SceneCheck::kKept], rendered_views[SceneCheck::kKept];
+    double aim[2]{};
+    ExactGain gain[2];
+    Ledger ledger;
+    SceneCheck arms, weapon;
+    std::uint32_t scene_matrix = 0, scene_from = 0x40;
+    int scene_other = 0;
+    Pose arms_sent[SceneCheck::kKept]{};
+    Send hands;  // what turns with the view now
+    const std::uint8_t *arms_object = nullptr, *weapon_object = nullptr;
+    int other_senders = 0;
+    const std::uint8_t* left_turned[kMost]{};  // ...and what the renderer still holds turned
+    int left_turned_count = 0;
+    std::atomic<bool> hands_turned{false}, turn_off{false};
+    std::atomic<const char*> off_why{nullptr};
     // (under the mutex)
+    Pairing pairing;
+    TurnTotals turn;
     std::mutex mutex;
     ViewCheck check;
     Totals totals;
@@ -91,12 +147,13 @@ struct Probe {
 std::atomic<Probe*> g_probe{nullptr};  // (never freed: a game thread may still be inside when it stops)
 std::atomic<bool> g_started{false}, g_running{false}, g_stopping{false};
 std::atomic<std::uint64_t> g_presents{0};
+std::atomic<const char*> g_hook_error{nullptr};
+std::atomic<bool> g_wanted{false}, g_probe_allowed{true};  // the predictive view was switched on; [FrameWarp] Stalker2Probe
+bool probing() { return diag() && g_probe_allowed.load(std::memory_order_relaxed); }
 constexpr std::size_t kBuffer = 8u << 20;
 
-// (a view being made on this thread: how deep, and what GetProjectionData gave inside)
-thread_local int tl_inside = 0;
-thread_local bool tl_have = false;
-alignas(16) thread_local std::uint8_t tl_data[kDataSize];
+// (a view being made on this thread)
+thread_local Making* tl_making = nullptr;
 
 template <class T> T at(const void* object, std::uint32_t offset) { return load<T>(static_cast<const std::uint8_t*>(object) + offset); }
 using Object = const std::uint8_t*;
@@ -139,7 +196,7 @@ void walk(Probe& p, Object root, const EngineView& view) {
     }
 }
 
-struct Collect { Probe* p; const void* player; Row* row; };
+struct Collect { Probe* p; const void* player; Row* row; Making* making; };
 void collect(void* arg) {
     auto& c = *static_cast<Collect*>(arg);
     Probe& p = *c.p;
@@ -148,8 +205,11 @@ void collect(void* arg) {
     const Object controller = at<Object>(c.player, kPlayerController);
     if (!is_a(controller, at<Object>(p.base, l.player_controller_class))) return;
     r.controller = true;
+    c.making->same_player = controller == p.controller;
+    p.controller = controller;
     std::memcpy(r.control, controller + l.control_rotation, sizeof r.control);
     if (const Object manager = at<Object>(controller, l.camera_manager)) {
+        r.target = at<Object>(manager, l.view_target);
         const Object pov = manager + l.camera_cache + kCachePov;
         std::memcpy(r.pov_location, pov + kPovLocation, sizeof r.pov_location);
         std::memcpy(r.pov_rotation, pov + kPovRotation, sizeof r.pov_rotation);
@@ -159,7 +219,7 @@ void collect(void* arg) {
         r.first_person_used = (at<std::uint8_t>(pov, l.use_first_person.offset) & l.use_first_person.mask) != 0;
         r.camera = true;
     }
-    const Object pawn = at<Object>(controller, l.pawn);
+    const Object pawn = r.pawn = at<Object>(controller, l.pawn);
     const Object root = pawn ? at<Object>(pawn, l.root) : nullptr;
     if (!is_a(root, at<Object>(p.base, l.scene_class))) return;
     if (!p.pose_offset && !at<Object>(root, l.attach_parent)) p.pose_offset = find_pose_offset(root, 0x300, l.relative_location);
@@ -192,11 +252,215 @@ void append(std::string& to, const char* format, ...) {
     if (n > 0 && to.size() + n < kBuffer) to.append(text, std::min<std::size_t>(n, sizeof text - 1));
 }
 
-void observe(Probe& p, const void* player, int stereo) {
+// --- the predictive view --------------------------------------------------------------------------------------------------------------
+
+// Off for the run, with the reason in the panel (and, from the worker, in the log).
+void turn_off(Probe& p, FeedReason reason, const char* why) {
+    if (p.turn_off.exchange(true)) return;
+    p.off_why.store(why, std::memory_order_release);
+    input_feed::set_view_status(reason);
+    input_feed::set_install_error(why);
+}
+
+bool sends_known(const Probe& p, Object o) {
+    return at<Object>(at<Object>(o, 0), kSlotSendTransform * 8) == p.base + p.layout.send_transform;
+}
+// (the renderer has it, and is not about to be given it anew: that would come after ours, and unturned)
+bool in_scene(Object o) { return (at<std::uint8_t>(o, kRenderState) & 3) == 3; }
+bool to_be_made_again(Object o) { return (at<std::uint8_t>(o, kRenderState) & 0x80) != 0; }
+
+// The hands and the weapon, among the components just walked: the body only its owner sees, any other skeletal mesh right at the camera,
+// and all that hangs on them. Empty when it is not clear that all of it can turn.
+void gather(Probe& p) {
+    p.hands.count = 0;
+    p.arms_object = p.weapon_object = nullptr;
+    p.other_senders = 0;
+    if (p.pose_offset != kComponentPose || p.node_count >= kNodes) return;
+    bool in[kNodes]{};
+    int arms = 0;
+    for (int i = 0; i < p.node_count; ++i) {
+        const Node& n = p.nodes[i];
+        const bool body = n.skeletal && n.owner_only && n.distance >= 0 && n.distance < 250;
+        const bool held = n.skeletal && !body && n.distance >= 0 && n.distance < 100;
+        in[i] = body || held;
+        for (int k = 0; k < i && !in[i]; ++k) in[i] = in[k] && p.nodes[k].object == n.parent;
+        if (!in[i] || !n.primitive || !in_scene(n.object)) continue;
+        if (body) { ++arms; p.arms_object = n.object; }
+        if (held && !p.weapon_object) p.weapon_object = n.object;
+        const bool known = sends_known(p, n.object);
+        if (!known && !n.skeletal) { ++p.other_senders; continue; }  // (an effect with a way of its own: left alone)
+        if (!known || to_be_made_again(n.object) || p.hands.count == kMost || !plausible(at<Pose>(n.object, kComponentPose))) { p.hands.count = 0; return; }
+        p.hands.object[p.hands.count++] = const_cast<std::uint8_t*>(n.object);
+    }
+    if (arms != 1) p.hands.count = 0;
+}
+
+// What the renderer holds of the body and the weapon now, against what they were at the last views.
+void look(Probe& p, Making& m) {
+    const std::uint64_t seq = m.row.view.seq;
+    if (!p.scene_matrix && p.arms_object) {
+        if (const Object proxy = at<Object>(p.arms_object, kSceneProxy))
+            for (std::uint64_t k = 1; k < 5 && k < seq && !p.scene_matrix; ++k) {
+                const Pose& was = p.arms_sent[(seq - k) % SceneCheck::kKept];
+                if (plausible(was) && was.t[0] != 0) p.scene_matrix = find_scene_matrix(proxy, p.scene_from, 0x400, was);
+            }
+    }
+    if (!p.scene_matrix) return;
+    for (const bool body : {true, false}) {
+        const Object o = body ? p.arms_object : p.weapon_object;
+        const Object proxy = o ? at<Object>(o, kSceneProxy) : nullptr;
+        if (!proxy) continue;
+        double held[4][4];
+        std::memcpy(held, proxy + p.scene_matrix, sizeof held);
+        SceneCheck& check = body ? p.arms : p.weapon;
+        const SceneCheck::Held is = check.look(o, seq, held);
+        check.latch();
+        if (body) {
+            p.scene_other = is == SceneCheck::kOther && !check.good() ? p.scene_other + 1 : 0;
+            if (p.scene_other > 120) { p.scene_from = p.scene_matrix + 8; p.scene_matrix = 0; p.scene_other = 0; return; }  // (another matrix)
+        }
+        const std::uint64_t h = check.held_seq();
+        const EngineView &plain = p.plain_views[h % SceneCheck::kKept], &rendered = p.rendered_views[h % SceneCheck::kKept];
+        if (!h || plain.seq != h) continue;
+        // (how far it stands off where it stood before the camera, in the image that shows it)
+        Pose at_scene{{0, 0, 0, 1}, {held[3][0], held[3][1], held[3][2]}, 0, {1, 1, 1}, 0};
+        const Seen now = seen_from(rendered, at_scene), was = seen_from(plain, check.plain(h));
+        double off = 0;
+        for (int i = 0; i < 3; ++i) off = std::max(off, std::fabs(now.at[i] - was.at[i]));
+        double& worst = angle_between(plain.forward, rendered.forward) > 1e-6 ? m.off_turned : m.off_plain;
+        worst = std::max(worst, off);
+        ++m.looks;
+    }
+}
+
+// The turn this view gets, or why none (update.reason).
+void decide(Probe& p, Making& m) {
+    const Row& r = m.row;
+    const EngineView& v = r.view;
+    CameraUpdate& u = m.update;
+    const bool next = m.same_player && p.before.seq + 1 == v.seq && milliseconds(v.qpc - p.before.qpc) < 100;
+    const double before[2] = {p.aim[0], p.aim[1]};
+    p.aim[0] = r.control[1];
+    p.aim[1] = r.control[0];
+    if (!r.controller) { p.gain[0].reset(); p.gain[1].reset(); return; }
+    if (next) for (int a = 0; a < 2; ++a) p.gain[a].add(m.counts[a], wrapped_degrees(p.aim[a] - before[a]) * kDegree);
+    if (u.reason != kFeedOn) return;
+    u.reason = kViewLayout;
+    if (!m.trusted || p.pose_offset != kComponentPose) return;
+    u.reason = kViewUnpaired;
+    if (!m.paired) return;
+    u.reason = kViewNoRead;
+    if (!r.mouse) return;
+    u.reason = kViewNotPlayer;
+    double camera[3];
+    forward_of(r.pov_rotation, camera);
+    double moved = 0, apart = 0;
+    for (int i = 0; i < 3; ++i) {
+        moved = std::max(moved, std::fabs(v.origin[i] - p.before.origin[i]));
+        apart = std::max(apart, std::fabs(v.origin[i] - r.pov_location[i]));
+    }
+    if (!next || !r.camera || !r.pawn || r.target != r.pawn || apart > 0.1 || angle_between(camera, v.forward) > 1e-4 ||
+        std::fabs(wrapped_degrees(r.pov_rotation[1] - r.control[1])) > 3 || std::fabs(wrapped_degrees(r.pov_rotation[0] - r.control[0])) > 8 ||
+        moved > 150 || angle_between(p.before.forward, v.forward) > 0.6 || std::fabs(v.p11 / p.before.p11 - 1) > 0.002) return;
+    u.reason = kViewHands;
+    if (!p.hands.count || !p.arms.ready() || (p.weapon_object && !p.weapon.ready())) return;
+
+    const std::int64_t freq = qpc_frequency();
+    u.read_qpc = std::max(p.mouse_qpc, p.before.qpc);
+    double unread[2];
+    const Shared* s = input_feed::shared();
+    if (!s) { u.reason = kFeedNoPresenter; return; }
+    p.ledger.unread(s->feed, u.render_qpc, u.read_qpc, freq, unread);
+    const double gain[2] = {p.gain[0].gain(), p.gain[1].gain()};
+    if (gain[1] != 0) {
+        m.row.pending = pending_pitch(r.pov_rotation[0], r.control[0], before[1]);
+        unread[1] += m.row.pending / gain[1];
+    }
+    for (int a = 0; a < 2; ++a) u.unread[a] = m.row.unread[a] = float(unread[a]);
+    u.reason = kFeedOn;
+    double target[2]{};
+    if (!input_feed::view_target(u, target)) return;
+    const double pitch = std::asin(std::clamp(v.forward[2], -1.0, 1.0));
+    bool predicted = false;
+    for (int a = 0; a < 2; ++a) {
+        if (gain[a] == 0.0) { u.forecast[a] = 0; continue; }
+        const xray_view::AxisTurn t = xray_view::axis_turn(target[a], u.forecast[a], gain[a]);
+        if (a && std::fabs(pitch + t.angle) > 89 * kDegree) { u.forecast[a] = 0; continue; }
+        u.applied[a] = float(t.angle);
+        u.forecast[a] = t.forecast;
+        predicted |= t.forecast != 0;
+    }
+    if (u.applied[0] == 0 && u.applied[1] == 0) {
+        u.reason = target[0] || target[1] ? kViewLearning : kViewStationary;
+        return;
+    }
+    m.by = turn_of(v.forward, u.applied[0], u.applied[1]);
+    m.rendered = turned(v, m.by);
+    m.turned = true;
+    u.game = axes_of(v);
+    u.render = axes_of(m.rendered);
+    u.active = predicted ? kCameraPredict : kCameraLate;
+    u.reason = u.active == u.requested ? kFeedOn : kViewNoForecast;
+}
+
+struct Prepare { Collect collect; bool live; };
+void prepare(void* arg) {
+    auto& a = *static_cast<Prepare*>(arg);
+    collect(&a.collect);
+    if (!a.live) return;
+    Probe& p = *a.collect.p;
+    gather(p);
+    look(p, *a.collect.making);
+    decide(p, *a.collect.making);
+}
+
+// The hands' places turned with the view, sent to the renderer by the engine's own function, and put back before anything else runs: all
+// of them turned first, for a part may be sent with its parent's place and bounds. Sending clears the mark that their place is to be
+// sent, so the engine's own round at the end of the frame (as rendering starts, after this) does not send the unturned ones.
+struct Turning { Probe* p; const Making* m; };
+void send_turned(void* arg) {
+    auto& t = *static_cast<Turning*>(arg);
+    Send& s = t.p->hands;
+    for (s.saved = 0; s.saved < s.count;) {
+        const int i = s.saved;
+        std::uint8_t* o = s.object[i];
+        s.place[i] = at<Pose>(o, kComponentPose);
+        std::memcpy(s.bounds[i], o + kBounds, kBoundsSize);
+        s.once[i] = o[kBoundsOnce];
+        ++s.saved;
+        const Pose to = turned(s.place[i], t.m->row.view.origin, t.m->by);
+        std::memcpy(o + kComponentPose, &to, sizeof to);
+    }
+    for (int i = 0; i < s.count; ++i) s.send(s.object[i]);
+}
+void put_back(void* arg) {
+    Send& s = static_cast<Probe*>(arg)->hands;
+    while (s.saved > 0) {
+        const int i = --s.saved;
+        std::uint8_t* o = s.object[i];
+        std::memcpy(o + kComponentPose, &s.place[i], sizeof(Pose));
+        std::memcpy(o + kBounds, s.bounds[i], kBoundsSize);
+        o[kBoundsOnce] = static_cast<std::uint8_t>((o[kBoundsOnce] & ~1) | (s.once[i] & 1));
+    }
+}
+// What the renderer still holds turned, sent as it is: of those only what is still on the player (anything else is gone, or was sent
+// by the engine when it was taken off).
+void send_back(void* arg) {
+    Probe& p = *static_cast<Probe*>(arg);
+    for (int i = 0; i < p.node_count; ++i) {
+        const Object o = p.nodes[i].object;
+        bool left = false;
+        for (int k = 0; k < p.left_turned_count && !left; ++k) left = p.left_turned[k] == o;
+        if (left && p.nodes[i].primitive && in_scene(o) && !to_be_made_again(o) && sends_known(p, o)) p.hands.send(const_cast<std::uint8_t*>(o));
+    }
+}
+
+// The view as GetProjectionData gave it inside CalcSceneView: read, and turned in place.
+void begin_view(Probe& p, const void* player, void* data, int stereo, Making& m) {
     const std::int64_t begin = qpc();
-    Row r;
+    Row& r = m.row;
     r.stereo = stereo;
-    if (!read_view(tl_data, r.view)) {
+    if (!read_view(static_cast<const std::uint8_t*>(data), r.view)) {
         std::lock_guard lock(p.mutex);
         ++p.totals.unreadable;
         return;
@@ -204,22 +468,80 @@ void observe(Probe& p, const void* player, int stereo) {
     const DWORD thread = GetCurrentThreadId();
     if (!p.view_thread) p.view_thread = thread;
     if (p.view_thread != thread) return;  // (all below is one thread's)
+    m.read = true;
     r.view.seq = ++p.seq;
     r.view.qpc = begin;
+    m.rendered = r.view;
     if (const fgmouse::Channel* ch = xray_mouse::channel()) {
         const LONG64 written = ch->written;
         LONG64 i = std::max(p.mouse_read, written - fgmouse::kRing + 64);
         for (; i < written; ++i) {
             const fgmouse::Event e = ch->events[i % fgmouse::kRing];
             p.dx += e.dx; p.dy += e.dy; p.mouse_qpc = e.qpc;
+            m.counts[0] += e.dx; m.counts[1] += e.dy;
+            p.ledger.taken(e.qpc, e.dx, e.dy);
         }
         p.mouse_read = written;
-        r.mouse = ch->state == fgmouse::kObserverWatching;
+        r.mouse = ch->state == fgmouse::kObserverWatching && static_cast<DWORD>(ch->thread_id) == thread;
     }
     r.dx = p.dx; r.dy = p.dy; r.mouse_qpc = p.mouse_qpc;
+    {
+        std::lock_guard lock(p.mutex);
+        m.trusted = p.check.state() == Health::kHealthy;
+        m.paired = p.pairing.ready();
+        if (p.check.state() == Health::kDetached) m.trusted = false;
+    }
+    m.update.render_qpc = begin;
     p.node_count = 0;
-    Collect c{&p, player, &r};
-    const bool fault = !guarded(&collect, &c);
+    Prepare a{{&p, player, &r, &m}, m.wanted || p.hands_turned};
+    m.fault = !guarded(&prepare, &a);
+    if (m.fault) m.turned = false;
+    if (m.turned) write_view(static_cast<std::uint8_t*>(data), m.rendered);
+    m.cost = qpc() - begin;
+}
+
+void end_view(Probe& p, Making& m, bool made) {
+    const std::int64_t begin = qpc();
+    Row& r = m.row;
+    CameraUpdate& u = m.update;
+    bool sent = false, back = false;
+    if (m.turned && made) {
+        Turning t{&p, &m};
+        sent = guarded(&send_turned, &t);
+        const bool restored = guarded(&put_back, &p);
+        std::copy(p.hands.object, p.hands.object + p.hands.count, p.left_turned);
+        p.left_turned_count = p.hands.count;
+        p.hands_turned = true;
+        if (!sent || !restored) turn_off(p, kViewFault, "turning the hands faulted: off for this run");
+    } else if (p.hands_turned) {  // (after a faulted read: what was walked before it; the rest goes with the engine's next send)
+        back = guarded(&send_back, &p);
+        p.hands_turned = false;
+        if (!back) turn_off(p, kViewFault, "sending the hands back faulted: off for this run");
+    }
+    if (!m.turned || !made) {
+        u.active = kCameraOff;
+        u.applied[0] = u.applied[1] = u.forecast[0] = u.forecast[1] = 0;
+        m.rendered = r.view;
+        m.turned = false;
+    }
+    if (m.fault) turn_off(p, kViewFault, "a read of the engine faulted: off for this run");
+    const std::uint64_t seq = r.view.seq;
+    if (m.wanted && !m.fault) {
+        // (as sent: the hook runs before the engine's own round, which sends what is there now)
+        for (const bool body : {true, false}) {
+            const Object o = body ? p.arms_object : p.weapon_object;
+            if (!o) continue;
+            Pose plain{};
+            std::memcpy(&plain, o + kComponentPose, sizeof plain);
+            const Pose as_sent = m.turned ? turned(plain, r.view.origin, m.by) : plain;
+            (body ? p.arms : p.weapon).sent(o, seq, plain, as_sent, m.turned);
+            if (body) p.arms_sent[seq % SceneCheck::kKept] = as_sent;
+        }
+        if (p.arms.failed() || p.weapon.failed()) turn_off(p, kViewHands, "the hands and weapon did not turn with the view: off for this run");
+    }
+    p.plain_views[seq % SceneCheck::kKept] = r.view;
+    p.rendered_views[seq % SceneCheck::kKept] = m.rendered;
+    p.before = r.view;
     double off = 0;
     if (r.camera) {
         double forward[3];
@@ -229,49 +551,88 @@ void observe(Probe& p, const void* player, int stereo) {
     std::lock_guard lock(p.mutex);
     Totals& t = p.totals;
     ++t.views;
-    if (fault) { ++t.faults; p.faulted = true; return; }
-    p.check.add(r.view);
+    p.check.add(m.rendered);
+    p.pairing.add(m.rendered, u);
+    if (m.fault) { ++t.faults; p.faulted = true; return; }
     if (!r.controller) ++t.no_controller;
     if (r.camera) { t.worst_camera = std::max(t.worst_camera, off); if (off > 1e-4) ++t.camera_off; }
-    if (milliseconds(begin - p.listed_qpc) > 1000) {
-        p.listed.assign(p.nodes, p.nodes + r.node_count);
-        p.listed_qpc = begin;
-        p.listed_new = true;
-    }
     p.last = r;
-    const EngineView& v = r.view;
-    append(p.views, "%llu,%lld,%d,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.3f,%.3f,%.3f,%.6f,%.6f,%d,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f,%.3f,%.3f,%.3f,%.4f,%.4f,%.4f,%d,%d,%lld,%lld,%lld,%d",
-           static_cast<unsigned long long>(v.seq), static_cast<long long>(v.qpc), r.stereo, v.forward[0], v.forward[1], v.forward[2], v.up[0], v.up[1], v.up[2],
-           v.origin[0], v.origin[1], v.origin[2], v.p00, v.p11, r.controller, r.control[0], r.control[1], r.control[2], r.pov_rotation[0], r.pov_rotation[1],
-           r.pov_rotation[2], r.pov_location[0], r.pov_location[1], r.pov_location[2], r.fov, r.first_person_fov, r.first_person_scale, r.first_person_used, r.mouse,
-           static_cast<long long>(r.dx), static_cast<long long>(r.dy), static_cast<long long>(r.mouse_qpc), r.hand_count);
-    for (const Hand& h : r.hands)
-        append(p.views, ",%u,%d,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f", h.name, h.first_person, h.seen.at[0], h.seen.at[1], h.seen.at[2], h.seen.x[0],
-               h.seen.x[1], h.seen.x[2], h.seen.z[0], h.seen.z[1], h.seen.z[2]);
-    append(p.views, "\n");
-    const auto took = static_cast<std::uint64_t>(qpc() - begin);
+    if (probing()) {
+        if (milliseconds(r.view.qpc - p.listed_qpc) > 1000) {
+            p.listed.assign(p.nodes, p.nodes + r.node_count);
+            p.listed_qpc = r.view.qpc;
+            p.listed_new = true;
+        }
+        const EngineView& v = r.view;
+        append(p.views, "%llu,%lld,%d,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.3f,%.3f,%.3f,%.6f,%.6f,%d,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f,%.3f,%.3f,%.3f,%.4f,%.4f,%.4f,%d,%d,%lld,%lld,%lld,%d",
+               static_cast<unsigned long long>(v.seq), static_cast<long long>(v.qpc), r.stereo, v.forward[0], v.forward[1], v.forward[2], v.up[0], v.up[1], v.up[2],
+               v.origin[0], v.origin[1], v.origin[2], v.p00, v.p11, r.controller, r.control[0], r.control[1], r.control[2], r.pov_rotation[0], r.pov_rotation[1],
+               r.pov_rotation[2], r.pov_location[0], r.pov_location[1], r.pov_location[2], r.fov, r.first_person_fov, r.first_person_scale, r.first_person_used, r.mouse,
+               static_cast<long long>(r.dx), static_cast<long long>(r.dy), static_cast<long long>(r.mouse_qpc), r.hand_count);
+        for (const Hand& h : r.hands)
+            append(p.views, ",%u,%d,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f", h.name, h.first_person, h.seen.at[0], h.seen.at[1], h.seen.at[2], h.seen.x[0],
+                   h.seen.x[1], h.seen.x[2], h.seen.z[0], h.seen.z[1], h.seen.z[2]);
+        append(p.views, ",%u,%ld,%.8f,%.8f,%.2f,%.2f,%.1f,%.1f,%.8f,%.7f,%.7f,%d,%d,%d,%.4f\n", u.active, u.reason, u.applied[0], u.applied[1], u.unread[0], u.unread[1],
+               u.forecast[0], u.forecast[1], r.pending, p.gain[0].gain(), p.gain[1].gain(), m.turned ? p.hands.count : 0, p.arms.good(), int(p.arms.behind() + p.weapon.behind()),
+               m.off_turned);
+    }
+    const auto took = static_cast<std::uint64_t>(m.cost + qpc() - begin);
     t.cost += took;
     t.longest = std::max(t.longest, took);
+    if (!m.wanted) return;
+    TurnTotals& c = p.turn;
+    ++c.views;
+    ++c.reasons[std::clamp<LONG>(u.reason, 0, kReasons - 1)];
+    c.cost += took;
+    c.longest = std::max(c.longest, took);
+    c.looks += m.looks;
+    c.off_turned = std::max(c.off_turned, m.off_turned);
+    c.off_plain = std::max(c.off_plain, m.off_plain);
+    c.other = p.other_senders;
+    if (back) ++c.sent_back;
+    if (!m.turned) return;
+    ++c.turned;
+    c.sent += sent;
+    c.components = p.hands.count;
+    c.yaw += std::fabs(u.applied[0]);
+    c.pitch += std::fabs(u.applied[1]);
+    c.largest = std::max(c.largest, std::hypot(double(u.applied[0]), double(u.applied[1])));
 }
 
 bool hook_projection(const void* self, void* viewport, void* data, int stereo) {
     Probe* p = g_probe.load(std::memory_order_acquire);
     const bool made = p->projection(self, viewport, data, stereo);
-    if (tl_inside && made && data) {
-        std::memcpy(tl_data, data, kDataSize);
-        tl_have = true;
+    Making* m = tl_making;
+    if (!m || !made || !data) return made;
+    if (!m->read) begin_view(*p, self, data, stereo, *m);
+    else if (m->turned) {  // (asked again for the same view: the same answer)
+        EngineView again;
+        if (read_view(static_cast<const std::uint8_t*>(data), again) && !std::memcmp(again.forward, m->row.view.forward, sizeof again.forward) &&
+            !std::memcmp(again.up, m->row.view.up, sizeof again.up)) write_view(static_cast<std::uint8_t*>(data), m->rendered);
     }
     return made;
 }
 void* hook_calc(void* self, void* family, void* location, void* rotation, void* viewport, void* drawer, int stereo) {
     Probe* p = g_probe.load(std::memory_order_acquire);
-    if (!diag() || p->faulted.load(std::memory_order_relaxed) || p->stopping.load(std::memory_order_relaxed))
+    Making m;
+    if (!p->faulted.load(std::memory_order_relaxed)) {
+        if (g_wanted.load(std::memory_order_relaxed) && !p->turn_off.load(std::memory_order_relaxed) && !p->stopping.load(std::memory_order_relaxed)) {
+            m.update = input_feed::begin_in_flight();
+            m.wanted = m.update.requested == kCameraPredict;
+        } else m.update.reason = kFeedOff;
+    }
+    if (tl_making || p->faulted.load(std::memory_order_relaxed) ||
+        (!m.wanted && !p->hands_turned && (p->stopping.load(std::memory_order_relaxed) || !probing()))) {
+        if (!tl_making && g_wanted.load(std::memory_order_relaxed) && (!p->view_thread || p->view_thread == GetCurrentThreadId())) {
+            std::lock_guard lock(p->mutex);
+            p->pairing.skip(++p->seq);
+        }
         return p->calc(self, family, location, rotation, viewport, drawer, stereo);
-    ++tl_inside;
-    tl_have = false;
+    }
+    tl_making = &m;
     void* const view = p->calc(self, family, location, rotation, viewport, drawer, stereo);
-    --tl_inside;
-    if (view && tl_have) observe(*p, self, stereo);
+    tl_making = nullptr;
+    if (m.read) end_view(*p, m, view != nullptr);
     return view;
 }
 
@@ -371,6 +732,7 @@ const char* hook(Probe& p, std::string& why) {
     int steps = 0;
     for (up = skeletal; up && up != primitive && steps < 16; ++steps) if (!peek(Object(up) + kSuper, up)) up = nullptr;
     if (up != primitive) return "the engine's classes are not laid out as known";
+    p.hands.send = reinterpret_cast<SendFn>(const_cast<std::uint8_t*>(base + p.layout.send_transform));
     p.table = reinterpret_cast<void**>(const_cast<std::uint8_t*>(base + p.layout.vtable));
     p.calc = reinterpret_cast<CalcSceneViewFn>(p.table[kSlotCalcSceneView]);
     p.projection = reinterpret_cast<ProjectionDataFn>(p.table[kSlotProjectionData]);
@@ -399,39 +761,47 @@ void run() {
     std::string why;
     if (const char* error = hook(p, why)) {
         say(reshade::log::level::warning, "not used, nothing hooked: %s", error);
+        g_hook_error = (new std::string(error))->c_str();  // (kept for the run: the panel shows it)
+        input_feed::set_view_status(kViewLayoutFailed);
+        input_feed::set_install_error(g_hook_error);
         return;
     }
     const Layout& l = p.layout;
     say(reshade::log::level::info, "engine found by name in %.0f ms, the view functions observed (table exe+0x%x, CalcSceneView +0x%x, GetProjectionData +0x%x; aim +0x%x, "
         "pawn +0x%x, camera manager +0x%x, cache +0x%x, first-person type +0x%x). Unreal's own mouse smoothing setting: %s", milliseconds(qpc() - began), l.vtable,
         l.calc_scene_view, l.projection_data, l.control_rotation, l.pawn, l.camera_manager, l.camera_cache, l.first_person_type, smoothing_text(p));
+    if (!p.off_why.load()) input_feed::set_view_status(kFeedOn);  // (the rest is asked of each view)
+    const bool recording = probing();
     const std::wstring dir = logs_directory();
-    CreateDirectoryW(dir.c_str(), nullptr);
+    if (recording) CreateDirectoryW(dir.c_str(), nullptr);
     FILE *views = nullptr, *cameras = nullptr, *components = nullptr;
-    for (const wchar_t* name : {L"stalker2_view.csv", L"stalker2_cameras.csv", L"stalker2_components.txt"}) {
+    if (recording) for (const wchar_t* name : {L"stalker2_view.csv", L"stalker2_cameras.csv", L"stalker2_components.txt"}) {
         CreateDirectoryW((dir + L"previous").c_str(), nullptr);
         MoveFileExW((dir + name).c_str(), (dir + L"previous\\" + name).c_str(), MOVEFILE_REPLACE_EXISTING);
     }
-    _wfopen_s(&views, (dir + L"stalker2_view.csv").c_str(), L"wb");
-    _wfopen_s(&cameras, (dir + L"stalker2_cameras.csv").c_str(), L"wb");
-    _wfopen_s(&components, (dir + L"stalker2_components.txt").c_str(), L"wb");
+    if (recording) {
+        _wfopen_s(&views, (dir + L"stalker2_view.csv").c_str(), L"wb");
+        _wfopen_s(&cameras, (dir + L"stalker2_cameras.csv").c_str(), L"wb");
+        _wfopen_s(&components, (dir + L"stalker2_components.txt").c_str(), L"wb");
+    }
     if (views) {
         std::fprintf(views, "seq,qpc,stereo,fx,fy,fz,ux,uy,uz,x,y,z,p00,p11,controller,aim_pitch,aim_yaw,aim_roll,cam_pitch,cam_yaw,cam_roll,cam_x,cam_y,cam_z,fov,fp_fov,"
                             "fp_scale,fp_used,mouse,dx,dy,mouse_qpc,hands");
         for (int i = 0; i < kHands; ++i) std::fprintf(views, ",h%d_name,h%d_fp,h%d_right,h%d_up,h%d_fwd,h%d_xr,h%d_xu,h%d_xf,h%d_zr,h%d_zu,h%d_zf", i, i, i, i, i, i, i, i, i, i, i);
-        std::fprintf(views, "\n");
+        std::fprintf(views, ",active,reason,turn_yaw,turn_pitch,unread_x,unread_y,forecast_x,forecast_y,pending_pitch,gain_yaw,gain_pitch,hands_turned,scene_good,"
+                            "scene_behind,stand_off\n");
     }
-    if (cameras) std::fprintf(cameras, "frame,qpc,seq,behind,off_rad,made_qpc,verdict,fx,fy,fz,ux,uy,uz\n");
+    if (cameras) std::fprintf(cameras, "frame,qpc,seq,behind,off_rad,made_qpc,verdict,fx,fy,fz,ux,uy,uz,image,image_seq\n");
     Names names;
-    const bool named = names.find(GetModuleHandleW(nullptr));
-    if (!named) say(reshade::log::level::warning, "the engine's name table was not found: components are listed by number");
+    const bool named = recording && names.find(GetModuleHandleW(nullptr));
+    if (recording && !named) say(reshade::log::level::warning, "the engine's name table was not found: components are listed by number");
 
     std::string said_list, buffer;
     std::vector<Node> listed;
     Health::State said = Health::kProbation;
     std::int64_t said_at = qpc();
     std::uint64_t said_presents = g_presents.load();
-    bool said_fault = false;
+    bool said_fault = false, said_off = false;
     while (!g_stopping.load()) {
         Sleep(200);
         bool fresh = false;
@@ -458,6 +828,11 @@ void run() {
             said_fault = true;
             say(reshade::log::level::warning, "a read of the engine faulted: observing ended for this run, the game carries on untouched");
         }
+        if (const char* off = p.off_why.load(std::memory_order_acquire); off && !said_off) {
+            said_off = true;
+            say(reshade::log::level::warning, "predictive view: %s", off);
+        }
+        if (state == Health::kDetached) turn_off(p, kViewLayoutFailed, "Streamline shows another camera than the engine's view: off for this run");
         if (state != said) {
             said = state;
             say(state == Health::kHealthy ? reshade::log::level::info : reshade::log::level::warning, "the engine's view %s Streamline's camera (%llu turning frames agreed, %llu did not)",
@@ -502,10 +877,30 @@ void run() {
             static_cast<unsigned long long>(t.camera_off), t.worst_camera, last.first_person_fov, last.first_person_scale, last.first_person_used,
             !ch || !ch->thread_id ? "not observed on" : static_cast<DWORD>(ch->thread_id) == p.view_thread ? "taken on" : "taken off", p.pose_offset,
             milliseconds(static_cast<std::int64_t>(t.cost)) * 1000 / n, milliseconds(static_cast<std::int64_t>(t.longest)) * 1000);
+        TurnTotals c;
+        std::uint64_t paired, plain, lost;
         {
-            // (each line's own ten seconds; the trust's counts are the run's)
+            // (each line's own ten seconds; the trust's and the images' counts are the run's)
             std::lock_guard lock(p.mutex);
             p.totals = {};
+            c = p.turn;
+            p.turn = {};
+            paired = p.pairing.paired(); plain = p.pairing.plain(); lost = p.pairing.lost();
+        }
+        if (c.views) {
+            std::string reasons;
+            for (int i = 0; i < kReasons; ++i)
+                if (c.reasons[i]) reasons += (reasons.empty() ? "" : ", ") + std::to_string(c.reasons[i]) + " " + feed_reason_text(i);
+            const double turned_views = std::max<double>(1, double(c.turned)), v = double(c.views);
+            say(reshade::log::level::info, "predictive view: %llu of %llu views turned, by yaw %.2f pitch %.2f degrees on average, %.2f at most; images matched to their view %llu, "
+                "plain %llu, lost %llu; hands: %d parts sent turned %llu times, back %llu, %d left to themselves, the renderer had them turned %llu times and behind %llu (untouched "
+                "first: %d), standing off at most %.3f cm turned, %.3f cm untouched; %.0f us each, longest %.0f", static_cast<unsigned long long>(c.turned),
+                static_cast<unsigned long long>(c.views), c.yaw / turned_views / kDegree, c.pitch / turned_views / kDegree, c.largest / kDegree, static_cast<unsigned long long>(paired),
+                static_cast<unsigned long long>(plain), static_cast<unsigned long long>(lost), c.components, static_cast<unsigned long long>(c.sent),
+                static_cast<unsigned long long>(c.sent_back), c.other, static_cast<unsigned long long>(p.arms.followed() + p.weapon.followed()),
+                static_cast<unsigned long long>(p.arms.behind() + p.weapon.behind()), p.arms.good(), c.off_turned, c.off_plain,
+                milliseconds(static_cast<std::int64_t>(c.cost)) * 1000 / v, milliseconds(static_cast<std::int64_t>(c.longest)) * 1000);
+            say(reshade::log::level::info, "predictive view, why (views): %.700s", reasons.c_str());
         }
         said_at = now;
         said_presents = presents;
@@ -519,24 +914,28 @@ void run() {
 void on_point(frame_points::Point point, std::uint32_t frame, const Camera* camera) {
     if (point == frame_points::kReShadePresent) {
         // (not before the game shows frames: its classes are registered by then)
-        if (g_presents.fetch_add(1, std::memory_order_relaxed) < 300 || !diag() || g_started.exchange(true)) return;
+        if (g_presents.fetch_add(1, std::memory_order_relaxed) < 300 || (!probing() && !g_wanted) || g_started.exchange(true)) return;
         g_running = true;
         std::thread([] { run(); g_running = false; }).detach();
         return;
     }
-    if (point != frame_points::kConstants || !camera || !diag()) return;
+    if (point != frame_points::kConstants || !camera || (!probing() && !g_wanted)) return;
     Probe* p = g_probe.load(std::memory_order_acquire);
-    if (!p || p->stopping || p->faulted) return;
+    if (!p) return;
     const std::int64_t now = qpc();
     std::lock_guard lock(p->mutex);
+    const Pairing::Result image = p->pairing.image(frame, *camera);
+    if (g_wanted) input_feed::bind_image(frame, static_cast<input_feed::Image>(image.kind), image.update);
+    if (p->stopping || p->faulted) return;
     const ViewCheck::Match m = p->check.camera(*camera);
     if (m.seq && m.verdict == Verdict::kConfirmed) {
         ++p->totals.behind[std::min(m.behind, 5)];
         p->totals.wait_ms += milliseconds(now - m.made);
         ++p->totals.waits;
     }
-    append(p->cameras, "%u,%lld,%llu,%d,%.7f,%lld,%d,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f\n", frame, static_cast<long long>(now), static_cast<unsigned long long>(m.seq), m.behind,
-           m.off, static_cast<long long>(m.made), static_cast<int>(m.verdict), camera->fwd[0], camera->fwd[1], camera->fwd[2], camera->up[0], camera->up[1], camera->up[2]);
+    if (probing()) append(p->cameras, "%u,%lld,%llu,%d,%.7f,%lld,%d,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f,%d,%llu\n", frame, static_cast<long long>(now), static_cast<unsigned long long>(m.seq), m.behind,
+           m.off, static_cast<long long>(m.made), static_cast<int>(m.verdict), camera->fwd[0], camera->fwd[1], camera->fwd[2], camera->up[0], camera->up[1], camera->up[2],
+           int(image.kind), static_cast<unsigned long long>(image.seq));
 }
 
 }  // namespace
@@ -546,20 +945,43 @@ const char* install_mouse() {
     return xray_mouse::install();
 }
 
-const char* install_input_feed() { return "not built for S.T.A.L.K.E.R. 2 yet: the hands and weapon would not turn with the view"; }
+const char* install_input_feed() { return g_hook_error.load(); }  // (the mouse: the observer above, nothing more to hook)
+
+// The engine is looked for on a thread of its own, once the game shows frames (on_point): until then, and until each check has passed,
+// the view stays as it is and the panel says why.
+const char* install_view_turn() {
+    if (g_hook_error.load()) return g_hook_error.load();
+    static_assert(int(Pairing::kPaired) == int(input_feed::Image::kPaired) && int(Pairing::kPlain) == int(input_feed::Image::kPlain) &&
+                  int(Pairing::kLost) == int(input_feed::Image::kLost));
+    input_feed::set_in_flight(true);
+    Probe* p = g_probe.load();
+    input_feed::set_view_status(p && !p->off_why.load() ? kFeedOn : kViewUnavailable);
+    g_wanted = true;
+    return nullptr;
+}
+void remove_view_turn() {
+    g_wanted = false;
+    input_feed::set_view_status(kViewUnavailable);
+    input_feed::set_in_flight(false);
+}
 
 void start() {
     char value[8]{};
     size_t size = sizeof value;
-    if (reshade::get_config_value(nullptr, "FrameWarp", "Stalker2Probe", value, &size) && value[0] == '0') return;
+    g_probe_allowed = !(reshade::get_config_value(nullptr, "FrameWarp", "Stalker2Probe", value, &size) && value[0] == '0');
     g_stopping = false;
     frame_points::g_observer.store(&on_point);
 }
 
 void stop() {
     frame_points::g_observer.store(nullptr);
+    g_wanted = false;
     g_stopping = true;
-    if (Probe* p = g_probe.load()) { p->stopping = true; unhook(*p); }
+    if (Probe* p = g_probe.load()) {
+        p->stopping = true;
+        for (int i = 0; i < 6 && p->hands_turned; ++i) Sleep(10);  // (the next view sends them back)
+        unhook(*p);
+    }
     // (never joined: this can run while the process ends, when the thread cannot)
     for (int i = 0; i < 50 && g_running; ++i) Sleep(10);
 }

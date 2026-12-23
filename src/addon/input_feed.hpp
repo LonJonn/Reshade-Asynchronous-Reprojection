@@ -25,6 +25,17 @@ void publish_view(const CameraUpdate& update);
 void end_view();
 CameraUpdate capture(std::uint64_t frame, const Shared& shared);
 
+// Views in flight (E048, S.T.A.L.K.E.R. 2): the game's constants for an image come some views after the view was made, so there is no
+// open scope for them. The adapter keeps its views, tells each image's by its camera, and binds the image just before its constants
+// reach the producer. While on, capture gives what was bound and the scope above is not used.
+void set_in_flight(bool on);
+const Shared* shared();          // (nullptr: none yet)
+CameraUpdate begin_in_flight();  // (begin_view without the scope: the adapter says itself when its images are told apart)
+enum class Image { kPaired, kPlain, kLost };  // kPlain: not told which view, but none that was turned
+void bind_image(std::uint64_t frame, Image image, const CameraUpdate& update);
+// The image may be a turned view and is not surely one: the producer hands it over as little as an image without a camera.
+bool lost_image(std::uint64_t frame);
+
 struct Stats {
     FeedReason view_status = kViewUnavailable;
     std::uint32_t selection = kCameraOff;

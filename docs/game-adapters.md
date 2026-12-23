@@ -11,7 +11,7 @@ so it costs other games nothing.
 | `host_logic.hpp` | Which adapter the game gets, whether it is trusted, which capabilities are on (no ReShade; unit-tested) |
 | `host.cpp` | The adapter table, the ReShade events turned into `AdapterEvent`, the hand-over to the producer |
 | `xray.cpp` | The X-Ray adapter: the worked example |
-| `stalker2.cpp`, `stalker2_engine.hpp`, `stalker2_view.cpp` | The S.T.A.L.K.E.R. 2 adapter: what it offers, finding the engine by name, the mouse and the probe |
+| `stalker2.cpp`, `stalker2_engine.hpp`, `stalker2_view.cpp`, `stalker2_turn.hpp` | The S.T.A.L.K.E.R. 2 adapter: what it offers, finding the engine by name, the mouse, the probe and the view turn |
 | `xray_input.cpp` | Its mouse hook (DirectInput 8) |
 | `xray_view.cpp`, `xray_view_math.hpp`, `rtti.hpp` | Its view turn: hooks on engine virtual functions |
 
@@ -22,7 +22,7 @@ so it costs other games nothing.
 | `kCapHud` | where the game starts drawing its HUD | the HUD-less picture | Direct3D 11 |
 | `kCapFirstPerson` | which draws are the hands and weapon, and their depth range | [the viewmodel mask](viewmodel-mask-and-predicted-camera.md) | Direct3D 11 |
 | `kCapInputFeed` | where the game reads the mouse (observed, never changed) | [the predictive view](viewmodel-mask-and-predicted-camera.md) | any API |
-| `kCapViewTurn` | how to turn only the rendered camera (with the mouse reads) | the predictive view without moving the game's aim | X-Ray |
+| `kCapViewTurn` | how to turn only the rendered camera (with the mouse reads) | the predictive view without moving the game's aim | X-Ray, S.T.A.L.K.E.R. 2 (unproven in play) |
 | `kCapForegroundMouse` | the game's own raw mouse input, observed as it arrives (never changed) | every mouse report for the pose and the predictive feed while the game is in the foreground (E022) | X-Ray |
 | `kCapDirectCamera` | the engine's own verified world view and projection matrices | follow the game's camera directly without camera search or fitting (E030) | X-Ray |
 | `kCapSceneBehind`, `kCapOverlays` | the G-buffer behind the hands, screen-fixed overlays | nothing yet | reserved |
@@ -70,26 +70,36 @@ Streamline and are not offered again. An adapter that offers nothing told from d
   presenter then keeps the background source (section 4b).
 - **First person:** `Stalker2Adapter` takes an optional classifier (a `GameAdapter`) and passes on only its
   `kCapFirstPerson`. It goes in at `stalker2_create`.
-- **Predictive view:** not built. The panel says so. The probe below records what it needs.
+- **Predictive view:** the view and the hands turned together, below. Off until switched on in the panel. Not yet proven in play.
 
 **The probe (E048).** While detailed diagnostics are on, `stalker2_view.cpp` observes `ULocalPlayer::CalcSceneView` and the
 `GetProjectionData` inside it, on the game's thread, through `UGSCLocalPlayer`'s function table. It changes nothing in the
-engine but those two table entries. `Stalker2Probe=0` in `[FrameWarp]` switches it off, and without diagnostics nothing is
-looked for or hooked. Offsets are looked up by class and property name in the exe's own tables. Any mismatch ends the probe with
+engine but those two table entries. `Stalker2Probe=0` in `[FrameWarp]` switches the recording off. The predictive view uses the same two
+entries, with or without diagnostics. Offsets are looked up by class and property name in the exe's own tables. Any mismatch ends the probe with
 its reason in `ReShade.log` ("S.T.A.L.K.E.R. 2 probe"). The engine's view goes through the same trust rule as an adapter
-(`Health`), against Streamline's camera on turning frames only. Nothing uses the view yet. `stalker2_engine_tests <exe>` runs the
+(`Health`), against Streamline's camera on turning frames only. `stalker2_engine_tests <exe>` runs the
 finding on the game's exe without starting it.
 
-**Where a view turn would go.** Turn the rotation `GetProjectionData` returns, only inside `CalcSceneView`. Culling, shadows and
-Streamline's constants all derive from it. Gameplay's own calls come from elsewhere and never see it, so there is nothing to
-restore. The hands and weapon must turn too, about the camera, by the same angle. The probe tells which of these applies:
+**The view turn (E048).** The rotation `GetProjectionData` returns is turned, only inside `CalcSceneView`. Culling, shadows and
+Streamline's constants derive from it. The location and rotation `CalcSceneView` hands its caller come from the view point and stay
+as they were, so aiming never sees the turn.
 
-1. They already hang on the camera or carry Unreal's first-person type: turn the view's first-person transform.
-2. They are ordinary meshes on the player: use Unreal's late update (`FLateUpdateManager`, made for VR and present in the exe).
-   It moves the render copies of a component and everything attached to it, and leaves the components alone.
+- **Hands and weapon.** They are ordinary meshes that follow the camera, so a turn of the view alone would leave them behind. After
+  the view is made, still on the game's thread, the adapter writes the turned place of each part, calls the engine's own
+  `SendRenderTransform_Concurrent`, and puts the places back before it returns. When turning stops they are sent once more, unturned.
+  A part with a send function of its own (a light, an effect) is left alone and stays with the true aim.
+- **Proof before use.** Nothing turns until Streamline's camera has confirmed the engine's view, the images are told apart, and the
+  renderer has been seen to hold the hands where they were sent. If it stops following, the turn is off for the run.
+- **Gain.** The game does not smooth the mouse. The aim's change over the counts taken in the same view is the exact gain; two
+  measurements must agree. Counts that move nothing mean a menu: no turn. The camera's pitch is the aim's one view late, and
+  that known part is added to the forecast.
+- **Which image is which.** Streamline's constants come about two views late. `Pairing` keeps the views in flight and tells each image's
+  by its turned camera and its frame number (`input_feed::bind_image`). An image that may be a turned view and is not surely one
+  is not handed over, as an image without a camera.
+- **When not.** Another view target than the player's pawn, a camera away from the aim, a cut, a scope moving, no first-person body, or a
+  part about to be made again: that view is not turned. The log and the panel give the reason.
 
-The forecast must also include the turn still owed by the game's smoothing: the part of counts already taken that the camera has
-not shown yet.
+`stalker2_turn_tests` runs the real hooks on a made-up game. With a recorded `stalker2_view.csv` as argument it also checks the gain on it.
 
 ## Writing one for another game
 

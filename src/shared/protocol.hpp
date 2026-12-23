@@ -365,6 +365,7 @@ enum FeedReason : LONG {
     kViewUnavailable, kViewLayout, kViewNoRead, kViewPeek, kViewLearning, kViewStationary,
     kViewInvalid, kViewUnpaired, kViewStale, kViewDraining, kViewNoForecast,
     kViewLayoutFailed, kViewFault,
+    kViewNotPlayer, kViewHands,  // (E048)
 };
 inline const char* feed_reason_text(LONG r) {
     switch (r) {
@@ -373,6 +374,8 @@ inline const char* feed_reason_text(LONG r) {
         case kViewLayout: return "camera layout unverified";
         case kViewLayoutFailed: return "camera layout check failed for this session";
         case kViewFault: return "camera adapter faulted for this session";
+        case kViewNotPlayer: return "not the player's own steady view (a menu, a cutscene, a scope moving, a cut)";
+        case kViewHands: return "the hands and weapon cannot turn with the view now";
         case kViewNoRead: return "no buffered mouse read";
         case kViewPeek: return "unread input unavailable";
         case kViewLearning: return "learning sensitivity";

@@ -22,7 +22,7 @@ struct Made {
     static constexpr std::uint64_t kBase = 0x140000000;
     std::vector<std::uint8_t> bytes = std::vector<std::uint8_t>(kRdata + kRdataSize + 0x1000, 0);
     std::uint32_t string_at = 0x4800, record_at = 0x6000, bool_at = 0x3000, class_at = 0x2800;
-    std::uint32_t functions[kPatternCount] = {0x1100, 0x1200, 0x1400, 0x1500};
+    std::uint32_t functions[kPatternCount] = {0x1100, 0x1200, 0x1400, 0x1500, 0x1700, 0x1800, 0x1a00};
     static constexpr std::uint32_t kTable = 0x4100;
 
     template <class T> void put(std::uint32_t at, T v) { std::memcpy(&bytes[at], &v, sizeof v); }
@@ -56,6 +56,9 @@ struct Made {
     }
     Made() {
         for (int i = 0; i < kPatternCount; ++i) put_pattern(i, functions[i]);
+        put<std::int32_t>(functions[4] + kUpdatesSendAt, static_cast<std::int32_t>(functions[5] - (functions[4] + kUpdatesSendAt + 4)));
+        bytes[functions[5] + kSendSceneCallAt] = 0xE8;
+        put<std::int32_t>(functions[5] + kSendSceneCallAt + 1, static_cast<std::int32_t>(functions[6] - (functions[5] + kSendSceneCallAt + 5)));
         put<std::int32_t>(functions[0] + 16, static_cast<std::int32_t>(kTable - (functions[0] + 20)));
         put<std::uint64_t>(kTable + kSlotCalcSceneView * 8, kBase + functions[1]);
         put<std::uint64_t>(kTable + kSlotInitOptions * 8, kBase + functions[2]);
@@ -64,9 +67,16 @@ struct Made {
             for (int twice = 0; twice < 2; ++twice) register_class(c && twice ? class_name[c] : class_name[c] = text(detail::kClasses[c], (std::wcslen(detail::kClasses[c]) + 1) * 2), 0xA000 + c * 8);
         for (int n = 0; n < detail::kNameCount; ++n) {
             if (n == detail::kCache) record_at += detail::kSameClass + 0x100;
+            if (n == detail::kViewTarget) continue;
             names[n] = name(detail::kWanted[n].name);
             records[n] = property(names[n], detail::kWanted[n].kind, static_cast<std::uint16_t>(0x100 + n * 8), static_cast<std::uint8_t>(1 << (n % 8)));
         }
+        const auto end = record_at;
+        record_at = records[detail::kCache] + 0x24 * 8 * 4;  // (ViewTarget: beside its class's CameraCachePrivate)
+        while (bytes[record_at + 0x18]) record_at += 0x48;
+        names[detail::kViewTarget] = name("ViewTarget");
+        records[detail::kViewTarget] = property(names[detail::kViewTarget], detail::kStruct, 0x340);
+        record_at = std::max(end, record_at);
         property(names[detail::kPawn], detail::kObject, 0);  // (a function's parameter of the same name)
         record_at += detail::kSameClass + 0x100;
         property(names[detail::kPawn], detail::kObject, 0x888);  // (another class's)
@@ -89,6 +99,9 @@ void test_finding() {
     { Made m; m.put_pattern(1, 0x2000); EXPECT(!m.find(l).empty(), "a function found twice"); }
     { Made m; m.bytes[m.functions[3] + 60] ^= 1; EXPECT(!m.find(l).empty(), "a function changed"); }
     { Made m; m.put<std::uint64_t>(Made::kTable + kSlotProjectionData * 8, Made::kBase + 0x1200); EXPECT(!m.find(l).empty(), "another function in a slot"); }
+    { Made m; m.put<std::int32_t>(m.functions[4] + kUpdatesSendAt, 0x40); EXPECT(!m.find(l).empty(), "the render updates send by another function"); }
+    { Made m; m.bytes[m.functions[5] + kSendSceneCallAt] = 0x90; EXPECT(!m.find(l).empty(), "the sending does not reach the scene"); }
+    { Made m; m.bytes[m.functions[5] + 112] ^= 0x10; EXPECT(!m.find(l).empty(), "the place in the world kept elsewhere"); }
     { Made m; m.put<std::int32_t>(m.functions[0] + 16, 0x7000000); EXPECT(!m.find(l).empty(), "a table outside the constants"); }
     { Made m; m.register_class(m.class_name[2], 0xB000); EXPECT(!m.find(l).empty(), "two classes of one name"); }
     { Made m; m.bytes[m.names[detail::kFpType]] = 'X'; EXPECT(!m.find(l).empty(), "a property gone"); }
@@ -175,7 +188,7 @@ void test_adapter() {
     EXPECT(stalker2_matches(GameInfo{L"D:\\x\\Stalker2-Win64-Shipping.exe"}) && !stalker2_matches(GameInfo{L"D:\\x\\Stalker2.exe"}) &&
            !stalker2_matches(GameInfo{L"AnomalyDX11AVX.exe"}) && !stalker2_matches(GameInfo{L""}), "the game's exe, and no other");
     const auto a = stalker2_create();
-    EXPECT(a->capabilities() == (kCapForegroundMouse | kCapInputFeed | kCapFirstPerson), "the mouse and the hands; no camera, no HUD, no view turn");
+    EXPECT(a->capabilities() == (kCapForegroundMouse | kCapInputFeed | kCapFirstPerson | kCapViewTurn), "the mouse, the hands and the view turn; no camera, no HUD");
     PlaneSignal by;
     EXPECT(a->first_person_plane(by) && by.source == PlaneSignal::kDepth, "the hands by depth until the game's own mark is known");
     EXPECT(!needs_draw_events(a->capabilities(), PlaneSignal::kDepth) && !needs_draw_events(a->capabilities(), PlaneSignal::kStencil) &&
@@ -210,10 +223,12 @@ int real(const wchar_t* path) {
     if (!why.empty()) { std::printf("FAIL real exe: %s\n", why.c_str()); return 1; }
     std::printf("real exe: found in %.0f ms\n  table %x: CalcSceneView %x, InitOptions %x, GetProjectionData %x\n  classes: controller %x, scene %x, primitive %x, "
                 "skeletal %x, input settings %x\n  controller: rotation %x, pawn %x, camera manager %x (cache %x)\n  component: root %x, parent %x, children %x, relative "
-                "location %x, first-person type %x, only owner %x/%x\n  view: first-person fov %x, scale %x, used %x/%x\n  input settings: smoothing %x/%x\n",
+                "location %x, first-person type %x, only owner %x/%x\n  to the renderer: updates %x, "
+                "send %x, scene %x; view target %x\n  view: first-person fov %x, scale %x, used %x/%x\n  input settings: smoothing %x/%x\n",
                 double(b.QuadPart - a.QuadPart) * 1e3 / double(f.QuadPart), l.vtable, l.calc_scene_view, l.init_options, l.projection_data, l.player_controller_class,
                 l.scene_class, l.primitive_class, l.skeletal_class, l.input_settings_class, l.control_rotation, l.pawn, l.camera_manager, l.camera_cache, l.root,
-                l.attach_parent, l.attach_children, l.relative_location, l.first_person_type, l.only_owner_see.offset, l.only_owner_see.mask, l.first_person_fov,
+                l.attach_parent, l.attach_children, l.relative_location, l.first_person_type, l.only_owner_see.offset, l.only_owner_see.mask,
+                l.render_updates, l.send_transform, l.scene_update, l.view_target, l.first_person_fov,
                 l.first_person_scale, l.use_first_person.offset, l.use_first_person.mask, l.mouse_smoothing.offset, l.mouse_smoothing.mask);
     return 0;
 }

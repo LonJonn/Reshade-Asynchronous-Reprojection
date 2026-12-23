@@ -363,6 +363,7 @@ void Producer::time_report(ID3D12CommandQueue* queue) {
 }
 
 void Producer::on_constants(std::uint64_t frame, const Camera& camera) {
+    if (input_feed::lost_image(frame)) return;  // (E048: which view it shows is not known: as an image without a camera, not handed over)
     std::lock_guard lock(mutex_);
     note_frame(frame);
     if (!ready()) return;
