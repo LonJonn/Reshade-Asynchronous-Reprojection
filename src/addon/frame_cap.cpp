@@ -301,7 +301,7 @@ void control(bool capping) {
 
 }  // namespace
 
-void frame_cap_after_present(command_queue* queue, bool enabled, bool generation) {
+void frame_cap_after_present(command_queue* queue, bool enabled) {
     if (!queue || !ensure_fence(queue)) return;
     const std::int64_t now = qpc();
     const std::uint64_t v = ++g.next;
@@ -327,11 +327,11 @@ void frame_cap_after_present(command_queue* queue, bool enabled, bool generation
         else if (!g.reflex_off_since) g.reflex_off_since = now;
         std::lock_guard<std::mutex> lock(g.status_mutex);
         g.status.reflex = g.reflex;
-        if (g.reflex || !enabled || generation) g.status.active = false;
+        if (g.reflex || !enabled) g.status.active = false;
     }
     // (Reflex off for 5 s first: a game switches it on a few seconds after its first frames)
     const bool reflex_off = g.reflex_off_since && now - g.reflex_off_since > static_cast<std::int64_t>(5.0 * qpc_frequency());
-    const bool capping = enabled && !generation && reflex_off;
+    const bool capping = enabled && reflex_off;
     std::int64_t release = now;
     double cap_wait_ms = 0.0;
     if (capping && g.ctrl.interval() > 0.0 && g.last_release) {

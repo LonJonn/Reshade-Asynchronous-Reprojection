@@ -37,7 +37,6 @@
 #include <algorithm>
 #include <cmath>
 #include <atomic>
-#include <thread>
 #include <cstdio>
 #include <initializer_list>
 #include <string>
@@ -161,24 +160,6 @@ bool launch_through_explorer(const std::wstring& path, const std::wstring& args,
 // the usual way instead)
 std::uint64_t g_explorer_tick = 0;
 bool g_explorer_failed = false;
-// E033: cached opt-in state (ReShade.ini [FrameWarp] NvidiaHybrid=1, or FW_NVIDIA_HYBRID=1 when INI key absent).
-// Updated at device init (before any draw) and at presenter launch so g_vm_wanted never races launch_presenter.
-std::atomic<bool> g_nvidia_hybrid_opt_in{false};
-
-bool sync_nvidia_hybrid_opt_in() {
-    char value[8] = {};
-    size_t size = sizeof(value);
-    bool on = false;
-    if (reshade::get_config_value(nullptr, "FrameWarp", "NvidiaHybrid", value, &size)) {
-        on = value[0] == '1';
-    } else {
-        wchar_t env[4] = {};
-        on = GetEnvironmentVariableW(L"FW_NVIDIA_HYBRID", env, 4) == 1 && env[0] == L'1';
-    }
-    g_nvidia_hybrid_opt_in.store(on, std::memory_order_relaxed);
-    return on;
-}
-
 void launch_presenter() {
     if (g_presenter_launched) {
         if (!g_explorer_tick) return;
@@ -216,7 +197,6 @@ void launch_presenter() {
         const wchar_t text[2] = {static_cast<wchar_t>(c), 0};
         SetEnvironmentVariableW(key.wenv, c ? text : nullptr);
     }
-    sync_nvidia_hybrid_opt_in();
     // (detailed diagnostics on at launch: the presenter's log from its first line - see its set_diagnostics)
     SetEnvironmentVariableW(L"FW_DIAG", g_producer && g_producer->shared() && g_producer->shared()->settings.record_diagnostics ? L"1" : nullptr);
     // (the same switches on the command line for a presenter Explorer starts - its environment is Explorer's)
@@ -641,7 +621,6 @@ void attach_swapchain(swapchain* sc) {
         shared->settings.gpu_priority = static_cast<std::uint32_t>(std::clamp(saved("GpuPriority"), 0, 2));
         shared->settings.use_controller = saved("Controller") != 0;
         load_persisted(shared->settings, settings_reset);
-        sync_nvidia_hybrid_opt_in();
         // What the presenter found out about the game's own camera in an earlier run (Shared::game_camera_check).
         InterlockedExchange(&shared->game_camera_check, std::clamp(saved("GameCameraCheck"), 0, 2));
     }
@@ -841,10 +820,7 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
         fw::ui_layer::on_present(chain, aside.discovery);
         {
             const auto& sh = *g_producer->shared();
-            // (paused too while the game's frame generation hands the frames over - generation_active, the presents' own test:
-            // its comparison and the learned point's HUD go only with a present's frame, so nothing it does could reach the
-            // presenter. Returnal with DLSS FG: candidates tried for nothing, copies taken every frame. A learned point is kept.)
-            // (and while the ReShade menu is open: it is drawn on the picture the comparison reads, and taken for HUD - EDF6's saved
+            // (paused too while the ReShade menu is open: it is drawn on the picture the comparison reads, and taken for HUD - EDF6's saved
             // point dropped when the menu was opened and closed while turning)
             {   // (Relearn: also what was found of how the game draws its HUD - hud_learn drops its point itself)
                 static std::uint32_t relearn_seen = 0;
@@ -857,7 +833,7 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
                 }
             }
             // (and while a trusted game adapter gives the HUD that is used - the HUD layers on: nothing learned would be)
-            fw::hud_learn::on_present(chain, fw::hud_learn_on(sh.settings), g_producer->game_gives_hud() || g_producer->generation_active() || sh.overlay_open != 0 ||
+            fw::hud_learn::on_present(chain, fw::hud_learn_on(sh.settings), g_producer->game_gives_hud() || sh.overlay_open != 0 ||
                                           (aside.learning && fw::hud_layers_on(sh.settings)),
                                       sh.presenter.hud_learn_pick,
                                       sh.presenter.hud_learn_fail, sh.settings.hud_relearn + sh.presenter.bench_relearn,
@@ -899,7 +875,7 @@ void on_finish_present(command_queue* queue, swapchain* chain) {
     if (queue && game_chain && frame_presented && g_producer && g_producer->shared()) {
         auto* sh = g_producer->shared();
         fw::game_cost::Scope cost(fw::game_cost::kPacingCap);
-        fw::frame_cap_after_present(queue, sh->settings.frame_cap != 0 && sh->settings.enabled != 0, g_producer->generation_active());
+        fw::frame_cap_after_present(queue, sh->settings.frame_cap != 0 && sh->settings.enabled != 0);
         const fw::FrameCapStatus cap = fw::frame_cap_status();
         sh->hooks.cap_active = cap.active; sh->hooks.cap_reflex = cap.reflex; sh->hooks.cap_gpu_bound = cap.gpu_bound;
         sh->hooks.cap_fps = cap.cap_fps; sh->hooks.cap_game_fps = cap.game_fps;
@@ -967,8 +943,7 @@ void on_reshade_present(effect_runtime* runtime) {
     const auto token = g_producer->begin_present(bb, reinterpret_cast<ID3D12GraphicsCommandList*>(cl->get_native()));
     queue->flush_immediate_command_list();
     g_producer->finish_present(reinterpret_cast<ID3D12CommandQueue*>(queue->get_native()), token);
-    // (with the game's frame generation on, frames are handed over where its images are made, not here)
-    if ((token || g_producer->generation_active()) && g_producer->shared()->settings.enabled && !presenter_running()) launch_presenter();
+    if (token && g_producer->shared()->settings.enabled && !presenter_running()) launch_presenter();
 }
 
 const char* format_name(std::uint32_t f) {
@@ -1723,8 +1698,6 @@ void draw_overlay(effect_runtime*) {
                 const auto& lh = g_producer->shared()->hooks;
                 if (g_producer->game_gives_hud())  // (see hud_learn::on_present: nothing tried or copied meanwhile)
                     ImGui::TextDisabled("HUD learning: paused - the game gives its HUD itself%s", lh.learn_locked ? " (a learned point kept)" : "");
-                else if (g_producer->generation_active())
-                    ImGui::TextDisabled("HUD learning: paused - not possible with the game's frame generation on%s", lh.learn_locked ? " (a learned point kept)" : "");
                 else if (lh.learn_locked)
                     ImGui::TextDisabled("HUD learning: learned (%08x), the HUD taken from there on %u frames", lh.learn_locked, lh.learn_used);
                 else
@@ -2074,13 +2047,11 @@ void register_callbacks() {
             if (g_producer && g_producer->shared() && fw::hud_layers_on(g_producer->shared()->settings))
                 g_producer->on_hud_before_d3d11(reinterpret_cast<ID3D11Resource*>(picture), kind, reinterpret_cast<ID3D11DeviceContext*>(context));
         },
-        // (the viewmodel mask: built in - wanted while reprojection is on with XPAR's own engine, or with the opt-in
-        // E033 NVIDIA hybrid when NvidiaHybrid=1 / FW_NVIDIA_HYBRID=1; and its coverage with the frame)
+        // (the viewmodel mask: built in - wanted while reprojection is on, and its coverage with the frame. Not while NVIDIA's warp
+        // is unavailable (status 1): the game is shown unwarped then and nothing reads it. Read at each draw: back with the status)
         []() {
             const fw::Shared* sh = g_producer ? g_producer->shared() : nullptr;
-            return sh && sh->settings.enabled &&
-                   (sh->settings.warp_engine == 1 ||
-                    (g_nvidia_hybrid_opt_in.load(std::memory_order_relaxed) && sh->settings.warp_engine == 0));
+            return sh && sh->settings.enabled && sh->presenter.latewarp != 1;
         },
         [](std::uint64_t texture, std::uint64_t, float lo, float hi) {
             if (g_producer) g_producer->on_viewmodel_d3d11(reinterpret_cast<ID3D11Texture2D*>(texture), lo, hi);

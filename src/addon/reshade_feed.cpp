@@ -120,15 +120,10 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
     // the start or in the middle of a session), and it is out from the first frame an upscaler gives. It
     // starts after 600 frames without any, so that a game whose upscaler is on does not see it while it
     // loads or in a short pause; what was learned from the one source is dropped for the other (presenter).
-    // Not while the game's frame generation is in use either: its frames come from there (the generated images
-    // are taken for the game's own frames), and the feed - run per presented image, on frame generation's own
-    // present thread - would fill the frame slots with frames of its own, leaving the generated images nowhere
-    // to go (Cyberpunk 2077 with FSR frame generation and DLSS not running: nothing shown at all).
-    const bool wanted = p->shared()->settings.enabled && !p->game_depth_seen() && !p->generation_active();
+    const bool wanted = p->shared()->settings.enabled && !p->game_depth_seen();
     if (!g.scanned) scan(runtime);
     // The camera search also while an upscaler gives depth and motion but not the game's camera (NGX or FSR without Streamline): the camera is
-    // estimated there otherwise. Its values go with the frame the present closes (Producer::set_present_matrices) - with the game's frame
-    // generation, with the frame whose images were taken last (its presents are frame generation's). Paused once the game's own camera
+    // estimated there otherwise. Its values go with the frame the present closes (Producer::set_present_matrices). Paused once the game's own camera
     // comes (Streamline). (Off during frame generation until 2026-11-13: Returnal's camera stayed estimated while it ran.)
     const bool upscaler_search = p->shared()->settings.enabled && !wanted && p->upscaler_camera_estimated();
     if (wanted) { track_depth_buffers(); search_on(); } else release_depth_choice(runtime);
@@ -147,8 +142,8 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
     static unsigned s_said = 0;
     if ((!wanted || g.waited < 600) && ++s_said % 300 == 0) {
         char text[200];
-        std::snprintf(text, sizeof(text), "XPAR: ReShade feed waiting: on %d, the game's depth seen %d, frame generation %d, depth buffers bound a frame %.0f, frames of a 3D scene %u of 600, XPAR.fx %d",
-                      int(p->shared()->settings.enabled), int(p->game_depth_seen()), int(p->generation_active()), depth_binds_per_frame(), g.waited, int(g.feed.handle != 0));
+        std::snprintf(text, sizeof(text), "XPAR: ReShade feed waiting: on %d, the game's depth seen %d, depth buffers bound a frame %.0f, frames of a 3D scene %u of 600, XPAR.fx %d",
+                      int(p->shared()->settings.enabled), int(p->game_depth_seen()), depth_binds_per_frame(), g.waited, int(g.feed.handle != 0));
         fw::diag_log(reshade::log::level::info, text);
     }
     if (!wanted) {
