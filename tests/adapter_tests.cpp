@@ -4,6 +4,7 @@
 #include "addon/adapters/host_logic.hpp"
 #include "addon/adapters/rtti.hpp"
 #include "addon/adapters/xray.hpp"
+#include "addon/adapters/stalker2_first_person.hpp"
 #include "addon/adapters/xray_view_layout.hpp"
 #include "addon/input_feed.hpp"
 #include "addon/ui_layer_aside.hpp"
@@ -12,6 +13,7 @@
 #include "presenter/mouse_arbiter.hpp"
 #include "shared/input_feed.hpp"
 #include "shared/direct_camera.hpp"
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <map>
@@ -1137,7 +1139,86 @@ void test_capability_loss_and_return_session() {
     host.shutdown();
 }
 
+// (E048) S.T.A.L.K.E.R. 2's first-person mark: the setting's words, an exact mark's judgement, and the gap in the distances.
+PlaneMeasure distances(std::initializer_list<std::array<float, 3>> parts, float world = 0, float carried = 0) {  // {from cm, to cm, pixels}
+    PlaneMeasure m;
+    m.pixels = 1720 * 720;
+    for (const auto& p : parts) {
+        const int a = std::min(47, int(std::log2(p[0]) * 6)), b = std::min(47, int(std::log2(p[1]) * 6));
+        for (int i = a; i <= b; ++i) {
+            auto& bin = m.bins[i];
+            bin.pixels += std::uint32_t(p[2] / float(b - a + 1));
+            bin.world = std::uint32_t(float(bin.pixels) * world);
+            bin.carried = std::uint32_t(float(bin.pixels) * carried);
+        }
+    }
+    return m;
+}
+void test_stalker2_first_person() {
+    PlaneSignal s;
+    EXPECT(parse_plane_signal("stencil:0xC0:0x40:-1", s) && s.source == PlaneSignal::kStencil && s.mask == 0xC0 && s.value == 0x40 && s.jitter_sign == -1, "a stencil value");
+    EXPECT(parse_plane_signal("target3.a:3:2", s) && s.source == PlaneSignal::kTarget && s.target == 3 && s.channel == 3 && s.min_targets == 7 && s.jitter_sign == 0, "a target's bits");
+    EXPECT(parse_plane_signal("target3.a:3:2:0:1", s) && s.frames_late == 1 && parse_plane_signal("target3.a:3:2:1:0", s) && s.frames_late == 0 && s.jitter_sign == 1, "...the camera a frame late");
+    const PlaneSignal before = s;
+    for (const char* bad : {"", "stencil", "stencil:0x40", "stencil:0:0", "stencil:0x40:0x80", "stencil:x:1", "stencil:1:1:2", "stencil:1:1:1:1", "target1.r:1:1:1:2", "target1.r:1:1:1:1:1", "target9.r:1:1", "target1.x:1:1", "target1:1:1", "depth:1"})
+        EXPECT(!parse_plane_signal(bad, s) && s.target == before.target, "refused: '%s'", bad);
+    set_stalker2_signal("");
+    EXPECT(Stalker2FirstPerson().capability() == kCapFirstPerson && Stalker2FirstPerson().plane(s) && s.source == PlaneSignal::kDepth && s.near_distance == 0, "by depth, and nothing marked yet");
+    set_stalker2_signal("stencil:0xC0:0x40");
+    Stalker2FirstPerson exact;
+    EXPECT(exact.plane(s) && s.source == PlaneSignal::kStencil && s.near_distance > 64, "the exact mark replaces it");
+    set_stalker2_signal("");
+    EXPECT(stalker2_exe({L"D:\\x\\Stalker2-Win64-Shipping.exe"}) && !stalker2_exe({L"re9.exe"}) && !stalker2_exe({L"AnomalyDX11AVX.exe"}), "its executable only");
+
+    // An exact mark.
+    PlaneMeasure good{921600, 54000, 54000, 54100, 0.022f, 0.04f, 54000, 53800, 100, 100, 50, {}};
+    float lo = 0, hi = 0;
+    EXPECT(!exact.depth(lo, hi), "nothing before the first measurement");
+    EXPECT(exact.measured(good) == Verdict::kConfirmed && exact.depth(lo, hi) && lo < 0.022f && hi > 0.04f, "hands: whole, near, carried by the camera");
+    auto with = [&](auto change) { PlaneMeasure m = good; change(m); return m; };
+    EXPECT(exact.measured(with([](PlaneMeasure& m) { m.marked_tested = m.marked_carried = m.marked_world = 0; })) == Verdict::kNotSeen && exact.depth(lo, hi), "at rest: shown, proves nothing");
+    EXPECT(exact.measured(with([](PlaneMeasure& m) { m.marked_world = 50000; m.marked_carried = 1000; })) == Verdict::kContradicted && !exact.depth(lo, hi), "moving as the scenery");
+    EXPECT(exact.measured(with([](PlaneMeasure& m) { m.rest_tested = m.rest_carried = 9000; })) == Verdict::kContradicted && !exact.depth(lo, hi), "part of the weapon not marked");
+    EXPECT(exact.measured(with([](PlaneMeasure& m) { m.marked = m.marked_near = 20; })) == Verdict::kNotSeen && !exact.depth(lo, hi), "no hands");
+
+    // By depth.
+    const auto hip = distances({{3.5f, 16, 87000}, {198, 250, 600000}}), aimed = distances({{3.5f, 25.7f, 87000}, {236, 250, 400000}});
+    for (const auto* m : {&hip, &aimed}) {
+        const DepthGap g = find_depth_gap(*m);
+        EXPECT(g.limit > g.weapon_far && g.guard > g.limit && g.guard < g.scenery && g.marked > 85000, "as captured: weapon to %.1f, marked to %.1f, empty to %.1f, scenery %.1f", g.weapon_far, g.limit, g.guard, g.scenery);
+    }
+    EXPECT(find_depth_gap(distances({{3.5f, 25, 87000}, {60, 250, 900000}})).limit > 25, "a wall at 60 cm");
+    EXPECT(find_depth_gap(distances({{3.5f, 25, 87000}, {30, 250, 900000}})).limit == 0, "a wall at 30 cm: no clear gap, no mask");
+    const auto rifle = distances({{3.5f, 45, 120000}, {150, 250, 900000}}), turned = distances({{3.5f, 45, 120000}, {150, 250, 0}}, 0, 0.95f);
+    EXPECT(find_depth_gap(rifle).limit == 0 && carried_reach(rifle) == 0, "a longer weapon, at rest: could as well be a table");
+    EXPECT(find_depth_gap(rifle, carried_reach(turned)).limit > 45, "...once a turn has shown it: whole");
+    EXPECT(find_depth_gap(distances({{3.5f, 25, 87000}, {33, 50, 200000}, {200, 250, 400000}})).limit == 0, "a post close behind the weapon: nothing, though there is a gap behind it");
+    const DepthGap post = find_depth_gap(distances({{3.5f, 25, 87000}, {42, 50, 200000}, {200, 250, 400000}}));
+    EXPECT(post.limit > 25 && post.limit < 40, "a post further off: marked only up to it (%.1f)", post.limit);
+    EXPECT(carried_reach(distances({{3.5f, 45, 120000}}, 0.95f)) == 0, "a turn that carries nothing shows no reach");
+    EXPECT(find_depth_gap(distances({{3.5f, 100, 120000}, {180, 250, 900000}}), 36).limit == 0, "longer than any known: no mask rather than half of it");
+    EXPECT(find_depth_gap(distances({{3.5f, 6, 40000}, {12, 25, 40000}, {60, 250, 900000}})).limit > 25, "hands and weapon apart: the wider gap is the scenery's");
+    EXPECT(find_depth_gap(distances({{40, 60, 90000}, {200, 250, 400000}})).limit == 0, "no weapon, a crate in front: nothing");
+    EXPECT(find_depth_gap(distances({{198, 250, 400000}})).limit == 0, "no weapon: nothing");
+    EXPECT(find_depth_gap(distances({{4, 20, 900000}})).limit == 0, "the picture full of it: nothing");
+    EXPECT(find_depth_gap(distances({{3.5f, 25, 87000}, {198, 250, 400000}}, 0.9f)).limit == 0, "near things moving as the scenery: nothing");
+    EXPECT(find_depth_gap(PlaneMeasure{}).limit == 0, "nothing measured: nothing");
+    Stalker2FirstPerson first{PlaneSignal{PlaneSignal::kDepth}};
+    for (int i = 0; i < 3; ++i) EXPECT(first.measured(hip) == Verdict::kNotSeen && !first.depth(lo, hi), "at rest: proves nothing; not yet used");
+    first.measured(hip);
+    EXPECT(first.depth(lo, hi) && first.plane(s) && s.near_distance > 16 && s.gap > s.near_distance && s.gap < 198, "four clear ones: used");
+    EXPECT(first.measured(distances({{3.5f, 25, 87000}, {198, 250, 400000}}, 0, 0.95f)) == Verdict::kConfirmed, "carried by the turning camera: that counts for it");
+    EXPECT(first.measured(distances({{3.5f, 25, 87000}, {27, 250, 900000}}, 0, 0.95f)) == Verdict::kNotSeen && !first.depth(lo, hi) && first.plane(s) && s.near_distance == 0, "up against a wall: off at once, not held against it");
+    first.measured(hip);
+    EXPECT(!first.depth(lo, hi), "...and not back on one frame");
+    for (int i = 0; i < 3; ++i) first.measured(hip);
+    EXPECT(first.depth(lo, hi), "...but on four");
+    first.reset();
+    EXPECT(!first.depth(lo, hi) && first.plane(s) && s.near_distance == 0, "a new session starts with nothing");
+}
+
 int main() {
+    test_stalker2_first_person();
     test_view_layout();
     test_camera_update();
     test_forecast_report();

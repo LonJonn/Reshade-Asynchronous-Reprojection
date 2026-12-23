@@ -6,6 +6,8 @@
 #include "shared/foreground_mouse.hpp"
 #include <functional>
 
+namespace fw { struct FrameTap; }
+
 namespace fw::adapters::host {
 
 // Where kCapHud's outputs go: (picture, kind, context) as Producer::on_hud_before_d3d11 takes them (HudBefore's values).
@@ -23,6 +25,10 @@ using ViewmodelSink = std::function<void(std::uint64_t texture, std::uint64_t co
 // the game's mouse reads is installed; each present tells input_feed whether it may turn the view (the capability given).
 // Off from the start: no hook is installed.
 using FeedWanted = std::function<bool()>;
+
+// The same on Direct3D 12, from a plane the game writes instead of draws (plane_source.hpp): for Producer::set_frame_tap once init is
+// done. nullptr: the game's adapter knows no such plane.
+FrameTap* viewmodel_tap();
 
 void init(HudSink hud_sink, ViewmodelWanted viewmodel_wanted = nullptr, ViewmodelSink viewmodel_sink = nullptr, FeedWanted feed_wanted = nullptr);
 void shutdown();

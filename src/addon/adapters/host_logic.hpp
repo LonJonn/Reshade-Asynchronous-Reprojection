@@ -161,6 +161,15 @@ public:
     bool first_person_depth(float& lo, float& hi) const {
         return gives(kCapFirstPerson) && adapter_->first_person_depth(lo, hi) && lo >= 0 && hi <= 1 && hi > lo;
     }
+    // Direct3D 12: the plane to copy and measure - while checked too, not once let go - and a frame's measurement judged.
+    bool first_person_plane(PlaneSignal& s) const {
+        return adapter_ && !faulted_ && (enabled_ & kCapFirstPerson) && first_.state() != Health::kDetached && adapter_->first_person_plane(s) &&
+               (s.source == PlaneSignal::kDepth || (s.source != PlaneSignal::kNone && s.mask != 0));
+    }
+    std::string first_person_note() const { return adapter_ && !faulted_ ? adapter_->first_person_note() : ""; }
+    void first_person_measured(const PlaneMeasure& m) {
+        if (adapter_ && !faulted_ && (enabled_ & kCapFirstPerson)) first_.add(adapter_->first_person_measured(m));
+    }
     // (E030) Whether draws on `context` may change what the adapter says (GameAdapter::draws_matter); no adapter or faulted:
     // true - the host then passes them on as before, and dispatch drops them.
     bool draws_matter(std::uint64_t context) const { return !adapter_ || faulted_ || adapter_->draws_matter(context); }

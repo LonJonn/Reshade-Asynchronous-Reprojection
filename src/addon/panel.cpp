@@ -17,6 +17,7 @@
 #include "addon/reshade_feed.hpp"
 #include "addon/streamline_hooks.hpp"
 #include "addon/viewmodel_cover.hpp"
+#include "addon/viewmodel_cover12.hpp"
 #include "shared/direct_camera.hpp"
 #include "shared/game_input.hpp"
 #include "shared/input_feed.hpp"
@@ -575,6 +576,8 @@ void Panel::adapter_tab() {
             }
             text = why ? std::string("Not in use now: ") + why + "." : rate;
         }
+        if (running && part.cap == fw::adapters::kCapFirstPerson && fw::viewmodel_cover12::stats().by_depth)
+            text += " In this game the outline goes by distance: not exact at its edges, and off while something else is as near as the weapon.";
         note((text + " " + part.off).c_str());
     }
     ImGui::EndDisabled();
@@ -603,7 +606,10 @@ void Panel::adapter_details() {
     // its counters; the predictive view's turn)
     if (s.viewmodel_mask) {
         const auto c = fw::viewmodel_cover::stats();
-        if (!c.in_use)
+        if (const auto c12 = fw::viewmodel_cover12::stats(); c12.taken || c12.covered)
+            ImGui::TextDisabled("Weapon outline, game (Direct3D 12): %u planes at %ux%u, %u coverages at %ux%u, GPU %.3f ms%s%s", c12.taken, c12.plane_w, c12.plane_h,
+                                c12.covered, c12.width, c12.height, c12.take_ms + c12.measure_ms + c12.cover_ms, *c12.reason ? " | " : "", c12.reason);
+        else if (!c.in_use)
             ImGui::TextDisabled("Weapon outline not in use: %s", c.reason);
         else
             ImGui::TextDisabled("Weapon outline, game: %u draw%s again at %ux%u, %ux samples, GPU %.3f ms, p95 %.3f", c.draws,

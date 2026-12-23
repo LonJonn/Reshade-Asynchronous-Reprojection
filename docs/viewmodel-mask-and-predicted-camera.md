@@ -52,6 +52,35 @@ excluding incomplete and disjoint samples.
 The weapon is held as the game's frame has it; its own sway and animation step at the game's frame
 rate.
 
+### Direct3D 12: a plane the game writes, or distance (E044, E048)
+
+On Direct3D 12 the draws cannot safely be recorded again: a command list's bound state cannot be read back. Instead
+`viewmodel_cover12` turns something each rendered pixel already has into the coverage. `adapters/plane_source.hpp` measures it on
+each frame against the depth and motion, and hands nothing over until 30 turning frames confirm that it stands with the camera.
+An adapter names one of three sources (`PlaneSignal`):
+
+- **Its stencil, or some bits of a G-buffer target.** One value of it marks the models. This is exact per rendered pixel.
+  On test frames the edge lies 0.23 output pixels off on average with the jitter's sign known.
+- **Distance** (`kDepth`). Whatever lies nearer than an empty gap in the frame's distances is marked. This is **not exact**: it knows
+  how far a thing is, not what it is. The edge follows the rendered resolution, so antialiased pixels do not get their true share.
+
+S.T.A.L.K.E.R. 2 uses distance (`adapters/stalker2_first_person.cpp`) until its exact signal is known. There is no mask, and the
+frame goes the ordinary way, when:
+
+- the gap is under 1.41 times the distance: up against a wall, or tall grass around the weapon;
+- the weapon reaches past 28.5 cm (the captures: 16 at the hip, 26 aimed) and no turn has shown yet that it stands with the camera;
+- near pixels move with the scenery, or something past the gap stands with the camera too;
+- four measurements in a row have not yet found the gap.
+
+The choice is made from numbers two or three frames old, so each frame also checks itself on the GPU: something in the gap, or a third
+more marked than before, and that frame's coverage comes out empty.
+
+To find the exact signal, start the game with detailed diagnostics on and press Ctrl+Shift+D once per shot. Then run
+`tools/fp_probe_report.py --first-person-only <file>=hands|none ...` on the `FrameWarp\captures\fp_probe_<n>.fwp` files. It prints an
+`AdapterFirstPersonSignal` line for `[FrameWarp]`, or says what is missing. The same words go into `kSignal`, one line, to make it
+the default. `AdapterFirstPersonSignal=depth` goes back to distance, and `AdapterFirstPerson=0` (the panel's "Exact weapon outline")
+turns the mask off.
+
 ## Predictive view
 
 `CameraUpdate` stores the panel's single choice. Its value does not reset on an update, and neither
