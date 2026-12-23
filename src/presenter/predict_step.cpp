@@ -147,7 +147,16 @@ Prediction LoopState::predict_target_camera(const Settings& settings, double now
         // the room of none: a big smear across the screen every time, in every game, while a turn kept going never had it)
         const bool turning = std::fabs(previous[0]) > kTolerance || std::fabs(previous[1]) > kTolerance ||
                              std::fabs(furthest.yaw) > kTolerance || std::fabs(furthest.pitch) > kTolerance;
-        if (!covered(furthest)) {
+        if (view_mode(source_update.active)) {
+            allowed = latest_covered(oldest, ahead, [&](double t) {
+                const Prediction q = predict(t_camera + t);
+                const double d[2] = {q.yaw, q.pitch};
+                double out = 0;
+                for (int k = 0; k < 2; ++k)
+                    out = std::max({out, d[k] - std::max(0.0, previous[k]) - kTolerance, std::min(0.0, previous[k]) - kTolerance - d[k]});
+                return out;
+            });
+        } else if (!covered(furthest)) {
             double lo = oldest, hi = ahead;
             for (int it = 0; it < 8; ++it) {
                 const double mid = 0.5 * (lo + hi);

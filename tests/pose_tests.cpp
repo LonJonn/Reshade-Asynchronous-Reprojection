@@ -1,4 +1,5 @@
 #include "clip_matrices.hpp"
+#include "presenter/camera_update.hpp"
 #include "presenter/frame_clock.hpp"
 #include "shared/input_feed.hpp"
 #include <deque>
@@ -805,6 +806,14 @@ static void view_target_rules() {
     f.ahead_ms = 100;  // (a picture that stood still once made it so)
     view_target(f, s, false, true, now, now - 4 * ms, freq, unread, t, reason, nullptr, false, true);
     EXPECT(std::fabs(t[0] - 480.0) < 5.0, "never more than 40 ms by itself: %.1f (480)", t[0]);
+    {   // Balanced's covered time (camera_update.hpp): cameras a line of 1 rad/s, the rendered ones at `from`..`to` seconds
+        auto found = [](double from, double to) { return latest_covered(-0.05, 0.05, [&](double x) { return std::max({0.0, x - to, from - x}); }); };
+        EXPECT(found(-1, 1) == 0.05, "all covered: the newest");
+        EXPECT(std::fabs(found(-0.06, 0.012) - 0.012) < 3e-4, "covered up to a time: that time (%.4f)", found(-0.06, 0.012));
+        EXPECT(std::fabs(found(0.02, 0.03) - 0.03) < 3e-4, "covered in the middle only: its newest end, not the oldest time (%.4f)", found(0.02, 0.03));
+        EXPECT(found(0.06, 0.08) == 0.05, "both rendered ahead of all of it: the newest, the nearest to them (%.4f)", found(0.06, 0.08));
+        EXPECT(std::fabs(found(-0.09, -0.07) + 0.05) < 1e-9, "both behind: the oldest");
+    }
     f.ahead_ms = 0;
     view_target(f, s, false, true, now, now - 4 * ms, freq, unread, t, reason, nullptr, false, true);
     EXPECT(std::fabs(t[0] - 120.0) < 1e-6, "shown at or behind its image: the unread counts alone (%.1f)", t[0]);

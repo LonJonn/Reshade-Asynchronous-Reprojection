@@ -28,6 +28,32 @@ inline Prediction from_render(Prediction p, const CameraBasis& render, Vec3 up) 
     return p;
 }
 
+// Balanced (auto_prediction 6): the latest time in [oldest, newest] whose camera lies between the last two rendered ones. outside(t): how
+// far, in radians, the camera of that time is out of them (0: within). A rendered view that was turned ahead leaves the covered stretch
+// in the middle of the range, or beyond it - so it is looked for from the newest time back, not halved from the ends (E053: that went
+// to the oldest time whenever the middle was not covered). None covered: the one least outside, the newest of equals.
+template <typename Outside>
+double latest_covered(double oldest, double newest, Outside&& outside) {
+    constexpr int kSteps = 24;
+    double best = newest, least = outside(newest);
+    if (least <= 0 || !(newest > oldest)) return newest;
+    double later = newest;
+    for (int i = 1; i <= kSteps; ++i) {
+        const double t = newest + (oldest - newest) * i / kSteps, out = outside(t);
+        if (out <= 0) {
+            double lo = t, hi = later;
+            for (int k = 0; k < 5; ++k) {
+                const double mid = 0.5 * (lo + hi);
+                if (outside(mid) <= 0) lo = mid; else hi = mid;
+            }
+            return lo;
+        }
+        if (out < least - 1e-9) { least = out; best = t; }
+        later = t;
+    }
+    return best;
+}
+
 struct RenderHistory {
     CameraBasis previous{};
     bool corrected = false, consecutive = false;
