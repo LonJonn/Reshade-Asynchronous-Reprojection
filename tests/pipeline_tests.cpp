@@ -143,8 +143,6 @@ int main(int argc, char** argv) {
     // (every shader from the pack built in, as in the presenter - none compiled at start: one the pack missed would be)
     std::printf("%s\n", renderer.shader_report().c_str());
     EXPECT(renderer.shader_report().find(" 0 from the cache, 0 compiled") != std::string::npos, "every shader built in");
-    // (FW_WARP_SPLAT=1: every own-warp test with the forward splat)
-    if (std::getenv("FW_WARP_SPLAT")) { renderer.set_warp_splat(true); std::printf("own warp: forward splat\n"); }
     // (the motion analysis with the rig check, as the presenter runs it)
     renderer.set_rig_check(true);
     EXPECT(renderer.open_session(sh.producer_pid, sh.session, error), "open session: %s", error.c_str());
@@ -191,68 +189,6 @@ int main(int argc, char** argv) {
     std::printf("pitch +5 deg: red bar y=%.0f (shift %.1f px, |expected| %.1f)\n", y1, y1 - y0, expected_y);
     EXPECT(std::fabs(std::fabs(y1 - y0) - expected_y) < 4.0, "pitch shift magnitude");
     EXPECT(y1 > y0, "looking up moves the scene down");
-
-    // FrameWarp's own warp engine: the same yaw and pitch shifts as Latewarp, and the scene edge revealed
-    // by the turn is filled (no black band).
-    {
-        auto run_own = [&](double yaw_, double pitch_, double side_ = 0.0) {
-            renderer.begin_frame();
-            const IngestedSource src = renderer.ingest(sh, slot);
-            CameraBasis target = apply_rotation(source, {0, 0, 1}, yaw_, pitch_, source.pos);
-            target.pos = target.pos + target.right * side_;
-            const Mat4 m = clip_source_to_target(projection, view_matrix(source, {}), view_matrix(target, {}));
-            const bool ok = renderer.own_warp(src, true, false, m.data(), true);
-            EXPECT(ok, "own warp ran");
-            renderer.finish_frame(ok, 0);
-            renderer.read_back(true, px, w, h);
-        };
-        run_own(0, 0);
-        const double ox0 = peak(px, w, h, true, 1), oy0 = peak(px, w, h, false, 0);
-        run_own(yaw, 0);
-        const double ox1 = peak(px, w, h, true, 1);
-        // The revealed right edge (turning right) must not be black: the dark background is 0.1.
-        double edge = 0;
-        for (std::uint32_t y = 0; y < h; y += 8) edge += half_to_float(px[(std::size_t(y) * w + (w - 2)) * 4 + 2]);
-        edge /= double((h + 7) / 8);
-        run_own(0, yaw);
-        const double oy1 = peak(px, w, h, false, 0);
-        std::printf("own warp engine: yaw bar x %.0f -> %.0f (shift %.1f, Latewarp %.1f); pitch red bar y %.0f -> %.0f (shift %.1f, Latewarp %.1f); "
-                    "revealed edge brightness %.2f\n", ox0, ox1, ox1 - ox0, x1 - x0, oy0, oy1, oy1 - oy0, y1 - y0, edge);
-        EXPECT(std::fabs(ox0 - x0) <= 1.0 && std::fabs(oy0 - y0) <= 1.0, "own engine: identity matches");
-        EXPECT(std::fabs((ox1 - ox0) - (x1 - x0)) <= 1.5, "own engine: yaw shift matches Latewarp");
-        EXPECT(std::fabs((oy1 - oy0) - (y1 - y0)) <= 1.5, "own engine: pitch shift matches Latewarp");
-        EXPECT(edge > 0.05, "own engine: the revealed edge is filled (%.2f)", edge);
-        // Moving sideways: the shift depends on depth (parallax), like Latewarp's.
-        run_own(0, 0, 50.0);
-        const double oxs = peak(px, w, h, true, 1);
-        // The bar is 1000 units away (depth 0.01, near plane 10): moving 50 units right shifts it left by
-        // (50 / 1000) / aspect * W/2 px - what Latewarp does in the sideways test below.
-        const double own_expected = -(50.0 / 1000.0) / aspect * (W / 2.0);
-        std::printf("own warp engine: sideways move 50 units: bar x %.0f -> %.0f (shift %.1f, expected %.1f)\n", ox0, oxs, oxs - ox0, own_expected);
-        EXPECT(std::fabs((oxs - ox0) - own_expected) <= 1.5, "own engine: sideways parallax uses depth");
-        // GPU time of a presented frame with the own engine vs Latewarp (steady state, no new source).
-        renderer.begin_frame();
-        const IngestedSource steady_src = renderer.ingest(sh, slot);
-        renderer.finish_frame(false, 0);
-        double own_ms = 0, late_ms = 0;
-        for (int i = 0; i < 40; ++i) {
-            auto* l = renderer.begin_frame();
-            const CameraBasis target = apply_rotation(source, {0, 0, 1}, 0.001 * i, 0, source.pos);
-            if (i & 1) {
-                const Mat4 m = clip_source_to_target(projection, view_matrix(source, {}), view_matrix(target, {}));
-                renderer.own_warp(steady_src, true, false, m.data(), true);
-            } else {
-                auto in = renderer.latewarp_inputs(steady_src, true);
-                in.depth_inverted = true;
-                latewarp.evaluate(l, in, false, view_matrix(target, {}), view_matrix(source, {}), projection);
-            }
-            renderer.finish_frame(true, 0);
-            renderer.wait_idle();
-            // The frame timestamps are read back when the frame slot is reused (3 frames later).
-            if (i >= 10) ((i - 3) & 1 ? own_ms : late_ms) += renderer.last_gpu_ms();
-        }
-        std::printf("GPU per presented frame at %ux%u: own engine %.3f ms, Latewarp %.3f ms\n", W, H, own_ms / 15, late_ms / 15);
-    }
 
     // A "rendered frame" evaluation (first use of a new source) must warp exactly like the others:
     // the presenter's first output after every new game frame is such an evaluation.
@@ -392,10 +328,8 @@ int main(int argc, char** argv) {
             if (!renderer.take_motion_fit(fit)) { renderer.begin_frame(); renderer.finish_frame(false, 0); renderer.wait_idle(); }
         EXPECT(fit.frame == 101, "the motion fit comes back with its game frame (%llu, expected 101)", static_cast<unsigned long long>(fit.frame));
         EXPECT(fit.moving > 0.5 * 12 * DH && fit.moving < 2.0 * 12 * DH, "moving pixels = the bar (%.0f)", fit.moving);
-        const Mat4 identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
         renderer.begin_frame();
-        EXPECT(renderer.own_warp(src, true, false, identity.data(), true), "own warp ran");
-        renderer.finish_frame(true, 0);
+        renderer.finish_frame(false, 0);
         renderer.read_back(true, px, w, h);
         const double still_x = peak(px, w, h, true, 1);
         // GPU cost per presented frame: refreshes back to back (a GPU left idle between them clocks down and takes many
@@ -405,13 +339,12 @@ int main(int argc, char** argv) {
             renderer.take_gpu_usage();
             for (int i = 0; i < 200; ++i) {
                 renderer.begin_frame();
-                renderer.own_warp(src, true, false, identity.data(), true);
-                renderer.finish_frame(true, 0);
+                renderer.finish_frame(false, 0);
             }
             renderer.wait_idle();
             for (int i = 0; i < 3; ++i) { renderer.begin_frame(); renderer.finish_frame(false, 0); renderer.wait_idle(); }
             const Renderer::GpuUsage u = renderer.take_gpu_usage();
-            std::printf("GPU per presented frame: %.3f ms\n", u.warps ? float(u.warp_ms / u.warps) : 0.0f);
+            std::printf("GPU per presented frame (unwarped): %.3f ms\n", u.warps ? float(u.warp_ms / u.warps) : 0.0f);
         }
 
         // A refresh with nothing new to show is submitted without drawing or presenting (skip_frame): counted as
@@ -428,9 +361,9 @@ int main(int argc, char** argv) {
             EXPECT(renderer.device()->GetDeviceRemovedReason() == S_OK, "the device is fine after skipped refreshes");
         }
 
+<<<<<<< ours
         // Frame generation (the game's own, used automatically): its generated image is taken where it is
-        // generated, the frame is published once the GPU has run that command list, taken in with the image, and
-        // the warp shows the image (its bar 30 px left of the frame's) or the frame.
+        // generated, the frame is published once the GPU has run that command list, taken in; the image itself is not (the frames alone are shown).
         {
             ComPtr<ID3D12Resource> gen;
             game->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &cd, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(&gen));
@@ -464,26 +397,10 @@ int main(int argc, char** argv) {
             if (g_slot >= 0) {
                 renderer.begin_frame();
                 const IngestedSource gs = renderer.ingest(sh, g_slot);
-                EXPECT(gs.generated == 1 && gs.per_frame == 1, "frame generation: the image is taken in with the frame (%d of %d)", gs.generated,
+                EXPECT(gs.generated == 1 && gs.per_frame == 1, "frame generation: the frame says how many images come with it (%d of %d)", gs.generated,
                        gs.per_frame);
-                renderer.analyze_motion(gs, still.clip_to_prev_clip, 1.0f, 1.0f, true, true, true, false, fid);
-                renderer.prepare_generated(gs, 1.0f, 1.0f, true, true, true);
                 renderer.finish_frame(false, 0);
                 renderer.wait_idle();
-                auto show_gen = [&](int which) {
-                    renderer.begin_frame();
-                    const bool ok = renderer.own_warp(gs, true, false, identity.data(), true, false, which);
-                    renderer.finish_frame(ok, 0);
-                    renderer.read_back(true, px, w, h);
-                };
-                show_gen(0);
-                const double gen_x = peak(px, w, h, true, 1);
-                show_gen(-1);
-                const double real_x = peak(px, w, h, true, 1);
-                std::printf("frame generation: generated image bar x %.0f (expected %.0f), the frame's %.0f (expected %.0f)\n", gen_x, still_x - 30,
-                            real_x, still_x);
-                EXPECT(std::fabs(gen_x - (still_x - 30)) < 2.0, "frame generation: the warp shows the generated image");
-                EXPECT(std::fabs(real_x - still_x) < 2.0, "frame generation: and the frame itself after it");
             }
             // 6x (5 images per frame, one call each): 3 are kept, evenly (1, 3, 5), and the frame is published
             // after the last one only.
@@ -511,13 +428,11 @@ int main(int argc, char** argv) {
                 EXPECT(s6 >= 0 && m6.generated == 3 && m6.per_frame == 5 && m6.gen_index[0] == 1 && m6.gen_index[1] == 3 && m6.gen_index[2] == 5,
                        "frame generation 6x: images 1, 3 and 5 kept, the frame published after the last");
             }
-            // Frame generation off: its textures go (video memory), and come back with it.
-            EXPECT(renderer.has_generated(), "frame generation: its textures are held while it is on");
-            renderer.release_generated();
-            EXPECT(!renderer.has_generated(), "frame generation: its textures released once it is off");
             Sleep(600);  // (frame generation's images stop: presents publish frames again)
             EXPECT(!producer.generation_active(), "frame generation: over half a second after its last image");
         }
+=======
+>>>>>>> theirs
     }
 
     // No-warp mask for games without HUD layers. The camera moves (uniform screen motion `shift` in uv);
@@ -569,16 +484,9 @@ int main(int argc, char** argv) {
         LONG probe_split = 0;
         bool probe_score = false;
         bool turn_rule = false;     // attached: what stays nearly still on screen while the camera turns
-        bool memory = false;        // background memory: updated at ingest, used by the own warp
         LONG strip_half = 8;        // half width of the weapon strip (render px)
-        // The weapon's visible outline reaching past what its motion vectors mark: a white band just left of
-        // the strip, at the weapon's depth, with the scenery's motion vectors.
-        bool fringe = false;
-        int stretch = 0;            // render px the scenery around the character/weapon stretches over
-        bool memory_consecutive = false;
         LONG stripe_phase = -1;     // >= 0: the scenery stripes at this phase (moving with the camera)
         const Camera* analyze_cam = &moving_cam;  // the camera motion the analysis gets
-        bool hud_fill = false;      // own warp: fill behind the HUD from the upscaler's output
         bool near_rule = true;      // attached: near-camera pixels moving against the camera model count
         const D3D12_RECT washed_rect{LONG(W * 3 / 4), LONG(H * 5 / 8), LONG(W * 3 / 4) + 64, LONG(H * 5 / 8) + 64};
         ComPtr<ID3D12Resource> scene_tex, hudless_tex, ui_layer_tex;
@@ -614,11 +522,6 @@ int main(int argc, char** argv) {
             }
             const D3D12_RECT bar{LONG(W / 2) - 4 + bar_dx, 0, LONG(W / 2) + 4 + bar_dx, LONG(H)};
             list->ClearRenderTargetView(rtv, white, 1, &bar);
-            if (fringe) {
-                const LONG fx = LONG(DW / 2);
-                const D3D12_RECT band{LONG((fx - 12) * W / DW), 0, LONG((fx - 9) * W / DW), LONG(H)};
-                list->ClearRenderTargetView(rtv, white, 1, &band);
-            }
             if (horizontal_bar) {
                 const D3D12_RECT segment{LONG(W / 2 - W / 8), LONG(H * 3 / 4), LONG(W / 2 + W / 8), LONG(H * 3 / 4) + 6};
                 const float yellow[4] = {1, 1, 0, 1};
@@ -712,10 +615,6 @@ int main(int argc, char** argv) {
                 const D3D12_RECT strip{bx - strip_half, 0, bx + strip_half, LONG(DH)};
                 list->ClearDepthStencilView(dsv_heap->GetCPUDescriptorHandleForHeapStart(), D3D12_CLEAR_FLAG_DEPTH,
                                             near_strip ? strip_depth : 1e-4f, 0, 1, &strip);
-                if (fringe) {
-                    const D3D12_RECT band{bx - 12, 0, bx - 9, LONG(DH)};
-                    list->ClearDepthStencilView(dsv_heap->GetCPUDescriptorHandleForHeapStart(), D3D12_CLEAR_FLAG_DEPTH, strip_depth, 0, 1, &band);
-                }
             }
             producer.on_tag(fid, kDepth, depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, 0, 0, DW, DH, list.Get());
             producer.on_tag(fid, kMotion, motion.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, 0, 0, DW, DH, list.Get());
@@ -764,7 +663,6 @@ int main(int argc, char** argv) {
             return weight > 0 ? sum / weight : -1.0;
         };
         // Present one frame of `s` with the mask, rendered, then turned by `yaw`.
-        bool own_engine = false;  // warp with FrameWarp's own engine instead of Latewarp
         auto show = [&](const IngestedSource& s, double turn) {
             auto* lf = renderer.begin_frame();
             auto inputs = renderer.latewarp_inputs(s, true);
@@ -772,13 +670,9 @@ int main(int argc, char** argv) {
             inputs.no_warp_mask = renderer.no_warp_mask();
             inputs.mask_rect = s.color_rect;
             const CameraBasis target = apply_rotation(source, {0, 0, 1}, turn, 0, source.pos);
-            if (own_engine) {
-                const Mat4 m = clip_source_to_target(projection, view_matrix(source, {}), view_matrix(target, {}));
-                renderer.own_warp(s, true, inputs.no_warp_mask != nullptr, m.data(), true, memory);
-            } else {
-                latewarp.evaluate(lf, inputs, turn == 0, view_matrix(target, {}), view_matrix(source, {}), projection);
-            }
-            renderer.finish_frame(true, 0);
+            const bool ok = latewarp.evaluate(lf, inputs, turn == 0, view_matrix(target, {}), view_matrix(source, {}), projection);
+            EXPECT(ok, "evaluate: %s", latewarp.status().c_str());
+            renderer.finish_frame(ok, 0);
             renderer.read_back(true, px, w, h);
         };
         auto ingest_frame = [&](int s_slot, bool hud, bool weapon) {
@@ -789,8 +683,7 @@ int main(int argc, char** argv) {
             IngestedSource s = renderer.ingest(sh, s_slot);
             renderer.analyze_motion(s, analyze_cam->clip_to_prev_clip, 1.0f, 1.0f, true, true, near_rule, turn_rule);
             if (probe_score) renderer.score_hud_probe(s, moving_cam.clip_to_prev_clip, false);  // (before the mask, as main does)
-            renderer.build_no_warp_mask(s, moving_cam.clip_to_prev_clip, hud, weapon, weapon, true, combined_hud, hud_fill, stretch, true);  // (sight reticles on: must not disturb the masks)
-            if (memory) renderer.update_memory(s, analyze_cam->clip_to_prev_clip, true, memory_consecutive);
+            renderer.build_no_warp_mask(s, moving_cam.clip_to_prev_clip, hud, weapon, weapon, true, combined_hud, false, 0, true);  // (sight reticles on: must not disturb the masks)
             renderer.finish_frame(false, 0);
             renderer.wait_idle();
             // (FW_MASKHASH: every mask this builds, hashed - to check an optimisation changes nothing)
@@ -871,47 +764,6 @@ int main(int argc, char** argv) {
             EXPECT(std::fabs(p1 - p0) > 20.0, "the orbited character follows the camera model: not held by the other rules (%.0f -> %.0f)", p0, p1);
             EXPECT(std::fabs(h1 - h0) < 2.0, "the turn rule holds the orbited character (%.0f -> %.0f)", h0, h1);
             EXPECT(std::fabs(t1 - t0) > 20.0, "with a plain turn the turn rule holds no scenery (%.0f -> %.0f)", t0, t1);
-        }
-        // (A1d) Background memory: the camera turns (the scenery moves 6 px left per frame) past the held
-        // weapon strip, so what is behind the strip now was visible to its right a few frames ago. What the
-        // turn then uncovers beside the strip comes from memory: close to the real scenery (the same frame
-        // rendered without the strip), much closer than the stretch fill.
-        {
-            own_engine = true;
-            auto gap_error = [&](const std::vector<std::uint16_t>& a, const std::vector<std::uint16_t>& b) {
-                const LONG x0 = LONG(DW / 2 * W / DW) - LONG(34 * W / 1280), x1 = LONG(DW / 2 * W / DW) - LONG(20 * W / 1280);  // left of the held strip (the turn's shift grows with W)
-                double sum = 0; int n = 0;
-                for (std::uint32_t y = h / 4; y < h * 3 / 4; y += 2)
-                    for (LONG x = x0; x < x1; ++x) {
-                        const std::size_t i = (std::size_t(y) * w + std::size_t(x)) * 4;
-                        for (int k = 0; k < 3; ++k) sum += std::fabs(half_to_float(a[i + k]) - half_to_float(b[i + k]));
-                        n += 3;
-                    }
-                return n ? sum / n : 0.0;
-            };
-            auto phase_at = [&](int frame) { return LONG(((12 + 6 * (3 - frame)) % 16 + 16) % 16); };  // frame 3 at phase 12
-            stripe_phase = phase_at(3);
-            IngestedSource truth_src = ingest_frame(publish(215, 0.1f, -400, false, false), false, true);
-            show(truth_src, yaw);
-            const std::vector<std::uint16_t> truth = px;
-            renderer.reset_hud_detection();  // (also starts the memory over)
-            memory = true;
-            IngestedSource last{};
-            for (int f = 0; f < 4; ++f) {
-                stripe_phase = phase_at(f);
-                memory_consecutive = f > 0;
-                last = ingest_frame(publish(216 + f, 0.1f, -400, true, false), false, true);
-            }
-            show(last, yaw);
-            const double remembered = gap_error(px, truth);
-            memory = false;
-            show(last, yaw);
-            const double stretched = gap_error(px, truth);
-            stripe_phase = -1;
-            memory_consecutive = false;
-            own_engine = false;
-            std::printf("background memory: error beside the held strip %.4f (stretch fill %.4f)\n", remembered, stretched);
-            EXPECT(remembered < 0.5 * stretched, "the background memory shows what was behind the held strip (%.4f vs %.4f)", remembered, stretched);
         }
         // (A1b) a third-person character: attached to the camera too, but a few metres away (300x the near
         // plane), stuck to the screen while the camera walks along with it (the scenery shifts by its distance).
@@ -1105,15 +957,6 @@ int main(int argc, char** argv) {
         const double sp_x0 = green_x(), sb_x0 = peak(px, w, h, true, 1);
         show(scene_src, yaw);
         const double sp_x1 = green_x(), sb_x1 = peak(px, w, h, true, 1);
-        own_engine = true;  // the same frame and mask through FrameWarp's own engine
-        show(scene_src, 0);
-        const double op_x0 = green_x(), ob_x0 = peak(px, w, h, true, 1);
-        show(scene_src, yaw);
-        const double op_x1 = green_x(), ob_x1 = peak(px, w, h, true, 1);
-        own_engine = false;
-        std::printf("own engine with the HUD from the upscaler's output: patch x %.1f -> %.1f, bar x %.0f -> %.0f\n", op_x0, op_x1, ob_x0, ob_x1);
-        EXPECT(op_x0 > 0 && std::fabs(op_x1 - op_x0) < 2.0, "own engine holds the HUD found from the upscaler's output (%.1f -> %.1f)", op_x0, op_x1);
-        EXPECT(std::fabs(ob_x1 - ob_x0) > 20.0, "own engine still warps the scene next to it (%.0f -> %.0f)", ob_x0, ob_x1);
         hud_patch_colour = 2;
         IngestedSource scene_glass = ingest_frame(publish(601, 0.3f, 0, false, true), true, false);
         show(scene_glass, 0);
@@ -1132,38 +975,6 @@ int main(int argc, char** argv) {
             std::printf("scene HUD GPU ms per frame at %ux%u (%d frames):", W, H, hs.scene_frames);
             for (double v : hs.scene_pass_ms) std::printf(" %.3f", v / n);
             std::printf("\n");
-        }
-        // (P) Fill behind the HUD (own engine): where the turn uncovers what the HUD patch hid, the scenery
-        // predicted from the upscaler's output, close to the same scenery rendered without the HUD, and
-        // closer than stepping past the HUD to its surroundings.
-        {
-            own_engine = true;
-            auto band_error = [&](const std::vector<std::uint16_t>& a, const std::vector<std::uint16_t>& b) {
-                double sum = 0; int n = 0;
-                for (LONG y = hy0 + 2; y < hy1 - 2; ++y)
-                    for (LONG x = std::max<LONG>(0, hx0 - 48); x < hx1 + 48; ++x) {
-                        if (x >= hx0 - 2 && x < hx1 + 2) continue;  // the held HUD itself
-                        const std::size_t i = (std::size_t(y) * w + std::size_t(x)) * 4;
-                        for (int k = 0; k < 3; ++k) sum += std::fabs(half_to_float(a[i + k]) - half_to_float(b[i + k]));
-                        n += 3;
-                    }
-                return n ? sum / n : 0.0;
-            };
-            IngestedSource clean_src = ingest_frame(publish(604, 0.1f, 0, false, false), true, false);
-            show(clean_src, yaw);
-            const std::vector<std::uint16_t> truth = px;
-            hud_fill = true;
-            IngestedSource fill_src = ingest_frame(publish(605, 0.1f, 0, false, true), true, false);
-            show(fill_src, yaw);
-            const double filled = band_error(px, truth), fp_x = green_x();
-            hud_fill = false;
-            IngestedSource step_src = ingest_frame(publish(606, 0.1f, 0, false, true), true, false);
-            show(step_src, yaw);
-            const double stepped = band_error(px, truth);
-            own_engine = false;
-            std::printf("fill behind the HUD: error where the HUD moved off %.4f (stepping past it %.4f), patch x %.1f\n", filled, stepped, fp_x);
-            EXPECT(filled < 0.02 && filled < 0.5 * stepped, "the fill shows the scenery behind the HUD (%.4f vs %.4f)", filled, stepped);
-            EXPECT(std::fabs(fp_x - op_x0) < 2.0, "with the fill the HUD itself is still held (%.1f)", fp_x);
         }
         // (N) Highlights the tone mapping washes out towards white are scenery, not HUD: they warp, while
         // the HUD patch in the same frame is held.
@@ -1326,34 +1137,15 @@ int main(int argc, char** argv) {
                 std::printf("\n");
             }
         }
-        // GPU cost of the background memory: the same intake with and without it (the difference is the pass).
-        {
-            auto intake_rest = [&](bool with_memory, std::uint64_t first_id) {
-                renderer.take_gpu_usage();
-                for (int i = 0; i < 12; ++i) {
-                    const int bs = publish(first_id + i, 0.1f, 0, true, true);
-                    if (bs < 0) continue;
-                    renderer.begin_frame();
-                    IngestedSource s = renderer.ingest(sh, bs);
-                    renderer.analyze_motion(s, moving_cam.clip_to_prev_clip, 1.0f, 1.0f, true);
-                    renderer.build_no_warp_mask(s, moving_cam.clip_to_prev_clip, true, true, true);
-                    if (with_memory) renderer.update_memory(s, moving_cam.clip_to_prev_clip, true, i > 0);
-                    renderer.submit_work();
-                    renderer.wait_idle();
-                    if (i == 3) { renderer.begin_frame(); renderer.finish_frame(false, 0); renderer.wait_idle(); renderer.take_gpu_usage(); }
-                }
-                for (int i = 0; i < 3; ++i) { renderer.begin_frame(); renderer.finish_frame(false, 0); renderer.wait_idle(); }
-                const Renderer::GpuUsage u = renderer.take_gpu_usage();
-                return u.split ? u.rest_ms / u.split : 0.0;
-            };
-            const double without = intake_rest(false, 930), with = intake_rest(true, 942);
-            std::printf("background memory GPU at %ux%u: %.3f ms per game frame (HUD/masks/motion %.3f with it, %.3f without)\n",
-                        W, H, with - without, with, without);
-        }
         // (Q) Split queues: frames taken in on the intake (compute) queue into one set of textures while
-        // the warp reads the shown set; the warp switches only once the new set is complete and shown.
+        // the refreshes read the shown set; they switch only once the new set is complete and shown. (Unwarped: Latewarp's inputs are
+        // never the split set - the presenter runs it on one queue.)
         {
-            own_engine = true;
+            auto show_plain = [&]() {
+                renderer.begin_frame();
+                renderer.finish_frame(false, 0);
+                renderer.read_back(1, px, w, h);
+            };
             const bool split_ok = renderer.set_split(true);
             EXPECT(split_ok && renderer.split(), "split queues available");
             auto intake_split = [&](int s_slot) {
@@ -1370,25 +1162,18 @@ int main(int argc, char** argv) {
             IngestedSource first = intake_split(publish(960, 0.1f, 0, false, true));
             renderer.wait_for_intake(renderer.intake_submitted());
             const bool shown_a = renderer.show_intake();
-            show(first, 0);
+            show_plain();
             const double a_x = peak(px, w, h, true, 1);
-            // A second frame (bar 40 px to the right) is being taken in: until it is shown, the warp keeps
+            // A second frame (bar 40 px to the right) is being taken in: until it is shown, the refreshes keep
             // showing the first one, in full.
             IngestedSource second = intake_split(publish(961, 0.1f, 40, false, true));
-            show(first, 0);
+            show_plain();
             const double during_x = peak(px, w, h, true, 1);
             renderer.wait_for_intake(renderer.intake_submitted());
             const bool shown_b = renderer.show_intake();
-            show(second, 0);
+            show_plain();
             const double b_x = peak(px, w, h, true, 1);
-            show(second, yaw);
-            const double b_turned = peak(px, w, h, true, 1);
-            // An unwarped refresh shows the shown frame too.
-            renderer.begin_frame();
-            renderer.finish_frame(false, 0);
-            renderer.read_back(1, px, w, h);
-            const double plain_x = peak(px, w, h, true, 1);
-            // ...exactly the shown frame, and its GPU time per refresh (back to back: a GPU left idle in between
+            // Exactly the shown frame, and its GPU time per refresh (back to back: a GPU left idle in between
             // clocks down).
             {
                 std::vector<std::uint16_t> shown_px;
@@ -1408,7 +1193,7 @@ int main(int argc, char** argv) {
             }
             // Back to the single queue: the shown frame stays.
             const bool back = renderer.set_split(false);
-            show(second, 0);
+            show_plain();
             const double after_x = peak(px, w, h, true, 1);
             {  // (for comparison: an unwarped refresh on one queue - the blit alone)
                 renderer.wait_idle();
@@ -1419,61 +1204,12 @@ int main(int argc, char** argv) {
                 const Renderer::GpuUsage u = renderer.take_gpu_usage();
                 std::printf("unwarped refresh on one queue: %.3f ms GPU\n", u.warps ? u.warp_ms / u.warps : 0.0);
             }
-            own_engine = false;
-            std::printf("split queues: first frame bar x %.0f; while the second is taken in %.0f; second %.0f (turned %.0f), unwarped %.0f, "
-                        "back on one queue %.0f\n", a_x, during_x, b_x, b_turned, plain_x, after_x);
+            std::printf("split queues: first frame bar x %.0f; while the second is taken in %.0f; second %.0f, back on one queue %.0f\n", a_x, during_x,
+                        b_x, after_x);
             EXPECT(shown_a && shown_b, "each completed frame is shown");
-            EXPECT(std::fabs(during_x - a_x) < 1.0, "while a frame is taken in, the warp shows the previous one (%.0f vs %.0f)", during_x, a_x);
+            EXPECT(std::fabs(during_x - a_x) < 1.0, "while a frame is taken in, the previous one is shown (%.0f vs %.0f)", during_x, a_x);
             EXPECT(std::fabs(b_x - a_x - 40.0) < 2.0, "the new frame is shown once complete (%.0f vs %.0f)", b_x, a_x);
-            EXPECT(std::fabs(b_turned - b_x) > 20.0, "the shown frame warps (%.0f -> %.0f)", b_x, b_turned);
-            EXPECT(std::fabs(plain_x - b_x) < 1.0, "an unwarped refresh shows the shown frame (%.0f)", plain_x);
             EXPECT(back && std::fabs(after_x - b_x) < 1.0, "back on one queue the shown frame stays (%.0f)", after_x);
-            // Without the background memory, a held area wider than the fill's search reach keeps its own colour
-            // where nothing unheld is found - never anything read from the memory's slot (a red depth value).
-            own_engine = true;
-            strip_half = 150;
-            IngestedSource wide = ingest_frame(publish(962, 0.1f, -400, true, false), false, true);
-            strip_half = 8;
-            show(wide, yaw * 4.0);  // (a gap wider than the fill's 96 px search reach)
-            own_engine = false;
-            int reddish = 0;
-            for (std::size_t i = 0; i + 3 < px.size(); i += 4)
-                if (half_to_float(px[i]) > 0.004f && half_to_float(px[i + 1]) < 0.002f && half_to_float(px[i + 2]) < 0.002f) ++reddish;
-            std::printf("wide held area without the background memory: red pixels %d\n", reddish);
-            // The stretch: a weapon outline the motion vectors miss slides away from the weapon as a ghost
-            // (white pixels left of the strip after the turn) without it; with it, it stays with the weapon.
-            own_engine = true;
-            fringe = true;
-            IngestedSource edge1 = ingest_frame(publish(963, 0.1f, -400, true, false), false, true);
-            show(edge1, yaw);
-            const LONG strip_l = LONG((DW / 2 - 12) * W / DW);
-            auto ghost = [&]() {
-                int n = 0;
-                for (std::uint32_t y = h / 4; y < h * 3 / 4; ++y)
-                    for (LONG x = std::max<LONG>(0, strip_l - LONG(60 * W / 1280)); x < strip_l - 12; ++x) {
-                        const std::size_t i = (std::size_t(y) * w + std::size_t(x)) * 4;
-                        if (half_to_float(px[i]) > 0.8f && half_to_float(px[i + 1]) > 0.8f && half_to_float(px[i + 2]) > 0.8f) ++n;
-                    }
-                return n;
-            };
-            const int ghost1 = ghost();
-            auto dump = [&](const char* name) {  // (FW_DUMP: the output as raw half floats, for a look)
-                if (!std::getenv("FW_DUMP")) return;
-                if (FILE* f = std::fopen(name, "wb")) { std::fwrite(&w, 4, 1, f); std::fwrite(&h, 4, 1, f); std::fwrite(px.data(), 2, px.size(), f); std::fclose(f); }
-            };
-            dump("stretch_off.f16");
-            stretch = 16;
-            IngestedSource stretched = ingest_frame(publish(964, 0.1f, -400, true, false), false, true);
-            stretch = 0;
-            fringe = false;
-            show(stretched, yaw);
-            const int ghost4 = ghost();
-            dump("stretch_on.f16");
-            own_engine = false;
-            std::printf("stretch: ghost outline pixels %d without, %d with 16 render px\n", ghost1, ghost4);
-            EXPECT(ghost1 > 0, "the test outline slides away as a ghost without the stretch (%d)", ghost1);
-            EXPECT(ghost4 == 0, "with the stretch the outline stays with the weapon (%d)", ghost4);
-            EXPECT(reddish == 0, "without the memory nothing is read from its slot (%d red pixels)", reddish);
             // Captures keep two earlier game frames (stash sets 1 and 0) next to the current one.
             {
                 ingest_frame(publish(970, 0.1f, 0, false, false), false, false);
@@ -1499,18 +1235,16 @@ int main(int argc, char** argv) {
         with_scene = false;
         scene_offset = -1;
         // (L) HUD from the game's HUD-less picture without a UI layer: exactly where the frame differs from it,
-        // in the very first frame (nothing learned), through FrameWarp's own engine; the scene around it warps.
+        // in the very first frame (nothing learned); the scene around it warps.
         {
             renderer.reset_hud_detection();
             with_hudless = true;
             IngestedSource hl_src = ingest_frame(publish(980, 0.1f, 0, false, true), true, false);
             with_hudless = false;
-            own_engine = true;
             show(hl_src, 0);
             const double hp_x0 = green_x(), hb_x0 = peak(px, w, h, true, 1);
             show(hl_src, yaw);
             const double hp_x1 = green_x(), hb_x1 = peak(px, w, h, true, 1);
-            own_engine = false;
             std::printf("HUD from the HUD-less picture: patch x %.1f -> %.1f, bar x %.0f -> %.0f\n", hp_x0, hp_x1, hb_x0, hb_x1);
             EXPECT(hl_src.has_hudless && (!hl_src.has_ui || hl_src.ui_from_hudless), "the HUD-less picture is ingested, a UI layer only made from it");
             EXPECT(hp_x0 > 0 && std::fabs(hp_x1 - hp_x0) < 2.0, "HUD found from the HUD-less picture in one frame (%.1f -> %.1f)", hp_x0, hp_x1);
@@ -1523,12 +1257,10 @@ int main(int argc, char** argv) {
             with_ui_layer = true;
             IngestedSource ul_src = ingest_frame(publish(985, 0.1f, 0, false, true), true, false);
             with_ui_layer = false;
-            own_engine = true;
             show(ul_src, 0);
             const double up_x0 = green_x(), ub_x0 = peak(px, w, h, true, 1);
             show(ul_src, yaw);
             const double up_x1 = green_x(), ub_x1 = peak(px, w, h, true, 1);
-            own_engine = false;
             std::printf("HUD from the game's HUD layer: patch x %.1f -> %.1f, bar x %.0f -> %.0f\n", up_x0, up_x1, ub_x0, ub_x1);
             EXPECT(ul_src.has_ui && !ul_src.has_hudless, "the HUD layer is ingested without a HUD-less picture");
             EXPECT(up_x0 > 0 && std::fabs(up_x1 - up_x0) < 2.0, "HUD taken from the HUD layer in one frame (%.1f -> %.1f)", up_x0, up_x1);
@@ -1540,12 +1272,10 @@ int main(int argc, char** argv) {
             renderer.reset_hud_detection();
             hudless_copy = true;
             IngestedSource hc_src = ingest_frame(publish(986, 0.1f, 0, false, true), true, false);
-            own_engine = true;
             show(hc_src, 0);
             const double hp_x0 = green_x(), hb_x0 = peak(px, w, h, true, 1);
             show(hc_src, yaw);
             const double hp_x1 = green_x(), hb_x1 = peak(px, w, h, true, 1);
-            own_engine = false;
             with_ui_layer = true;
             IngestedSource both_src = ingest_frame(publish(987, 0.1f, 0, false, true), true, false);
             with_ui_layer = false;
@@ -1569,12 +1299,10 @@ int main(int argc, char** argv) {
             with_ui_layer = false;
             IngestedSource hidden_src = ingest_frame(publish(1040, 0.1f, 0, false, true), true, false);
             with_scene = false;
-            own_engine = true;
             show(hidden_src, 0);
             const double hp0 = green_x();
             show(hidden_src, yaw);
             const double hp1 = green_x();
-            own_engine = false;
             renderer.reset_hud_detection();
             renderer.reset_layer_trust();
             with_ui_layer = true; with_scene = true; patch_in_scene = true;
@@ -1589,140 +1317,6 @@ int main(int argc, char** argv) {
             EXPECT(trusted == 1, "a HUD layer drawn over the finished picture is trusted (%d)", trusted);
             EXPECT(hp0 > 0 && std::fabs(hp1 - hp0) > 20.0, "with the trusted layer hidden, a patch that stays put is not held (%.1f -> %.1f)", hp0, hp1);
             EXPECT(rejected == 2, "a layer that is part of the 3D picture is not trusted (%d)", rejected);
-        }
-        // (E030) The weapon's motion between frames made only for a frame whose warps read it (Renderer::set_gun_on_demand). With
-        // split queues it waits for the frame's mask: the two frames blended along each pixel's own motion (set_objects_between 2)
-        // never read it - not made; the shift (1) does - made there, the same to the bit as made at the analysis. One queue, or
-        // FW_GUN_EAGER set in the environment (matching Renderer::gun_deferred): made at the analysis, as before. A warp whose
-        // mode changed after the intake never reads an older frame's motion.
-        {
-            const bool gun_eager_env = std::getenv("FW_GUN_EAGER") != nullptr;  // (matches Renderer::gun_deferred)
-            own_engine = true;
-            const float weapon_before = weapon_mv;
-            const LONG strip_before = strip_half;
-            // (the weapon moves on its own: vectors on it, 5 scene steps a frame - in a strip wide enough that the check against the
-            // frame before (cs_gun_check) passes part of it and refuses the rest: both of its verdicts in what is compared below. In
-            // the 16 px strip it refuses all: nothing moving to compare)
-            weapon_mv = -5.0f * shift;
-            strip_half = 40;
-            const bool gun_split = renderer.set_split(true);
-            EXPECT(gun_split && renderer.split(), "split queues (weapon motion on demand)");
-            // (three frames taken in as the presenter takes them: the analysis, the follow share, the mask with the shares)
-            auto take = [&](bool on_demand, int mode, std::uint64_t first_id, std::vector<std::uint16_t>* gun) {
-                renderer.set_gun_on_demand(on_demand);
-                renderer.set_held_between(true, 0.5f);
-                renderer.set_objects_between(mode, 0.5f);
-                renderer.reset_share();  // (the follow share's sums from this run's frames alone - the weapon check reads them)
-                IngestedSource s{};
-                for (int i = 0; i < 3; ++i) {
-                    const int bs = publish(first_id + i, 0.1f, 0, true, false);
-                    EXPECT(bs >= 0, "frame published (weapon motion on demand)");
-                    if (bs < 0) break;
-                    renderer.set_keep_previous_colour(true);
-                    renderer.set_frames_consecutive(i > 0);
-                    renderer.begin_intake();
-                    s = renderer.ingest(sh, bs);
-                    renderer.analyze_motion(s, moving_cam.clip_to_prev_clip, 1.0f, 1.0f, true);
-                    renderer.follow_share(s, moving_cam.clip_to_prev_clip, true, true, false, 0);
-                    renderer.build_no_warp_mask(s, moving_cam.clip_to_prev_clip, false, true, true, true, false, false, 0, false, true);
-                    renderer.submit_work();
-                    renderer.mark_intake_complete();
-                    renderer.wait_for_intake(renderer.intake_submitted());
-                    EXPECT(renderer.show_intake(), "frame shown (weapon motion on demand)");
-                }
-                if (gun) { std::uint32_t gw = 0, gh = 0; gun->clear(); renderer.read_back(44, *gun, gw, gh); }  // (44: kPGunMove, the shown set's)
-                return s;
-            };
-            auto moving = [](const std::vector<std::uint16_t>& g) {  // (texels with a motion)
-                std::size_t n = 0;
-                for (std::size_t i = 0; i + 1 < g.size(); i += 4) n += (g[i] & 0x7FFFu) != 0 || (g[i + 1] & 0x7FFFu) != 0;
-                return n;
-            };
-            (void)renderer.take_held_stats();
-            // (first frame numbers 16 apart: the same scenery stripes - see publish - in every run. Past every number published above:
-            // the producer takes only newer frames)
-            // The shift: made either way - at the analysis, or once the mask is built - from the same inputs, the same to the bit.
-            std::vector<std::uint16_t> gun_eager, gun_demand;
-            take(false, 1, 1200, &gun_eager);
-            const Renderer::HeldStats eager_shift = renderer.take_held_stats();
-            IngestedSource shift_src = take(true, 1, 1216, &gun_demand);
-            const Renderer::HeldStats demand_shift = renderer.take_held_stats();
-            std::size_t gun_differ = gun_eager.size() == gun_demand.size() ? 0 : std::max(gun_eager.size(), gun_demand.size());
-            for (std::size_t i = 0; i < std::min(gun_eager.size(), gun_demand.size()); ++i) gun_differ += gun_eager[i] != gun_demand[i];
-            show(shift_src, yaw);
-            const Renderer::HeldStats shift_warp = renderer.take_held_stats();
-            // The two frames blended: at the analysis, made and never read; on demand, not made.
-            IngestedSource eager_blend_src = take(false, 2, 1232, nullptr);
-            const Renderer::HeldStats eager_blend = renderer.take_held_stats();
-            show(eager_blend_src, yaw);
-            const Renderer::HeldStats eager_blend_warp = renderer.take_held_stats();
-            IngestedSource blend_src = take(true, 2, 1248, nullptr);
-            const Renderer::HeldStats demand_blend = renderer.take_held_stats();
-            show(blend_src, yaw);
-            const Renderer::HeldStats blend_warp = renderer.take_held_stats();
-            // ...and a warp switched to the shift before the next frame: on demand that frame's motion was not made - not read, nor an
-            // older one; with FW_GUN_EAGER it was made at the analysis and the switched warp shifts the weapon by it.
-            renderer.set_objects_between(1, 0.5f);
-            show(blend_src, yaw);
-            const Renderer::HeldStats switched_warp = renderer.take_held_stats();
-            std::printf("weapon motion between frames: shift - made on %u / %u frames (at the analysis / on demand), %zu texels moving, "
-                        "%zu values differ, warp shifted %u; blend - made on %u / %u frames (on demand not needed %u), warp shifted %u / %u; "
-                        "switched to the shift - shifted %u, without it %u (FW_GUN_EAGER %s)\n", eager_shift.sums, demand_shift.sums,
-                        moving(gun_eager), gun_differ, shift_warp.shifted, eager_blend.sums, demand_blend.sums, demand_blend.skipped,
-                        eager_blend_warp.shifted, blend_warp.shifted, switched_warp.shifted, switched_warp.not_made,
-                        gun_eager_env ? "on" : "off");
-            EXPECT(eager_shift.sums == 3 && demand_shift.sums == 3 && demand_shift.skipped == 0, "the shift: the weapon's motion made for every frame (%u, %u)",
-                   eager_shift.sums, demand_shift.sums);
-            EXPECT(!gun_eager.empty() && moving(gun_eager) > 0, "the weapon's motion has the weapon moving (%zu texels)", moving(gun_eager));
-            EXPECT(gun_differ == 0, "made once the mask is built: the same weapon motion as made at the analysis, to the bit (%zu differ)", gun_differ);
-            EXPECT(shift_warp.shifted == 1 && shift_warp.not_made == 0, "the shift's warp moves the weapon by it (%u)", shift_warp.shifted);
-            EXPECT(eager_blend.sums == 3 && eager_blend_warp.shifted == 0 && eager_blend_warp.warps == 1,
-                   "the two frames blended: made at the analysis (%u), never read (%u of %u warps)", eager_blend.sums, eager_blend_warp.shifted,
-                   eager_blend_warp.warps);
-            EXPECT(blend_warp.shifted == 0, "...nor on demand (%u)", blend_warp.shifted);
-            if (gun_eager_env) {
-                EXPECT(demand_blend.sums == 3 && demand_blend.skipped == 0, "...with FW_GUN_EAGER made at the analysis (%u made, %u not needed)",
-                       demand_blend.sums, demand_blend.skipped);
-            } else {
-                EXPECT(demand_blend.sums == 0 && demand_blend.skipped == 3, "...on demand not made (%u made, %u not needed)", demand_blend.sums,
-                       demand_blend.skipped);
-            }
-            EXPECT(blend_warp.not_made == 0, "...and no warp wanted it (%u)", blend_warp.not_made);
-            if (gun_eager_env) {
-                EXPECT(switched_warp.shifted == 1 && switched_warp.not_made == 0,
-                       "with FW_GUN_EAGER a warp switched to the shift moves the weapon by the motion made at the analysis (%u, %u)",
-                       switched_warp.shifted, switched_warp.not_made);
-            } else {
-                EXPECT(switched_warp.shifted == 0 && switched_warp.not_made == 1,
-                       "a warp switched to the shift reads no motion not made for its frame (%u, %u)",
-                       switched_warp.shifted, switched_warp.not_made);
-            }
-            // One queue: made at the analysis whatever the mode, as before.
-            const bool gun_one = renderer.set_split(false);
-            EXPECT(gun_one && !renderer.split(), "back on one queue (weapon motion on demand)");
-            renderer.set_objects_between(2, 0.5f);
-            {
-                const int bs = publish(1264, 0.1f, 0, true, false);
-                EXPECT(bs >= 0, "frame published (weapon motion, one queue)");
-                if (bs >= 0) {
-                    renderer.begin_frame();
-                    IngestedSource s = renderer.ingest(sh, bs);
-                    renderer.analyze_motion(s, moving_cam.clip_to_prev_clip, 1.0f, 1.0f, true);
-                    renderer.follow_share(s, moving_cam.clip_to_prev_clip, true, true, false, 0);
-                    renderer.build_no_warp_mask(s, moving_cam.clip_to_prev_clip, false, true, true, true, false, false, 0, false, true);
-                    renderer.finish_frame(false, 0);
-                    renderer.wait_idle();
-                }
-            }
-            const Renderer::HeldStats one_queue = renderer.take_held_stats();
-            EXPECT(one_queue.sums == 1 && one_queue.skipped == 0, "one queue: the weapon's motion made at the analysis (%u made, %u not)",
-                   one_queue.sums, one_queue.skipped);
-            renderer.set_held_between(false, 0.0f);
-            renderer.set_objects_between(0, 0.0f);
-            renderer.set_gun_on_demand(true);
-            weapon_mv = weapon_before;
-            strip_half = strip_before;
-            own_engine = false;
         }
         std::printf("HUD from the upscaler's output: patch x %.1f -> %.1f, bar x %.0f -> %.0f; semi-transparent patch x %.1f -> %.1f; "
                     "no HUD: bar x %.0f -> %.0f\n", sp_x0, sp_x1, sb_x0, sb_x1, sg_x0, sg_x1, sc_x0, sc_x1);
@@ -1890,9 +1484,9 @@ int main(int argc, char** argv) {
 
     // The viewmodel mask (Settings::viewmodel_mask): a frame with a "gun" (green, near: depth 0.5 in the frame's first-person
     // range [0.4, 0.6]) in the lower right, its coverage handed over as the add-on does (Tex kViewmodel, R8, a = 1 inside, 0.5 on
-    // the column just left of it, whose colour is half gun, half background), and a blue bar of scenery beside it. Each check
-    // with the search and with the forward splat (its claims place each pixel by the same cut field - see cs_warp_claim).
-    if (renderer.tether()) {
+    // the column just left of it, whose colour is half gun, half background), and a blue bar of scenery beside it. The coverage goes to
+    // Latewarp as its no-warp mask, as the presenter hands it over (Renderer::viewmodel_cover_mask).
+    {
         ComPtr<ID3D12Fence> gf; game->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gf));
         const UINT gx0 = W * 3 / 5, gx1 = W * 4 / 5, gy0 = H * 3 / 5, ex = gx0 - 1, ymid = (gy0 + H) / 2;
         const double turn = 5.0 * 3.14159265 / 180.0, s = std::tan(turn) * (H / 2.0);  // (the turn's shift, px)
@@ -1948,18 +1542,20 @@ int main(int argc, char** argv) {
         if (vs >= 0) {
             // (the range as the add-on sets it from the adapter, written straight into the published slot)
             SlotMeta& vm = const_cast<SlotMeta&>(sh.slots[vs]);
-            auto vm_run = [&](bool on, double yaw_, std::vector<std::uint16_t>& out) {
+            auto vm_run = [&](bool on, double yaw_, std::vector<std::uint16_t>& out) {  // (returns whether there was a mask)
                 renderer.set_viewmodel(on, 0);
-                for (int k = 0; k < 2; ++k) {  // (twice: the second with the same history as the run it is compared with)
-                    renderer.begin_frame();
-                    const IngestedSource src = renderer.ingest(sh, vs);
-                    const CameraBasis target = apply_rotation(source, {0, 0, 1}, yaw_, 0, source.pos);
-                    const Mat4 m = clip_source_to_target(projection, view_matrix(source, {}), view_matrix(target, {}));
-                    const bool ok = renderer.own_warp(src, true, false, m.data(), true);
-                    EXPECT(ok, "own warp ran (viewmodel mask %s)", on ? "on" : "off");
-                    renderer.finish_frame(ok, 0);
-                    renderer.read_back(true, out, w, h);
-                }
+                auto* l = renderer.begin_frame();
+                const IngestedSource src = renderer.ingest(sh, vs);
+                const CameraBasis target = apply_rotation(source, {0, 0, 1}, yaw_, 0, source.pos);
+                auto inputs = renderer.latewarp_inputs(src, true);
+                inputs.depth_inverted = true;
+                inputs.no_warp_mask = renderer.viewmodel_cover_mask(src);
+                inputs.mask_rect = src.color_rect;
+                const bool ok = latewarp.evaluate(l, inputs, true, view_matrix(target, {}), view_matrix(source, {}), projection);
+                EXPECT(ok, "evaluate (viewmodel mask %s): %s", on ? "on" : "off", latewarp.status().c_str());
+                renderer.finish_frame(ok, 0);
+                renderer.read_back(true, out, w, h);
+                return inputs.no_warp_mask != nullptr;
             };
             auto at = [&](const std::vector<std::uint16_t>& p, UINT x, UINT y, int ch) { return half_to_float(p[(std::size_t(y) * w + x) * 4 + ch]); };
             auto max_diff = [&](const std::vector<std::uint16_t>& a, const std::vector<std::uint16_t>& b, UINT x0, UINT y0, UINT x1, UINT y1) {
@@ -1969,101 +1565,39 @@ int main(int argc, char** argv) {
                         for (int ch = 0; ch < 3; ++ch) d = std::max(d, std::fabs(at(a, x, y, ch) - at(b, x, y, ch)));
                 return d;
             };
-            auto blue_peak = [&](const std::vector<std::uint16_t>& p, UINT y0, UINT y1) {  // (the column where blue stands out most)
-                double best = -1e9; UINT pos = 0;
-                for (UINT x = 0; x < w; ++x) {
-                    double sum = 0;
-                    for (UINT y = y0; y < y1; y += 2) sum += at(p, x, y, 2) - at(p, x, y, 1);
-                    if (sum > best) { best = sum; pos = x; }
-                }
-                return double(pos);
-            };
-            for (const bool splat : {false, true}) {
-            renderer.set_warp_splat(splat);
-            std::printf("viewmodel mask, %s:\n", splat ? "forward splat" : "search");
-            const float lo = 0.4f, hi = 0.6f;
-            std::vector<std::uint16_t> off_r, nor_r, nocov_r, on_r, on_l, on_0, off_0;
-            vm.fp_depth[0] = lo; vm.fp_depth[1] = hi;
-            vm_run(false, turn, off_r);
-            // 1. Turned on with nothing to use (no depth range; no coverage): what it gives with it off, to the bit.
+            std::vector<std::uint16_t> off_r, on_r, on_0;
+            vm.fp_depth[0] = 0.4f; vm.fp_depth[1] = 0.6f;
+            // 1. The coverage is Latewarp's mask when asked for and there; without it (turned off, or a frame without coverage) none.
+            EXPECT(!vm_run(false, turn, off_r), "viewmodel mask off: no mask");
             vm.fp_depth[0] = vm.fp_depth[1] = 0;
-            vm_run(true, turn, nor_r);
-            vm.fp_depth[0] = lo; vm.fp_depth[1] = hi;
+            EXPECT(!vm_run(true, turn, on_r), "a frame without a first-person depth range: no mask");
+            vm.fp_depth[0] = 0.4f; vm.fp_depth[1] = 0.6f;
             vm.tex[kViewmodel].valid = 0;
-            vm_run(true, turn, nocov_r);
+            EXPECT(!vm_run(true, turn, on_r), "a frame without the viewmodel's coverage: no mask");
             vm.tex[kViewmodel].valid = 1;
-            EXPECT(nor_r == off_r, "viewmodel mask without a depth range: the same picture as without it, to the bit");
-            EXPECT(nocov_r == off_r, "viewmodel mask without a coverage: the same picture as without it, to the bit");
-            const std::uint32_t warps0 = renderer.viewmodel_warps();
-            vm_run(true, 0, on_0);
-            vm_run(false, 0, off_0);
-            vm_run(true, turn, on_r);
-            vm_run(true, -turn, on_l);
-            EXPECT(renderer.viewmodel_warps() > warps0, "the warp drew with the viewmodel mask");
+            EXPECT(vm_run(true, 0, on_0) && vm_run(true, turn, on_r), "viewmodel mask on: the coverage is the mask");
             // 2. The gun (a = 1) stays where the frame has it: unchanged by the turn; without the mask it moved with the scenery.
             const float held = max_diff(on_r, on_0, gx0 + 3, gy0 + 3, gx1 - 3, H - 3);
             std::printf("viewmodel mask, turn +5 deg: gun's pixels off the unturned picture by %.4f; at its right edge (x %u) green %.2f with it, %.2f without\n",
                         held, gx1 - 10, at(on_r, gx1 - 10, ymid, 1), at(off_r, gx1 - 10, ymid, 1));
             EXPECT(held < 1.0f / 255.0f, "viewmodel mask: the gun's pixels are held where the frame has them (%.4f)", held);
             EXPECT(at(on_r, gx1 - 10, ymid, 1) > 0.95f && at(off_r, gx1 - 10, ymid, 1) < 0.5f, "viewmodel mask: without it the gun moves with the turn");
-            // 3. Far from the gun (the upper part of the picture) a = 0: as without the mask.
-            const float away = max_diff(on_r, off_r, 0, 0, w, gy0 - 40);
-            std::printf("viewmodel mask: away from the gun off the picture without it by %.4f\n", away);
+            // 3. The scenery is not dragged along with the gun: the blue bar moves with the turn beside the gun's rows and above them, as
+            // without the mask. (Beside the held gun Latewarp fills what the turn uncovers with copies of the scenery, some rows past
+            // the gun's top too - its own doing, printed: the picture is compared in the upper half above the gun, and the bar where it lands.
+            // From row 48: Latewarp's top rows, 5 to about 30, differ between two runs alike, mask or not)
+            constexpr UINT top = 48;
+            const float away = max_diff(on_r, off_r, 0, top, w, gy0 / 2);
+            UINT infill_top = gy0;
+            while (infill_top > 0 && max_diff(on_r, off_r, 0, infill_top - 1, w, infill_top) > 2.0f / 255.0f) --infill_top;
             EXPECT(away < 1.0f / 255.0f, "viewmodel mask: the scenery away from the gun as without it (%.4f)", away);
-            // 4. The edge column (a = 0.5): unturned, the frame's own colour f; turned left, the scenery coming in behind it shows
-            // through its half: f + 0.5 (W - B), W the blue bar now there, B the background the frame had behind it.
-            float fe[3], bg[3], wn[3], err0 = 0, errl = 0;
-            for (int ch = 0; ch < 3; ++ch) {
-                fe[ch] = at(on_0, ex, ymid, ch); bg[ch] = at(off_0, ex - 40, ymid, ch); wn[ch] = at(off_0, UINT(bx), ymid, ch);
-                err0 = std::max(err0, std::fabs(fe[ch] - edge_c[ch]));
-                errl = std::max(errl, std::fabs(at(on_l, ex, ymid, ch) - (fe[ch] + 0.5f * (wn[ch] - bg[ch]))));
-            }
-            std::printf("viewmodel mask, the half-covered edge: unturned (%.3f, %.3f, %.3f), %.4f off f; turned left (%.3f, %.3f, %.3f), %.4f off f + 0.5 (W - B)\n",
-                        fe[0], fe[1], fe[2], err0, at(on_l, ex, ymid, 0), at(on_l, ex, ymid, 1), at(on_l, ex, ymid, 2), errl);
-            EXPECT(err0 < 1.5f / 255.0f, "viewmodel mask: the unturned edge pixel is the frame's own (%.4f)", err0);
-            EXPECT(errl < 2.0f / 255.0f, "viewmodel mask: the edge pixel is f + 0.5 (W - B) (%.4f)", errl);
-            // 5. The scenery beside the gun is not dragged along with it: the blue bar, beside the gun's rows, moves with the turn.
-            const double b_on = blue_peak(on_r, gy0, H), b_off = blue_peak(off_r, gy0, H), b_up = blue_peak(on_r, 0, gy0 - 40);
-            std::printf("viewmodel mask, turn +5 deg: blue bar beside the gun at x %.0f (without the mask %.0f; above the gun %.0f; unturned %ld)\n", b_on, b_off,
-                        b_up, bx);
-            EXPECT(std::fabs(b_on - b_off) <= 1.0 && std::fabs(b_on - b_up) <= 1.0, "viewmodel mask: the scenery beside the gun moves with the turn");
-            // 6. Overscan (set_overscan, 80% of the frame shown), unturned, the mask on and off: each output pixel the frame's
-            // through the crop - the centre scaled up - away from the colours' edges (bilinear there). The gun with the mask on is
-            // the frame's own pixel through the crop too (ow_world_px).
-            {
-                const float k = 0.8f;
-                renderer.set_overscan(k, k);
-                EXPECT(renderer.overscan_usable(), "overscan in use (%s)", splat ? "forward splat" : "search");
-                std::vector<std::uint16_t> os_off, os_on;
-                vm_run(false, 0, os_off);
-                vm_run(true, 0, os_on);
-                renderer.set_overscan(1.0f, 1.0f);
-                float err_off = 0, err_on = 0;
-                int checked = 0;
-                for (UINT y = 8; y + 8 < h; y += 5)
-                    for (UINT x = 8; x + 8 < w; x += 5) {
-                        const UINT sx = UINT((((x + 0.5f) / w) - 0.5f) * k * w + 0.5f * w), sy = UINT((((y + 0.5f) / h) - 0.5f) * k * h + 0.5f * h);
-                        bool flat = true;  // (the frame alike in the 5x5 around: no colour edge to blur)
-                        for (int dy = -2; dy <= 2 && flat; ++dy)
-                            for (int dx = -2; dx <= 2 && flat; ++dx)
-                                for (int ch = 0; ch < 3; ++ch)
-                                    if (std::fabs(at(off_0, sx + dx, sy + dy, ch) - at(off_0, sx, sy, ch)) > 1e-3f) flat = false;
-                        if (!flat) continue;
-                        ++checked;
-                        for (int ch = 0; ch < 3; ++ch) {
-                            err_off = std::max(err_off, std::fabs(at(os_off, x, y, ch) - at(off_0, sx, sy, ch)));
-                            err_on = std::max(err_on, std::fabs(at(os_on, x, y, ch) - at(off_0, sx, sy, ch)));
-                        }
-                    }
-                std::printf("overscan 80%%, unturned: %d pixels checked, off the frame through the crop by %.4f (mask off), %.4f (mask on)\n",
-                            checked, err_off, err_on);
-                EXPECT(checked > 1000 && err_off < 2.0f / 255.0f && err_on < 2.0f / 255.0f,
-                       "overscan: the output is the frame's centre scaled up (%.4f, %.4f)", err_off, err_on);
-            }
-            renderer.set_viewmodel(false, 0);
-            }
-            renderer.set_warp_splat(std::getenv("FW_WARP_SPLAT") != nullptr);
-            // 7. The character source (Renderer::viewmodel_character): the same frame again with motion vectors (none - a still
+            const LONG landed = LONG(double(bx) - s);
+            const float bar_diff = max_diff(on_r, off_r, UINT(landed) - 8, top, UINT(landed) + 8, H);
+            std::printf("viewmodel mask, turn +5 deg: off the picture without it by %.4f away from the gun, %.4f at the blue bar (x %ld, unturned %ld); "
+                        "Latewarp's fill reaches %u rows above the gun\n", away, bar_diff, landed, bx, gy0 - infill_top);
+            EXPECT(at(off_r, UINT(landed), ymid, 2) > 0.9f && at(on_r, UINT(landed), ymid, 2) > 0.9f && bar_diff < 2.0f / 255.0f,
+                   "viewmodel mask: the scenery beside the gun moves with the turn (%.4f)", bar_diff);
+            // 4. The character source (Renderer::viewmodel_character): the same frame again with motion vectors (none - a still
             // camera), analysed. With the mask on the analysis takes the first-person depth slice (character_source 2); off, the
             // motion's estimate (0).
             {
@@ -2112,8 +1646,6 @@ int main(int argc, char** argv) {
                 }
             }
         }
-    } else {
-        std::printf("viewmodel mask: not tested (needs the continuous warp)\n");
     }
 
     // E036B: fit-only motion analysis (single-queue verified hybrid with no kPObject consumers).
