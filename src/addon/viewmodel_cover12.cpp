@@ -293,7 +293,8 @@ DXGI_FORMAT read_format(DXGI_FORMAT f) {
 }
 
 void release_all() {
-    if (g.readback && g.mapped) g.readback->Unmap(0, nullptr);
+    // (the readback buffer let go mapped, as Direct3D 12 allows. ReShade hooks Unmap and takes a reference on its device for it: from
+    // AddonUninit, called while that device is being destroyed, giving it back destroyed the device a second time - the crash on exit, E050)
     g = State{};
 }
 bool make_texture(ComPtr<ID3D12Resource>& t, UINT64 w, UINT h, DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags) {
