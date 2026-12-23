@@ -456,49 +456,7 @@ void LoopState::run() {
         if (!memory_guard.retry_on_toggle) logf("video memory guard: reprojection off and on again does not retry - the guard's own timer only (development: VramRetryOnToggle=0)");
     }
     guard_was_enabled = sh.settings.enabled != 0;
-    {
-        wchar_t v[8]{};
-        if (GetEnvironmentVariableW(L"FW_NVIDIA_HYBRID_UI_PREMUL", v, 8) > 0) {
-            if (v[0] == L'0') hybrid_ui_premul = 0;
-            else if (v[0] == L'1') hybrid_ui_premul = 1;
-        }
-    }
-    {
-        std::filesystem::path env_dir;
-        {
-            wchar_t dir_buf[MAX_PATH * 4]{};
-            const DWORD n = GetEnvironmentVariableW(L"FW_LATEWARP_DIR", dir_buf, static_cast<DWORD>(std::size(dir_buf)));
-            if (n > 0 && n < std::size(dir_buf)) env_dir = std::filesystem::path(dir_buf);
-        }
-        char sha_buf[128]{};
-        const DWORD n = GetEnvironmentVariableA("FW_LATEWARP_EXPECT_SHA256", sha_buf, static_cast<DWORD>(std::size(sha_buf)));
-        const LatewarpChoice choice = choose_latewarp(env_dir, g_app.base_dir,
-                                                      (n > 0 && n < std::size(sha_buf)) ? std::string(sha_buf) : std::string(kLatewarp310_7Sha256),
-                                                      inspect_latewarp_file);
-        hybrid_expect = choice.expect;
-        logf("E033 NVIDIA hybrid: always on (dir=%s, source=%s, ui_premul=%d, strict=1)", choice.dir.u8string().c_str(), choice.source, hybrid_ui_premul);
-        std::string line;
-        if (!choice.check.ok) {
-            line = latewarp_state.unavailable("no verified 310.7 runtime: " + choice.check.reason, false);
-        } else {
-            logf("E033 NVIDIA hybrid: pre-flight 310.7 verified on disk (path=%s, version=%s, sha256=%s)",
-                 choice.info.path.u8string().c_str(), choice.info.version_string.c_str(), choice.info.sha256.c_str());
-            if (!latewarp.initialize(renderer.device(), choice.dir, g_app.data_dir / L"logs")) {
-                line = latewarp_state.unavailable(latewarp.status(), true);
-            } else if (const auto& mi = latewarp.module_info(); mi.loaded) {
-                logf("latewarp ready (loaded=%s, version=%s, sha256=%s, count=%u)",
-                     mi.path.u8string().c_str(), mi.version_string.c_str(), mi.sha256.c_str(), mi.module_count);
-                hybrid_module_logged = true;
-                if (const auto chk = verify_latewarp_module(mi, hybrid_expect, true); !chk.ok) {
-                    const bool shadowed = is_shadowed_by_adjacent_dll(mi, g_app.base_dir, hybrid_expect.expected_dll);
-                    line = latewarp_state.unavailable((shadowed ? "shadowed by presenter-adjacent nvngx_latewarp.dll: " : "") + chk.reason, true);
-                }
-            } else {
-                logf("latewarp ready (dir=%s; runtime loads on first evaluation)", latewarp.feature_dir().u8string().c_str());
-            }
-        }
-        if (!line.empty()) logf("%s", line.c_str());
-    }
+    session.initialize(renderer);
 
     last_reset = sh.settings.reset_calibration;
     stat_start = last_profile_save = now_seconds();
@@ -522,7 +480,7 @@ void LoopState::run() {
         // (the memory guard: what it let go of stays off - see MemoryGuard)
         // (reprojection turned back on while the guard holds something back: a retry - everything back, checked again at once;
         // MemoryGuard::retry - VramRetryOnToggle=0 turns it off)
-        if (settings.enabled && !guard_was_enabled) latewarp_state.retry_now(now_seconds());
+        if (settings.enabled && !guard_was_enabled) session.latewarp_state.retry_now(now_seconds());
         if (settings.enabled && !guard_was_enabled && memory_guard.retry(now_seconds()))
             vram.poll(now_seconds(), "a retry");
         guard_was_enabled = settings.enabled != 0;
@@ -568,26 +526,7 @@ void LoopState::run() {
             }
         }
         const bool memory_aside = memory_guard.aside();
-        // Latewarp given up on: let go of here, where no command list is open, once the GPU is past it.
-        if (latewarp_state.pending_release() != LatewarpState::kKeep && now_seconds() >= latewarp_release_next) {
-            exit_if_device_lost();
-            if (renderer.wait_idle()) {
-                if (latewarp_state.pending_release() == LatewarpState::kShutdown) latewarp.shutdown();
-                else latewarp.release_feature();
-                latewarp_state.released();
-            } else {
-                latewarp_release_next = now_seconds() + 1.0;  // (work still running after 2 s: later)
-            }
-        }
-        if (latewarp_state.begin_try(now_seconds())) source.valid = false;  // (tried on a new game frame, not the one shown last)
-        const bool latewarp_aside = latewarp_state.aside();
-        sh.presenter.latewarp = latewarp_state.ready() ? 2u : 1u;
-        if (!latewarp_state.ready() && now_seconds() - latewarp_told >= 0.5) {  // (aside, nothing below the pause runs: said here)
-            latewarp_told = now_seconds();
-            exit_if_device_lost();
-            set_status("%s", latewarp_state.panel_text(now_seconds()).c_str());
-            sh.presenter.heartbeat_qpc = qpc_now();
-        }
+        const bool latewarp_aside = service_latewarp();
         sh.presenter.memory_guard = memory_guard.status();
         apply_gpu_priority(settings.gpu_priority);
         // The game's frame generation is on: step aside, its own picture shows.
@@ -1121,7 +1060,7 @@ void LoopState::run() {
                 const bool mask = hud_mask || attached_mask;
                 // E036B: In single-queue verified NVIDIA hybrid with no generic mask or kPObject consumer on this frame,
                 // run fit-only motion analysis (no kPObject allocation/writes) while keeping all scale/camera fit math.
-                const bool analyze_fit_only = hybrid_skip_generic && hybrid_module_logged && !mask &&
+                const bool analyze_fit_only = hybrid_skip_generic && session.hybrid_module_logged && !mask &&
                                               !dump_requested && dump_stage == 0 && !g_rec.active && !settings.show_mask;
                 // Every frame with depth and motion vectors is analysed, whatever is kept still: besides the masks
                 // (and the shelved object interpolation) the analysis gives the per-frame fit that locks the motion
@@ -1463,7 +1402,7 @@ void LoopState::run() {
             logf("session %llu opened", static_cast<unsigned long long>(sh.session));
         }
         if (sh.backbuffer_width != renderer.width() || sh.backbuffer_height != renderer.height()) {
-            if (renderer.resize(sh.backbuffer_width, sh.backbuffer_height)) latewarp_state.retry_now(now_seconds());
+            if (renderer.resize(sh.backbuffer_width, sh.backbuffer_height)) session.latewarp_state.retry_now(now_seconds());
         }
         // (HDR switched on or off in the game, or its colour space set after its swap chain was made)
         renderer.set_output(static_cast<DXGI_FORMAT>(sh.backbuffer_format), sh.color_space);
@@ -1654,11 +1593,9 @@ void LoopState::run() {
         }
 
         const double now = now_seconds();
-        bool warped = false;
         Prediction applied{};
-        HybridDecision hybrid_decision{};
-        bool hybrid_vm_used = false;
-        static std::uint32_t hybrid_vm_warps_total = 0;
+        WarpResult result;
+        const auto& [warped, hybrid_decision, hybrid_vm_used] = result;
         // The viewmodel mask (Settings::viewmodel_mask - automatic since E020: the add-on sets it while the game adapter tells the
         // first-person draws): the first-person models by their exact outline, from the adapter's coverage and depth range
         // (Renderer::set_viewmodel) - Latewarp's NoWarpMask, with the game's HUD layers; for a frame without them, the warp as without
@@ -1685,12 +1622,12 @@ void LoopState::run() {
             sh.presenter.viewmodel_state = state;
             const std::int64_t q = qpc_now();
             if (q - vm_window >= 10 * g_qpc_frequency) {
-                const std::uint32_t warps = hybrid_vm_warps_total - hybrid_vm_at;
+                const std::uint32_t warps = session.hybrid_vm_warps_total - hybrid_vm_at;
                 if (wanted && vm_window) logf("viewmodel mask: last 10 s %u refreshes, %u with a coverage, %u warps drew with it", vm_refreshes, vm_with, warps);
                 sh.presenter.viewmodel_refreshes = vm_refreshes;
                 sh.presenter.viewmodel_warped = warps;
                 vm_refreshes = vm_with = 0;
-                hybrid_vm_at = hybrid_vm_warps_total;
+                hybrid_vm_at = session.hybrid_vm_warps_total;
                 vm_window = q;
             }
         }
@@ -1817,72 +1754,12 @@ void LoopState::run() {
             if (g_app.model.paced_last()) ++log_paced;
             if (settings.invert_warp) p.camera = apply_rotation(source_basis, g_app.model.world_up(), -p.yaw, -p.pitch, source_basis.pos);
             applied = p;
-            const Vec3 origin = source_basis.pos;
-            Mat4 projection;
-            std::memcpy(projection.data(), source_camera.view_to_clip, sizeof(projection));
-            auto inputs = renderer.latewarp_inputs(source, settings.use_ui_tags != 0, true);
-            inputs.depth_inverted = source_camera.depth_inverted != 0;
-            if (source_masked) {
-                inputs.no_warp_mask = renderer.no_warp_mask();
-                inputs.mask_rect = source.color_rect;
-            }
-            const double z_sign = view_z_sign(source_camera.view_to_clip);
-            const NvidiaFramePrepResult prep = prepare_nvidia_frame(
-                inputs,
-                NvidiaFramePrepInput{
-                    frame_generation,
-                    source.has_hudless && source.has_ui && settings.use_ui_tags != 0,
-                    settings.viewmodel_mask != 0,
-                    source_masked,
-                    source.ui_from_hudless,
-                    hybrid_ui_premul,
-                    renderer.viewmodel_cover_mask(source),
-                    source_masked ? renderer.no_warp_mask() : nullptr,
-                    source.color_rect,
-                },
-                hybrid_log_state);
-            hybrid_decision = prep.decision;
-            hybrid_vm_used = prep.hybrid_vm_used;
-            if (prep.state_changed) {
-                logf("E033 NVIDIA hybrid state: active=%d, mode=%s", int(hybrid_decision.active), hybrid_decision.reason);
-            }
-            const NvidiaSubmitResult sub = submit_nvidia_frame(
-                latewarp,
-                NvidiaSubmitInput{
-                    list,
-                    &inputs,
-                    first_eval,
-                    view_matrix(p.camera, origin, z_sign),
-                    view_matrix(source_basis, origin, z_sign),
-                    projection,
-                    hybrid_module_logged,
-                    &hybrid_expect,
-                    &g_app.base_dir,
-                });
-            warped = sub.warped;
-            hybrid_module_logged = sub.module_logged;
-            if (sub.module_inspected && sub.module_logged) {
-                const auto& mi = sub.module_info;
-                logf("latewarp loaded module: loaded=%d path=%s version=%s sha256=%s count=%u (eval_ok=%d)",
-                     int(mi.loaded), mi.path.u8string().c_str(), mi.version_string.c_str(), mi.sha256.c_str(),
-                     mi.module_count, int(sub.eval_ok));
-            }
-            if (sub.module_rejected) {
-                // (marked only: the command list that used it is still open - let go of at the top of the loop)
-                const std::string line = latewarp_state.unavailable(sub.reject_reason, true);
-                if (!line.empty()) logf("%s", line.c_str());
-            } else if (sub.evaluated) {
-                const std::string line = latewarp_state.evaluated(sub.eval_ok, latewarp.status(), now);
-                if (!line.empty()) logf("%s", line.c_str());
-            }
-            if (warped && hybrid_vm_used) ++hybrid_vm_warps_total;
-            if (warped) first_eval = false;
-            if (warped && settings.show_mask && inputs.no_warp_mask) renderer.tint_mask();
+            result = evaluate_latewarp(list, settings, p, now);
         }
         // Menus and loading screens often skip the game's usual frame (no DLSS call, no tags): when several
         // presents in a row bring no frame, step aside and let the game's own picture show.
         // (Latewarp tried again after it failed: not before it has warped)
-        g_app.has_frames = source.valid && sh.presents_without_frame < 3 && latewarp_state.may_show(warped);
+        g_app.has_frames = source.valid && sh.presents_without_frame < 3 && session.latewarp_state.may_show(warped);
         // The same picture as the one presented last - this frame shown as it is again (the camera has not
         // moved, or nothing is warped), nothing drawn on it that changes: nothing to draw or present. With a still
         // camera the GPU does nothing at all between game frames.
@@ -2319,7 +2196,7 @@ void LoopState::run() {
             st.calibrated_x = px.fitted; st.calibrated_y = py.fitted;
             st.frames_presented += stat_frames; st.sources_consumed += stat_sources;
             st.heartbeat_qpc = qpc_now();
-            if (!latewarp_state.ready()) {}  // (said at the top of the loop)
+            if (!session.latewarp_state.ready()) {}  // (said at the top of the loop)
             else if (!source.valid) set_status("Waiting for frames (need Streamline tags + camera constants)");
             else if (!source.has_depth) set_status("No depth tag from the game: showing unwarped frames");
             else set_status("%s (%s) | queue %s, process %s | HUD split %s | mouse %s | %s",
@@ -2327,7 +2204,7 @@ void LoopState::run() {
                             hybrid_decision.active ? hybrid_decision.reason : "latewarp",
                             renderer.queue_priority(), g_gpu_priority,
                             (source.has_hudless && source.has_ui) ? "yes" : "no",
-                            !g_app.model.mouse_gate() ? "cursor visible (ignored)" : g_app.model.camera_follows_mouse() ? "camera" : "camera not following (ignored)", latewarp.status().c_str());
+                            !g_app.model.mouse_gate() ? "cursor visible (ignored)" : g_app.model.camera_follows_mouse() ? "camera" : "camera not following (ignored)", session.latewarp.status().c_str());
             {
                 // Held back from outside: under 80% of the refresh rate, and the presents themselves took more
                 // than half of each output frame's time - for 3 s in a row (6 windows); cleared the same way.
@@ -2393,7 +2270,7 @@ void LoopState::run() {
     for (int i = 0; i < 2000 && g_rec.collecting; ++i) Sleep(1);
     for (const auto& entry : held) InterlockedCompareExchange(&sh.slots[entry.slot].state, kFree, kReading);
     save_profile();
-    latewarp.shutdown();
+    session.latewarp.shutdown();
 }
 
 // The refresh rate of the display a window is on, as its current mode has it (exact: 119.88 Hz is 120000/1001),

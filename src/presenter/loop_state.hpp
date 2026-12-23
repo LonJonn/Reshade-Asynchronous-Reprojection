@@ -1,4 +1,5 @@
 #pragma once
+#include "presenter/latewarp_session.hpp"
 #include "presenter/presenter_runtime.hpp"
 
 namespace fw::presenter {
@@ -207,6 +208,8 @@ struct VblankClock {
 struct LoopState {
     void run();
     void exit_if_device_lost();
+    bool service_latewarp();
+    WarpResult evaluate_latewarp(ID3D12GraphicsCommandList* list, const Settings& settings, const Prediction& p, double now);
 
     Shared& sh = *g_app.shared;
     OutputEffects fx;  // (before the renderer: it outlives it - see Renderer::set_output_effects)
@@ -218,15 +221,7 @@ struct LoopState {
     VramMonitor vram;
     fw::MemoryGuard memory_guard;
     bool guard_was_enabled = false;
-    Latewarp12 latewarp;
-    // NVIDIA Latewarp 310.7 or later is the only warp (E038): found, checked on disk, loaded, checked again. Where any of it fails the
-    // presenter steps aside and the game's own picture shows - see latewarp_state.hpp.
-    LatewarpState latewarp_state;
-    int hybrid_ui_premul = -1;
-    bool hybrid_module_logged = false;
-    NvidiaHybridLogState hybrid_log_state{};
-    ModuleExpectation hybrid_expect{};
-    double latewarp_release_next = 0, latewarp_told = 0;
+    LatewarpSession session;
 
     struct Held { int slot; std::uint64_t release_value; };
     std::vector<Held> held;
