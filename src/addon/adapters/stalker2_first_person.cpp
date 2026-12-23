@@ -8,12 +8,15 @@
 
 namespace fw::adapters {
 namespace {
-// WHAT MARKS THE HANDS AND THE WEAPON. One line, to be replaced by what tools/fp_probe_report.py prints:
-//   by depth, not exact:    {PlaneSignal::kDepth}
-//   a stencil value:        {PlaneSignal::kStencil, 0, 0, 0, <jitter sign>, 0, <mask>, <value>}
-//   a G-buffer target's:    {PlaneSignal::kTarget, <target>, <channel 0-3>, kGBufferTargets, <jitter sign>, <frames late>, <mask>, <value>}
-constexpr PlaneSignal kSignal = {PlaneSignal::kDepth};
+// WHAT MARKS THE HANDS AND THE WEAPON (E052, the six probe files of E048 session 2: rifle at the hip, aimed and in a fast turn, pistol, knife,
+// empty hands). Bit 0x40 of the third target's alpha, where the base pass's targets become readable: on all 449,373 near pixels of the
+// five with hands, and on none other of 7.4 million - a body on the ground two metres off among them. The camera, and the frame's number,
+// come after the pass: one frame late. The same target is written again later, then with most of it gone: that copy (it goes to a compute
+// pass) is what the first look at these files scored, and not what host.cpp takes.
 constexpr std::uint8_t kGBufferTargets = 7;  // (the base pass binds 7 with the depth buffer, the decals before it 4 - E044 session 1, ui_probe_1)
+constexpr PlaneSignal kSignal = {PlaneSignal::kTarget, 2, 3, kGBufferTargets, 1, 1, 0x40, 0x40};
+constexpr float kArmsReach = 64.0f;          // (...of this one: as kReach below; the longest weapon measured ends at 26)
+constexpr int kDoubt = 8, kGiveUp = 30;      // (against_: no longer covered by the marks; by depth for the rest of the run)
 constexpr float kMarkedReach = 120.0f;       // (an exact mark: beyond this it is not (only) the hands. Centimetres)
 
 // By depth. Six depth buffers of two captures (E044 session 1, a rifle at the hip and aimed, open scenes; centimetres, near plane 1):
@@ -85,11 +88,15 @@ Stalker2FirstPerson::Stalker2FirstPerson(const PlaneSignal& s) : signal_(s) {
     // pixel out DLSS still has a sixth of the weapon's colour in the picture)
     if (s.source == PlaneSignal::kDepth) signal_.jitter_sign = 1;
     signal_.margin = 1;
+    if (s.depth_too) signal_.near_distance = kArmsReach;
 }
 Stalker2FirstPerson::Stalker2FirstPerson() : Stalker2FirstPerson([] {
     std::lock_guard lock(g_mutex);
     PlaneSignal s;
-    return parse_plane_signal(g_setting, s) ? s : kSignal;
+    if (parse_plane_signal(g_setting, s)) return s;
+    s = kSignal;
+    s.depth_too = true;
+    return s;
 }()) {}
 
 int carried_reach(const PlaneMeasure& m) {
@@ -186,7 +193,40 @@ Verdict Stalker2FirstPerson::by_mark(const PlaneMeasure& m) {
     return tested && m.marked_carried >= m.marked_tested / 10 * 9 ? Verdict::kConfirmed : Verdict::kNotSeen;
 }
 
-Verdict Stalker2FirstPerson::measured(const PlaneMeasure& m) { return signal_.source == PlaneSignal::kDepth ? by_depth(m) : by_mark(m); }
+// The game's mark, with depth to stand in for a frame without a copy. Nothing here is ever held against the whole: marks that do not
+// stand with the camera, or leave out more near things that do than they mark (a copy of the wrong moment), are given up for depth.
+// One such frame is nothing: a weapon lags behind as a slow turn begins, and then moves as the scenery for a frame or two.
+Verdict Stalker2FirstPerson::by_mark_or_depth(const PlaneMeasure& m) {
+    const PlaneSignal marks = signal_;
+    const Verdict depth = by_depth(m);  // (kept up to date by every frame's distances)
+    const PlaneSignal d = signal_;
+    signal_ = marks;
+    signal_.else_near = d.near_distance; signal_.else_gap = d.gap; signal_.else_most = d.most;
+    signal_.most = m.pixels / 10 * 7;
+    shown_ = true;  // (each frame's own numbers decide what of it is covered; none marked: nothing)
+    if (m.by_depth) return depth;
+    const bool some = m.marked >= m.pixels / 2000, tested = m.marked_tested >= 500 && m.marked_tested >= m.marked / 4;
+    const bool as_world = some && tested && m.marked_world > m.marked_tested / 2;
+    const bool left_out = m.rest_carried > m.marked && m.rest_carried > m.pixels / 400;
+    const bool confirmed = some && tested && m.marked_near >= m.marked - m.marked / 50 && m.marked_carried >= m.marked_tested / 10 * 9 && m.rest_carried <= m.marked / 20;
+    if (as_world || left_out) ++against_;
+    else if (confirmed) against_ = std::max(0, against_ - 1);
+    signal_.use_marks = against_ < kDoubt;
+    std::snprintf(note_, sizeof(note_), "by the game's mark: %u px, %u near; turning: %u carried, %u as the world; near and not marked, carried %u%s", m.marked, m.marked_near,
+                  m.marked_carried, m.marked_world, m.rest_carried, as_world ? " - the marks move as the scenery" : left_out ? " - most of the hands not marked" : "");
+    if (against_ >= kGiveUp) {
+        signal_ = d;
+        signal_.source = PlaneSignal::kDepth;
+        signal_.depth_too = false;
+        shown_ = clean_ >= kCleanFrames;
+    }
+    return confirmed ? Verdict::kConfirmed : Verdict::kNotSeen;
+}
+
+Verdict Stalker2FirstPerson::measured(const PlaneMeasure& m) {
+    if (signal_.depth_too) return by_mark_or_depth(m);
+    return signal_.source == PlaneSignal::kDepth ? by_depth(m) : by_mark(m);
+}
 
 bool Stalker2FirstPerson::depth(float& lo, float& hi) const {
     if (!shown_) return false;
@@ -200,6 +240,9 @@ void Stalker2FirstPerson::reset() {
     clean_ = 0;
     reach_ = kKnownReach;
     if (signal_.source == PlaneSignal::kDepth) signal_.near_distance = signal_.gap = 0;
+    signal_.else_near = signal_.else_gap = 0;
+    signal_.use_marks = true;
+    against_ = 0;
 }
 
 }  // namespace fw::adapters

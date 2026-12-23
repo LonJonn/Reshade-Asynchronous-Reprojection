@@ -64,8 +64,14 @@ An adapter names one of three sources (`PlaneSignal`):
 - **Distance** (`kDepth`). Whatever lies nearer than an empty gap in the frame's distances is marked. This is **not exact**: it knows
   how far a thing is, not what it is. The edge follows the rendered resolution, so antialiased pixels do not get their true share.
 
-S.T.A.L.K.E.R. 2 uses distance (`adapters/stalker2_first_person.cpp`) until its exact signal is known. There is no mask, and the
-frame goes the ordinary way, when:
+S.T.A.L.K.E.R. 2 marks its hands and weapon itself (E052, `adapters/stalker2_first_person.cpp`): bit 0x40 in the alpha of the base
+pass's third target. `host.cpp` copies that target as the base pass ends, when it becomes readable; later in the frame the engine
+writes it again and the mark is mostly gone. Only marks within 64 cm are covered, and each frame checks on the GPU that nearly all of
+its marks are that near. If the marks move with the scenery, or leave out more than they mark, for several frames, they are given up.
+What sets the bit in the engine is not known; the evidence is six probe files of one session.
+
+Distance stands in for a frame without a copy, and for the rest of the run once the marks are given up. By distance there is no
+mask, and the frame goes the ordinary way, when:
 
 - the gap is under 1.41 times the distance: up against a wall, or tall grass around the weapon;
 - the weapon reaches past 28.5 cm (the captures: 16 at the hip, 26 aimed) and no turn has shown yet that it stands with the camera;
@@ -75,10 +81,11 @@ frame goes the ordinary way, when:
 The choice is made from numbers two or three frames old, so each frame also checks itself on the GPU: something in the gap, or a third
 more marked than before, and that frame's coverage comes out empty.
 
-To find the exact signal, start the game with detailed diagnostics on and press Ctrl+Shift+D once per shot. Then run
+To look for such a mark again (another version of the game), start the game with detailed diagnostics on and press Ctrl+Shift+D once per shot. Then run
 `tools/fp_probe_report.py --first-person-only <file>=hands|none ...` on the `FrameWarp\captures\fp_probe_<n>.fwp` files. It prints an
 `AdapterFirstPersonSignal` line for `[FrameWarp]`, or says what is missing. The same words go into `kSignal`, one line, to make it
-the default. `AdapterFirstPersonSignal=depth` goes back to distance, and `AdapterFirstPerson=0` (the panel's "Exact weapon outline")
+the default. The tool scores the last copy of each target in a file; an earlier one can hold a mark the last has lost.
+`AdapterFirstPersonSignal=depth` goes back to distance, and `AdapterFirstPerson=0` (the panel's "Exact weapon outline")
 turns the mask off.
 
 ## Predictive view

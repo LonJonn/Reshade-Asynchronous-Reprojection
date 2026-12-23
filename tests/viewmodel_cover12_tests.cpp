@@ -3,6 +3,8 @@
 // time; then the whole way - Producer::on_tag to the slot's kViewmodel - through trust; and the probe's file.
 //   viewmodel_cover12_tests --replay <captures> <out>: the add-on's own capture_<i>_*.f16 of a game through the mark by depth, as they are and
 //     with a wall or grass put in, or the weapon made longer; the masks as .pgm in <out>. No verdict: read the numbers.
+//   viewmodel_cover12_tests --marked <folder> <out>: shots of the first-person probe (<n>.txt and its planes, as E052's export.py writes them)
+//     through the game's own mark, as they are and with walls, a post or a body put in as near as the weapon.
 //   viewmodel_cover12_tests [folder]: the probe files stay there, for tools/fp_probe_report.py.
 #include "addon/adapters/plane_source.hpp"
 #include "addon/adapters/stalker2_first_person.hpp"
@@ -433,6 +435,7 @@ struct Way {  // the add-on's, from the depth's tag to the slot
     std::unique_ptr<PlaneSource> source;
     std::uint64_t id = 0;
     int slot = -1;
+    bool no_copy = false;  // (the frame's plane taken back: a refused second copy)
     Way(Gpu& gpu, Scene& scene, bool place = true, const char* mark = "stencil:0xC0:0x40:1") : g(gpu), s(scene) {
         StubAdapter::signal = {};
         EXPECT(parse_plane_signal(mark, StubAdapter::signal), "the signal reads");
@@ -451,6 +454,7 @@ struct Way {  // the add-on's, from the depth's tag to the slot
         s.draw(g, look, turn, kJitter[id % 8][0], kJitter[id % 8][1]);
         producer.on_constants(id, s.camera);
         if (tag_depth) producer.on_tag(id, kDepth, s.depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, 0, 0, RW, RH, g.list.Get());
+        if (no_copy) vc::take(id, s.motion.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, g.list.Get(), true, {});
         producer.on_tag(id, kMotion, s.motion.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, 0, 0, RW, RH, g.list.Get());
         const auto token = producer.begin_present(s.picture[0].Get(), g.list.Get());
         g.submit();
@@ -554,6 +558,70 @@ void test_by_depth(Gpu& g, Scene& s) {
         }
         w.frames(6, kNothing, 12);
         EXPECT(!w.frame(kNothing, 12), "no hands: no mask");
+    }
+    s.camera.view_to_clip[14] = 1;
+}
+
+// The game's mark, with depth to stand in (E052; the stencil here for the game's target: the way after the copy is the same).
+void test_marked(Gpu& g, Scene& s) {
+    s.camera.view_to_clip[14] = 0.3f;
+    const auto covered = [](const std::vector<std::uint8_t>& c) { return std::count_if(c.begin(), c.end(), [](std::uint8_t v) { return v != 0; }); };
+    struct Both : Way {
+        Both(Gpu& g, Scene& s) : Way(g, s) {
+            StubAdapter::signal.depth_too = true;  // (init again, with it)
+            static const std::vector<AdapterDescriptor> table = {{"stub", "Stub", [](const GameInfo&) { return true; }, [] { return std::unique_ptr<GameAdapter>(std::make_unique<StubAdapter>()); }}};
+            host.init(table, GameInfo{L"stub.exe"}, [](const std::string&) { return std::string(); }, events);
+        }
+    };
+    {
+        Both w(g, s);
+        EXPECT(w.frames(8, kFirst, 0) == 0, "marked: at rest proves nothing");
+        w.frames(34, kFirst, 12);
+        EXPECT(w.host.first_health() == Health::kHealthy && w.frame(kFirst, 12), "marked: trusted after turning: %s (%s)", w.host.first_person_note().c_str(), vc::stats().reason);
+        double outside = 1;
+        double e = edge_error(w.coverage(), outside);
+        std::printf("marked: edge %.3f output px off, %.0f wrong away from it; %s\n", e, outside, w.host.first_person_note().c_str());
+        EXPECT(std::abs(e - double(PW) / RW) < 0.9 && outside == 0 && !vc::stats().by_depth, "the hands, whole and the margin (edge %.3f px off, %.0f wrong)", e, outside);
+        // A wall as near as the weapon, or in the gap behind it: the same mask, from the first frame on.
+        for (const Look look : {kWall, kStep})
+            for (int i = 0; i < 8; ++i) {
+                const bool given = w.frame(look, i < 5 ? 12.0f : 0.0f);
+                e = given ? edge_error(w.coverage(), outside) : 99;
+                EXPECT(given && std::abs(e - double(PW) / RW) < 0.9 && outside == 0, "beside a wall, frame %d: whole, and nothing of the wall (edge %.3f, %.0f wrong)", i, e, outside);
+            }
+        // It comes and goes with the hands, in their very frame.
+        for (int i = 0; i < 3; ++i) {
+            for (int k = 0; k < 6; ++k) { w.frame(kNothing, 12); EXPECT(covered(w.coverage()) == 0, "no hands, frame %d: nothing", k); }
+            EXPECT(w.frame(kFirst, 12) && covered(w.coverage()) > 100000, "...and whole in the frame they come back");
+        }
+        // Marks further off than hands reach (somebody else's): nothing.
+        w.frame(kBody, 12);
+        EXPECT(covered(w.coverage()) == 0, "a marked body two metres off: nothing in the first frame");
+        w.frames(6, kBody, 12);
+        EXPECT(covered(w.coverage()) == 0, "...nor after");
+        w.frames(8, kFirst, 12);
+        // A frame whose copy is missing goes by depth, with no gap in the mask.
+        w.no_copy = true;
+        for (int i = 0; i < 6; ++i) {
+            const bool given = w.frame(kFirst, 12);
+            e = given ? edge_error(w.coverage(), outside) : 99;
+            EXPECT(given && vc::stats().by_depth && std::abs(e - double(PW) / RW) < 0.9 && outside == 0, "no copy, frame %d: by depth (edge %.3f, %.0f wrong)", i, e, outside);
+        }
+        w.frames(6, kWall, 12);
+        EXPECT(covered(w.coverage()) == 0, "no copy and a wall as near: nothing marked");
+        w.no_copy = false;
+        EXPECT(w.frame(kWall, 12) && covered(w.coverage()) > 100000, "the copy back: the mask with it");
+        EXPECT(w.host.first_health() == Health::kHealthy, "trusted all along");
+    }
+    {
+        Both w(g, s);
+        int bad = 0;
+        for (int i = 0; i < 40; ++i) { w.frame(kGround, 12); double outside = 0; const auto c = w.coverage(); if (!c.empty()) { edge_error(c, outside); bad += outside > 0; } }
+        EXPECT(bad == 0 && w.host.first_health() != Health::kDetached, "marks on the scenery: never covered (%d frames), the marks given up", bad);
+        PlaneSignal now;
+        EXPECT(w.host.first_person_plane(now) && now.source == PlaneSignal::kDepth, "...for depth");
+        w.frames(34, kFirst, 12);
+        EXPECT(w.frame(kFirst, 12) && vc::stats().by_depth && covered(w.coverage()) > 100000, "...which goes on alone");
     }
     s.camera.view_to_clip[14] = 1;
 }
@@ -705,12 +773,147 @@ void replay(Gpu& g, const std::wstring& from, const std::wstring& to) {
         }
     vc::reset();
 }
+std::uint16_t to_half(float v) {
+    int e = 0;
+    const float m = std::frexp(std::abs(v), &e);  // (0.5 .. 1; nothing here is past a half's range)
+    const std::uint16_t sign = v < 0 ? 0x8000 : 0;
+    return e < -13 ? std::uint16_t(sign | std::uint16_t(std::ldexp(std::abs(v), 24) + 0.5f)) : std::uint16_t(sign | (std::uint32_t((e + 14) << 10) + std::uint32_t((m * 2 - 1) * 1024 + 0.5f)));
+}
+// Probe shots through the game's own mark, by the calls of the add-on. Each: <n>.txt "w h out_w out_h jitter_x jitter_y mv_scale_x mv_scale_y" and
+// the 16 of clip_to_prev; <n>_depth (floats), _plane (BGRA8), _motion (2 halves), _picture (10 10 10 2).
+void marked(Gpu& g, const std::wstring& from, const std::wstring& to) {
+    vc::set_device(g.device.Get());
+    std::uint64_t frequency = 0, id = 0;
+    g.queue->GetTimestampFrequency(&frequency);
+    vc::set_timestamp_frequency(frequency);
+    const auto read = [&](const std::wstring& name, std::size_t bytes) {
+        std::vector<std::uint8_t> v(bytes);
+        FILE* f = nullptr;
+        if (_wfopen_s(&f, (from + L"\\" + name).c_str(), L"rb") || !f) { EXPECT(false, "%ls not read", name.c_str()); return v; }
+        EXPECT(std::fread(v.data(), 1, bytes, f) == bytes, "%ls is short", name.c_str());
+        std::fclose(f);
+        return v;
+    };
+    for (int shot = 1; shot <= 9; ++shot) {
+        FILE* t = nullptr;
+        if (_wfopen_s(&t, (from + L"\\" + std::to_wstring(shot) + L".txt").c_str(), L"r") || !t) continue;
+        UINT w = 0, h = 0, ow = 0, oh = 0;
+        float jitter[2] = {}, scale[2] = {}, prev[16] = {};
+        bool ok = std::fscanf(t, "%u %u %u %u %f %f %f %f", &w, &h, &ow, &oh, jitter, jitter + 1, scale, scale + 1) == 8;
+        for (float& v : prev) ok = ok && std::fscanf(t, "%f", &v) == 1;
+        std::fclose(t);
+        if (!ok) { EXPECT(false, "shot %d not read", shot); continue; }
+        const std::wstring name = std::to_wstring(shot);
+        const UINT n = w * h;
+        const auto depth = read(name + L"_depth", n * 4ull), plane = read(name + L"_plane", n * 4ull), motion = read(name + L"_motion", n * 4ull), picture = read(name + L"_picture", ow * 4ull * oh);
+        std::vector<float> d(n);
+        std::memcpy(d.data(), depth.data(), depth.size());
+        const auto pt = upload(g, picture.data(), ow, oh, 4, DXGI_FORMAT_R10G10B10A2_UNORM);
+        struct Change { const char* what; float cm; bool post; };
+        for (const Change& c : {Change{"as captured", 0, false}, Change{"wall", 40, false}, Change{"wall", 20, false}, Change{"wall", 10, false}, Change{"wall", 5, false}, Change{"post", 30, true}, Change{"post", 8, true}}) {
+            std::vector<float> z = d;
+            std::vector<std::uint8_t> marks = plane, moves = motion, weapon(n);
+            for (UINT i = 0; i < n; ++i) {
+                const bool there = c.cm > 0 && (!c.post || (i % w > w * 2 / 5 && i % w < w * 3 / 5));
+                if (there && 1 / c.cm > z[i]) {  // (marked and moving as the scenery: the weapon behind it is hidden)
+                    z[i] = 1 / c.cm;
+                    marks[i * 4 + 3] = 0x21;
+                    const float u = (float(i % w) + 0.5f) / float(w), v = (float(i / w) + 0.5f) / float(h), at[4] = {u * 2 - 1, 1 - v * 2, z[i], 1};
+                    float p[4] = {};
+                    for (int a = 0; a < 4; ++a) for (int b = 0; b < 4; ++b) p[a] += at[b] * prev[b * 4 + a];
+                    const std::uint16_t mv[2] = {to_half((p[0] / p[3] * 0.5f + 0.5f - u) / scale[0]), to_half((0.5f - p[1] / p[3] * 0.5f - v) / scale[1])};
+                    std::memcpy(&moves[i * 4], mv, 4);
+                }
+                weapon[i] = z[i] > 1.0f / 64 && z[i] == d[i];
+            }
+            const auto mt = upload(g, moves.data(), w, h, 4, DXGI_FORMAT_R16G16_FLOAT), dt = upload(g, z.data(), w, h, 4, DXGI_FORMAT_R32_FLOAT), at = upload(g, marks.data(), w, h, 4, DXGI_FORMAT_B8G8R8A8_UNORM);
+            Stalker2FirstPerson first;
+            PlaneSignal s;
+            ID3D12Resource* cover = nullptr;
+            for (int k = 0; k < 24; ++k) {
+                first.plane(s);
+                vc::Frame f;
+                f.frame = ++id;
+                f.depth = dt.Get(); f.motion = mt.Get(); f.picture = pt.Get();
+                f.depth_ext = {0, 0, w, h}; f.out_w = ow; f.out_h = oh; f.picture_rect = {0, 0, ow, oh};
+                std::copy(prev, prev + 16, f.clip_to_prev);
+                for (int i = 0; i < 2; ++i) { f.jitter[i] = jitter[i]; f.mv_scale[i] = scale[i]; }
+                f.jitter_sign = s.jitter_sign; f.margin = s.margin; f.mark = {s.channel, s.mask, s.value};
+                f.distance[0] = 1; f.bins = f.near_only = true; f.near_depth = 1 / s.near_distance; f.most = s.most;
+                EXPECT(vc::take(id, at.Get(), D3D12_RESOURCE_STATE_COMMON, g.list.Get(), false, {}) && vc::whole(id, f.depth_ext), "taken: %s", vc::stats().reason);
+                EXPECT(vc::measure(f, g.list.Get()), "measured: %s", vc::stats().reason);
+                float lo, hi;
+                cover = first.depth(lo, hi) && s.use_marks && s.depth_too ? vc::cover(f, g.list.Get()) : nullptr;
+                g.run();
+                for (vc::Measured m; vc::poll(m);) {
+                    PlaneMeasure pm{m.pixels, m.marked, m.marked_near, m.near_all, m.depth_min, m.depth_max, m.marked_tested, m.marked_carried, m.marked_world, m.rest_tested, m.rest_carried};
+                    for (unsigned i = 0; i < vc::kBins; ++i) pm.bins[i] = {m.bins[i].pixels, m.bins[i].carried, m.bins[i].world};
+                    first.measured(pm);
+                }
+            }
+            std::printf("shot %d %-11s %2.0f cm", shot, c.what, c.cm);
+            if (!cover) { std::printf(" NO MASK  %s\n", first.note()); continue; }
+            const auto px = g.read(cover, 1);
+            std::uint32_t of = 0, missed = 0, wrong = 0, far_off = 0;
+            for (UINT i = 0; i < n; ++i) {
+                const int x = int(i % w), y = int(i / w);
+                const bool on = px[std::size_t(y * oh / h + oh / h / 2) * ow + x * ow / w + ow / w / 2] >= 128;
+                of += weapon[i]; missed += weapon[i] && !on; wrong += !weapon[i] && on;
+                if (weapon[i] || !on) continue;
+                bool beside = false;  // (the margin: next to one of the weapon's)
+                for (int b = -2; b <= 2; ++b) for (int a = -2; a <= 2; ++a)
+                    if (x + a >= 0 && x + a < int(w) && y + b >= 0 && y + b < int(h)) beside |= weapon[std::size_t(y + b) * w + x + a] != 0;
+                far_off += !beside;
+            }
+            const auto st = vc::stats();
+            std::printf(" %u of %u weapon px missed, %u others marked (%u not beside it); copy %.3f measure %.3f cover %.3f ms  %s\n", missed, of, wrong, far_off, st.take_ms, st.measure_ms, st.cover_ms, first.note());
+            EXPECT(missed == 0 && far_off == 0, "shot %d, %s at %.0f cm: exact", shot, c.what, c.cm);
+            if (c.cm > 0) continue;
+            FILE* out = nullptr;
+            if (_wfopen_s(&out, (to + L"\\" + name + L"_mask.pgm").c_str(), L"wb") || !out) continue;
+            std::fprintf(out, "P5 %u %u 255\n", ow, oh);
+            std::fwrite(px.data(), 1, px.size(), out);
+            std::fclose(out);
+        }
+    }
+    // GPU time, the two ways by turns on one frame (the clocks move between runs): a picture with hands, 60 of each.
+    {
+        const UINT w = 1720, h = 720, ow = 3440, oh = 1440;
+        const auto dt = upload(g, read(L"1_depth", w * 4ull * h).data(), w, h, 4, DXGI_FORMAT_R32_FLOAT), at = upload(g, read(L"1_plane", w * 4ull * h).data(), w, h, 4, DXGI_FORMAT_B8G8R8A8_UNORM);
+        const auto mt = upload(g, read(L"1_motion", w * 4ull * h).data(), w, h, 4, DXGI_FORMAT_R16G16_FLOAT), pt = upload(g, read(L"1_picture", ow * 4ull * oh).data(), ow, oh, 4, DXGI_FORMAT_R10G10B10A2_UNORM);
+        for (int round = 0; round < 6; ++round) {
+            const bool marks = round % 2 != 0;
+            vc::reset();
+            vc::set_device(g.device.Get());
+            vc::set_timestamp_frequency(frequency);
+            for (int k = 0; k < 60; ++k) {
+                vc::Frame f;
+                f.frame = ++id;
+                f.depth = dt.Get(); f.motion = mt.Get(); f.picture = pt.Get();
+                f.depth_ext = {0, 0, w, h}; f.out_w = ow; f.out_h = oh; f.picture_rect = {0, 0, ow, oh};
+                for (int i = 0; i < 4; ++i) f.clip_to_prev[i * 5] = 1;
+                f.margin = 1; f.distance[0] = 1; f.most = w * h; f.mark = {3, 0x40, 0x40};
+                f.by_depth = !marks; f.bins = f.near_only = marks;
+                f.near_depth = marks ? 1 / 64.0f : 1 / 20.0f; f.guard_depth = 1 / 25.0f; f.guard_limit = 200;
+                if (marks) vc::take(id, at.Get(), D3D12_RESOURCE_STATE_COMMON, g.list.Get(), false, {});
+                vc::measure(f, g.list.Get());
+                EXPECT(vc::cover(f, g.list.Get()) != nullptr, "timed: %s", vc::stats().reason);
+                g.run();
+                for (vc::Measured m; vc::poll(m);) {}
+            }
+            const auto st = vc::stats();
+            std::printf("GPU time, %s: copy %.3f measure %.3f cover %.3f, together %.3f ms\n", marks ? "by the mark " : "by distance ", st.take_ms, st.measure_ms, st.cover_ms, st.take_ms + st.measure_ms + st.cover_ms);
+        }
+    }
+    vc::reset();
+}
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     Gpu g;
     if (!g.make()) { std::printf(failures ? "FAIL device\n" : "SKIP: no NVIDIA adapter\n"); return failures ? 1 : 0; }
+    if (argc == 4 && std::wstring(argv[1]) == L"--marked") { marked(g, argv[2], argv[3]); return failures ? 1 : 0; }
     if (argc == 4 && std::wstring(argv[1]) == L"--replay") { replay(g, argv[2], argv[3]); return failures ? 1 : 0; }
     Scene s;
     s.make(g);
@@ -723,6 +926,8 @@ int wmain(int argc, wchar_t** argv) {
     timed("way");
     test_by_depth(g, s);
     timed("by depth");
+    test_marked(g, s);
+    timed("marked");
     wchar_t temp[MAX_PATH] = {};
     GetTempPathW(MAX_PATH, temp);
     const std::wstring folder = argc > 1 ? argv[1] : std::wstring(temp) + L"fw_cover12_" + std::to_wstring(GetCurrentProcessId());

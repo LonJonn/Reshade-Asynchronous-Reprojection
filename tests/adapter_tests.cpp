@@ -1163,7 +1163,10 @@ void test_stalker2_first_person() {
     for (const char* bad : {"", "stencil", "stencil:0x40", "stencil:0:0", "stencil:0x40:0x80", "stencil:x:1", "stencil:1:1:2", "stencil:1:1:1:1", "target1.r:1:1:1:2", "target1.r:1:1:1:1:1", "target9.r:1:1", "target1.x:1:1", "target1:1:1", "depth:1"})
         EXPECT(!parse_plane_signal(bad, s) && s.target == before.target, "refused: '%s'", bad);
     set_stalker2_signal("");
-    EXPECT(Stalker2FirstPerson().capability() == kCapFirstPerson && Stalker2FirstPerson().plane(s) && s.source == PlaneSignal::kDepth && s.near_distance == 0, "by depth, and nothing marked yet");
+    EXPECT(Stalker2FirstPerson().capability() == kCapFirstPerson && Stalker2FirstPerson().plane(s) && s.source == PlaneSignal::kTarget && s.target == 2 && s.channel == 3 && s.mask == 0x40 &&
+               s.value == 0x40 && s.frames_late == 1 && s.jitter_sign == 1 && s.margin == 1 && s.depth_too && s.use_marks && s.near_distance == 64 && s.else_near == 0, "the game's own mark, depth to stand in, nothing by depth yet");
+    set_stalker2_signal("depth");
+    EXPECT(Stalker2FirstPerson().plane(s) && s.source == PlaneSignal::kDepth && s.near_distance == 0 && !s.depth_too, "by depth alone when asked, and nothing marked yet");
     set_stalker2_signal("stencil:0xC0:0x40");
     Stalker2FirstPerson exact;
     EXPECT(exact.plane(s) && s.source == PlaneSignal::kStencil && s.near_distance > 64, "the exact mark replaces it");
@@ -1180,6 +1183,38 @@ void test_stalker2_first_person() {
     EXPECT(exact.measured(with([](PlaneMeasure& m) { m.marked_world = 50000; m.marked_carried = 1000; })) == Verdict::kContradicted && !exact.depth(lo, hi), "moving as the scenery");
     EXPECT(exact.measured(with([](PlaneMeasure& m) { m.rest_tested = m.rest_carried = 9000; })) == Verdict::kContradicted && !exact.depth(lo, hi), "part of the weapon not marked");
     EXPECT(exact.measured(with([](PlaneMeasure& m) { m.marked = m.marked_near = 20; })) == Verdict::kNotSeen && !exact.depth(lo, hi), "no hands");
+
+    // The game's mark with depth to stand in (E052).
+    {
+        const auto near_wall = distances({{3.5f, 25, 87000}, {27, 250, 900000}});
+        const auto shot = [](PlaneMeasure m, std::uint32_t marked, std::uint32_t carried, std::uint32_t world, std::uint32_t rest) {
+            m.marked = m.marked_near = m.near_all = marked;
+            m.marked_tested = carried + world; m.marked_carried = carried; m.marked_world = world;
+            m.rest_tested = m.rest_carried = rest;
+            return m;
+        };
+        Stalker2FirstPerson both;
+        EXPECT(!both.depth(lo, hi), "nothing before the first measurement");
+        EXPECT(both.measured(shot(near_wall, 87000, 87000, 0, 0)) == Verdict::kConfirmed && both.depth(lo, hi) && both.plane(s) && s.use_marks && s.else_near == 0,
+               "up against a wall: the marks hold; by depth there would be nothing");
+        EXPECT(both.measured(shot(near_wall, 87000, 0, 0, 0)) == Verdict::kNotSeen && both.depth(lo, hi), "at rest: used, proves nothing");
+        EXPECT(both.measured(shot(distances({{198, 250, 400000}}), 0, 0, 0, 0)) == Verdict::kNotSeen && both.depth(lo, hi), "no hands: ready for the frame that has them");
+        for (int i = 0; i < 3; ++i) both.measured(shot(near_wall, 87000, 0, 87000, 0));
+        EXPECT(both.plane(s) && s.use_marks && s.source == PlaneSignal::kTarget, "a weapon lagging behind the turn for a few frames: nothing lost");
+        for (int i = 0; i < 6; ++i) EXPECT(both.measured(shot(near_wall, 87000, 0, 87000, 0)) == Verdict::kNotSeen, "never held against the whole");
+        EXPECT(both.plane(s) && !s.use_marks && s.source == PlaneSignal::kTarget, "going on: not covered by them");
+        for (int i = 0; i < 9; ++i) both.measured(shot(near_wall, 87000, 87000, 0, 0));
+        EXPECT(both.plane(s) && s.use_marks, "...until they stand with the camera again");
+        for (int i = 0; i < 60; ++i) both.measured(shot(near_wall, 87000, 80000, 0, 40000));
+        EXPECT(both.plane(s) && s.use_marks, "something else near stands with the camera (legs?): the marks still hold");
+        const auto open = distances({{3.5f, 16, 87000}, {198, 250, 600000}});
+        for (int i = 0; i < 4; ++i) both.measured(shot(open, 87000, 0, 0, 0));
+        EXPECT(both.plane(s) && s.source == PlaneSignal::kTarget && s.near_distance == 64 && s.else_near > 16 && s.else_gap > s.else_near && s.else_most > 87000, "depth is kept ready behind them");
+        for (int i = 0; i < 40; ++i) EXPECT(both.measured(shot(open, 30000, 28000, 0, 57000)) != Verdict::kContradicted, "never held against the whole");
+        EXPECT(both.plane(s) && s.source == PlaneSignal::kDepth && !s.depth_too && s.near_distance > 16 && both.depth(lo, hi), "most of the hands not marked, frame after frame: by depth from now on, without a break");
+        both.reset();
+        EXPECT(both.plane(s) && s.source == PlaneSignal::kDepth && s.near_distance == 0, "...for the run");
+    }
 
     // By depth.
     const auto hip = distances({{3.5f, 16, 87000}, {198, 250, 600000}}), aimed = distances({{3.5f, 25.7f, 87000}, {236, 250, 400000}});

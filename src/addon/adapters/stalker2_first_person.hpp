@@ -10,11 +10,14 @@
 //   first_person_note()           -> first_.note()
 //   first_person_depth(lo, hi)    -> first_.depth(lo, hi)
 //
-// E048: which of the game's own data marks them is not known yet. Until it is, they are told by DEPTH: what lies nearer than an empty gap
-// in the frame's distances. That is not exact: it knows distance, not what a thing is; near scenery it cannot tell from the weapon on a
+// E052: the game marks them itself, bit 0x40 of the third G-buffer target's alpha (read-only copies as its base pass ends; the evidence
+// at kSignal in the .cpp). Exact for each rendered pixel, whatever stands beside or behind them. A frame without a copy goes by depth, and
+// so does the rest of the run if the marks turn out not to be the hands.
+//
+// By DEPTH (E048): what lies nearer than an empty gap in the
+// frame's distances. That is not exact: it knows distance, not what a thing is; near scenery it cannot tell from the weapon on a
 // frame at rest; its edge is the rendered resolution's, without the antialiased pixels' true share. No clear gap: no mask that frame.
-// The exact signal, once the probe's captures name it (tools/fp_probe_report.py), goes into kSignal in the .cpp - or, to try it without
-// a build, into [FrameWarp] AdapterFirstPersonSignal - and replaces all of that.
+// [FrameWarp] AdapterFirstPersonSignal names another signal, alone, without a build ("depth": as before E052).
 #include "addon/adapters/adapter.hpp"
 #include <string>
 
@@ -54,12 +57,14 @@ public:
 private:
     Verdict by_depth(const PlaneMeasure& m);
     Verdict by_mark(const PlaneMeasure& m);
+    Verdict by_mark_or_depth(const PlaneMeasure& m);
     PlaneSignal signal_;
     bool shown_ = false;
     int reach_ = kKnownReach;  // (kDepth: further only while a turn has shown it)
+    int against_ = 0;  // (marks and depth: frames that spoke against the marks, less those that spoke for them)
     int clean_ = 0;  // (kDepth: measurements in a row with a clear gap)
     float lo_ = 0, hi_ = 0;
-    char note_[160] = "";
+    char note_[260] = "";
 };
 
 }  // namespace fw::adapters
