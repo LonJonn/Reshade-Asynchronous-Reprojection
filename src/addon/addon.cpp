@@ -957,14 +957,14 @@ void register_callbacks() {
     fw::output_effects::register_events();
     fw::register_depth_choice_events();
     fw::ui_probe::init();
-    {   // (the first-person probe: S.T.A.L.K.E.R. 2 only - E048 - and only started with detailed diagnostics on - nothing is registered otherwise)
+    {   // (the first-person probe: S.T.A.L.K.E.R. 2 only - E048 - and only with [FrameWarp] HandsMarkProbe=1 - nothing is
+        // registered otherwise: it listens to every draw and writes 220 MB a capture)
         wchar_t exe[MAX_PATH]{};
         GetModuleFileNameW(nullptr, exe, MAX_PATH);
         if (fw::adapters::stalker2_exe({exe})) {
-            int record = 0, forced = 0;
-            reshade::get_config_value(nullptr, "FrameWarp", "RecordDiagnostics", record);
-            reshade::get_config_value(nullptr, "FrameWarp", "DiagnosticsOn", forced);
-            fw::fp_probe::init(record != 0 || forced != 0, g_producer.get());
+            int probe = 0;
+            reshade::get_config_value(nullptr, "FrameWarp", "HandsMarkProbe", probe);
+            fw::fp_probe::init(probe != 0, g_producer.get());
         }
     }
     fw::mv_probe::init();
