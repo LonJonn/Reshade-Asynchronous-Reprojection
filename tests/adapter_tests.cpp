@@ -1214,6 +1214,13 @@ void test_stalker2_first_person() {
         EXPECT(both.plane(s) && s.source == PlaneSignal::kDepth && !s.depth_too && s.near_distance > 16 && both.depth(lo, hi), "most of the hands not marked, frame after frame: by depth from now on, without a break");
         both.reset();
         EXPECT(both.plane(s) && s.source == PlaneSignal::kDepth && s.near_distance == 0, "...for the run");
+        Stalker2FirstPerson others;  // (someone across the room marked as well: the cover pass leaves such frames empty)
+        for (int i = 0; i < 40; ++i) {
+            PlaneMeasure m = shot(open, 87000, 0, 0, 0);
+            m.marked += 20000;
+            others.measured(m);
+        }
+        EXPECT(others.plane(s) && s.source == PlaneSignal::kDepth && s.near_distance > 16 && others.depth(lo, hi), "marks far off, frame after frame: by depth");
     }
 
     // By depth.

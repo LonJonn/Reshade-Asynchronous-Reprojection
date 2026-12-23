@@ -209,11 +209,13 @@ Verdict Stalker2FirstPerson::by_mark_or_depth(const PlaneMeasure& m) {
     const bool as_world = some && tested && m.marked_world > m.marked_tested / 2;
     const bool left_out = m.rest_carried > m.marked && m.rest_carried > m.pixels / 400;
     const bool confirmed = some && tested && m.marked_near >= m.marked - m.marked / 50 && m.marked_carried >= m.marked_tested / 10 * 9 && m.rest_carried <= m.marked / 20;
-    if (as_world || left_out) ++against_;
+    // (marks further off too: the game marks something else as well, and the cover pass leaves such a frame empty - depth does better)
+    const bool far_too = some && m.marked_near < m.marked - m.marked / 50;
+    if (as_world || left_out || far_too) ++against_;
     else if (confirmed) against_ = std::max(0, against_ - 1);
     signal_.use_marks = against_ < kDoubt;
     std::snprintf(note_, sizeof(note_), "by the game's mark: %u px, %u near; turning: %u carried, %u as the world; near and not marked, carried %u%s", m.marked, m.marked_near,
-                  m.marked_carried, m.marked_world, m.rest_carried, as_world ? " - the marks move as the scenery" : left_out ? " - most of the hands not marked" : "");
+                  m.marked_carried, m.marked_world, m.rest_carried, as_world ? " - the marks move as the scenery" : left_out ? " - most of the hands not marked" : far_too ? " - marks further off than hands" : "");
     if (against_ >= kGiveUp) {
         signal_ = d;
         signal_.source = PlaneSignal::kDepth;
