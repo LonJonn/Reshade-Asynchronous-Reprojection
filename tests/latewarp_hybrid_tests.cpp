@@ -497,12 +497,11 @@ int main() {
         HybridDecision exact{true, true, HybridMaskMode::kExactViewmodel, "exact"};
         HybridDecision hud{true, true, HybridMaskMode::kTrustedHudOnly, "hud"};
         HybridDecision fallback{true, false, HybridMaskMode::kFallbackStandardMask, "fallback"};
-        EXPECT(std::strcmp(presenter_engine_label(false, false, exact), "none") == 0, "label none");
-        EXPECT(std::strcmp(presenter_engine_label(true, true, off), "xpar") == 0, "label xpar");
-        EXPECT(std::strcmp(presenter_engine_label(true, false, off), "latewarp") == 0, "label latewarp");
-        EXPECT(std::strcmp(presenter_engine_label(true, false, exact), "latewarp-hybrid-vm") == 0, "label latewarp-hybrid-vm");
-        EXPECT(std::strcmp(presenter_engine_label(true, false, hud), "latewarp-hybrid-hud") == 0, "label latewarp-hybrid-hud");
-        EXPECT(std::strcmp(presenter_engine_label(true, false, fallback), "latewarp-hybrid") == 0, "label latewarp-hybrid");
+        EXPECT(std::strcmp(presenter_engine_label(false, exact), "none") == 0, "label none");
+        EXPECT(std::strcmp(presenter_engine_label(true, off), "latewarp") == 0, "label latewarp");
+        EXPECT(std::strcmp(presenter_engine_label(true, exact), "latewarp-hybrid-vm") == 0, "label latewarp-hybrid-vm");
+        EXPECT(std::strcmp(presenter_engine_label(true, hud), "latewarp-hybrid-hud") == 0, "label latewarp-hybrid-hud");
+        EXPECT(std::strcmp(presenter_engine_label(true, fallback), "latewarp-hybrid") == 0, "label latewarp-hybrid");
     }
 
     // 11. E036D: Adapter-free startup and partial capability independence (no Anomaly-specific requirements).
@@ -529,7 +528,7 @@ int main() {
             EXPECT(r.decision.active && !r.decision.skip_generic_mask_build &&
                        r.decision.mask_mode == HybridMaskMode::kFallbackStandardMask && !r.hybrid_vm_used &&
                        inputs.no_warp_mask == kStdMask && !inputs.ui_premultiplied &&
-                       std::strcmp(presenter_engine_label(true, false, r.decision), "latewarp-hybrid") == 0,
+                       std::strcmp(presenter_engine_label(true, r.decision), "latewarp-hybrid") == 0,
                    "adapter-free falls back cleanly to generic standard mask");
         }
 
@@ -550,7 +549,7 @@ int main() {
             EXPECT(r.decision.active && r.decision.skip_generic_mask_build &&
                        r.decision.mask_mode == HybridMaskMode::kTrustedHudOnly && !r.hybrid_vm_used &&
                        inputs.no_warp_mask == nullptr && inputs.ui_premultiplied &&
-                       std::strcmp(presenter_engine_label(true, false, r.decision), "latewarp-hybrid-hud") == 0,
+                       std::strcmp(presenter_engine_label(true, r.decision), "latewarp-hybrid-hud") == 0,
                    "trusted HUD with viewmodel disabled routes kTrustedHudOnly with null mask");
         }
 
@@ -607,7 +606,7 @@ int main() {
             EXPECT(r.decision.mask_mode == HybridMaskMode::kExactViewmodel && r.hybrid_vm_used && r.state_changed &&
                        inputs.no_warp_mask == kVmMask1 && inputs.mask_rect.w == kRect1.w && inputs.mask_rect.h == kRect1.h &&
                        inputs.ui_premultiplied &&
-                       std::strcmp(presenter_engine_label(true, false, r.decision), "latewarp-hybrid-vm") == 0,
+                       std::strcmp(presenter_engine_label(true, r.decision), "latewarp-hybrid-vm") == 0,
                    "transition step 1 (exact): exact mask, rect, premul, and label active");
         }
 
@@ -625,7 +624,7 @@ int main() {
             const auto r = prepare_nvidia_frame(inputs, in, log_state);
             EXPECT(r.decision.mask_mode == HybridMaskMode::kTrustedHudOnly && !r.hybrid_vm_used && r.state_changed &&
                        inputs.no_warp_mask == nullptr && inputs.ui_premultiplied &&
-                       std::strcmp(presenter_engine_label(true, false, r.decision), "latewarp-hybrid-hud") == 0,
+                       std::strcmp(presenter_engine_label(true, r.decision), "latewarp-hybrid-hud") == 0,
                    "transition step 2 (HUD-only): clears mask to null (no stale exact or standard mask)");
         }
 
@@ -643,7 +642,7 @@ int main() {
             const auto r = prepare_nvidia_frame(inputs, in, log_state);
             EXPECT(r.decision.mask_mode == HybridMaskMode::kFallbackStandardMask && !r.decision.skip_generic_mask_build &&
                        !r.hybrid_vm_used && r.state_changed && inputs.no_warp_mask == kStdMask && !inputs.ui_premultiplied &&
-                       std::strcmp(presenter_engine_label(true, false, r.decision), "latewarp-hybrid") == 0,
+                       std::strcmp(presenter_engine_label(true, r.decision), "latewarp-hybrid") == 0,
                    "transition step 3 (generic masked): uses generic standard mask, never stale exact mask");
         }
 
@@ -679,7 +678,7 @@ int main() {
                        r.hybrid_vm_used && r.state_changed && inputs.no_warp_mask == kVmMask2 &&
                        inputs.mask_rect.x == kRect2.x && inputs.mask_rect.y == kRect2.y &&
                        inputs.mask_rect.w == kRect2.w && inputs.mask_rect.h == kRect2.h && inputs.ui_premultiplied &&
-                       std::strcmp(presenter_engine_label(true, false, r.decision), "latewarp-hybrid-vm") == 0,
+                       std::strcmp(presenter_engine_label(true, r.decision), "latewarp-hybrid-vm") == 0,
                    "transition step 5 (exact return): switches cleanly to new exact mask and rect");
         }
 

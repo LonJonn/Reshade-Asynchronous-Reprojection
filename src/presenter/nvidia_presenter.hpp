@@ -8,10 +8,9 @@
 
 namespace fw {
 
-// Diagnostic engine label for output CSV / telemetry. Preserves all existing labels verbatim.
-inline const char* presenter_engine_label(bool warped, bool own_engine, const HybridDecision& hybrid_decision) {
+// Diagnostic engine label for output CSV / telemetry. (The analysis tools read these.)
+inline const char* presenter_engine_label(bool warped, const HybridDecision& hybrid_decision) {
     if (!warped) return "none";
-    if (own_engine) return "xpar";
     if (!hybrid_decision.active) return "latewarp";
     if (hybrid_decision.mask_mode == HybridMaskMode::kExactViewmodel) return "latewarp-hybrid-vm";
     if (hybrid_decision.mask_mode == HybridMaskMode::kTrustedHudOnly) return "latewarp-hybrid-hud";

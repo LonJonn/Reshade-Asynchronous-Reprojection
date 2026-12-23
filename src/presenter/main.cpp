@@ -13,7 +13,6 @@
 #include "presenter/nvidia_presenter.hpp"
 #include "presenter/output_effects.hpp"
 #include "presenter/memory_guard.hpp"
-#include "presenter/refresh_budget.hpp"
 #include "presenter/mouse_arbiter.hpp"
 #include "shared/camera_check.hpp"
 #include "shared/game_input.hpp"
@@ -1296,7 +1295,6 @@ void render_thread() {
     double source_time = 0;
     FrameClock frame_clock;
     std::uint64_t source_frame = 0;
-    std::uint64_t memory_frame = 0;  // game frame the background memory was last updated with
     bool first_eval = false;
     // With split queues a frame taken in becomes the source the warp uses only once the GPU has finished
     // it (Renderer::show_intake): until then the warp keeps the previous one, textures and camera together.
@@ -1317,9 +1315,7 @@ void render_thread() {
     DumpFrame dump_frames[3];        // (oldest first)
     std::deque<std::pair<std::uint64_t, double>> frame_times;  // game frame -> its time (source_time), recent ones
     std::uint64_t shown_frame = 0;   // the game frame the warp shows (with split queues: after the one taken in last)
-    double shown_since = 0;          // ...since when (moving objects: their own clock)
     bool source_has_sim = false;     // (the frame says when it was simulated, not only when it was presented)
-    double last_generated = -1e9;    // when a frame last came with generated images
     bool was_enabled = false;        // ("Enable reprojection", for the frame generation message)
     double last_pause_log = 0;
     // The picture presented last, when it was a frame shown as it is (0: anything else): the same again is
@@ -1327,18 +1323,7 @@ void render_thread() {
     std::uint64_t as_is_frame = 0;
     std::uint32_t as_is_w = 0, as_is_h = 0;
     bool presented_last = true, paced_last = false;
-    // The warp's share of the GPU (E025, presenter/refresh_budget.hpp): an unchanged warp not drawn again, an expensive one drawn on
-    // part of the refreshes. FW_WARP_GPU_SHARE (development): the share, 0-1 (0: no thinning; default 0.5).
-    fw::RefreshBudget refresh_budget;
-    {
-        wchar_t v[32] = {};
-        if (GetEnvironmentVariableW(L"FW_WARP_GPU_SHARE", v, 32) > 0) refresh_budget.share = std::clamp(_wtof(v), 0.0, 1.0);
-        logf("warp GPU budget: %.0f%% of the GPU at most for the warp, an unchanged warp not drawn again", refresh_budget.share * 100.0);
-    }
-    float refresh_budget_seen_ms = -1.0f;
-    double refresh_budget_told = 0;
     double enabled_since = 0;
-    bool generation_logged = false;
     CameraCheck camera_check;        // the game's own camera against its motion vectors
     int poor_estimate_windows = 0;   // ...and, once it was found unusable, whether the estimate does any better
     bool have_source_kind = false, source_was_estimated = false, source_motion_estimated = false;
@@ -1620,20 +1605,8 @@ void render_thread() {
         }
         sh.presenter.memory_guard = static_cast<std::uint32_t>(memory_guard.level);
         apply_gpu_priority(settings.gpu_priority);
-        // XPAR frame generation (moving objects at the display rate): an option of the XPAR engine.
-        // XPAR's own warp engine: only while the sets handed over from the game's process are warped (development: IntakeInGame).
-        auto own_engine_on = [&]() { return renderer.split(); };
-        // Moving objects without frame generation (option): XPAR moves them itself, one game frame late.
-        // The game's frame generation is on and its images are not coming with the frames (NVIDIA Latewarp
-        // chosen, or a kind of frame generation XPAR does not take): step aside.
-        auto generation_aside = [&]() {
-            if (!frame_generation) return false;
-            if (!own_engine_on()) return true;
-            const auto latest = static_cast<std::uint64_t>(sh.latest_ready_frame);
-            for (const auto& m : sh.slots)
-                if (m.frame_id == latest && m.state != kFree && m.generated) last_generated = std::max(last_generated, now_seconds());
-            return now_seconds() - last_generated >= 0.5;
-        };
+        // The game's frame generation is on: step aside, its own picture shows.
+        auto generation_aside = [&]() { return frame_generation; };
         // Newest published frame whose GPU work is already complete (-1: none).
         auto find_newest = [&]() {
             const std::uint64_t game_done = renderer.game_fence_completed();
@@ -1708,7 +1681,6 @@ void render_thread() {
             source_basis = incoming.basis;
             source_masked = incoming.masked;
             first_eval = true;
-            if (shown_frame != source_frame) shown_since = now_seconds();
             shown_frame = source_frame;
         };
         auto take_in_finish = [&]() {  // true: a valid frame was taken in
@@ -2176,7 +2148,7 @@ void render_thread() {
                 game_has_hud_layers = s.has_hudless && s.has_ui && settings.use_ui_tags;
                 // With trusted HUD layers the NVIDIA path routes the exact viewmodel mask directly to
                 // Latewarp.NoWarpMask and HUD via HudlessColor/UIColorAlpha, avoiding redundant generic mask work.
-                const bool hybrid_skip_generic = !own_engine_on() && !frame_generation && game_has_hud_layers;
+                const bool hybrid_skip_generic = !frame_generation && game_has_hud_layers;
                 // Two independent parts of the no-warp mask: the HUD (only games without HUD layers) and
                 // what moves with the camera (every game: third-person character, first-person weapon).
                 const bool hud_mask = settings.no_warp_mask && !game_has_hud_layers && s.has_depth;
@@ -2316,20 +2288,7 @@ void render_thread() {
                     }
                     was_holding = holding;
                 }
-                // Frame generation (the game's own): its generated images made ready for the warp here.
                 renderer.pass_stamp(Renderer::kPassAnalyze);
-                if (own_engine_on() && s.generated > 0) {
-                    // (sequence recording: the generated images as the game made them - gen_<index>_<i>.bin, see SequenceRecorder)
-                    if (g_rec.active)
-                        for (int i = 0; i < s.generated; ++i) renderer.record_generated(m.frame_id, i);
-                    renderer.prepare_generated(s, float(mv_scale.scale(0, s.depth_rect.w)), float(mv_scale.scale(1, s.depth_rect.h)), mv_scale.valid,
-                                               settings.use_ui_tags != 0, cam.depth_inverted != 0);
-                    last_generated = now_seconds();
-                    if (!generation_logged) {
-                        logf("frame generation: showing the game's generated images (%d per frame), each moved to the displayed camera", s.per_frame);
-                        generation_logged = true;
-                    }
-                }
                 renderer.pass_stamp(Renderer::kPassObjects);
                 renderer.intake_break(2);  // (HUD, mask and memory a piece of their own - see set_intake_gate)
                 if (mask) {
@@ -2341,16 +2300,8 @@ void render_thread() {
                     if (!settings.game_hud_layers) renderer.reset_layer_trust();
                     renderer.build_no_warp_mask(for_mask, cam.clip_to_prev_clip, hud_mask, s.has_motion && mv_scale.valid, attached_mask,
                                                 cam.depth_inverted != 0, settings.hud_from_scene == 2,
-                                                settings.hud_fill != 0 && own_engine_on(),
-                                                own_engine_on() ? static_cast<int>(settings.stretch_width) : 0,
+                                                false, 0,  // (no filling or stretching around held pixels: XPAR's own warp only)
                                                 settings.hold_reticles != 0, settings.follow_share != 0 && !motion_ref);
-                    // Background memory (option, XPAR engine): the scenery last seen behind held pixels and just
-                    // beyond the frame, for what the warp uncovers there.
-                    if (settings.background_memory && own_engine_on()) {
-                        renderer.update_memory(s, cam.clip_to_prev_clip, cam.depth_inverted != 0, m.frame_id == memory_frame + 1);
-                        memory_frame = m.frame_id;
-                        renderer.pass_stamp(Renderer::kPassMemory);
-                    }
                     if (++mask_builds >= 300 && diag()) {
                         mask_builds = 0;
                         const HudStats hs = renderer.take_hud_stats();
@@ -2435,11 +2386,6 @@ void render_thread() {
                     for (float v : cam.view_to_clip) len += std::snprintf(line + len, sizeof(line) - len, " %.9g", v);
                     len += std::snprintf(line + len, sizeof(line) - len, " clip_to_prev_clip");
                     for (float v : cam.clip_to_prev_clip) len += std::snprintf(line + len, sizeof(line) - len, " %.9g", v);
-                    // (frame generation shown with the frame: its images' numbers - gen_<index>_<i>.bin beside the frame)
-                    if (own_engine_on() && s.generated > 0) {
-                        len += std::snprintf(line + len, sizeof(line) - len, " per_frame %d gen_index", s.per_frame);
-                        for (int i = 0; i < s.generated; ++i) len += std::snprintf(line + len, sizeof(line) - len, " %d", s.gen_index[i]);
-                    }
                     g_rec.note(m.frame_id, line);
                 } else if (g_rec.active) {
                     ++g_rec.dropped;
@@ -2814,7 +2760,6 @@ void render_thread() {
                     g_app.model.add_source(hs.frame_id, hs.source_time, seconds(hs.taken_qpc), game_basis(source_basis, hs.update), hs.camera.reset != 0, now_seconds(),
                                            hs.position_epoch);
                     first_eval = true;
-                    if (shown_frame != source_frame) shown_since = now_seconds();
                     shown_frame = source_frame;
                     InterlockedCompareExchange(&hs.state, kSetShown, kSetReady);
                     ++stat_sources;  // (the game's frame rate - the frame counter, the panel: each set handed over is a frame taken in)
@@ -2971,14 +2916,13 @@ void render_thread() {
                 if (!frame_generation && fg_votes >= 2) {
                     frame_generation = true;
                     logf("frame generation detected (%.1f presented images, %.1f frame generation calls per rendered frame)%s", ratio, called,
-                         own_engine_on() ? "" : ": stepping aside until it is off (XPAR's own warp engine uses it)");
+                         ": stepping aside until it is off");
                 } else if (frame_generation && fg_votes <= -2) {
                     frame_generation = false;
                     logf("frame generation off");
                 }
             }
         }
-        // With XPAR's own engine, the game's frame generation is used (its images come with the frames).
         const bool aside = generation_aside();
         // (no message while reprojection is off - the add-on takes frame generation's images only while it is
         // on - or for 2 s after it is turned back on, while they start coming again)
@@ -2986,11 +2930,6 @@ void render_thread() {
         was_enabled = settings.enabled != 0;
         const bool settling = !settings.enabled || now_seconds() - enabled_since < 2.0;
         sh.presenter.frame_generation = aside ? (settling ? 0u : 1u) : frame_generation ? 2u : 0u;
-        // Frame generation off for a while: the textures its images were taken into go (video memory).
-        if (renderer.has_generated() && !source.generated && !incoming.s.generated && now_seconds() - last_generated > 3.0) {
-            renderer.release_generated();
-            logf("frame generation: its textures released (no generated images for 3 s)");
-        }
         // The game's ReShade effects on the picture (output_effects.hpp): drawn while the game has any on, its ReShade menu is closed (the
         // game draws them then) and this picture is the one on screen - the add-on switches the game's own off while they are drawn.
         if (fx_state >= 2) {
@@ -3018,12 +2957,11 @@ void render_thread() {
                 for (const auto& m : sh.slots) if (m.frame_id == latest && m.state != kFree) latest_generated = int(m.generated);
                 logf("paused: visible %d, stepped aside %d (video memory %d), reprojection %s, frame generation %d (last generated image %.1f s ago), newest frame %llu "
                      "with %d generated images, ReShade menu %s", int(g_app.visible), int(aside), int(memory_aside), settings.enabled ? "on" : "off", int(frame_generation),
-                     now_seconds() - last_generated, static_cast<unsigned long long>(latest), latest_generated, sh.overlay_open ? "open" : "closed");
+                     now_seconds() - fg_per_frame_t, static_cast<unsigned long long>(latest), latest_generated, sh.overlay_open ? "open" : "closed");
             }
             source_frame = sh.latest_ready_frame;
             pacing_paused = true;
             as_is_frame = 0;  // (the window may have been hidden: drawn again when it comes back)
-            refresh_budget.presented_other();
             presented_last = true;
             Sleep(10);
             continue;
@@ -3042,14 +2980,6 @@ void render_thread() {
         // Without pacing, the frame is taken in right here, in the refresh (paced loops take frames in
         // between refreshes, above).
         auto* list = renderer.begin_frame();
-        // (the warp's GPU budget: this refresh's share, and the warp's latest measured time)
-        refresh_budget.refresh(vblank.valid() ? vblank.period * 1000.0 / double(g_qpc_frequency) : 0.0);
-        if (renderer.last_gpu_ms() != refresh_budget_seen_ms) {
-            refresh_budget_seen_ms = renderer.last_gpu_ms();
-            refresh_budget.measured(refresh_budget_seen_ms);
-        }
-        fw::PictureKey warp_key;  // (what this refresh's warp draws - own engine only)
-        bool warp_held = false;   // (the budget: not drawn - the picture on screen stays)
         if (!paced && !renderer.split()) {
             const int newest = find_newest();
             if (newest >= 0) take_in(newest);
@@ -3057,45 +2987,17 @@ void render_thread() {
 
         const double now = now_seconds();
         bool warped = false;
-        bool unmoved = false;  // own engine: the displayed camera is the frame's own, the frame is shown as it is
-        double bench_held_back = 0;  // (TestBench: what this refresh drew moving things for)
-        bool bench_held_between = false, bench_objects_between = false;
         Prediction applied{};
-        const bool own_engine = own_engine_on();
         HybridDecision hybrid_decision{};
         bool hybrid_vm_used = false;
         static std::uint32_t hybrid_vm_warps_total = 0;
-        // Overscan (Settings::overscan_pct): the game renders a wider view than is shown - m% of the shown width more on each
-        // side, set by the player through the game's FOV - and the warp shows its centre, scaled up to the screen, so a turn
-        // uncovers pixels the game rendered in the margin. The HUD stays where the game drew it (Renderer::set_overscan). Only
-        // the own engine's continuous warp can; anything else shows the whole frame, as without it.
-        const double overscan_pct = std::clamp(double(settings.overscan_pct), 0.0, 25.0);
-        const float overscan_shown = float(1.0 / (1.0 + 2.0 * overscan_pct / 100.0));  // shown share of the frame, both axes
-        renderer.set_overscan(overscan_shown, overscan_shown);
-        renderer.set_warp_splat(settings.warp_splat != 0);  // (before overscan_usable, which depends on it)
-        const bool overscan_on = own_engine && renderer.overscan_usable();
-        {
-            const std::uint32_t state = !renderer.overscan_wanted() ? 0u : overscan_on ? 1u : 2u;
-            sh.presenter.overscan_shown = overscan_on ? overscan_shown : 0;
-            const char* note = state != 2 ? ""
-                : !own_engine ? "needs XPAR's own warp engine"
-                : !renderer.tether() ? "needs the continuous warp"
-                : "not with the low-resolution path";
-            if (state != sh.presenter.overscan_state) {
-                if (state == 1) logf("overscan: %.1f%% of the shown width per side - %.1f%% of the frame shown", overscan_pct, overscan_shown * 100.0);
-                else if (state == 2) logf("overscan: asked for (%.1f%%) but not in use: %s", overscan_pct, note);
-                else logf("overscan: off");
-            }
-            std::snprintf(sh.presenter.overscan_note, sizeof(sh.presenter.overscan_note), "%s", note);
-            sh.presenter.overscan_state = state;
-        }
         // The viewmodel mask (Settings::viewmodel_mask - automatic since E020: the add-on sets it while the game adapter tells the
         // first-person draws): the first-person models by their exact outline, from the adapter's coverage and depth range
-        // (Renderer::set_viewmodel). Only the own engine's continuous warp can; otherwise, or for a frame without them, the warp as
-        // without it. The panel's line: the last 10 s.
+        // (Renderer::set_viewmodel) - Latewarp's NoWarpMask, with the game's HUD layers; for a frame without them, the warp as without
+        // it. The panel's line: the last 10 s.
         renderer.set_viewmodel(settings.viewmodel_mask != 0, int(std::min(settings.viewmodel_view, 2u)));
         {
-            static std::uint32_t vm_refreshes = 0, vm_with = 0, vm_warps_at = 0, hybrid_vm_at = 0;
+            static std::uint32_t vm_refreshes = 0, vm_with = 0, hybrid_vm_at = 0;
             static std::int64_t vm_window = 0;
             const bool wanted = settings.viewmodel_mask != 0;
             if (wanted && source.valid) {
@@ -3103,13 +3005,11 @@ void render_thread() {
                 if (source.has_viewmodel) ++vm_with;
             }
             const char* note = !wanted ? ""
-                : own_engine && !renderer.tether() ? "needs the continuous warp"
-                : own_engine && !renderer.viewmodel_usable() ? "not with the low-resolution path"
                 : !source.has_viewmodel ? "no coverage from the game this frame (adapter off or still checking, no weapon out, a menu)"
                 : "";
             const std::uint32_t state = !wanted ? 0u : note[0] ? 2u : 1u;
             if (state != sh.presenter.viewmodel_state) {
-                if (state == 1) logf("viewmodel mask: in use%s", own_engine ? "" : " (E033 NVIDIA hybrid NoWarpMask)");
+                if (state == 1) logf("viewmodel mask: in use (E033 NVIDIA hybrid NoWarpMask)");
                 else if (state == 2) logf("viewmodel mask: available but not in use: %s", note);
                 else logf("viewmodel mask: off (no game adapter tells the first-person draws)");
             }
@@ -3117,12 +3017,11 @@ void render_thread() {
             sh.presenter.viewmodel_state = state;
             const std::int64_t q = qpc_now();
             if (q - vm_window >= 10 * g_qpc_frequency) {
-                const std::uint32_t warps = (renderer.viewmodel_warps() - vm_warps_at) + (hybrid_vm_warps_total - hybrid_vm_at);
+                const std::uint32_t warps = hybrid_vm_warps_total - hybrid_vm_at;
                 if (wanted && vm_window) logf("viewmodel mask: last 10 s %u refreshes, %u with a coverage, %u warps drew with it", vm_refreshes, vm_with, warps);
                 sh.presenter.viewmodel_refreshes = vm_refreshes;
                 sh.presenter.viewmodel_warped = warps;
                 vm_refreshes = vm_with = 0;
-                vm_warps_at = renderer.viewmodel_warps();
                 hybrid_vm_at = hybrid_vm_warps_total;
                 vm_window = q;
             }
@@ -3253,172 +3152,14 @@ void render_thread() {
             const Vec3 origin = source_basis.pos;
             Mat4 projection;
             std::memcpy(projection.data(), source_camera.view_to_clip, sizeof(projection));
-            auto inputs = renderer.latewarp_inputs(source, settings.use_ui_tags != 0, !own_engine);
+            auto inputs = renderer.latewarp_inputs(source, settings.use_ui_tags != 0, true);
             inputs.depth_inverted = source_camera.depth_inverted != 0;
             if (source_masked) {
                 inputs.no_warp_mask = renderer.no_warp_mask();
                 inputs.mask_rect = source.color_rect;
             }
             const double z_sign = view_z_sign(source_camera.view_to_clip);
-            if (own_engine) {
-                Mat4 m = clip_source_to_target(projection, view_matrix(source_basis, origin, z_sign), view_matrix(p.camera, origin, z_sign));
-                // Frame generation (the game's own): over each frame interval, the images it generated between the
-                // previous frame and this one, then the frame itself - objects one game frame late, moved by the
-                // game. Each image is seen from the camera of its moment: the frame's own motion from the previous
-                // frame (clipToPrevClip), taken part of the way back.
-                int generated = -1;
-                const double gen_interval = g_app.model.frame_interval();
-                if (own_engine_on() && source.generated > 0 && gen_interval > 0) {
-                    // (the image numbered for this part of the interval, or the nearest one taken: 6x keeps 3 of 5)
-                    const int images = source.per_frame + 1;
-                    const int wanted = int(std::floor(std::max(0.0, now - shown_since) / gen_interval * images)) + 1;
-                    if (wanted < images) {
-                        for (int i = 0; i < source.generated; ++i)
-                            if (generated < 0 || std::abs(source.gen_index[i] - wanted) < std::abs(source.gen_index[generated] - wanted)) generated = i;
-                        m = generated_to_target(source_camera.clip_to_prev_clip, 1.0 - double(source.gen_index[generated]) / images, m);
-                    }
-                }
-                // Nothing moved since the frame (well under a hundredth of a pixel anywhere): every pixel stays
-                // where it is, so there is nothing to warp. (The mask's debug tint and moving objects need the
-                // warp pass.)
-                unmoved = !settings.show_mask && generated < 0;
-                for (int i = 0; i < 16 && unmoved; ++i) unmoved = std::fabs(m.data()[i] - (i % 5 == 0 ? 1.0f : 0.0f)) < 2e-6f;
-                if (g_always_warp) unmoved = false;  // (development, AlwaysWarp: warped even so - a misfiring "nothing moved" would show)
-                // (two shares, Settings::share_from_input: the input's part of the predicted turn on its own - the frame's
-                // camera turned by it - for the warp to move each spot by its share of each part; not around an orbit)
-                Mat4 m_input{};
-                const bool input_part = settings.follow_share && settings.share_from_input && generated < 0 && !settings.invert_warp &&
-                                        g_app.model.orbit() <= 0;
-                if (input_part) {
-                    // (counted from the shown frame: p.yaw/p.pitch and their input part count from the camera model's newest
-                    // frame, taken in a moment before it is shown (split queues) - the shown frame's camera turned by them was a
-                    // frame's turn off in that window, every game frame, and each spot moved by its share of a wrong input turn.
-                    // The predicted camera's turn from the shown frame, less what is not input - the camera's own turn going on,
-                    // the handoff blend - counted the same from either frame)
-                    const Vec3 up = g_app.model.world_up();
-                    const double shown_yaw = yaw_between(source_basis.fwd, p.camera.fwd, up);
-                    const double shown_pitch = elevation(p.camera.fwd, up) - elevation(source_basis.fwd, up);
-                    const CameraBasis turned = apply_rotation(source_basis, up, shown_yaw - (p.yaw - p.input_yaw),
-                                                              shown_pitch - (p.pitch - p.input_pitch), source_basis.pos);
-                    m_input = clip_source_to_target(projection, view_matrix(source_basis, origin, z_sign), view_matrix(turned, origin, z_sign));
-                }
-                // (characters carried on along their own motion - Renderer::set_warp_ahead - off: scored against the real frames
-                // between the ones taken in (seq_replay FW_STRIDE), it tore characters apart - RE2 Claire's hair and hands cut by
-                // blocks of the floor behind, false edges on her +36-53%; the next-frame score alone had shown it better)
-                renderer.set_warp_ahead(0.0f);
-                // (the held weapon at the moment the camera's position is shown for - see PoseModel::position_at. Not on the game's own
-                // generated images: those show the weapon where it was at their moment already - moved again, it would go twice)
-                // (and only for a first-person view: no pivot measured in the last 10 s - a third-person character moved by its own
-                // motion vacated strips beside it the fill could not keep up with, RE Requiem seq_1 false edges +27%; it steps at the
-                // game's rate as before)
-                // (a frame known only by when it was presented: its time is late against the camera's clock, the moment stayed near a whole game
-                // frame back - 0.72-0.83 on average, 0.42-0.46 with simulation times - and had not come forward when the next frame took over: the
-                // weapon snapped at every game frame, Cyberpunk without DLSS strafing, 2026-10-31. There, how long the frame has been shown: from
-                // a whole game frame back to none as the next one is due)
-                const double interval = g_app.model.frame_interval();
-                // (either way squeezed into the movement limit's window, as the position is - PoseModel::windowed_back)
-                const double held_back = !source_has_sim && interval > 0 ? g_app.model.windowed_back(std::clamp(1.0 - (now_seconds() - shown_since) / interval, 0.0, 1.0)) : g_app.model.position_frames_back(shown_frame);
-                // (MotionReference: whatever moves with the screen, a third-person character too - see Renderer::set_motion_reference)
-                static const bool motion_ref_between = GetEnvironmentVariableW(L"FW_MOTION_REF", nullptr, 0) != 0;
-                const bool held_between = generated < 0 && !dev_off(settings, kDevCarried | kDevBetween) &&  // (the feature test: either category off)
-                                          (motion_ref_between || !g_app.model.orbited_within(g_app.model.source_time(), 10.0));
-                renderer.set_held_between(held_between, float(held_back));
-                bench_held_back = held_back; bench_held_between = held_between;
-                // (Settings::object_interp, A/B: what moves on its own at that moment too - Renderer::set_objects_between. The camera
-                // still, the frame is no longer shown as it is while that moment lies before it: what moves in it is drawn at
-                // every refresh - whether anything in the frame does move is not known here, so every such refresh is warped)
-                // (not while the game's own frame generation delivers images: those show what moves at their own moments already. The real
-                // frame between them shifted back as well would step unevenly, and the passes behind it would run for nothing - with it
-                // everything is as before this option existed, the weapon's own shift included)
-                const bool objects_between = settings.object_interp != 0 && settings.follow_share != 0 && !(own_engine_on() && source.generated > 0);
-                bench_objects_between = objects_between;
-                renderer.set_objects_between(objects_between ? int(std::min<std::uint32_t>(settings.object_interp, 2u)) : 0, float(held_back));  // (1 shift, 2 the two frames blended)
-                // (the same for the intake in the game - it has no refresh of its own: see the game-side block, Handoff)
-                sh.handoff.warp_ahead = 0.0f;
-                sh.handoff.held_back = sh.handoff.objects_back = float(held_back);
-                InterlockedExchange(&sh.handoff.held_between, held_between ? 1 : 0);
-                InterlockedExchange(&sh.handoff.objects_between, objects_between ? LONG(std::min<std::uint32_t>(settings.object_interp, 2u)) : 0);
-                // (the log, every 10 s while it is on: how many refreshes were drawn with the next frame already in the camera model
-                // but not yet shown - those the moment was once counted from the wrong frame for, see PoseModel::position_frames_back)
-                if (objects_between) {
-                    static double told = 0;
-                    static int early = 0, drawn = 0;
-                    ++drawn;
-                    if (g_app.model.position_frames_back() != g_app.model.position_frames_back(shown_frame)) ++early;
-                    if (now_seconds() - told > 10.0) {
-                        if (told > 0) logf("object interpolation: %d of %d refreshes drawn before the newest frame was shown, held back %.2f", early, drawn, held_back);
-                        told = now_seconds(); early = drawn = 0;
-                    }
-                }
-                // (...only where there is anything to draw them from - the game's motion vectors this frame, Renderer::objects_ready: on
-                // by default, a game without them drew every refresh of a still camera for nothing)
-                if (objects_between && generated < 0 && held_back > 0 && renderer.objects_ready()) unmoved = false;
-                // (overscan: the frame as it is is not the picture - only the warp crops it - so a still camera is warped too)
-                if (overscan_on) unmoved = false;
-                renderer.set_edge_dither(settings.edge_fill == 2);
-                renderer.set_whole_pixels(settings.whole_pixels != 0);
-                // (the no-stretch test's fill 7 - dev/PLAN_fill_visibility.md part 5: the shown frame's clip -> the camera of the last
-                // refresh the warp drew, for its gap fills carried across game frames)
-                static decltype(p.camera) fill_cam{};
-                static bool fill_cam_ok = false;
-                if (fill_cam_ok && generated < 0 && !settings.invert_warp) {
-                    const Mat4 cross = clip_source_to_target(projection, view_matrix(source_basis, origin, z_sign), view_matrix(fill_cam, origin, z_sign));
-                    renderer.set_fill_cross(cross.data());
-                } else {
-                    renderer.set_fill_cross(nullptr);
-                }
-                // (the warp's GPU budget - see presenter/refresh_budget.hpp: decided before anything is recorded; not with anything else
-                // drawn that changes - debug views, recording, the test bench, a frame counter change - nor a picture known to be gone)
-                if (!unmoved) {
-                    warp_key.valid = true;
-                    warp_key.shown = shown_frame; warp_key.taken = source_frame;
-                    std::memcpy(warp_key.m, m.data(), sizeof(warp_key.m));
-                    warp_key.input = input_part;
-                    if (input_part) std::memcpy(warp_key.m_input, m_input.data(), sizeof(warp_key.m_input));
-                    warp_key.generated = generated;
-                    warp_key.held_back = float(held_back); warp_key.held_between = held_between;
-                    warp_key.objects = objects_between ? int(std::min<std::uint32_t>(settings.object_interp, 2u)) : 0;
-                    warp_key.w = renderer.width(); warp_key.h = renderer.height();
-                    const bool may_hold = g_app.visible && g_app.has_frames && !settings.overlay_debug && !settings.show_mask && !g_rec.active &&
-                                          !g_rec.busy && !g_bench.on && !g_always_warp && !renderer.fps_counter_dirty();
-                    warp_held = refresh_budget.decide(warp_key, may_hold) != fw::RefreshBudget::kDraw;
-                }
-                warped = unmoved || (!warp_held &&
-                                     renderer.own_warp(source, settings.use_ui_tags != 0, inputs.no_warp_mask != nullptr, m.data(), inputs.depth_inverted,
-                                                       settings.background_memory != 0, generated,
-                                                       settings.edge_fill == 1, input_part ? m_input.data() : nullptr));
-                if (!unmoved && warped) { fill_cam = p.camera; fill_cam_ok = generated < 0; }
-                // Sequence recording: the first refresh drawn for each game frame shown, as drawn - and its warp's inputs, for
-                // seq_replay FW_MATCH to draw it again from the clip (see Renderer::record_output)
-                static std::uint64_t recorded_shown = 0, crop_serial = 0, crop_source = 0;
-                const bool crop = g_rec.active && g_rec.crop;
-                const std::uint32_t crop_x = (renderer.width() > SequenceRecorder::kCropW ? (renderer.width() - SequenceRecorder::kCropW) / 2 : 0),
-                                    crop_y = (renderer.height() > SequenceRecorder::kCropH ? (renderer.height() - SequenceRecorder::kCropH) / 2 : 0);
-                // (crop: the game frame the warp read, once - tag bit 61 - and every refresh drawn - tag bit 62 and a running number)
-                if (crop && warped && !unmoved && shown_frame != crop_source &&
-                    renderer.record_crop((std::uint64_t(1) << 61) | shown_frame, true, crop_x, crop_y, SequenceRecorder::kCropW, SequenceRecorder::kCropH))
-                    crop_source = shown_frame;
-                const std::uint64_t crop_tag = (std::uint64_t(1) << 62) | ++crop_serial;
-                if (g_rec.active && warped && !unmoved && (crop || shown_frame != recorded_shown) &&
-                    (crop ? renderer.record_crop(crop_tag, false, crop_x, crop_y, SequenceRecorder::kCropW, SequenceRecorder::kCropH)
-                          : renderer.record_output(shown_frame))) {
-                    recorded_shown = shown_frame;
-                    char line[1600];
-                    int len = std::snprintf(line, sizeof(line), "frame %llu since %.6f held_back %.6f held_between %d generated %d use_ui_tags %d use_mask %d "
-                                            "memory %d soft_edge %d depth_inverted %d source_to_target",
-                                            static_cast<unsigned long long>(shown_frame), now_seconds() - shown_since, held_back,
-                                            int(generated < 0 && (motion_ref_between || !g_app.model.orbited_within(g_app.model.source_time(), 10.0))),
-                                            generated, int(settings.use_ui_tags != 0), int(inputs.no_warp_mask != nullptr),
-                                            int(settings.background_memory != 0), int(settings.edge_fill == 1), int(inputs.depth_inverted));
-                    for (int e = 0; e < 16; ++e) len += std::snprintf(line + len, sizeof(line) - len, " %.9g", m.data()[e]);
-                    len += std::snprintf(line + len, sizeof(line) - len, " input %d", int(input_part));
-                    for (int e = 0; e < 16 && input_part; ++e) len += std::snprintf(line + len, sizeof(line) - len, " %.9g", m_input.data()[e]);
-                    len += std::snprintf(line + len, sizeof(line) - len, " objects_between %d", objects_between ? int(std::min<std::uint32_t>(settings.object_interp, 2u)) : 0);
-                    // (crop: when it was drawn, the camera's horizon, the window's corner)
-                    if (crop) len += std::snprintf(line + len, sizeof(line) - len, " t %.6f horizon_ms %.4f crop %u %u", now_seconds(), applied.horizon * 1000.0, crop_x, crop_y);
-                    g_rec.note_output(crop ? crop_tag : shown_frame, line);
-                }
-            } else {
+            if (!renderer.split()) {  // (split only while sets handed over from the game's process are shown: Latewarp does not read those)
                 const NvidiaFramePrepResult prep = prepare_nvidia_frame(
                     inputs,
                     NvidiaFramePrepInput{
@@ -3474,10 +3215,8 @@ void render_thread() {
         }
         // Menus and loading screens often skip the game's usual frame (no DLSS call, no tags): when several
         // presents in a row bring no frame, step aside and let the game's own picture show.
-        // (the ReShade menu is drawn on what the game presents, after the generated images XPAR shows were taken:
-        // with them, the game's own picture is shown while it is open)
-        g_app.has_frames = source.valid && sh.presents_without_frame < 3 && !(sh.overlay_open && source.generated > 0 && own_engine_on()) &&
-                           (own_engine || latewarp_state.may_show(warped));
+        // (Latewarp tried again after it failed: not before it has warped)
+        g_app.has_frames = source.valid && sh.presents_without_frame < 3 && latewarp_state.may_show(warped);
         // The same picture as the one presented last - this frame shown as it is again (the camera has not
         // moved, or nothing is warped), nothing drawn on it that changes: nothing to draw or present. With a still
         // camera the GPU does nothing at all between game frames.
@@ -3497,37 +3236,34 @@ void render_thread() {
             const bool gen_on = frame_generation || now_seconds() - fg_per_frame_t < 1.0;
             renderer.set_generated_row(gen_on, gen_on && fg_gen_known, game_fps + float(fg_gen_per_s));
         }
-        const bool as_is = !(warped && !unmoved) && !settings.overlay_debug && !settings.show_mask && g_app.has_frames && !g_rec.busy &&
+        const bool as_is = !warped && !settings.overlay_debug && !settings.show_mask && g_app.has_frames && !g_rec.busy &&
                            !renderer.fps_counter_dirty();
-        // (or the warp's GPU budget held the warp: the warp on screen stays - see presenter/refresh_budget.hpp)
-        const bool same_picture = warp_held || (as_is && shown_frame && as_is_frame == shown_frame && as_is_w == renderer.width() && as_is_h == renderer.height());
+        const bool same_picture = as_is && shown_frame && as_is_frame == shown_frame && as_is_w == renderer.width() && as_is_h == renderer.height();
         // (development, TestBench: this refresh's picture copied for the test game's scorer - BenchDoor)
         const int bench_slot = g_bench.on && !same_picture ? g_bench.arm(g_app.pid, renderer) : -1;
         const std::int64_t bench_call = qpc_now();
-        if (same_picture) renderer.skip_frame(own_engine);
+        if (same_picture) renderer.skip_frame(false);
         // (the recording's dot: red while it records, amber while it is written out - see the blit shader)
-        else renderer.finish_frame(warped && !unmoved, (settings.overlay_debug ? (warped ? 1 : 2) : 0) | (g_rec.active ? 4 : g_rec.busy ? 8 : 0), paced_last);
+        else renderer.finish_frame(warped, (settings.overlay_debug ? (warped ? 1 : 2) : 0) | (g_rec.active ? 4 : g_rec.busy ? 8 : 0), paced_last);
         if (g_bench.on && g_bench.h) {
             bench::Refresh e{};
             e.fence_value = bench_slot >= 0 ? g_bench.value : 0;
             e.slot = bench_slot;
-            e.flags = (warped && !unmoved ? bench::kWarped : 0u) | (same_picture ? bench::kRepeat : 0u) |
+            e.flags = (warped ? bench::kWarped : 0u) | (same_picture ? bench::kRepeat : 0u) |
                       (!g_app.visible || !g_app.has_frames ? bench::kNotShown : 0u) | (source_camera.estimated ? bench::kEstimated : 0u) |
                       (!same_picture && bench_slot < 0 ? bench::kNoCopy : 0u);
-            if (bench_objects_between) e.flags |= bench::kObjectsBetween;
-            if (bench_held_between) e.flags |= bench::kHeldBetween;
             e.qpc_present_call = bench_call;
             e.qpc_target_vblank = frame_vblank;
             e.qpc_camera = planned_camera_t > 0 ? static_cast<std::int64_t>((planned_camera_t + now_ahead) * double(g_qpc_frequency)) : 0;
             e.source_frame = shown_frame;
             e.source_qpc_present = g_bench.frame_qpc(shown_frame);
-            const bool aimed = warped && !unmoved;  // (the camera the warp drew for; as it is: the frame's own)
+            const bool aimed = warped;  // (the camera the warp drew for; as it is: the frame's own)
             const CameraBasis& target = aimed ? applied.camera : source_basis;
             auto put = [](float* d, const Vec3& v) { d[0] = float(v.x); d[1] = float(v.y); d[2] = float(v.z); };
             put(e.source_pos, source_basis.pos); put(e.source_right, source_basis.right); put(e.source_up, source_basis.up); put(e.source_fwd, source_basis.fwd);
             put(e.target_pos, target.pos); put(e.target_right, target.right); put(e.target_up, target.up); put(e.target_fwd, target.fwd);
             e.frame_interval = float(g_app.model.frame_interval());
-            e.held_back = aimed ? float(bench_held_back) : 0.0f;
+            e.held_back = 0.0f;
             e.hud_source = sh.presenter.hud_source;
             e.source_qpc_model = static_cast<std::int64_t>(g_app.model.source_time() * double(g_qpc_frequency));
             e.model_latency_ms = float(g_app.model.latency() * 1000.0);
@@ -3546,19 +3282,7 @@ void render_thread() {
             g_bench.publish(e);
         }
         presented_last = !same_picture;
-        as_is_frame = as_is && !warp_held ? shown_frame : 0;
-        if (!same_picture) {
-            if (warped && !unmoved && warp_key.valid) refresh_budget.presented(warp_key);
-            else refresh_budget.presented_other();
-        }
-        if (now_seconds() - refresh_budget_told >= 10.0) {
-            if (refresh_budget_told > 0 && (refresh_budget.repeated || refresh_budget.thinned))
-                logf("warp GPU budget: last 10 s %u warps drawn, %u unchanged not drawn again, %u held for the budget | warp %.2f ms, budget %.0f%% of %.2f ms",
-                     refresh_budget.drawn, refresh_budget.repeated, refresh_budget.thinned, refresh_budget.cost_ms, refresh_budget.share * 100.0,
-                     vblank.valid() ? vblank.period * 1000.0 / double(g_qpc_frequency) : 0.0);
-            refresh_budget.drawn = refresh_budget.repeated = refresh_budget.thinned = 0;
-            refresh_budget_told = now_seconds();
-        }
+        as_is_frame = as_is ? shown_frame : 0;
         as_is_w = renderer.width(); as_is_h = renderer.height();
         // Ctrl+Shift+M marks "it looks bad now" in the log. Both keys (this and Ctrl+Shift+D below) only with
         // "Record detailed diagnostics" ticked: pressed by accident, a capture freezes the game for a second.
@@ -3700,10 +3424,8 @@ void render_thread() {
             // is predicted around, the one measured, the one the recent turns agree on - see PoseModel::orbit)
             const auto& dc = applied.camera;
             // (vm: this refresh's warp drew with the viewmodel mask)
-            static std::uint32_t vm_csv_at = 0;
-            const int vm = (renderer.viewmodel_warps() != vm_csv_at || (warped && hybrid_vm_used)) ? 1 : 0;
-            vm_csv_at = renderer.viewmodel_warps();
-            const char* engine_label = presenter_engine_label(warped, own_engine, hybrid_decision);
+            const int vm = warped && hybrid_vm_used ? 1 : 0;
+            const char* engine_label = presenter_engine_label(warped, hybrid_decision);
             wr(g_app.csv_outputs, "%lld,%llu,%d,%.6f,%.6f,%.4f,%.3f,%d,%lld,%lld,%lld,%u,%u,%u,%u,%lld,%ld,%lld,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.4f,%.4f,%.4f,%.4f,%.4f,%d,0,0,%.2f,%llu,%llu,%s,%s,%ld,%.8f,%.8f,%d,%s,%d\n",
                          qpc_now(), static_cast<unsigned long long>(source_frame), same_picture ? 2 : int(warped), applied.yaw, applied.pitch,
                          applied.horizon * 1000.0, renderer.last_gpu_ms(), mark, tm.submit, tm.gpu_start, tm.gpu_end, pstats.last_present_count,
@@ -3714,7 +3436,7 @@ void render_thread() {
                          static_cast<unsigned long long>(sh.session), static_cast<unsigned long long>(shown_frame),
                          camera_mode_name(source_update.requested), camera_mode_name(source_update.active), source_update.reason,
                          source_update.applied[0], source_update.applied[1], warped ? int(settings.auto_prediction) : -1,
-                         engine_label, int(warped && overscan_on));
+                         engine_label, 0);  // (overscan_on: XPAR's own warp only - retired)
         }
         record_timeline(sh, settings);
         renderer.set_log_stamps(diag());  // (timestamps read back for the log alone: none without diagnostics)
@@ -3966,7 +3688,7 @@ void render_thread() {
             else if (!source.has_depth) set_status("No depth tag from the game: showing unwarped frames");
             else set_status("%s (%s) | queue %s, process %s | HUD split %s | mouse %s | %s",
                             warped ? "warping" : "passthrough",
-                            own_engine ? "xpar" : hybrid_decision.active ? hybrid_decision.reason : "latewarp",
+                            hybrid_decision.active ? hybrid_decision.reason : "latewarp",
                             renderer.queue_priority(), g_gpu_priority,
                             (source.has_hudless && source.has_ui) ? "yes" : "no",
                             !g_app.model.mouse_gate() ? "cursor visible (ignored)" : g_app.model.camera_follows_mouse() ? "camera" : "camera not following (ignored)", latewarp.status().c_str());
