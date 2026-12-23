@@ -42,8 +42,6 @@
 
 namespace fw {
 namespace {
-// (development, AlwaysWarp - FW_ALWAYS_WARP: see where it is read)
-bool g_always_warp = false;
 
 double g_qpc_to_seconds = 0;
 std::int64_t g_qpc_frequency = 10000000;
@@ -238,24 +236,12 @@ struct SequenceRecorder {
     std::atomic<std::uint64_t> dropped{0};
     std::mutex mu;
     std::map<std::uint64_t, std::string> lines;  // per game frame: its frames.txt line, until the frame comes back
-    // (what was on the screen: per game frame shown, the first refresh drawn for it - its displays.txt line: the warp's inputs
-    // as the presenter gave them, for seq_replay FW_MATCH to redraw it - until its picture comes back)
-    std::map<std::uint64_t, std::string> out_lines;
     std::string header;
 
     void note(std::uint64_t frame, std::string line) {
         std::lock_guard<std::mutex> lock(mu);
         lines[frame] = std::move(line);
     }
-    void note_output(std::uint64_t frame, std::string line) {
-        std::lock_guard<std::mutex> lock(mu);
-        out_lines[frame] = std::move(line);
-    }
-    // (Page Down's clips: a 1280x720 window in the middle of the screen at full size, of every refresh drawn - display_<k>.bin,
-    // displays.txt with each one's time - and of each game frame the warp read - source_<frame>.bin; no game frames for
-    // seq_replay: ~0.66 GB a second at 120 Hz, the whole 10 s held. For judging fine detail and motion refresh by refresh)
-    std::atomic<bool> crop{false};
-    static constexpr std::uint32_t kCropW = 1280, kCropH = 720;
     void start(Renderer& renderer, const std::filesystem::path& root, const std::string& settings_line) {
         std::error_code ec;
         std::filesystem::create_directories(root, ec);
@@ -270,7 +256,6 @@ struct SequenceRecorder {
         {
             std::lock_guard<std::mutex> lock(mu);
             lines.clear();
-            out_lines.clear();
         }
         started = now_seconds();
         busy = true; collecting = true; active = true;
@@ -278,38 +263,16 @@ struct SequenceRecorder {
     }
     void run(Renderer& renderer) {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-        std::vector<std::pair<std::string, RecordedFrame>> clip, shown;
-        std::vector<RecordedFrame> generated;  // (the game's generated images, by their frame's tag and number)
-        std::vector<RecordedFrame> sources;    // (crop: the pictures the warp read, by game frame)
+        std::vector<std::pair<std::string, RecordedFrame>> clip;
         std::size_t bytes = 0;
         for (;;) {
             RecordedFrame f;
             if (renderer.take_recorded(f)) {
-                if (f.gen >= 0) {
-                    bytes += f.colour.size();
-                    generated.push_back(std::move(f));
-                    if (bytes > kRecMaxBytes) active = false;
-                    continue;
-                }
                 std::string line;
                 {
                     std::lock_guard<std::mutex> lock(mu);
-                    auto& from = f.output ? out_lines : lines;
-                    const auto it = from.find(f.tag);
-                    if (it != from.end()) { line = std::move(it->second); from.erase(from.begin(), std::next(it)); }
-                }
-                if (f.source) {
-                    bytes += f.colour.size();
-                    sources.push_back(std::move(f));
-                    if (bytes > kRecMaxBytes) active = false;
-                    continue;
-                }
-                if (f.output) {
-                    if (line.empty()) continue;
-                    bytes += f.colour.size();
-                    shown.emplace_back(std::move(line), std::move(f));
-                    if (bytes > kRecMaxBytes) active = false;
-                    continue;
+                    const auto it = lines.find(f.tag);
+                    if (it != lines.end()) { line = std::move(it->second); lines.erase(lines.begin(), std::next(it)); }
                 }
                 if (line.empty()) continue;
                 bytes += f.colour.size() + f.depth.size() + f.motion.size() + f.ui.size() + f.stencil.size();
@@ -335,8 +298,6 @@ struct SequenceRecorder {
             std::fclose(index);
         }
         std::uint64_t written = 0;
-        std::map<std::uint64_t, std::size_t> index_of;  // (game frame -> its index in the clip: the generated images' file names)
-        for (std::size_t i = 0; i < clip.size(); ++i) index_of[clip[i].second.tag] = i;
         for (std::size_t i = 0; i < clip.size(); ++i) {
             const RecordedFrame& f = clip[i].second;
             FILE* out = nullptr;
@@ -361,66 +322,9 @@ struct SequenceRecorder {
             }
             clip[i].second = RecordedFrame{};  // (its memory back as soon as it is written)
         }
-        // (what was on the screen: display_<k>.bin - the frame files' header, the colour block alone - and displays.txt)
-        FILE* shown_index = nullptr;
-        if (!shown.empty() && _wfopen_s(&shown_index, (dir / L"displays.txt").c_str(), L"w") == 0 && shown_index) {
-            for (std::size_t i = 0; i < shown.size(); ++i) std::fprintf(shown_index, "display %zu %s\n", i, shown[i].first.c_str());
-            std::fclose(shown_index);
-        }
-        for (std::size_t i = 0; i < shown.size(); ++i) {
-            const RecordedFrame& f = shown[i].second;
-            FILE* out = nullptr;
-            if (_wfopen_s(&out, (dir / (L"display_" + std::to_wstring(i) + L".bin")).c_str(), L"wb") == 0 && out) {
-                const std::uint32_t head[8] = {0x46525746u, 1u, std::uint32_t(f.tag), std::uint32_t(f.tag >> 32), f.cw, f.ch, 0u, 0u};
-                std::uint64_t sizes[8] = {};
-                sizes[0] = sizes[1] = f.colour.size();
-                std::fwrite(head, sizeof(head), 1, out);
-                std::fwrite(sizes, sizeof(sizes), 1, out);
-                std::fwrite(f.colour.data(), 1, f.colour.size(), out);
-                std::fclose(out);
-                written += sizeof(head) + sizeof(sizes) + f.colour.size();
-            }
-            shown[i].second = RecordedFrame{};
-        }
-        for (RecordedFrame& f : sources) {
-            FILE* out = nullptr;
-            const std::uint64_t frame = f.tag & ~(std::uint64_t(1) << 61);
-            if (_wfopen_s(&out, (dir / (L"source_" + std::to_wstring(frame) + L".bin")).c_str(), L"wb") == 0 && out) {
-                const std::uint32_t head[8] = {0x46525746u, 1u, std::uint32_t(frame), std::uint32_t(frame >> 32), f.cw, f.ch, 0u, 0u};
-                std::uint64_t sizes[8] = {};
-                sizes[0] = sizes[1] = f.colour.size();
-                std::fwrite(head, sizeof(head), 1, out);
-                std::fwrite(sizes, sizeof(sizes), 1, out);
-                std::fwrite(f.colour.data(), 1, f.colour.size(), out);
-                std::fclose(out);
-                written += sizeof(head) + sizeof(sizes) + f.colour.size();
-            }
-            f = RecordedFrame{};
-        }
-        // (frame generation: gen_<index>_<i>.bin - the game's generated image i of clip frame <index>, as the game made it, in the
-        // display files' layout; a frame not in the clip, its images not written)
-        std::size_t generated_written = 0;
-        for (RecordedFrame& f : generated) {
-            const auto it = index_of.find(f.tag);
-            if (it == index_of.end()) continue;
-            FILE* out = nullptr;
-            if (_wfopen_s(&out, (dir / (L"gen_" + std::to_wstring(it->second) + L"_" + std::to_wstring(f.gen) + L".bin")).c_str(), L"wb") == 0 && out) {
-                const std::uint32_t head[8] = {0x46525746u, 1u, std::uint32_t(f.tag), std::uint32_t(f.tag >> 32), f.cw, f.ch, 0u, 0u};
-                std::uint64_t sizes[8] = {};
-                sizes[0] = sizes[1] = f.colour.size();
-                std::fwrite(head, sizeof(head), 1, out);
-                std::fwrite(sizes, sizeof(sizes), 1, out);
-                std::fwrite(f.colour.data(), 1, f.colour.size(), out);
-                std::fclose(out);
-                written += sizeof(head) + sizeof(sizes) + f.colour.size();
-                ++generated_written;
-            }
-            f = RecordedFrame{};
-        }
-        if (generated_written) logf("sequence recording: %zu of the game's generated images written with the clip", generated_written);
         SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
-        logf("sequence recording written: %zu frames and %zu shown over %.1f s (%llu not recorded: slots full - the clip has gaps there), %.2f GB in %.0f s: %ls",
-             clip.size(), shown.size(), secs, static_cast<unsigned long long>(dropped.load()), double(written) / 1e9, now_seconds() - started - secs, dir.c_str());
+        logf("sequence recording written: %zu frames over %.1f s (%llu not recorded: slots full - the clip has gaps there), %.2f GB in %.0f s: %ls",
+             clip.size(), secs, static_cast<unsigned long long>(dropped.load()), double(written) / 1e9, now_seconds() - started - secs, dir.c_str());
         busy = false;
     }
 };
@@ -758,33 +662,20 @@ struct VramMonitor {
 // Feature test (development - Settings::dev_features_off, the panel's "Feature test", shown with ShowAllSettings=1): each
 // category of work switched off over the settings by what it does in the picture, so that a game shows what each costs and
 // what it gives. Each change first writes the GPU lines of the time before it (main loop, g_feature_flush), then the new state.
-bool g_tether_env = true;          // (ContinuousWarp as the game's ini has it: the field is off only while the test switches it off)
-bool g_speed_env = true;           // (FieldBlocksBySpeed, on unless =0 - FW_TETHER_SPEED)
 bool g_flow_light_env = false;     // (FlowLight, off unless =1 - FW_FLOW_LIGHT: it moved edges in scenes without game vectors)
-// (the no-stretch fill / outline unless the panel picks one - FW_TETHER_FILL, FW_TETHER_OUTLINE; defaults since 2026-11-29:
-// fill 7 steady across game frames, outline 1 px movers only)
-int g_fill_env = 7, g_outline_env = 3;
 std::uint32_t g_features_off = 0;  // (the categories off as last applied)
 std::uint32_t g_features_before = 0;
 bool g_feature_flush = false;      // (a change: the GPU lines now, for the time before it)
 std::string feature_names(std::uint32_t off) {
-    static const char* const names[] = {"weapon/character carried", "no tears (continuous warp)", "HUD kept still", "background memory",
-                                        "movement between frames", "dithered edges", "passes limited to where they matter",
-                                        "field solve near steps only (8 x 2, 4 x 3)", "blend only near movers",
-                                        "field solve steps per area", "progressive work (2026-11-20)",
-                                        "fewer interruptions of the game (2026-11-21)",
-                                        "continuous warp: no stretch (gaps filled)"};
-    std::string picks;
-    if (const std::uint32_t f = (off >> kDevFillShift) & 15u) picks += " | gap fill " + std::to_string(f - 1);
-    if (const std::uint32_t o = (off >> kDevOutlineShift) & 7u) picks += o == 1 ? " | outline 2 px" : o == 2 ? " | outline 1 px" : o == 3 ? " | no outline" : " | outline 1 px, movers only";
-    if (!(off & 8191u)) return "everything on, as shipped" + picks;
+    static const std::pair<std::uint32_t, const char*> names[] = {
+        {kDevCarried, "weapon/character carried"}, {kDevHud, "HUD kept still"}, {kDevLimits, "passes limited to where they matter"},
+        {kDevProgressive, "progressive work (2026-11-20)"}, {kDevFewerSubmits, "fewer interruptions of the game (2026-11-21)"}};
     std::string out;
-    for (const int i : {0, 1, 2, 3, 4, 5, 6, 8, 10, 11, 12})  // (categories: off when set)
-        if (off & (1u << i)) { out += out.empty() ? "off: " : ", "; out += names[i]; }
-    for (const int i : {7, 9})  // (variants: on when set)
-        if (off & (1u << i)) { out += out.empty() ? "variant: " : (out.find("variant") == std::string::npos ? " | variant: " : ", "); out += names[i]; }
-    return out + picks;
+    for (const auto& [bit, name] : names)
+        if (off & bit) { out += out.empty() ? "off: " : ", "; out += name; }
+    return out.empty() ? "everything on, as shipped" : out;
 }
+constexpr std::uint32_t kTestedFeatures = kDevCarried | kDevHud | kDevLimits | kDevProgressive | kDevFewerSubmits;
 void apply_feature_test(Settings& s, Renderer& renderer) {
     // (development, FW_DEV_OFF=<DevFeature bits>: categories off from the start without the panel - the test game's batches)
     static const std::uint32_t env_off = [] {
@@ -794,33 +685,18 @@ void apply_feature_test(Settings& s, Renderer& renderer) {
         return v;
     }();
     s.dev_features_off |= env_off;
-    const std::uint32_t off = s.dev_features_off & (8191u | kDevPicks);
+    const std::uint32_t off = s.dev_features_off & kTestedFeatures;
     if (off & kDevCarried) { s.keep_attached = 0; s.follow_share = 0; s.hold_characters = 0; s.hold_reticles = 0; }
     if (off & kDevHud) { s.no_warp_mask = 0; s.use_ui_tags = 0; s.game_hud_layers = 0; s.hud_learn = 0; s.hud_fill = 0; }
-    if (off & kDevMemory) s.background_memory = 0;
-    if (off & kDevBetween) s.object_interp = 0;
-    if (off & kDevEdges) s.edge_fill = 0;
-    renderer.set_tether(g_tether_env && !(off & kDevTether));
     renderer.set_pass_limits(!(off & kDevLimits));
-    renderer.set_tether_skip(!(off & (kDevLimits | kDevProgressive)));  // (the solve's untorn blocks left - one of the pass limits)
-    renderer.set_tether_by_speed(g_speed_env && !(off & kDevProgressive));
     renderer.set_hud_sparse(!(off & kDevProgressive));
-    renderer.set_seek_layer(!(off & kDevProgressive));
     renderer.set_progressive_exact(!(off & kDevProgressive));
     renderer.set_flow_light(g_flow_light_env && !(off & kDevProgressive));
-    renderer.set_seek_rim(!(off & kDevProgressive));
     renderer.set_quiet_skips(!(off & kDevFewerSubmits));
     renderer.set_one_piece(!(off & kDevFewerSubmits));
-    renderer.set_blend_near_movers(!(off & kDevBlendNear));
-    renderer.set_tether_adaptive((off & kDevAdaptSolve) != 0);
-    renderer.set_tether_dither(!(off & kDevTetherDither));  // (on by default since 2026-11-29)
-    const std::uint32_t fill_pick = (off >> kDevFillShift) & 15u, outline_pick = (off >> kDevOutlineShift) & 7u;
-    renderer.set_tether_fill(fill_pick ? int(fill_pick) - 1 : g_fill_env);
-    renderer.set_tether_outline(outline_pick ? int(outline_pick) - 1 : g_outline_env);
     if (off == g_features_off) return;
     const std::uint32_t now_off = off & ~g_features_off;
-    if (now_off & kDevMemory) renderer.release_memory();          // (made again once it is used again)
-    if (now_off & kDevCarried) renderer.release_reticle_layers();  // (...the same)
+    if (now_off & kDevCarried) renderer.release_reticle_layers();  // (made again once they are used again)
     g_features_before = g_features_off;
     g_features_off = off;
     g_feature_flush = true;
@@ -1139,57 +1015,7 @@ void render_thread() {
     sh.presenter.reshade_state = fx_state;
     bool fx_drawing = false;
     {
-        // (development: the claims reused across the refreshes of one game frame - FW_CLAIMS_REUSE, from the add-on's
-        // ClaimsReuse; see Renderer::set_claims_reuse)
-        wchar_t reuse[4]{};
-        const bool claims_reuse = GetEnvironmentVariableW(L"FW_CLAIMS_REUSE", reuse, 4) && reuse[0] == L'1';
-        renderer.set_claims_reuse(claims_reuse);
-        if (claims_reuse) logf("the warp's claims reused across the refreshes of a game frame (development: ClaimsReuse)");
-        wchar_t smooth[4]{};
-        const bool mask_smooth = GetEnvironmentVariableW(L"FW_MASK_SMOOTH", smooth, 4) && smooth[0] == L'1';
-        renderer.set_mask_smooth(mask_smooth);
-        wchar_t beside[4]{};
-        const bool claims_beside = GetEnvironmentVariableW(L"FW_CLAIMS_BESIDE", beside, 4) && beside[0] == L'1';
-        renderer.set_claims_beside_held(claims_beside);
-        wchar_t moved[4]{};
-        const int beside_moved = GetEnvironmentVariableW(L"FW_BESIDE_MOVED", moved, 4) ? (moved[0] >= L'1' && moved[0] <= L'4' ? int(moved[0] - L'0') : 0) : 0;
-        renderer.set_beside_moved(beside_moved);
-        if (beside_moved) logf("beside held characters the claim rule only once a pixel moved %s rendered pixel%s%s (development: BesideMoved=%d)", beside_moved == 2 ? "half a" : "a",
-                                  beside_moved >= 3 ? "; held pixels' last output pixels as the frame" : "",
-                                  beside_moved >= 4 ? "; the memory not behind the surfaces around a gap" : "", beside_moved);
-        wchar_t two[4]{};
-        const bool mem_two = GetEnvironmentVariableW(L"FW_MEM_TWO", two, 4) && two[0] == L'1';
-        renderer.set_mem_two(mem_two);
-        if (mem_two) logf("the background memory in two layers: the nearest scenery seen and the farther behind it (development: MemoryTwoLayers)");
-        // (CarriedFree, MemoryPositions, AttachedEstimated: dev switches the synthetic scenes rate better since 2026-10-29 - see
-        // Renderer::set_carried_free, set_mem_pos, set_attached_estimated)
         const auto env_on = [](const wchar_t* name) { wchar_t v[4]{}; return GetEnvironmentVariableW(name, v, 4) && v[0] == L'1'; };
-        // (the continuous warp, on by default: ContinuousWarp=0 - FW_TETHER=0 - holds the character/weapon the old way)
-        { wchar_t v[4]{}; const bool off = GetEnvironmentVariableW(L"FW_TETHER", v, 4) && v[0] == L'0'; renderer.set_tether(!off); g_tether_env = !off;
-          logf(off ? "continuous warp off: the character/weapon held the old way (ContinuousWarp=0)" : "continuous warp: nothing held but the HUD, no gaps"); }
-        { wchar_t v[4]{}; g_speed_env = !(GetEnvironmentVariableW(L"FW_TETHER_SPEED", v, 4) && v[0] == L'0'); renderer.set_tether_by_speed(g_speed_env);
-          if (!g_speed_env) logf("the continuous warp's blocks by the render size alone, not by the picture's speed (development: FieldBlocksBySpeed=0)"); }
-        {  // (development, TetherLimit / TetherWidth - FW_TETHER_L / FW_TETHER_W, a digit each: see Renderer::set_tether_limit)
-            wchar_t l[4]{}, w[4]{}, dt[4]{};
-            const int lq = GetEnvironmentVariableW(L"FW_TETHER_L", l, 4) && l[0] >= L'1' && l[0] <= L'9' ? int(l[0] - L'0') : 0;
-            const int wq = GetEnvironmentVariableW(L"FW_TETHER_W", w, 4) && w[0] >= L'1' && w[0] <= L'9' ? int(w[0] - L'0') : 0;
-            const int dq = GetEnvironmentVariableW(L"FW_TETHER_D", dt, 4) && dt[0] >= L'1' && dt[0] <= L'9' ? int(dt[0] - L'0') : 0;
-            renderer.set_tether_limit(lq, wq, dq);
-            wchar_t tf[4]{};  // (FW_TETHER_FILL=0..6: the no-stretch test's gap fill unless the panel picks one - see Renderer::set_tether_fill)
-            if (GetEnvironmentVariableW(L"FW_TETHER_FILL", tf, 4) && tf[0] >= L'0' && tf[0] <= L'8') {
-                g_fill_env = int(tf[0] - L'0');
-                renderer.set_tether_fill(g_fill_env);
-                logf("the no-stretch test's gap fill %d (development: FW_TETHER_FILL)", g_fill_env);
-            }
-            wchar_t to[4]{};  // (FW_TETHER_OUTLINE=0..3: the outline it keeps - see Renderer::set_tether_outline)
-            if (GetEnvironmentVariableW(L"FW_TETHER_OUTLINE", to, 4) && to[0] >= L'0' && to[0] <= L'3') {
-                g_outline_env = int(to[0] - L'0');
-                renderer.set_tether_outline(g_outline_env);
-                logf("the no-stretch test's outline %d (development: FW_TETHER_OUTLINE)", g_outline_env);
-            }
-            if (lq || wq || dq) logf("the continuous warp's stretch limit %.2f px a px, band width cap %d px at 1080p, flat areas up to %dx (development: TetherLimit=%d, TetherWidth=%d, TetherDetail=%d)",
-                               lq ? 0.25 * lq : 0.5, wq * 16, 1 + dq, lq, wq, dq);
-        }
         g_flow_light_env = env_on(L"FW_FLOW_LIGHT");
         renderer.set_flow_light(g_flow_light_env);
         if (g_flow_light_env) logf("XPAR's own motion estimate with fewer refinements (development: FlowLight)");
@@ -1207,16 +1033,7 @@ void render_thread() {
             renderer.set_camera_scenery(!off);
             if (off) logf("with XPAR's own motion estimate, the scenery's motion not from the camera found (development: CameraScenery=0)");
         }
-        if (env_on(L"FW_CARRIED_FREE")) { renderer.set_carried_free(true); logf("carried pixels not held by the warp (development: CarriedFree)"); }
-        if (env_on(L"FW_MEM_POS")) { renderer.set_mem_pos(true); logf("the background memory carried with its own positions (development: MemoryPositions)"); }
-        if (env_on(L"FW_ATT_ABS")) { renderer.set_att_absolute(true); logf("the attached rule by the share a spot takes (development: AttachedAbsolute)"); }
         if (env_on(L"FW_TESTBENCH")) { g_bench.on = true; logf("test bench on: every refresh handed to the XPAR test game's scorer (development: TestBench)"); }
-        if (env_on(L"FW_ALWAYS_WARP")) { g_always_warp = true; logf("every refresh warped and presented, also with nothing moved and with the ReShade overlay open (development: AlwaysWarp)"); }
-        if (env_on(L"FW_DITHER_NO_BAND")) { renderer.set_edge_dither_band(false); logf("dithered screen edges without their band inside the picture (development: EdgeDitherNoBand)"); }
-        if (env_on(L"FW_DITHER_HOLES")) { renderer.set_dither_holes(true); logf("what no frame has dithered (development: DitherHoles)"); }
-        if (env_on(L"FW_ATT_EST")) { renderer.set_attached_estimated(true); logf("the attached rule with XPAR's own motion estimate too (development: AttachedEstimated)"); }
-        if (claims_beside) logf("beside held characters and weapons the scenery claims as anywhere (development: ClaimsBesideHeld)");
-        if (mask_smooth) logf("the no-warp mask's boundaries smoothed (development: MaskSmooth)");
     }
     VramMonitor vram;
     vram.init(sh.adapter);
@@ -1544,10 +1361,8 @@ void render_thread() {
         const fw::GuardReading reading{vram.last_poll, vram.own_mb, vram.budget_mb, VramMonitor::who()};
         if (!g_app.in_process && memory_guard.update(reading, now_seconds())) {
             if (memory_guard.level >= 1) renderer.release_reticle_layers();
-            if (memory_guard.level >= 2) renderer.release_memory();
         }
         if (memory_guard.level >= 1) settings.hold_reticles = 0;
-        if (memory_guard.level >= 2) settings.background_memory = 0;
         // (development, the panel's "Feature test" - Settings::dev_features_off: categories switched off over the settings, by
         // what they do in the picture; logged with the GPU time of the time before each change - see apply_feature_test)
         apply_feature_test(settings, renderer);
@@ -1647,17 +1462,11 @@ void render_thread() {
             renderer.set_keep_previous_colour((settings.no_warp_mask != 0 && !game_has_hud_layers && !hud_from_output) ||
                                               (settings.hold_reticles != 0 && settings.keep_attached != 0));
             renderer.set_ui_from_hudless(settings.use_ui_tags != 0);
-            renderer.set_mem_resolution(settings.memory_resolution);
             // (before the first ingest, so frame 0 captures kPVmCover)
             renderer.set_viewmodel(settings.viewmodel_mask != 0, int(std::min(settings.viewmodel_view, 2u)));
             intake = {};
             intake.slot = newest;
             const bool wants_samples = m.camera.estimated != 0;
-            {  // (the two frames blended - Renderer::set_objects_between 2: only frames with none left out between them)
-                static std::uint64_t taken_before = 0;
-                renderer.set_frames_consecutive(m.frame_id == taken_before + 1);
-                taken_before = m.frame_id;
-            }
             intake.s = renderer.ingest(sh, newest, [&](const IngestedSource& early) {
                 bool want = wants_samples;
                 // (E030: a direct camera proven and holding for the frame needs no samples - but one frame in a few, to go on checking it)
@@ -2289,8 +2098,7 @@ void render_thread() {
                     was_holding = holding;
                 }
                 renderer.pass_stamp(Renderer::kPassAnalyze);
-                renderer.pass_stamp(Renderer::kPassObjects);
-                renderer.intake_break(2);  // (HUD, mask and memory a piece of their own - see set_intake_gate)
+                renderer.intake_break(2);  // (HUD and mask a piece of their own - see set_intake_gate)
                 if (mask) {
                     // HUD from the upscaler's output only when chosen (opt-in: its colour model cannot be
                     // proven for every game); otherwise the learned HUD map, which works everywhere.
@@ -2375,7 +2183,7 @@ void render_thread() {
                     }
                 }
                 // Sequence recording: this frame, as taken in, and its line in frames.txt.
-                if (g_rec.active && !g_rec.crop && renderer.record_frame(m.frame_id, s.has_ui)) {
+                if (g_rec.active && renderer.record_frame(m.frame_id, s.has_ui)) {
                     char line[1600];
                     int len = std::snprintf(line, sizeof(line),
                         "frame %llu time %.6f color_rect %u %u %u %u depth_rect %u %u %u %u mv_scale %.9g %.9g %d depth_inverted %u estimated %u "
@@ -2510,10 +2318,6 @@ void render_thread() {
                 stop(3);  // (an estimated camera needs the CPU between the intake's steps - today's path, see step 4)
             } else if (newest >= 0 && free_set) {
                 InterlockedExchange(&next.state, kSetWriting);
-                // (what the intake makes for the warp follows the exe's display - its values, see Handoff)
-                renderer.set_warp_ahead(ho.warp_ahead);
-                renderer.set_held_between(ho.held_between != 0, ho.held_back);
-                renderer.set_objects_between(int(ho.objects_between), ho.objects_back);
                 renderer.begin_intake();
                 renderer.set_intake_piece(0);
                 const bool taken = take_in_start(newest);
@@ -2565,10 +2369,10 @@ void render_thread() {
                     const Renderer::PassTimes pt = renderer.take_pass_times();
                     if (pt.frames) {
                         const double k = 1.0 / pt.frames;
-                        logf("game frame GPU by pass (ms, %u frames): motion analysis %.2f, moving objects / generated images %.2f, HUD %.2f, "
-                             "character/weapon + stretch %.2f, mask %.2f, background memory %.2f", pt.frames, pt.ms[Renderer::kPassAnalyze] * k,
-                             pt.ms[Renderer::kPassObjects] * k, pt.ms[Renderer::kPassHud] * k, pt.ms[Renderer::kPassCharacter] * k,
-                             pt.ms[Renderer::kPassMask] * k, pt.ms[Renderer::kPassMemory] * k);
+                        logf("game frame GPU by pass (ms, %u frames): motion analysis %.2f, HUD %.2f, "
+                             "character/weapon %.2f, mask %.2f", pt.frames, pt.ms[Renderer::kPassAnalyze] * k,
+                             pt.ms[Renderer::kPassHud] * k, pt.ms[Renderer::kPassCharacter] * k,
+                             pt.ms[Renderer::kPassMask] * k);
                     }
                     const auto kept = renderer.take_deferred_stats();
                     if (renderer.intake_at_present())
@@ -3026,7 +2830,7 @@ void render_thread() {
                 vm_window = q;
             }
         }
-        if (source.valid && settings.enabled && !settings.show_original && (!sh.overlay_open || g_always_warp) && source.has_depth) {
+        if (source.valid && settings.enabled && !settings.show_original && !sh.overlay_open && source.has_depth) {
             // (paced: the camera as of the planned wake-up, a fixed time before the refresh it is meant for - not
             // the moment the loop got there, which varies by a fraction of a millisecond and would jitter the motion)
             const double t_camera = frame_tick && seconds(frame_tick) <= now ? seconds(frame_tick) : now;
@@ -3320,7 +3124,6 @@ void render_thread() {
             renderer.stash_source(0, source.has_hudless);
             dump_frames[1] = dump_frame();
             dump_stage = 2; dump_after = shown_frame;
-            renderer.set_paths_capture(true);  // (the capture's refreshes: their warp paths too - see set_paths_capture)
         } else if (dump_stage == 2 && dump_now && shown_frame != dump_after) {
             dump_stage = 0;
             dump_frames[2] = dump_frame();
@@ -3341,17 +3144,14 @@ void render_thread() {
                                               std::pair{8, L"world"}, std::pair{9, L"fill"}, std::pair{10, L"prev_frame"},
                                               std::pair{11, L"prev_depth"}, std::pair{12, L"prev_motion"}, std::pair{14, L"prev_hudless"},
                                               std::pair{15, L"prev2_frame"}, std::pair{16, L"prev2_hudless"}, std::pair{17, L"prev2_depth"},
-                                              std::pair{18, L"prev2_motion"}, std::pair{19, L"hudless"}, std::pair{20, L"gen0"},
-                                              std::pair{21, L"gen1"}, std::pair{22, L"gen2"}, std::pair{23, L"gen0_depth"},
-                                              std::pair{24, L"gen1_depth"}, std::pair{25, L"gen2_depth"}, std::pair{26, L"ui"}, std::pair{27, L"warp_mask"}, std::pair{28, L"layer"},
-                                              std::pair{35, L"share"}, std::pair{39, L"paths"}, std::pair{38, L"memory"}}) {
+                                              std::pair{18, L"prev2_motion"}, std::pair{19, L"hudless"},
+                                              std::pair{26, L"ui"}, std::pair{27, L"warp_mask"}, std::pair{28, L"layer"},
+                                              std::pair{35, L"share"}}) {
                 std::vector<std::uint16_t> px;
                 std::uint32_t cw = 0, ch = 0;
                 if (which == 2 && !source.has_scene) { logf("capture %d: no upscaler output this frame", n); continue; }
                 if (which == 19 && !source.has_hudless) continue;
-                if (which >= 20 && which <= 25 && (which - 20) % 3 >= source.generated) continue;  // (frame generation's images)
                 if (which == 26 && !source.has_ui) continue;
-                if (which == 38 && !settings.background_memory) { logf("capture %d: no background memory (off%s)", n, memory_guard.level >= 2 ? " - the video memory guard let it go" : ""); continue; }
                 if (!renderer.read_back(which, px, cw, ch)) continue;
                 const auto path = dir / (L"capture_" + std::to_wstring(n) + L"_" + name + L".f16");
                 FILE* f = nullptr;
@@ -3362,7 +3162,6 @@ void render_thread() {
                     std::fclose(f);
                 }
             }
-            renderer.set_paths_capture(false);
             // Per frame (prev2, prev, current): the frame, its time, the rectangles of the picture and the depth, the
             // motion vector scale (to uv), depth_inverted, then the projection and the game's reprojection to the
             // previous frame (row vector: prev = clip * M).
@@ -3389,9 +3188,7 @@ void render_thread() {
         }
         g_app.dump_was_down = dump_down;
         // Ctrl+Shift+F8 (development): starts / stops a sequence recording (see SequenceRecorder). (Not R: AMD's recording key; not P: RE2 pauses.)
-        // Page Down alone does the same (one hand free for the stick - user, 2026-11-19).
-        const bool page_down = keys_on && (GetAsyncKeyState(VK_NEXT) & 0x8000);  // (its clips keep the shown pictures at full size - see full_display)
-        const bool record_down = page_down || (keys_on && (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000) && (GetAsyncKeyState(VK_F8) & 0x8000));
+        const bool record_down = keys_on && (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000) && (GetAsyncKeyState(VK_F8) & 0x8000);
         if (record_down && !g_app.record_was_down) {
             if (!g_rec.busy) {
                 wchar_t local[MAX_PATH] = {}, exe[MAX_PATH] = {};
@@ -3403,11 +3200,9 @@ void render_thread() {
                 char header[512];
                 std::snprintf(header, sizeof(header),
                               "settings follow_share %d share_from_input %d keep_attached %d no_warp_mask %d game_hud_layers %d use_ui_tags %d "
-                              "background_memory %d hold_reticles %d stretch_width %d measured_orbit %d warp_engine %d warp_splat %d edge_fill %d object_interp %d\n",
+                              "hold_reticles %d measured_orbit %d\n",
                               int(settings.follow_share), int(settings.share_from_input), int(settings.keep_attached), int(settings.no_warp_mask),
-                              int(settings.game_hud_layers), int(settings.use_ui_tags), int(settings.background_memory), int(settings.hold_reticles),
-                              int(settings.stretch_width), int(measured_orbit()), int(settings.warp_engine), int(settings.warp_splat), int(settings.edge_fill), int(settings.object_interp));
-                g_rec.crop = page_down;
+                              int(settings.game_hud_layers), int(settings.use_ui_tags), int(settings.hold_reticles), int(measured_orbit()));
                 g_rec.start(renderer, root, header);
                 logf("sequence recording started: %ls", g_rec.dir.c_str());
             } else if (g_rec.active) {
@@ -3608,27 +3403,16 @@ void render_thread() {
                     logf("feature test: the lines below are the last %.1f s, with %s", last_usage_log > 0 ? now - last_usage_log : 0.0,
                          feature_names(features).c_str());
                 const Renderer::GpuUsage u = renderer.take_gpu_usage();
-                {
-                    const auto hs = renderer.take_held_stats();
-                    logf("held weapon between game frames: %u of %u warps moved it (%.2f game frames back on average) | not: off %u, "
-                         "no motion texture %u, no mask %u, at the newest frame %u | its motion measured on %u game frames",
-                         hs.shifted, hs.warps, hs.shifted ? hs.back / hs.shifted : 0.0, hs.off, hs.no_texture, hs.no_mask, hs.at_zero, hs.sums);
-                }
                 const double span = last_usage_log > 0 ? now - last_usage_log : 0.0;
                 last_usage_log = now;
                 // (the HUD/masks/motion part of it, pass by pass)
                 const Renderer::PassTimes pt = renderer.take_pass_times();
                 if (pt.frames) {
                     const double k = 1.0 / pt.frames;
-                    logf("game frame GPU by pass (ms, %u frames): motion analysis %.2f, moving objects / generated images %.2f, HUD %.2f, "
-                         "character/weapon + stretch %.2f, mask %.2f, background memory %.2f", pt.frames, pt.ms[Renderer::kPassAnalyze] * k,
-                         pt.ms[Renderer::kPassObjects] * k, pt.ms[Renderer::kPassHud] * k, pt.ms[Renderer::kPassCharacter] * k,
-                         pt.ms[Renderer::kPassMask] * k, pt.ms[Renderer::kPassMemory] * k);
-                }
-                if (pt.warps) {
-                    const double k = 1.0 / pt.warps;
-                    logf("refresh warp GPU by pass (ms, %u refreshes): claims %.2f, plain pixels (2x2) %.2f, the rest / full warp %.2f",
-                         pt.warps, pt.ms[Renderer::kPassWarpClaim] * k, pt.ms[Renderer::kPassWarpLean] * k, pt.ms[Renderer::kPassWarpRest] * k);
+                    logf("game frame GPU by pass (ms, %u frames): motion analysis %.2f, HUD %.2f, "
+                         "character/weapon %.2f, mask %.2f", pt.frames, pt.ms[Renderer::kPassAnalyze] * k,
+                         pt.ms[Renderer::kPassHud] * k, pt.ms[Renderer::kPassCharacter] * k,
+                         pt.ms[Renderer::kPassMask] * k);
                 }
                 const auto subs = renderer.take_submissions();
                 const std::uint32_t quiet = renderer.take_quiet_skips();
