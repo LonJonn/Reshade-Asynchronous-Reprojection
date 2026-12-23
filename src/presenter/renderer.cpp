@@ -7279,202 +7279,6 @@ RWTexture2D<float4> rec_ui_u : register(u1);
 }
 )";
 
-// E039: Standalone opt-in screen-edge lighting continuation pass (kept outside kShadersX so existing baked shaders stay cached).
-const char kShaderEdgeBloom[] = R"(
-cbuffer X : register(b0) {
-    row_major float4x4 clip_to_prev;
-    uint4 rect;
-    uint2 grid;
-    uint2 mv_size;
-    uint2 out_size;
-    float2 mv_scale;
-    float alpha;
-    float threshold;
-    uint groups_x;
-    uint flags;
-};
-Texture2D<float4> eb_out_t : register(t0);
-Texture2D<float4> eb_src_t : register(t1);
-Texture2D<float4> eb_ui_t : register(t2);
-Texture2D<unorm float> eb_mask_t : register(t3);
-RWTexture2D<float4> eb_dst_u : register(u0);
-
-groupshared uint eb_weapon_near;
-
-[numthreads(8, 8, 1)] void cs_edge_bloom(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
-    // Is a held weapon anywhere near this 8x8 block's place in the frame (as far as the softening below looks)? One look per pixel
-    // of the block, spread over that reach, shared by all of them: most of the picture stops here.
-    if (gi == 0) eb_weapon_near = 0;
-    GroupMemoryBarrierWithGroupSync();
-    if (flags & 4u) {
-        const float2 guv = (float2(gid.xy) * 8.0 + 4.0) / float2(out_size);
-        const float4 gc = mul(float4(2.0 * guv.x - 1.0, 1.0 - 2.0 * guv.y, 0.5, 1.0), clip_to_prev);
-        if (gc.w > 1e-5) {
-            const float2 gs = float2(0.5 * gc.x / gc.w + 0.5, 0.5 - 0.5 * gc.y / gc.w);
-            const float reach = min(1.5 * length((gs - guv) * float2(out_size)), 128.0) + 6.0;
-            const float2 cell = (float2(gi & 7u, gi >> 3u) + 0.5) / 4.0 - 1.0;
-            const int2 at = clamp(int2(gs * float2(out_size) + cell * reach), int2(0, 0), int2(out_size) - 1);
-            if (eb_mask_t.Load(int3(at, 0)) > 0.0) { uint was; InterlockedOr(eb_weapon_near, 1u, was); }
-        }
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if (any(id.xy >= out_size)) return;
-
-    const float2 sz = float2(out_size);
-    const float2 uv = (float2(id.xy) + 0.5) / sz;
-    const float2 t_ndc = float2(2.0 * uv.x - 1.0, 1.0 - 2.0 * uv.y);
-    const float4 sc = mul(float4(t_ndc, 0.5, 1.0), clip_to_prev);
-    if (sc.w <= 1e-5) return;
-    const float2 src_ndc = sc.xy / sc.w;
-    const float2 src_uv = float2(0.5 * src_ndc.x + 0.5, 0.5 - 0.5 * src_ndc.y);
-
-    const bool supported = src_uv.x >= 0.0 && src_uv.x <= 1.0 && src_uv.y >= 0.0 && src_uv.y <= 1.0;
-    // flags: 1 HUD layer, 2 no-warp mask, 4 soften the fill beside the held weapon (E040), 8 edge bloom (E039).
-    if (supported ? (flags & 6u) != 6u || eb_weapon_near == 0u : (flags & 8u) == 0u) return;
-
-    // Exclude HUD alpha/rgb and exact no-warp mask at the output pixel.
-    if (flags & 1u) {
-        const float4 ui = eb_ui_t.Load(int3(id.xy, 0));
-        if (ui.a > 1e-4 || any(ui.rgb > 1e-4)) return;
-    }
-    if (flags & 2u) {
-        if (eb_mask_t.Load(int3(id.xy, 0)) > 0.0) return;
-    }
-
-    if (supported) {
-        // E040: beside a held weapon the turn uncovers scenery the frame never had. Latewarp clones the strip next to it: a hard
-        // seam, and on faster turns loose pixels scattered along it - it reads as over-sharpened. Soften the uncovered strip and
-        // a band around its seam, both as wide as the turn made them; weapon and HUD pixels are neither touched nor read.
-        const float shift = length((src_uv - uv) * sz);
-        const float amount = smoothstep(1.0, 5.0, shift);
-        if (amount <= 0.0) return;
-        const float2 sp = src_uv * sz - 0.5;
-        const int2 last = int2(out_size) - 1;
-        const float band = min(0.5 * shift, 32.0);
-        const float2 ring[8] = { float2(1, 0), float2(0.7071, 0.7071), float2(0, 1), float2(-0.7071, 0.7071),
-                                 float2(-1, 0), float2(-0.7071, -0.7071), float2(0, -1), float2(0.7071, -0.7071) };
-        float near_hole = eb_mask_t.Load(int3(clamp(int2(round(sp)), int2(0, 0), last), 0)) > 0.0 ? 8.0 : 0.0;
-        [unroll] for (int a = 0; a < 8; ++a) {
-            near_hole += eb_mask_t.Load(int3(clamp(int2(round(sp + ring[a] * band)), int2(0, 0), last), 0)) > 0.0 ? 1.0 : 0.0;
-            near_hole += eb_mask_t.Load(int3(clamp(int2(round(sp + ring[a] * band * 0.5)), int2(0, 0), last), 0)) > 0.0 ? 1.0 : 0.0;
-        }
-        const float w_fill = saturate(near_hole / 5.0) * amount;
-        const float4 cur = eb_out_t.Load(int3(id.xy, 0));
-        float4 here = cur;
-        // Farther out the frame has the scenery, but Latewarp still scatters loose pixels from elsewhere into it: held to the
-        // range the frame has around that point (5x5, room for a little parallax), which leaves a pixel that belongs as it is.
-        if (near_hole < 8.0) {
-            const float outer = min(1.5 * shift, 128.0);
-            bool scattered = near_hole > 0.0;
-            [unroll] for (int e = 0; e < 8; ++e) {
-                scattered = scattered || eb_mask_t.Load(int3(clamp(int2(round(sp + ring[e] * outer)), int2(0, 0), last), 0)) > 0.0
-                                      || eb_mask_t.Load(int3(clamp(int2(round(sp + ring[e] * outer * 0.6)), int2(0, 0), last), 0)) > 0.0;
-            }
-            if (!scattered) return;
-            float3 lo = 1e9, hi = -1e9;
-            [unroll] for (int n = 0; n < 9; ++n) {
-                const int2 q = clamp(int2(round(sp)) + int2(n % 3 - 1, n / 3 - 1) * 2, int2(0, 0), last);
-                if (eb_mask_t.Load(int3(q, 0)) > 0.0) continue;
-                const float3 v = eb_src_t.Load(int3(q, 0)).rgb;
-                lo = min(lo, v); hi = max(hi, v);
-            }
-            if (lo.x <= hi.x) here.rgb = lerp(cur.rgb, clamp(cur.rgb, lo - 0.02, hi + 0.02), amount);
-        }
-        float3 sum = here.rgb;
-        float total = 1.0;
-        [unroll] for (int b = 0; b < 16; ++b) {
-            const float r = b < 8 ? 1.0 : 2.0;
-            const int2 q = clamp(int2(id.xy) + int2(round(ring[b & 7] * r * alpha)), int2(0, 0), last);
-            if (eb_mask_t.Load(int3(q, 0)) > 0.0) continue;
-            if (flags & 1u) {
-                const float4 qui = eb_ui_t.Load(int3(q, 0));
-                if (qui.a > 1e-4 || any(qui.rgb > 1e-4)) continue;
-            }
-            const float w = b < 8 ? 0.61 : 0.135;
-            sum += eb_out_t.Load(int3(q, 0)).rgb * w;
-            total += w;
-        }
-        eb_dst_u[id.xy] = float4(lerp(here.rgb, sum / total, w_fill), cur.a);
-        return;
-    }
-
-    const float2 seam_uv = saturate(src_uv);
-    const float2 delta_px = (src_uv - seam_uv) * sz;
-    const float d_px = length(delta_px);
-    if (d_px <= 0.25) return;
-
-    const float2 in_dir = -delta_px / d_px;
-    const float2 tan_dir = float2(-in_dir.y, in_dir.x);
-    const float2 seam_px = seam_uv * sz - 0.5;
-    const int2 max_p = int2(out_size) - 1;
-
-    // Estimate smooth low-frequency scene lighting near the seam from supported source pixels,
-    // excluding HUD and no-warp masked taps so weapon/HUD colors never bleed into the border.
-    const float in_offs[3] = { 2.0, 10.0, 22.0 };
-    const float in_w[3] = { 0.45, 0.35, 0.20 };
-    const float tan_offs[5] = { -24.0, -12.0, 0.0, 12.0, 24.0 };
-    const float tan_w[5] = { 0.12, 0.22, 0.32, 0.22, 0.12 };
-
-    float3 s_sum = 0.0;
-    float w_sum = 0.0;
-    [unroll] for (int i = 0; i < 3; ++i) {
-        [unroll] for (int j = 0; j < 5; ++j) {
-            const float2 sp = seam_px + in_dir * in_offs[i] + tan_dir * tan_offs[j];
-            const int2 ip = clamp(int2(round(sp)), int2(0, 0), max_p);
-            if ((flags & 2u) && eb_mask_t.Load(int3(ip, 0)) > 0.0) continue;
-            if (flags & 1u) {
-                const float4 sui = eb_ui_t.Load(int3(ip, 0));
-                if (sui.a > 1e-4 || any(sui.rgb > 1e-4)) continue;
-            }
-            const float w = in_w[i] * tan_w[j];
-            s_sum += max(eb_src_t.Load(int3(ip, 0)).rgb, 0.0) * w;
-            w_sum += w;
-        }
-    }
-    if (w_sum < 0.25) return;
-    const float3 seam_light = s_sum / w_sum;
-
-    // Gate on bright seam lighting so dark borders receive zero blanket boost.
-    const float seam_luma = dot(seam_light, float3(0.2126, 0.7152, 0.0722));
-    const float bright_gate = smoothstep(0.11, 0.22, seam_luma);
-    if (bright_gate <= 1e-4) return;
-
-    // Estimate current low-frequency infill level from the read-only copy of Latewarp's output (no UAV race).
-    const int2 b_offs[5] = { int2(0, 0), int2(-4, 0), int2(4, 0), int2(0, -8), int2(0, 8) };
-    const float b_w[5] = { 0.36, 0.16, 0.16, 0.16, 0.16 };
-    float3 b_sum = 0.0;
-    float bw_sum = 0.0;
-    [unroll] for (int k = 0; k < 5; ++k) {
-        const int2 bp = clamp(int2(id.xy) + b_offs[k], int2(0, 0), max_p);
-        if ((flags & 2u) && eb_mask_t.Load(int3(bp, 0)) > 0.0) continue;
-        if (flags & 1u) {
-            const float4 bui = eb_ui_t.Load(int3(bp, 0));
-            if (bui.a > 1e-4 || any(bui.rgb > 1e-4)) continue;
-        }
-        b_sum += max(eb_out_t.Load(int3(bp, 0)).rgb, 0.0) * b_w[k];
-        bw_sum += b_w[k];
-    }
-    if (bw_sum < 0.20) return;
-    const float3 border_low = b_sum / bw_sum;
-
-    // Conservative smooth falloff past the seam so continuation decays gently with rotation distance.
-    const float sigma_px = max(48.0, 0.032 * sz.x);
-    const float decay = exp(-0.5 * (d_px / sigma_px) * (d_px / sigma_px));
-    const float3 target_low = seam_light * decay;
-
-    // Tightly bounded positive low-frequency residual only; ramp smoothly from seam.
-    const float edge_ramp = saturate(d_px / 4.0);
-    const float3 deficit = max(target_low - border_low, 0.0);
-    const float3 add_rgb = min(deficit, float3(0.45, 0.45, 0.45)) * (bright_gate * edge_ramp);
-    if (max(add_rgb.r, max(add_rgb.g, add_rgb.b)) <= 1e-4) return;
-
-    const float4 cur = eb_out_t.Load(int3(id.xy, 0));
-    float3 out_rgb = cur.rgb + add_rgb;
-    out_rgb = (flags & 32768u) ? max(out_rgb, 0.0) : saturate(out_rgb);
-    eb_dst_u[id.xy] = float4(out_rgb, cur.a);
-}
-)";
-
 constexpr std::uint32_t kNoMotion = 0xFFFFu;  // (motion_channels_: no motion this frame)
 // Descriptor layout in the shader-visible heap.
 constexpr UINT kSrcSrv = 0;         // + slot * kTexCount + kind: shared textures
@@ -7545,9 +7349,7 @@ constexpr UINT kXGunCheckSrv = kXHudGateUav + 2, kXGunCheckUav = kXGunCheckSrv +
 constexpr UINT kXVmSrv = kXGunCheckUav + 2, kXVmUav = kXVmSrv + 6;
 // The viewmodel mask as the character source (cs_vm_character; 6 + 2).
 constexpr UINT kXVmCharSrv = kXVmUav + 2, kXVmCharUav = kXVmCharSrv + 6;
-// E039: opt-in screen-edge lighting continuation (cs_edge_bloom; 6 + 2).
-constexpr UINT kXEdgeBloomSrv = kXVmCharUav + 2, kXEdgeBloomUav = kXEdgeBloomSrv + 6;
-constexpr UINT kW = kXEdgeBloomUav + 2;
+constexpr UINT kW = kXVmCharUav + 2;
 enum WTable : UINT { kWWarp, kWShown, kWJoinInit, kWJoinAB, kWJoinBA, kWJoinFinal,
                      kWGenDepth0, kWGenDepth1, kWGenDepth2, kWGenUi0, kWGenUi1, kWGenUi2, kWClaim,
                      kWStill, kWHoldInit, kWHoldAB, kWHoldBA, kWHoldFinal, kWHoldFill, kWHoldFillFinal, kWGrowInit, kWGrowAB, kWGrowBA,
@@ -7894,7 +7696,6 @@ std::vector<ShaderJob> shader_jobs() {
     std::vector<ShaderJob> jobs = {{kShaders, "cs_color", "cs_5_0"}, {kShaders, "cs_depth", "cs_5_0"}, {kShaders, "vs", "vs_5_0"},
                                    {kShaders, "ps", "ps_5_0"}};
     for (const auto& k : kernels_of(kShadersX)) jobs.push_back({kShadersX, k, "cs_5_0"});
-    jobs.push_back({kShaderEdgeBloom, "cs_edge_bloom", "cs_5_0"});
     return jobs;
 }
 bool Renderer::bake_shaders(const std::wstring& file, std::string& report) {
@@ -8244,7 +8045,6 @@ bool Renderer::create_pipelines(std::string& error) {
         if (FAILED(device_->CreateComputePipelineState(&xd, IID_PPV_ARGS(x.pso->ReleaseAndGetAddressOf())))) { error = std::string(x.entry) + " pso"; return false; }
         g_profile.name(x.pso->Get(), x.entry);
     }
-    if (edge_bloom_ || fill_soften_) ensure_edge_bloom_pipeline();
     D3D12_HEAP_PROPERTIES def{}; def.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 2 * 16; bd.Height = 1;
     bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -10877,139 +10677,6 @@ void Renderer::tint_mask() {
     x_dispatch(cs_tint_.Get(), &c, kXTintSrv, kXTintUav, (ow + 7) / 8, (oh + 7) / 8);
 }
 
-bool Renderer::ensure_edge_bloom_pipeline() {
-    if (cs_edge_bloom_) return true;
-    if (edge_bloom_failed_ || !device_ || !root_x_) return false;
-    std::string err;
-    auto code = compile("cs_edge_bloom", "cs_5_0", err, kShaderEdgeBloom);
-    if (!code) {
-        edge_bloom_failed_ = true;
-        edge_bloom_error_ = err.empty() ? "cs_edge_bloom compile failed" : err;
-        return false;
-    }
-    D3D12_COMPUTE_PIPELINE_STATE_DESC xd{};
-    xd.pRootSignature = root_x_.Get();
-    xd.CS = {code->GetBufferPointer(), code->GetBufferSize()};
-    if (FAILED(device_->CreateComputePipelineState(&xd, IID_PPV_ARGS(cs_edge_bloom_.ReleaseAndGetAddressOf())))) {
-        edge_bloom_failed_ = true;
-        edge_bloom_error_ = "cs_edge_bloom pso";
-        return false;
-    }
-    g_profile.name(cs_edge_bloom_.Get(), "cs_edge_bloom");
-    edge_bloom_error_.clear();
-    return true;
-}
-
-void Renderer::set_edge_bloom(bool on) {
-    edge_bloom_ = on;
-    if (on && device_ && root_x_ && !cs_edge_bloom_ && !edge_bloom_failed_) ensure_edge_bloom_pipeline();
-}
-
-void Renderer::set_fill_soften(int level) {
-    fill_soften_ = std::clamp(level, 0, 3);
-    if (fill_soften_ && device_ && root_x_ && !cs_edge_bloom_ && !edge_bloom_failed_) ensure_edge_bloom_pipeline();
-}
-
-bool Renderer::apply_edge_bloom(const IngestedSource& src, const LatewarpInputs& in, const float target_view[16],
-                                const float source_view[16], const float projection[16]) {
-    if ((!edge_bloom_ && !fill_soften_) || !cs_edge_bloom_ || split_ || !src.valid || !private_[kPOutput].texture ||
-        !target_view || !source_view || !projection) {
-        return false;
-    }
-    const auto& out_p = private_[kPOutput];
-    const UINT ow = out_p.width, oh = out_p.height;
-    const DXGI_FORMAT fmt = out_p.format;
-    const bool fmt_ok = fmt == DXGI_FORMAT_R16G16B16A16_FLOAT || fmt == DXGI_FORMAT_R8G8B8A8_UNORM ||
-                        fmt == DXGI_FORMAT_B8G8R8A8_UNORM || fmt == DXGI_FORMAT_R10G10B10A2_UNORM;
-    if (!fmt_ok || ow == 0 || oh == 0) return false;
-    if (in.color_rect.x != 0 || in.color_rect.y != 0 || in.color_rect.w != ow || in.color_rect.h != oh) return false;
-
-    // Identify supported source colour texture (prefer hudless when split).
-    PrivateId src_id = kPCount;
-    if (in.hudless && in.hudless == private_[kPHudless].texture.Get() &&
-        private_[kPHudless].width == ow && private_[kPHudless].height == oh) {
-        src_id = kPHudless;
-    } else if (in.backbuffer && in.backbuffer == private_[kPBackbuffer].texture.Get() &&
-               private_[kPBackbuffer].width == ow && private_[kPBackbuffer].height == oh) {
-        src_id = kPBackbuffer;
-    } else {
-        return false;
-    }
-
-    // Identify UI texture if present; skip unrecognized or mismatched external textures.
-    bool has_ui = false;
-    if (in.ui) {
-        if (in.ui == private_[kPUi].texture.Get() && private_[kPUi].width == ow && private_[kPUi].height == oh) {
-            has_ui = true;
-        } else if (in.ui == private_[kPZeroUi].texture.Get()) {
-            has_ui = false;
-        } else {
-            return false;
-        }
-    }
-
-    // Identify exact or standard no-warp mask if present; skip unrecognized or mismatched rects/sizes.
-    bool has_mask = false;
-    PrivateId mask_id = kPCount;
-    if (in.no_warp_mask) {
-        if (in.mask_rect.x != 0 || in.mask_rect.y != 0 || in.mask_rect.w != ow || in.mask_rect.h != oh) return false;
-        if (in.no_warp_mask == private_[kPVmCover].texture.Get() &&
-            private_[kPVmCover].width == ow && private_[kPVmCover].height == oh) {
-            has_mask = true;
-            mask_id = kPVmCover;
-        } else if (in.no_warp_mask == private_[kPMask].texture.Get() &&
-                   private_[kPMask].width == ow && private_[kPMask].height == oh) {
-            has_mask = true;
-            mask_id = kPMask;
-        } else {
-            return false;
-        }
-    }
-
-    // Compute known pure-rotation target->source clip matrix; skip identity or non-finite matrices.
-    Mat4 proj_m{}, tv_m{}, sv_m{};
-    std::memcpy(proj_m.data(), projection, sizeof(proj_m));
-    std::memcpy(tv_m.data(), target_view, sizeof(tv_m));
-    std::memcpy(sv_m.data(), source_view, sizeof(sv_m));
-    const Mat4 rot = clip_to_source_rotation(proj_m, tv_m, sv_m);
-    float max_diff = 0.0f;
-    for (int i = 0; i < 16; ++i) {
-        if (!std::isfinite(rot[i])) return false;
-        const float id_v = (i % 5 == 0) ? 1.0f : 0.0f;
-        max_diff = std::max(max_diff, std::fabs(rot[i] - id_v));
-    }
-    if (max_diff < 1e-5f) return false;
-
-    // Copy Latewarp output to a private read-only SRV to avoid any in-place UAV read/write race.
-    ensure_private(kPEdgeSrc, ow, oh, fmt);
-    if (!private_[kPEdgeSrc].texture) return false;
-    transition(private_[kPOutput], D3D12_RESOURCE_STATE_COPY_SOURCE);
-    transition(private_[kPEdgeSrc], D3D12_RESOURCE_STATE_COPY_DEST);
-    list_->CopyResource(private_[kPEdgeSrc].texture.Get(), private_[kPOutput].texture.Get());
-    transition(private_[kPEdgeSrc], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    transition(private_[src_id], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    if (has_ui) transition(private_[kPUi], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    if (has_mask) transition(private_[mask_id], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    transition(private_[kPOutput], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-
-    XConstants c{};
-    std::memcpy(c.clip_to_prev, rot.data(), sizeof(c.clip_to_prev));
-    c.out_size[0] = ow; c.out_size[1] = oh;
-    // (the weapon's fill only with the exact mask: the standard one also holds what is not a held weapon)
-    c.flags = (has_ui ? 1u : 0u) | (has_mask ? 2u : 0u) | (fill_soften_ && mask_id == kPVmCover ? 4u : 0u) | (edge_bloom_ ? 8u : 0u);
-    c.alpha = fill_soften_ == 1 ? 1.0f : fill_soften_ == 2 ? 2.0f : 3.0f;  // (the blur's step in pixels)
-    set_x_srv(kXEdgeBloomSrv + 0, kPEdgeSrc);
-    set_x_srv(kXEdgeBloomSrv + 1, src_id);
-    set_x_srv(kXEdgeBloomSrv + 2, has_ui ? kPUi : src_id);
-    set_x_srv(kXEdgeBloomSrv + 3, has_mask ? mask_id : src_id);
-    set_x_srv(kXEdgeBloomSrv + 4, src_id);
-    set_x_srv(kXEdgeBloomSrv + 5, src_id);
-    set_x_uav(kXEdgeBloomUav + 0, kPOutput);
-    set_x_uav(kXEdgeBloomUav + 1, kPOutput);
-    x_dispatch(cs_edge_bloom_.Get(), &c, kXEdgeBloomSrv, kXEdgeBloomUav, (ow + 7) / 8, (oh + 7) / 8);
-    return true;
-}
-
 void Renderer::pass_stamp(IntakePass pass) {
     int& n = pass_count_[frame_index_];
     if (!log_stamps_ || !pass_stamps_ || !pass_readback_ || n >= kPassStamps) return;
@@ -11641,7 +11308,7 @@ bool Renderer::rotate_previous_colour(PrivateId from) {
     return true;
 }
 
-static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "ObjKindA", "ObjKindB", "Gen0", "Gen1", "Gen2", "GenZ0", "GenZ1", "GenZ2", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "Fill", "Mem0", "Mem1", "MemZ0", "MemZ1", "RampRows", "Ramp", "WarpMask", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "RetA", "RetB", "RetLayer", "HudLearned", "HudTiles", "WarpClaims", "Still", "GrowA", "GrowB", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "RetDirtyA", "RetDirtyB", "ShareT2", "ShareHalf", "RecColour", "RecUi", "ShareResid", "OwnMove", "Paths", "ShareSeam", "AttHist", "MemVis", "UiTiles", "WarpBeside", "WarpHeld", "LowScene", "MaskRaw", "MemF0", "MemF1", "MemFZ0", "MemFZ1", "GunMove", "MemRatio", "MotionProbe", "MotionGame", "Stencil", "StenCellsA", "StenCellsB", "StenMask", "StenGrowA", "StenGrowB", "StenAge", "StenLumaA", "StenLumaB", "StenElig", "StenFringeA", "StenFringeB", "DepthVA", "DepthVB", "MemMask", "ShareSm", "ShareSmA", "RecOut", "TetherA", "TetherB", "TetherT", "TetherF", "TetherP", "GunFlag", "OwnT", "ToPrev", "PrevCol", "PrevTo", "FitPart", "Fit", "TetherRA", "TetherRB", "OwnTiles", "TetherN", "TetherS", "ProbeFoot", "LayerPrev", "FillPrev", "Push0", "Push1", "Push2", "Push3", "Push4", "Push5", "VmCover", "Viewmodel", "EdgeSrc"};
+static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "ObjKindA", "ObjKindB", "Gen0", "Gen1", "Gen2", "GenZ0", "GenZ1", "GenZ2", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "Fill", "Mem0", "Mem1", "MemZ0", "MemZ1", "RampRows", "Ramp", "WarpMask", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "RetA", "RetB", "RetLayer", "HudLearned", "HudTiles", "WarpClaims", "Still", "GrowA", "GrowB", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "RetDirtyA", "RetDirtyB", "ShareT2", "ShareHalf", "RecColour", "RecUi", "ShareResid", "OwnMove", "Paths", "ShareSeam", "AttHist", "MemVis", "UiTiles", "WarpBeside", "WarpHeld", "LowScene", "MaskRaw", "MemF0", "MemF1", "MemFZ0", "MemFZ1", "GunMove", "MemRatio", "MotionProbe", "MotionGame", "Stencil", "StenCellsA", "StenCellsB", "StenMask", "StenGrowA", "StenGrowB", "StenAge", "StenLumaA", "StenLumaB", "StenElig", "StenFringeA", "StenFringeB", "DepthVA", "DepthVB", "MemMask", "ShareSm", "ShareSmA", "RecOut", "TetherA", "TetherB", "TetherT", "TetherF", "TetherP", "GunFlag", "OwnT", "ToPrev", "PrevCol", "PrevTo", "FitPart", "Fit", "TetherRA", "TetherRB", "OwnTiles", "TetherN", "TetherS", "ProbeFoot", "LayerPrev", "FillPrev", "Push0", "Push1", "Push2", "Push3", "Push4", "Push5", "VmCover", "Viewmodel"};
 
 UINT Renderer::note_desc(UINT index, ID3D12Resource* r) {
     if (seam_audit_) desc_res_[index] = r;
