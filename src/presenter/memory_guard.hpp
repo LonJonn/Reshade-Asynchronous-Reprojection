@@ -1,6 +1,6 @@
 #pragma once
-// Above 98% of the GPU budget, disable sight reticle holding. Allow eight seconds
-// before stepping aside, preserving the two former four-second intervals.
+// Above 98% of the GPU budget, disable sight reticle holding and the scenery
+// remembered behind the weapon. Allow eight seconds before stepping aside, preserving the two former four-second intervals.
 // Restore steps that fit below 90% after five seconds of headroom. Repeated
 // shortages increase the wait. Toggling reprojection retries immediately.
 #include <algorithm>
@@ -30,7 +30,7 @@ struct MemoryGuard {
     void (*log)(const char* format, ...) = nullptr;
 
     static const char* what(int level) {
-        return level == 1 ? "sight reticle holding" : "reprojection (stepped aside, the game as it is)";
+        return level == 1 ? "sight reticle holding and the scenery behind the weapon" : "reprojection (stepped aside, the game as it is)";
     }
     bool retrying(double now) const { return retry_until > now; }
     // (reprojection turned back on: true when the level changed - everything back)

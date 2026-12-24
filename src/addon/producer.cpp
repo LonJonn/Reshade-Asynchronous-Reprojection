@@ -68,6 +68,7 @@ void default_settings(Settings& s) {
     s.movement_frames = fw::kMovementNoLimit;  // walking and strafing glide over the whole game frame
     s.predict_strength = 1.0f;  // (the predictive view, when on: the whole forecast, auto horizon)
     s.exact_frame_time = 1;
+    s.fill_behind = 1;  // (automatic: where the game's frames bring what it takes - shared/fill_rule.hpp)
     // (viewmodel_mask: automatic - the add-on sets it at each present while the game adapter offers first-person draws)
 }
 

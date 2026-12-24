@@ -561,17 +561,41 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                                 settings.near_camera_rule != 0, settings.turn_rule != 0, m.frame_id, 0.0f,
                                 analyze_fit_only);
         // The scenery behind the hands (Settings::fill_behind). A frame missed between leaves nothing to follow it by: it starts again.
-        if (settings.fill_behind && settings.viewmodel_mask && !settings.show_mask && !frame_generation && game_has_hud_layers) {
-            const bool filled = renderer.fill_behind_hands(s, cam.clip_to_prev_clip, cam.depth_inverted != 0, cam.reset != 0 || m.frame_id != fill_frame + 1);
-            fill_frame = m.frame_id;
-            if (filled != fill_told) {
-                fill_told = filled;
-                logf("scenery behind the weapon: %s%s", filled ? "filled from the frames before" : "not filled", filled || renderer.fill_note().empty() ? "" : (" - " + renderer.fill_note()).c_str());
+        // E064: by itself, in any game whose frames bring what it takes (shared/fill_rule.hpp).
+        {
+            FillRule::Frame f;
+            f.wanted = settings.fill_behind && !settings.show_mask;
+            f.outline = settings.viewmodel_mask != 0;
+            f.memory_short = memory_guard.level > 0;
+            f.room = renderer.fill_allocated() || vram.budget_mb <= 0 || vram.own_mb + renderer.fill_megabytes(s) < 0.9 * vram.budget_mb;
+            f.generated = frame_generation;
+            f.depth = s.has_depth;
+            f.hudless = s.has_hudless && settings.use_ui_tags;
+            f.layer = s.has_ui;
+            // (sent by the game and matching its motion vectors, or read out of its engine and proven - the direct camera)
+            f.own_camera = !source_was_estimated || direct_used;
+            f.camera_proven = direct_used || camera_check.verdict == CameraCheck::kTrusted;
+            f.hands = renderer.viewmodel_cover_mask(s) != nullptr;
+            if (fill_rule.step(f)) {
+                if (!renderer.fill_behind_hands(s, cam.clip_to_prev_clip, cam.depth_inverted != 0, cam.reset != 0 || m.frame_id != fill_frame + 1,
+                                                settings.viewmodel_mask == 2)) fill_rule.failed();
+                fill_frame = m.frame_id;
+            } else {
+                renderer.skip_filled();
+                if (fill_rule.let_go()) renderer.release_filled();
             }
-        } else if (settings.fill_behind) {
-            renderer.skip_filled();
-        } else {
-            renderer.release_filled();
+            const std::uint32_t why = fill_rule.why();
+            sh.presenter.fill_state = why;
+            // (said once it has been so for a moment: a weapon going down and up again is not worth a line)
+            fill_same = why == fill_said || why == FillRule::kProving ? 0 : fill_same + 1;
+            if (fill_same >= 15) {
+                fill_said = why; fill_same = 0;
+                if (why == FillRule::kOn)
+                    logf("scenery behind the weapon: filled from the frames before (%s, about %.0f MB)",
+                         s.ui_from_hudless ? "the HUD from the game's two pictures" : "the game's own HUD layer", renderer.fill_megabytes(s));
+                else logf("scenery behind the weapon: not filled - %s%s", FillRule::text(why),
+                          why != FillRule::kFailed || renderer.fill_note().empty() ? "" : (": " + renderer.fill_note()).c_str());
+            }
         }
         // (2: the viewmodel mask's first-person depth slice - Renderer::viewmodel_character, with the mask on and its coverage in)
         sh.presenter.character_source = renderer.character_source();

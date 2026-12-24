@@ -2,6 +2,7 @@
 //   A. No adapter (no coverage, no HUD-less picture), then a frame with both, the coverage lost and back: viewmodel_cover_mask
 //      is there exactly for the frames that have it.
 //   B. Exact coverage remains available on consecutive frames.
+//   F. E064: the scenery behind the hands with the game's own HUD layer.
 //   C. E036A: the previous colour rotated instead of copied, checked by its pixels.
 #include "addon/producer.hpp"
 #include "presenter/pose.hpp"
@@ -143,7 +144,7 @@ int main() {
 
     const Shared& sh = *producer.shared();
     std::uint64_t next_frame = 1;
-    auto publish = [&](bool with_hudless, bool with_vm) -> int {
+    auto publish = [&](bool with_hudless, bool with_vm, ID3D12Resource* game_ui = nullptr) -> int {
         // Free all slots so Producer always has room.
         for (int i = 0; i < kSlots; ++i)
             const_cast<Shared&>(sh).slots[i].state = kFree;
@@ -154,6 +155,7 @@ int main() {
         producer.on_tag(fid, kDepth, depth.Get(), D3D12_RESOURCE_STATE_COMMON, 0, 0, DW, DH, list.Get());
         if (with_hudless) producer.on_tag(fid, kHudless, hudless.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, 0, 0, W, H, list.Get());
         if (with_vm) producer.on_tag(fid, kViewmodel, vm_cover.Get(), D3D12_RESOURCE_STATE_COMMON, 0, 0, W, H, list.Get());
+        if (game_ui) producer.on_tag(fid, kUi, game_ui, D3D12_RESOURCE_STATE_COMMON, 0, 0, W, H, list.Get());
         const auto token = producer.begin_present(backbuffer.Get(), list.Get());
         EXPECT(token != 0, "begin_present succeeded (frame %llu)", static_cast<unsigned long long>(fid));
         list->Close();
@@ -695,6 +697,48 @@ int main() {
                 std::printf("E closed: %d pixels still as in the menu\n", stuck);
                 EXPECT(!stuck, "E: nothing of the menu left when it closes");
             }
+        }
+    }
+
+    // === Case F: E064, the scenery behind the hands with the game's own HUD layer (tagged) beside its HUD-less picture ===
+    {
+        Renderer renderer;
+        std::string error;
+        HWND own = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"FrameWarp defer test F", WS_POPUP, 0, 0, W, H, nullptr, nullptr, wc.hInstance, nullptr);
+        EXPECT(renderer.init(sh.adapter, own, W, H, kColour, 0, error), "renderer init F: %s", error.c_str());
+        EXPECT(renderer.open_session(sh.producer_pid, sh.session, error), "open_session F: %s", error.c_str());
+        renderer.set_viewmodel(true);
+        renderer.set_ui_from_hudless(true);
+        for (const DXGI_FORMAT format : {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT}) {
+            D3D12_RESOURCE_DESC ud = cd;
+            ud.Format = format;
+            ComPtr<ID3D12Resource> game_ui;
+            game->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &ud, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&game_ui));
+            const int slot = publish(true, true, game_ui.Get());
+            if (slot < 0) continue;
+            renderer.begin_frame();
+            const IngestedSource src = renderer.ingest(sh, slot);
+            EXPECT(src.valid && src.has_ui && src.has_hudless && !src.ui_from_hudless, "F: the game's own layer is taken (format %d)", int(format));
+            const bool filled = renderer.fill_behind_hands(src, identity, true, false, format == DXGI_FORMAT_R8_UNORM);
+            EXPECT(filled, "F: filled (format %d): %s", int(format), renderer.fill_note().c_str());
+            EXPECT(renderer.fill_allocated() && renderer.fill_megabytes(src) > 0, "F: its memory is told");
+            LatewarpInputs in = renderer.latewarp_inputs(src, true, true);
+            in.no_warp_mask = renderer.viewmodel_cover_mask(src);
+            const ID3D12Resource* const ui_before = in.ui;
+            EXPECT(renderer.use_filled(src, in) && in.ui != ui_before && in.ui_premultiplied, "F: given to the warp as a premultiplied layer (format %d)", int(format));
+            renderer.finish_frame(false, 0);
+            renderer.wait_idle();
+            EXPECT(renderer.device_removed_reason() == S_OK, "F: device survived");
+        }
+        const int plain = publish(false, true);
+        if (plain >= 0) {
+            renderer.begin_frame();
+            const IngestedSource src = renderer.ingest(sh, plain);
+            EXPECT(!renderer.fill_behind_hands(src, identity, true, false), "F: nothing without the HUD-less picture");
+            renderer.release_filled();
+            EXPECT(!renderer.fill_allocated(), "F: its memory given back");
+            renderer.finish_frame(false, 0);
+            renderer.wait_idle();
         }
     }
 

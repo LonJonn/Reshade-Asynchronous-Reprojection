@@ -19,6 +19,7 @@
 #include "addon/viewmodel_cover.hpp"
 #include "addon/viewmodel_cover12.hpp"
 #include "shared/direct_camera.hpp"
+#include "shared/fill_rule.hpp"
 #include "shared/game_input.hpp"
 #include "shared/input_feed.hpp"
 #include <algorithm>
@@ -207,7 +208,7 @@ void Panel::warnings() {
                            "Not enough video memory for FrameWarp next to the game: FrameWarp is paused, the game is shown as it is.\n"
                            "It starts again by itself once there is room. Lower the game's texture quality to make room.");
     else if (alive && p.memory_guard)
-        ImGui::TextColored(kWarn, "FrameWarp paused the sight window search because video memory is low.");
+        ImGui::TextColored(kWarn, "FrameWarp paused the sight window search and the scenery behind the weapon because video memory is low.");
     // (VramRetryOnToggle, on by default - dev/PLAN_vram_retry.md: reprojection off and on again retries at once - the presenter's
     // MemoryGuard::retry. The key reaches this process's environment at the presenter's launch - see launch_presenter)
     if (alive && p.memory_guard) {
@@ -437,7 +438,9 @@ void Panel::picture() {
     if (s.viewmodel_mask) {
         bool fill = s.fill_behind != 0;
         if (ImGui::Checkbox("Remember the scenery behind the weapon", &fill)) s.fill_behind = fill;
-        hint("Turning uncovers scenery beside the weapon. On: it is what was there in the frames before. Off: NVIDIA's warp repeats what is next to it.");
+        hint("Turning uncovers scenery beside the weapon. On: it is what was there in the frames before, wherever the game gives what that "
+             "takes. Off: NVIDIA's warp repeats what is next to it.");
+        if (fill && alive) note(p.fill_state == fw::FillRule::kOn ? "In use." : (std::string("Not in use now: ") + fw::FillRule::text(p.fill_state) + ".").c_str());
     }
 
     ImGui::SeparatorText("Display");

@@ -52,6 +52,15 @@ excluding incomplete and disjoint samples.
 The weapon is held as the game's frame has it; its own sway and animation step at the game's frame
 rate.
 
+### The scenery behind the hands (E049, E064)
+
+*Remember the scenery behind the weapon* (`FillBehindWeapon`: 0 off, else automatic, the default) is used in any game whose
+frames bring all of this for 30 frames in a row (`shared/fill_rule.hpp`): the exact mask, the HUD-less picture, the HUD as a
+layer (taken from the two pictures or the game's own), depth, the game's own camera confirmed by its motion, no generated
+frames, and video memory to spare. The panel and the log say what is missing. The memory guard's first step switches it off.
+On Direct3D 11 the mask ends at the hands' own edge, so two more pixels round it are not remembered: an upscaler smears the
+hands' colour that far.
+
 ### Direct3D 12: a plane the game writes, or distance (E044, E048)
 
 On Direct3D 12 the draws cannot safely be recorded again: a command list's bound state cannot be read back. Instead

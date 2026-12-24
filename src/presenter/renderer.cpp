@@ -3146,16 +3146,23 @@ LatewarpInputs Renderer::latewarp_inputs(const IngestedSource& src, bool use_ui_
     return in;
 }
 
-bool Renderer::fill_behind_hands(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool cut) {
+double Renderer::fill_megabytes(const IngestedSource& src) const {
+    const Private &p = private_[kPHudless], &z = private_[kPDepth];
+    if (!src.valid || !src.has_hudless || !src.has_depth || !p.texture || !z.texture) return 0;
+    return FillRule::megabytes(p.width, p.height, p.format == DXGI_FORMAT_R16G16B16A16_FLOAT ? 8 : 4, p.format == DXGI_FORMAT_R8G8B8A8_UNORM ? 4 : 8, z.width, z.height);
+}
+bool Renderer::fill_behind_hands(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool cut, bool tight) {
     filled_ = false;
     // (a frame without the exact mask shows the hands in the picture themselves: nothing of it may be remembered as scenery)
-    if (!src.valid || !src.has_viewmodel || !src.has_hudless || !src.has_ui || !src.ui_from_hudless || !src.has_depth || !viewmodel_cover_mask(src)) {
+    if (!src.valid || !src.has_viewmodel || !src.has_hudless || !src.has_ui || !src.has_depth || !viewmodel_cover_mask(src)) {
         fill_.forget();
         return false;
     }
     for (const PrivateId id : {kPHudless, kPBackbuffer, kPUi, kPDepth, kPVmCover}) transition(private_[id], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     FillBehind::Frame f;
     f.hudless = private_[kPHudless].texture.Get(); f.frame = private_[kPBackbuffer].texture.Get(); f.ui = private_[kPUi].texture.Get();
+    f.own_layer = !src.ui_from_hudless;
+    f.tight = tight;
     f.depth = private_[kPDepth].texture.Get(); f.cover = private_[kPVmCover].texture.Get();
     const Rect2& r = src.depth_rect;
     const std::uint32_t rect[4] = {r.x, r.y, r.w, r.h};
