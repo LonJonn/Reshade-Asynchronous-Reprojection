@@ -1,4 +1,4 @@
-// The X-Ray adapter's foreground mouse observer (addon/adapters/xray_mouse.cpp, E022) on real Windows, in this process standing in
+// The foreground mouse observer (addon/adapters/toolkit/mouse_observer.cpp, E022) on real Windows, in this process standing in
 // for the game: a "game" thread registers raw mouse input on a hidden window of its own and pumps its messages (peeking first, as
 // many games do); the observer must find that registration by itself, hook only that thread, and see exactly the reports the
 // window sees - no more (a peek is never counted), no fewer, with the same counts - while the window still reads every report
@@ -11,13 +11,13 @@
 // the foreground), so the observer is told to accept background reports here (set_accept_background_for_tests) - in the game only
 // RIM_INPUT is written.
 //
-// E030: the judge of whether the X-Ray engine holds the mouse (addon/adapters/xray_input_capture.hpp) on recorded passes, the
+// E030: the judge of whether the engine holds the mouse (addon/adapters/toolkit/mouse_capture.hpp) on recorded passes, the
 // presenter's mouse gate built on it (shared/game_input.hpp), and the observer publishing its verdict - never claimed here: the test
 // process is not the foreground and its build observes no engine reads.
 #include <windows.h>
 
-#include "addon/adapters/xray_input_capture.hpp"
-#include "addon/adapters/xray_mouse.hpp"
+#include "addon/adapters/toolkit/mouse_capture.hpp"
+#include "addon/adapters/toolkit/mouse_observer.hpp"
 #include "shared/game_input.hpp"
 
 #include <atomic>
@@ -29,12 +29,15 @@
 static int failures = 0;
 #define EXPECT(cond, ...) do { if (!(cond)) { ++failures; std::printf("FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); std::printf("\n"); } } while (0)
 
-namespace xm = fw::adapters::xray_mouse;
+namespace xm = fw::adapters::mouse_observer;
 namespace fg = fw::fgmouse;
-namespace xc = fw::adapters::xray_capture;
+namespace xc = fw::adapters::mouse_capture;
 namespace gi = fw::gameinput;
 
 namespace {
+
+xc::EngineReads g_engine;  // (an adapter's evidence: its engine's reads, no hook on them)
+const xc::Evidence g_evidence{"a test engine", "", &g_engine};
 
 LONG64 qpc() { LARGE_INTEGER q; QueryPerformanceCounter(&q); return q.QuadPart; }
 
@@ -296,7 +299,7 @@ int main() {
 
     // --- before the game registers: the observer finds nothing to hook ---
     xm::set_accept_background_for_tests(true);
-    EXPECT(xm::install() == nullptr, "observer starts");
+    EXPECT(xm::install(g_evidence) == nullptr, "observer starts");
     const fg::Channel* c = xm::channel();
     EXPECT(c && c->magic == fg::kMagic && c->version == fg::kVersion, "channel made");
     if (!c) { std::printf("%d failure(s)\n", failures); return 1; }
@@ -331,12 +334,12 @@ int main() {
             EXPECT(by_name->capture == gi::kCaptureNot && by_name->why == gi::kWhyNoHook, "no engine reads observed in this build: %ld/%ld",
                    by_name->capture, by_name->why);
             EXPECT(by_name->registration == 1, "the test game's registration seen as the engine's mouse acquired");
-            xc::g_engine.hooked = true;  // (as if the engine's reads were observed: still the foreground missing)
-            for (int i = 0; i < 4; ++i) { xc::note_engine_read(qpc(), 0, 5, 0); Sleep(50); }
+            g_engine.hooked = true;  // (as if the engine's reads were observed: still the foreground missing)
+            for (int i = 0; i < 4; ++i) { xc::note_engine_read(g_engine, qpc(), 0, 5, 0); Sleep(50); }
             EXPECT(wait_for([&] { return by_name->why == gi::kWhyNotForeground; }, 500), "a background process is never claimed: %ld", by_name->why);
             EXPECT(!gi::verdict(by_name, qpc(), [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f.QuadPart; }()).captured,
                    "the presenter's verdict: not captured");
-            xc::g_engine.hooked = false;
+            g_engine.hooked = false;
         }
     }
     EXPECT(epoch_hooked >= 1 && c->hooks == 1, "one hook, one epoch: epoch %lld hooks %lld", c->epoch, c->hooks);
@@ -395,7 +398,7 @@ int main() {
     EXPECT(same(before, registrations()), "registration unchanged after removal");
 
     // --- installed again; the game thread ends (its window and hook with it): let go, no fault ---
-    EXPECT(xm::install() == nullptr, "observer starts again");
+    EXPECT(xm::install(g_evidence) == nullptr, "observer starts again");
     EXPECT(wait_for([&] { return c->state == fg::kObserverWatching && DWORD(c->thread_id) == game.tid; }, 2000), "hooked again");
     const LONG64 epoch_again = c->epoch;
     game.stop();

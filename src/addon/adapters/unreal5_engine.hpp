@@ -1,17 +1,19 @@
 #pragma once
-// Finding the engine in S.T.A.L.K.E.R. 2's exe, as pure functions over its loaded image (tests/stalker2_engine_tests.cpp runs them on a
-// made-up image, and on the real exe when given its path).
+// Unreal Engine 5 for an adapter: finding the engine in a game's exe, as pure functions over its loaded image, and reading its view and its
+// components' places (tests/stalker2_engine_tests.cpp runs them on a made-up image, and on the real exe when given its path). The live side
+// is unreal5_view.cpp. What differs between games and builds comes in a Description (S.T.A.L.K.E.R. 2's: stalker2_build.hpp).
 //
 // Unreal registers every class and property by name, and the exe keeps those tables:
 // - a class: `lea rdx, L"<name>"; lea r8, <where its UClass pointer is kept>` at each place that may register it;
 // - a property: a constant record {name, notify name, flags, kind, object flags, setter, getter, count, offset}, a bool's with a small
 //   function `or byte [rcx+offset], mask` instead of the offset.
-// So offsets are looked up by name, not written down here. Seven functions are told by their first bytes, each required exactly once; the
-// function table is read from the constructor of UGSCLocalPlayer, and must hold the view's three in the slots expected. The other three
-// are how a mesh's place reaches the renderer (stalker2_turn.hpp): their bytes hold the few offsets no property names, and each must
-// refer to the next.
-#include "addon/adapters/adapter.hpp"
-#include "addon/adapters/host_logic.hpp"
+// So offsets are looked up by name, not written down. Seven functions are told by their first bytes, each required exactly once; the function
+// table is read from the constructor of the game's ULocalPlayer class, and must hold the view's three in the slots expected. The other three
+// are how a mesh's place reaches the renderer (unreal5_view.cpp): their bytes hold the few offsets no property names, and each must refer to
+// the next.
+//
+// Unreal's axes: x forward, y right, z up, centimetres; yaw grows from x towards y, pitch from the horizon up.
+#include "addon/adapters/toolkit/view.hpp"
 #include "shared/protocol.hpp"
 #include <algorithm>
 #include <array>
@@ -21,7 +23,8 @@
 #include <string>
 #include <vector>
 
-namespace fw::adapters::stalker2 {
+namespace fw::adapters::unreal5 {
+using namespace toolkit;
 
 struct Image {
     const std::uint8_t* base = nullptr;  // as mapped
@@ -29,69 +32,51 @@ struct Image {
     std::uint32_t text = 0, text_size = 0, rdata = 0, rdata_size = 0;
 };
 
+// What an adapter says of its game, for one build of it. The rest of this file and unreal5_view.cpp holds for Unreal 5 as far as is known
+// (checked live where it can be): written for 5.5.4, tried on no other version.
+struct Pattern { const char* name; const char* bytes; };  // (name: for the log; bytes: hex, ?? any - the first four known)
+enum Function { kConstructor, kCalcSceneView, kInitOptions, kProjectionData, kRenderUpdates, kSendTransform, kSceneUpdate, kPatternCount };
+struct Description {
+    const char* name;          // the game, for the log
+    const char* probe_key;     // the probe's switch in [FrameWarp]
+    const wchar_t* files;      // the probe's files begin with it
+    const char* player_class;  // the game's ULocalPlayer class: its function table is the one hooked
+    Pattern patterns[kPatternCount];  // each Function's first bytes, in that order; the first is player_class's constructor
+    // Where those functions refer to: the constructor to the function table (the 4 bytes of its `lea`), the render updates to the sending, and
+    // the sending's call of the scene.
+    std::uint32_t table_at, updates_send_at, send_scene_call_at;
+    int slot_init_options, slot_calc_scene_view, slot_projection_data;  // of that function table
+    // What the last three functions' bytes hold (so a match is the check of these numbers):
+    int slot_send_transform;         // the component's virtual SendRenderTransform_Concurrent
+    std::uint32_t render_state;      // bit 0 registered, 1 the renderer has it, 7 the whole of it is to be made again
+    std::uint32_t component_pose;    // ComponentToWorld (checked live: find_pose_offset)
+    std::uint32_t bounds;            // written by the sending, from ComponentToWorld
+    std::uint32_t bounds_once;       // bit 0: they were computed once and for all (written with them)
+    std::uint32_t scene_proxy;       // the renderer's own half of the component
+    // Which skeletal meshes turn with the view, by their distance from the camera (cm): the body only its owner sees, and what is held.
+    float body_within, held_within;
+};
+
 // Offsets by name. A bool: its byte and mask.
 struct Flag { std::uint32_t offset = 0; std::uint8_t mask = 0; };
 struct Layout {
-    std::uint32_t vtable = 0;  // UGSCLocalPlayer's (from the image's base)
+    std::uint32_t vtable = 0;  // player_class's (from the image's base)
     std::uint32_t calc_scene_view = 0, init_options = 0, projection_data = 0;  // functions
     std::uint32_t player_controller_class = 0, scene_class = 0, primitive_class = 0, skeletal_class = 0, input_settings_class = 0;  // UClass* kept there
     std::uint32_t control_rotation = 0, pawn = 0, camera_manager = 0, camera_cache = 0, root = 0;
     std::uint32_t view_target = 0;  // (its first member: the actor looked from)
-    std::uint32_t render_updates = 0, send_transform = 0, scene_update = 0;  // functions: see kPatterns
+    std::uint32_t render_updates = 0, send_transform = 0, scene_update = 0;  // functions: see Description
     std::uint32_t attach_parent = 0, attach_children = 0, relative_location = 0, first_person_type = 0, first_person_fov = 0, first_person_scale = 0;
     Flag use_first_person, only_owner_see, mouse_smoothing;
 };
 
-constexpr std::uint32_t kUpdatesSendAt = 74, kSendSceneCallAt = 0x11d;  // (where the 1st refers to the 2nd, and that calls the 3rd)
-constexpr int kSlotInitOptions = 0x2f0 / 8, kSlotCalcSceneView = 0x2f8 / 8, kSlotProjectionData = 0x378 / 8;
 constexpr std::uint32_t kPlayerController = 0x30;                     // UPlayer::PlayerController (checked live by its class)
 constexpr std::uint32_t kObjectClass = 0x10, kObjectName = 0x18, kSuper = 0x40, kDefaultObject = 0x110;  // (checked live)
+constexpr std::uint32_t kBoundsSize = 0x38;                           // FBoxSphereBounds
 constexpr std::uint32_t kCachePov = 0x10;                             // FCameraCacheEntry::POV (checked live by its rotation)
 constexpr std::uint32_t kPovLocation = 0, kPovRotation = 0x18, kPovFov = 0x30;  // FMinimalViewInfo
 // FSceneViewProjectionData, as GetProjectionData fills it: doubles, row vectors.
 constexpr std::uint32_t kDataOrigin = 0, kDataRotation = 0x20, kDataProjection = 0xA0, kDataRect = 0x120, kDataSize = 0x158;
-
-struct Pattern { const char* name; const char* bytes; };
-constexpr Pattern kPatterns[] = {
-    {"the constructor of UGSCLocalPlayer",
-     "56 48 83 EC 20 48 89 CE E8 ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ?? 48 89 06 48 8D 05 ?? ?? ?? ?? 48 89 46 28 31 C0 48 89 86 D0 02 00 00 89 86 "
-     "D8 02 00 00 0F 57 C0"},
-    {"ULocalPlayer::CalcSceneView",
-     "41 57 41 56 41 55 41 54 56 57 55 53 B8 78 16 00 00 E8 ?? ?? ?? ?? 48 29 C4 44 0F 29 8C 24 60 16 00 00 44 0F 29 84 24 50 16 00 00 0F 29 BC "
-     "24 40 16 00 00 0F 29 B4 24 30 16 00 00 4C 89 4C 24 30 4C 89 44 24 28 49 89 D4 49 89 CE 4C 8B 84 24 E0 16 00 00 4C 8B 8C 24 E8 16 00 00"},
-    {"ULocalPlayer::CalcSceneViewInitOptions",
-     "41 57 41 56 41 54 56 57 55 53 48 83 EC 20 48 83 79 30 00 0F 84 ?? ?? ?? ?? 48 89 CF 66 0F 57 C0 66 0F 2E 81 90 00 00 00 0F 83 ?? ?? ?? ?? "
-     "4C 89 C3 31 C0 4D 85 C0 0F 84 ?? ?? ?? ?? 66 0F 2E 87 98 00 00 00"},
-    {"ULocalPlayer::GetProjectionData",
-     "41 57 41 56 41 55 41 54 56 57 55 53 48 81 EC E8 0E 00 00 66 44 0F 29 BC 24 D0 0E 00 00 66 44 0F 29 B4 24 C0 0E 00 00 66 44 0F 29 AC 24 B0 "
-     "0E 00 00 66 44 0F 29 A4 24 A0 0E 00 00 66 44 0F 29 9C 24 90 0E 00 00 66 44 0F 29 94 24 80 0E 00 00 66 44 0F 29 8C 24 70 0E 00 00 66 44 0F "
-     "29 84 24 60 0E 00 00 66 0F 29 BC 24 50 0E 00 00 66 0F 29 B4 24 40 0E 00 00 44 89 4C 24 7C 4C 89 44 24 38 48 8B 05 ?? ?? ?? ?? 48 31 E0 48 "
-     "89 84 24 38 0E 00 00 48 85 D2 0F 84 ?? ?? ?? ?? 49 89 CC 48 83 79 30 00"},
-    {"UActorComponent::DoDeferredRenderUpdates_Concurrent",
-     "56 57 53 48 83 EC 60 48 89 CE 48 8B 05 ?? ?? ?? ?? 48 31 E0 48 89 44 24 58 8A 81 90 00 00 00 A8 01 0F 84 ?? ?? ?? ?? 84 C0 0F 88 ?? ?? "
-     "?? ?? 8A 86 91 00 00 00 A8 01 0F 84 ?? ?? ?? ?? 48 8B 0E 48 8B 81 68 03 00 00 48 8D 15 ?? ?? ?? ?? 48 39 D0"},
-    {"UPrimitiveComponent::SendRenderTransform_Concurrent",
-     "56 57 53 48 83 EC 60 48 89 CE 48 8B 05 ?? ?? ?? ?? 48 31 E0 48 89 44 24 58 48 8B 01 48 8B 80 78 05 00 00 48 8D 0D ?? ?? ?? ?? 48 39 C8 "
-     "0F 85 ?? ?? ?? ?? F6 86 91 01 00 00 20 0F 85 ?? ?? ?? ?? 48 8B 86 A0 00 00 00 48 85 C0 0F 84 ?? ?? ?? ?? 0F B6 80 3A 01 00 00 83 F8 01 "
-     "0F 85 ?? ?? ?? ?? 80 BE 91 01 00 00 00 0F 88 ?? ?? ?? ?? 4C 8D 86 D0 01 00 00 48 8B 06 48 8D 7C 24 20 48 89 F1 48 89 FA FF 90 60 05 00 "
-     "00 48 8B 47 30 48 89 86 28 01 00 00 0F 10 07 0F 10 4F 10 0F 10 57 20 0F 11 96 18 01 00 00 0F 11 8E 08 01 00 00 0F 11 86 F8 00 00 00 8A "
-     "86 91 01 00 00 C0 E8 07 8A 8E 92 01 00 00 80 E1 FE 08 C1 88 8E 92 01 00 00"},
-    {"FScene::UpdatePrimitiveTransform",
-     "41 57 41 56 41 55 41 54 56 57 55 53 48 81 EC 48 06 00 00 66 44 0F 29 BC 24 30 06 00 00 66 44 0F 29 B4 24 20 06 00 00 66 44 0F 29 AC 24 10 "
-     "06 00 00 66 44 0F 29 A4 24 00 06 00 00 66 44 0F 29 9C 24 F0 05 00 00 66 44 0F 29 94 24 E0 05 00 00 66 44 0F 29 8C 24 D0 05 00 00 66 44 0F "
-     "29 84 24 C0 05 00 00 66 0F 29 BC 24 B0 05 00 00 66 0F 29 B4 24 A0 05 00 00 49 89 D6 48 89 CB 48 8B 05 ?? ?? ?? ?? 48 31 E0 48 89 84 24 98 "
-     "05 00 00 48 83 BA F0 02 00 00 00"},
-};
-constexpr int kPatternCount = 7;
-
-// What those last three patterns hold (so a match is the check of these numbers):
-constexpr int kSlotSendTransform = 0x368 / 8;   // the component's virtual SendRenderTransform_Concurrent
-constexpr std::uint32_t kRenderState = 0x90;    // bit 0 registered, 1 the renderer has it, 7 the whole of it is to be made again
-constexpr std::uint32_t kRenderDirty = 0x91;    // bit 0 its place is to be sent (cleared by sending it)
-constexpr std::uint32_t kComponentPose = 0x1d0; // ComponentToWorld (checked live: find_pose_offset)
-constexpr std::uint32_t kBounds = 0xf8, kBoundsSize = 0x38;  // written by the sending, from ComponentToWorld
-constexpr std::uint32_t kBoundsOnce = 0x192;    // bit 0: they were computed once and for all (written with them)
-constexpr std::uint32_t kSceneProxy = 0x2f0;    // the renderer's own half of the component
 
 template <class T> T load(const std::uint8_t* p) { T v; std::memcpy(&v, p, sizeof v); return v; }
 
@@ -148,7 +133,7 @@ constexpr int kClassCount = 5;
 }  // namespace detail
 
 // Empty: found, and out is complete. Else what was not as expected (out is not to be used).
-inline std::string find_engine(const Image& m, Layout& out) {
+inline std::string find_engine(const Image& m, const Description& game, Layout& out) {
     using namespace detail;
     if (!m.base || m.text_size < 64 || m.rdata_size < 64) return "the exe's sections are not the ones known";
     out = {};
@@ -165,7 +150,7 @@ inline std::string find_engine(const Image& m, Layout& out) {
     std::uint32_t head[kPatternCount];
     std::vector<std::uint32_t> found[kPatternCount];
     for (int i = 0; i < kPatternCount; ++i) {
-        bytes[i] = parse(kPatterns[i].bytes);
+        bytes[i] = parse(game.patterns[i].bytes);
         head[i] = load<std::uint32_t>(bytes[i].value.data());  // (all begin with four known bytes)
     }
     std::uint32_t globals[kClassCount] = {};
@@ -189,7 +174,7 @@ inline std::string find_engine(const Image& m, Layout& out) {
         }
     }
     for (int i = 0; i < kPatternCount; ++i)
-        if (found[i].size() != 1) return std::string(kPatterns[i].name) + " was found " + std::to_string(found[i].size()) + " times";
+        if (found[i].size() != 1) return std::string(game.patterns[i].name) + " was found " + std::to_string(found[i].size()) + " times";
     for (int c = 0; c < kClassCount; ++c)
         if (!globals[c] || globals[c] == ~0u) {
             std::string name;
@@ -201,21 +186,20 @@ inline std::string find_engine(const Image& m, Layout& out) {
     out.primitive_class = globals[2];
     out.skeletal_class = globals[3];
     out.input_settings_class = globals[4];
-    out.calc_scene_view = found[1][0];
-    out.init_options = found[2][0];
-    out.projection_data = found[3][0];
-    // (the constructor's first `lea rax, <function table>`, 13 bytes in)
-    out.vtable = found[0][0] + 20 + static_cast<std::uint32_t>(load<std::int32_t>(m.base + found[0][0] + 16));
-    if (!in_rdata(out.vtable, (kSlotProjectionData + 1) * 8)) return "UGSCLocalPlayer's function table is not where its constructor says";
+    out.calc_scene_view = found[kCalcSceneView][0];
+    out.init_options = found[kInitOptions][0];
+    out.projection_data = found[kProjectionData][0];
+    out.vtable = found[kConstructor][0] + game.table_at + 4 + static_cast<std::uint32_t>(load<std::int32_t>(m.base + found[kConstructor][0] + game.table_at));
+    if (!in_rdata(out.vtable, (game.slot_projection_data + 1) * 8)) return std::string(game.player_class) + "'s function table is not where its constructor says";
     auto slot = [&](int i) { return load<std::uint64_t>(m.base + out.vtable + i * 8) - m.pointers; };
-    if (slot(kSlotInitOptions) != out.init_options || slot(kSlotCalcSceneView) != out.calc_scene_view || slot(kSlotProjectionData) != out.projection_data)
-        return "UGSCLocalPlayer's function table does not hold the view functions in the slots known";
-    out.render_updates = found[4][0];
-    out.send_transform = found[5][0];
-    out.scene_update = found[6][0];
+    if (slot(game.slot_init_options) != out.init_options || slot(game.slot_calc_scene_view) != out.calc_scene_view || slot(game.slot_projection_data) != out.projection_data)
+        return std::string(game.player_class) + "'s function table does not hold the view functions in the slots known";
+    out.render_updates = found[kRenderUpdates][0];
+    out.send_transform = found[kSendTransform][0];
+    out.scene_update = found[kSceneUpdate][0];
     auto refers = [&](std::uint32_t at) { return at + 4 + static_cast<std::uint32_t>(load<std::int32_t>(m.base + at)); };
-    if (refers(out.render_updates + kUpdatesSendAt) != out.send_transform || m.base[out.send_transform + kSendSceneCallAt] != 0xE8 ||
-        refers(out.send_transform + kSendSceneCallAt + 1) != out.scene_update)
+    if (refers(out.render_updates + game.updates_send_at) != out.send_transform || m.base[out.send_transform + game.send_scene_call_at] != 0xE8 ||
+        refers(out.send_transform + game.send_scene_call_at + 1) != out.scene_update)
         return "the functions that send a mesh's place to the renderer do not refer to each other as known";
 
     // The properties: the names' places, then one pass over the constants for records that point at them.
@@ -287,14 +271,6 @@ inline std::string find_engine(const Image& m, Layout& out) {
     return {};
 }
 
-// The view the engine made on its game thread, in the world's axes (x forward, y right, z up; centimetres).
-struct EngineView {
-    std::uint64_t seq = 0;  // 1, 2, ...; 0: none
-    std::int64_t qpc = 0;
-    double origin[3]{}, right[3]{}, up[3]{}, forward[3]{};
-    double p00 = 0, p11 = 0;  // the projection's scale
-};
-
 // FSceneViewProjectionData as filled: false when it is not a perspective view.
 inline bool read_view(const std::uint8_t* data, EngineView& v) {
     double r[4][4], p[4][4];
@@ -319,79 +295,6 @@ inline void forward_of(const double rotation[3], double out[3]) {
     out[2] = std::sin(p);
 }
 
-template <class A, class B> double angle_between(const A* a, const B* b) {
-    double c[3] = {a[1] * double(b[2]) - a[2] * double(b[1]), a[2] * double(b[0]) - a[0] * double(b[2]), a[0] * double(b[1]) - a[1] * double(b[0])};
-    return std::atan2(std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]), a[0] * double(b[0]) + a[1] * double(b[1]) + a[2] * double(b[2]));
-}
-
-// The engine's views against Streamline's cameras, which come later, on another thread, in the same order: the host's own trust
-// (Health). A frame says something only while the camera turns - a still one would agree with any view.
-class ViewCheck {
-public:
-    static constexpr int kKept = 16;
-    static constexpr double kAgree = 2e-4;  // rad: Streamline's axes are floats
-    static constexpr double kTurning = 1e-3;
-    struct Match { std::uint64_t seq = 0; int behind = 0; double off = 0; std::int64_t made = 0; Verdict verdict = Verdict::kNotSeen; };
-
-    void add(const EngineView& v) { views_[v.seq % kKept] = v; newest_ = v.seq; }
-    // The view the camera shows: the oldest, not older than the last one matched, that agrees; else seq 0 and the nearest one's angle.
-    Match camera(const Camera& c) {
-        Match m;
-        if (!newest_) return m;
-        double nearest = 10;
-        const std::uint64_t oldest = newest_ >= kKept ? newest_ - kKept + 1 : 1;
-        for (std::uint64_t s = std::max(oldest, last_); s <= newest_; ++s) {
-            const EngineView& v = views_[s % kKept];
-            const double off = std::max(angle_between(v.forward, c.fwd), angle_between(v.up, c.up));
-            nearest = std::min(nearest, off);
-            if (off > kAgree) continue;
-            m.seq = s; m.behind = static_cast<int>(newest_ - s); m.off = off; m.made = v.qpc;
-            break;
-        }
-        bool turning = false;
-        if (have_camera_) turning = angle_between(last_forward_, c.fwd) > kTurning;
-        std::copy(c.fwd, c.fwd + 3, last_forward_);
-        have_camera_ = true;
-        if (m.seq) last_ = m.seq;
-        else { m.off = nearest; last_ = 0; }
-        m.verdict = !turning ? Verdict::kNotSeen : m.seq ? Verdict::kConfirmed : Verdict::kContradicted;
-        if (turning) (m.seq ? agreed_ : disagreed_)++;
-        health_.add(m.verdict);
-        return m;
-    }
-    Health::State state() const { return health_.state(); }
-    std::uint64_t agreed() const { return agreed_; }
-    std::uint64_t disagreed() const { return disagreed_; }
-
-private:
-    std::array<EngineView, kKept> views_{};
-    std::uint64_t newest_ = 0, last_ = 0, agreed_ = 0, disagreed_ = 0;
-    float last_forward_[3]{};
-    bool have_camera_ = false;
-    Health health_;
-};
-
-// A component's place in the world (FTransform: a quaternion, a move, a scale, 32 bytes each), as the camera sees it.
-struct Pose { double q[4], t[3], pad0, s[3], pad1; };
-static_assert(sizeof(Pose) == 96);
-inline bool plausible(const Pose& p) {
-    const double n = p.q[0] * p.q[0] + p.q[1] * p.q[1] + p.q[2] * p.q[2] + p.q[3] * p.q[3];
-    if (!(std::fabs(n - 1) < 1e-4)) return false;
-    for (int i = 0; i < 3; ++i) if (!(std::fabs(p.t[i]) < 1e8) || !(std::fabs(p.s[i]) > 1e-3 && std::fabs(p.s[i]) < 1e3)) return false;
-    return true;
-}
-struct Seen { double at[3], x[3], z[3]; };  // position, and the component's x and z axes: right, up, forward of the camera
-inline Seen seen_from(const EngineView& v, const Pose& p) {
-    const double x = p.q[0], y = p.q[1], z = p.q[2], w = p.q[3];
-    const double ax[3] = {1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)};
-    const double az[3] = {2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)};
-    const double d[3] = {p.t[0] - v.origin[0], p.t[1] - v.origin[1], p.t[2] - v.origin[2]};
-    Seen s{};
-    const double* axes[3] = {v.right, v.up, v.forward};
-    for (int i = 0; i < 3; ++i)
-        for (int k = 0; k < 3; ++k) { s.at[i] += d[k] * axes[i][k]; s.x[i] += ax[k] * axes[i][k]; s.z[i] += az[k] * axes[i][k]; }
-    return s;
-}
 // Where the root component keeps its place: it hangs on nothing, so its move there is its relative location, exactly.
 // component: `size` readable bytes. 0: not found, or not only once.
 inline std::uint32_t find_pose_offset(const std::uint8_t* component, std::uint32_t size, std::uint32_t relative_location) {
@@ -408,4 +311,33 @@ inline std::uint32_t find_pose_offset(const std::uint8_t* component, std::uint32
     return found;
 }
 
-}  // namespace fw::adapters::stalker2
+// A view into FSceneViewProjectionData's rotation (its columns are the view's axes; nothing else of it changes).
+inline void write_view(std::uint8_t* data, const EngineView& v) {
+    double r[4][4];
+    std::memcpy(r, data + kDataRotation, sizeof r);
+    for (int i = 0; i < 3; ++i) { r[i][0] = v.right[i]; r[i][1] = v.up[i]; r[i][2] = v.forward[i]; }
+    std::memcpy(data + kDataRotation, r, sizeof r);
+}
+// Whether a matrix (row vectors, doubles: a scene proxy's local to world) is a component's place. Centimetres.
+inline bool holds_place(const double m[4][4], const Pose& p) {
+    const Rotation q{p.q[0], p.q[1], p.q[2], p.q[3]};
+    for (int i = 0; i < 3; ++i) {
+        if (!(std::fabs(m[3][i] - p.t[i]) <= 1e-4)) return false;
+        double axis[3] = {};
+        axis[i] = p.s[i];
+        rotate(q, axis, axis);
+        for (int k = 0; k < 3; ++k) if (!(std::fabs(m[i][k] - axis[k]) <= 1e-6 * std::max(1.0, std::fabs(p.s[i])))) return false;
+    }
+    return std::fabs(m[3][3] - 1) < 1e-9;
+}
+// Where a scene proxy keeps it (0: not in there now).
+inline std::uint32_t find_scene_matrix(const std::uint8_t* proxy, std::uint32_t from, std::uint32_t size, const Pose& p) {
+    for (std::uint32_t o = from; o + 128 <= size; o += 8) {
+        double m[4][4];
+        std::memcpy(m, proxy + o, sizeof m);
+        if (holds_place(m, p)) return o;
+    }
+    return 0;
+}
+
+}  // namespace fw::adapters::unreal5

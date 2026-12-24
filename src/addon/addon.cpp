@@ -14,7 +14,6 @@
 #include "addon/depth_choice.hpp"
 #include "addon/ui_probe.hpp"
 #include "addon/fp_probe.hpp"
-#include "addon/adapters/stalker2_first_person.hpp"
 #include "addon/mv_probe.hpp"
 #include "addon/ui_layer.hpp"
 #include "addon/shader_scan.hpp"
@@ -990,18 +989,17 @@ void register_callbacks() {
     fw::output_effects::register_events();
     fw::register_depth_choice_events();
     fw::ui_probe::init();
-    {   // (the first-person probe: S.T.A.L.K.E.R. 2 only - E048 - and only with [FrameWarp] HandsMarkProbe=1 - nothing is
-        // registered otherwise: it listens to every draw and writes 220 MB a capture)
-        wchar_t exe[MAX_PATH]{};
-        GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        if (fw::adapters::stalker2_exe({exe})) {
-            int probe = 0;
-            reshade::get_config_value(nullptr, "FrameWarp", "HandsMarkProbe", probe);
-            fw::fp_probe::init(probe != 0, g_producer.get());
-            int keep = 1;
-            reshade::get_config_value(nullptr, "FrameWarp", "KeepExtraDevices", keep);
-            g_keep_extra_devices = keep != 0;
-        }
+    // (what this game's adapter asks of the core, whether or not it is in use)
+    const fw::adapters::GameTraits traits = fw::adapters::host::game_traits();
+    if (traits.first_person_probe) {  // (E048; only with [FrameWarp] HandsMarkProbe=1 - nothing is registered otherwise: it listens to
+        int probe = 0;                // every draw and writes 220 MB a capture)
+        reshade::get_config_value(nullptr, "FrameWarp", "HandsMarkProbe", probe);
+        fw::fp_probe::init(probe != 0, g_producer.get());
+    }
+    if (traits.keeps_extra_devices) {
+        int keep = 1;
+        reshade::get_config_value(nullptr, "FrameWarp", "KeepExtraDevices", keep);
+        g_keep_extra_devices = keep != 0;
     }
     fw::mv_probe::init();
     fw::camera_search::init();

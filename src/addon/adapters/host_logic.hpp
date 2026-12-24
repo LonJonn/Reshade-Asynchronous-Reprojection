@@ -24,6 +24,12 @@ inline int select_adapter(const std::vector<AdapterDescriptor>& table, const Gam
     return -1;
 }
 
+// The game's traits: its adapter's, whatever the switches say.
+inline GameTraits game_traits(const std::vector<AdapterDescriptor>& table, const GameInfo& game) {
+    const int i = select_adapter(table, game, {});
+    return i >= 0 ? table[i].traits : GameTraits{};
+}
+
 // The file name of a path, lower case (for matches()).
 inline std::wstring exe_name(const std::wstring& path) {
     const std::size_t slash = path.find_last_of(L"\\/");

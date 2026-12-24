@@ -5,15 +5,71 @@ way in one engine. It only **classifies** what the game does (this draw is the w
 generic code does every copy, replay and warp. Without a matching adapter, none of its ReShade events are registered,
 so it costs other games nothing.
 
+## The layers
+
+Each layer knows only those above it. A second Unreal 5 game should need a new last row, not a copy of the third.
+
+| Layer | Knows of | Where |
+|---|---|---|
+| Core | no game and no engine | `src/addon`, `src/presenter`, `src/shared` |
+| Toolkit | no engine: rules and an observer that an adapter puts to use | `adapters/toolkit` |
+| Engine | one engine, given a description of the game's build | `adapters/unreal5_*`, `adapters/xray_*` |
+| Game | the exe's name, class names, byte signatures, marks, settings' names | `adapters/stalker2*`; for Anomaly in `adapters/xray*` |
+
+The core never asks for a game's executable. The adapter table in `host.cpp` is the only place that names games to it. What the core
+does differently for one game is in that adapter's **traits** (`GameTraits`), all off for any other game:
+
+| Trait | Effect | On for |
+|---|---|---|
+| `keeps_extra_devices` | graphics devices the game makes beside its own are kept alive (`KeepExtraDevices=0`: not) | S.T.A.L.K.E.R. 2 |
+| `first_person_probe` | `HandsMarkProbe=1` may switch the first-person probe on | S.T.A.L.K.E.R. 2 |
+
+Traits go by the game alone. `Adapter=off` does not take them away, and an adapter forced on another game does not bring them.
+
 | File ([src/addon/adapters](../src/addon/adapters)) | What it is |
 |---|---|
-| `adapter.hpp` | The interface: `GameAdapter`, `AdapterDescriptor`, `AdapterEvent` (plain values, no ReShade types), `Capability` |
-| `host_logic.hpp` | Which adapter the game gets, whether it is trusted, which capabilities are on (no ReShade; unit-tested) |
+| `adapter.hpp` | The interface: `GameAdapter`, `AdapterDescriptor`, `GameTraits`, `AdapterEvent` (plain values, no ReShade types), `Capability` |
+| `host_logic.hpp` | Which adapter and traits the game gets, whether the adapter is trusted, which capabilities are on (no ReShade; unit-tested) |
 | `host.cpp` | The adapter table, the ReShade events turned into `AdapterEvent`, the hand-over to the producer |
-| `xray.cpp` | The X-Ray adapter: the worked example |
-| `stalker2.cpp`, `stalker2_engine.hpp`, `stalker2_view.cpp`, `stalker2_turn.hpp` | The S.T.A.L.K.E.R. 2 adapter: what it offers, finding the engine by name, the mouse, the probe and the view turn |
-| `xray_input.cpp` | Its mouse hook (DirectInput 8) |
-| `xray_view.cpp`, `xray_view_math.hpp`, `rtti.hpp` | Its view turn: hooks on engine virtual functions |
+| `plane_source.hpp` | The first-person mark on Direct3D 12: copying it, measuring it, asking the adapter to judge |
+| `rtti.hpp` | Finding a C++ class's function table by its name in the exe |
+| **Toolkit** | |
+| `toolkit/view.hpp` | A view, rotations, the turn of a view (the world's up axis is an argument: `Up::kY` or `Up::kZ`) |
+| `toolkit/aim.hpp` | `ExactGain`, `AimTime`, `Ledger`, the pending pitch and `axis_turn`: the mouse and the aim |
+| `toolkit/images.hpp` | `ViewCheck` (the engine's view against the camera received) and `Pairing` (which image shows which view) |
+| `toolkit/scene_check.hpp` | `SceneCheck`: whether the renderer holds the hands where they were sent |
+| `toolkit/play_check.hpp` | `PlayCheck`: whether the player is in play, with or without knowing of a body |
+| `toolkit/first_person.*` | `FirstPersonPlane`: judges a mark, or a gap in depth, from the host's measurements (centimetres) |
+| `toolkit/mouse_observer.*` | The foreground mouse observer, for any game with raw mouse input |
+| `toolkit/mouse_capture.hpp` | Whether the engine holds the mouse, from `Evidence` the adapter may give |
+| **Unreal 5** | |
+| `unreal5_engine.hpp` | `Description`, finding the engine by it, reading its view and its components' places |
+| `unreal5_view.*` | The live side: the probe, the exact view and mouse, the view turn |
+| **S.T.A.L.K.E.R. 2** | |
+| `stalker2.*` | What it offers, the hands' mark with its evidence, its traits |
+| `stalker2_build.hpp` | The `Description` of its Unreal 5.5.4 build |
+| **X-Ray (Anomaly)** | |
+| `xray.*` | The adapter: the worked example |
+| `xray_input.*` | Its mouse hook (DirectInput 8), and that as evidence for the mouse observer |
+| `xray_view.*`, `xray_view_math.hpp`, `xray_view_layout.hpp` | Its view turn: hooks on engine virtual functions |
+
+## What needs an adapter, and why
+
+| What | Why the core cannot find it by itself |
+|---|---|
+| Where the HUD starts (`kCapHud`) | The core looks for it (Streamline's HUD-less picture, `ui_layer`, HUD learning). An adapter is needed where the scene and the HUD share one target and only the order of the engine's own passes tells them apart. |
+| The hands and weapon (`kCapFirstPerson`) | They are ordinary draws. What marks them, a depth range, a stencil value or a bit in a G-buffer target, is each engine's own choice. Distance alone takes a near wall for a hand. |
+| When the game reads the mouse (`kCapInputFeed`) | Only a hook at the engine's own read, or the engine's aim, shows which counts are already in an image. From outside, only the delay as a whole can be fitted. |
+| The view turn (`kCapViewTurn`) | The camera must be turned after gameplay has used it and before culling and drawing. That is one function inside the engine. The hands hang on the camera and must be turned with it, so the engine's objects must be known too. |
+| The exact aim, gain and pending pitch | They are in the engine's memory. The core can only fit the camera's motion to the mouse. |
+| Whether the player is in play, behind an opaque menu | The core holds the picture by itself where the camera ignores the mouse (`presenter/play_judge.hpp`). A hidden world whose camera does follow the mouse looks like play from outside: only the engine shows that the player has no body, or that the aim stands still. |
+| The engine's own camera (`kCapDirectCamera`) | Without Streamline the core searches constant buffers for a camera and fits it. Which matrix is the world's view, before any jitter, is known only at the engine's own function. |
+| The foreground mouse (`kCapForegroundMouse`) | The observer itself knows no engine. It hooks a message thread inside the game's process, though, which an anti-cheat may take for an attack. The core never does that to a game it does not know: an adapter vouches for a single-player game without one. |
+| Who holds the mouse (`mouse_capture::Evidence`) | A visible Windows cursor does not always mean a menu (X-Ray never updates it for its own). Only the engine's reads show who gets the mouse. |
+| The traits | Each was found necessary, or was measured, in one game only. |
+
+What needs none: the camera and HUD-less picture where Streamline hands them over, depth, motion vectors, the picture's timing, the
+fitted mouse gain, and the warp itself.
 
 ## Capabilities
 
@@ -23,7 +79,7 @@ so it costs other games nothing.
 | `kCapFirstPerson` | which draws are the hands and weapon, and their depth range | [the viewmodel mask](viewmodel-mask-and-predicted-camera.md) | Direct3D 11 |
 | `kCapInputFeed` | where the game reads the mouse (observed, never changed) | [the predictive view](viewmodel-mask-and-predicted-camera.md) | any API |
 | `kCapViewTurn` | how to turn only the rendered camera (with the mouse reads) | the predictive view without moving the game's aim | X-Ray, S.T.A.L.K.E.R. 2 (unproven in play) |
-| `kCapForegroundMouse` | the game's own raw mouse input, observed as it arrives (never changed) | every mouse report for the pose and the predictive feed while the game is in the foreground (E022) | X-Ray |
+| `kCapForegroundMouse` | the game's own raw mouse input, observed as it arrives (never changed) | every mouse report for the pose and the predictive feed while the game is in the foreground (E022) | X-Ray, S.T.A.L.K.E.R. 2 |
 | `kCapDirectCamera` | the engine's own verified world view and projection matrices | follow the game's camera directly without camera search or fitting (E030) | X-Ray |
 | `kCapSceneBehind`, `kCapOverlays` | the G-buffer behind the hands, screen-fixed overlays | nothing yet | reserved |
 
@@ -66,13 +122,13 @@ the host disables all adapter output for the run.
 Streamline and are not offered again. An adapter that offers nothing told from draws gets no draw events
 (`needs_draw_events`), so the game's recording threads pay nothing.
 
-- **Foreground mouse:** X-Ray's observer, without the DirectInput evidence. Unreal may take its reports once a frame. The
+- **Foreground mouse:** the toolkit's observer, without evidence of the engine's own reads. Unreal may take its reports once a frame. The
   presenter then keeps the background source (section 4b).
-- **First person:** `Stalker2Adapter` takes an optional classifier (a `GameAdapter`) and passes on only its
-  `kCapFirstPerson`. It goes in at `stalker2_create`.
+- **First person:** the game's own mark (`stalker2.cpp`), judged by `FirstPersonPlane`. `AdapterFirstPersonSignal` in `[FrameWarp]`
+  names another signal.
 - **Predictive view:** the view and the hands turned together, below. Off until switched on in the panel. Not yet proven in play.
 
-**The probe (E048).** While detailed diagnostics are on, `stalker2_view.cpp` observes `ULocalPlayer::CalcSceneView` and the
+**The probe (E048).** While detailed diagnostics are on, `unreal5_view.cpp` observes `ULocalPlayer::CalcSceneView` and the
 `GetProjectionData` inside it, on the game's thread, through `UGSCLocalPlayer`'s function table. It changes nothing in the
 engine but those two table entries. `Stalker2Probe=0` in `[FrameWarp]` switches the recording off. The predictive view uses the same two
 entries, with or without diagnostics. Offsets are looked up by class and property name in the exe's own tables. Any mismatch ends the probe with
@@ -103,6 +159,7 @@ as they were, so aiming never sees the turn.
 the turn per count, and how far its camera's pitch lags the aim. The presenter times the image by that read instead of when it
 came (`EngineClock`). `ExactFrameTime=0` in `[FrameWarp]`, or the checkbox under the predictive view, goes back. Not yet tried in play.
 
+`toolkit_tests` checks the rules one by one.
 `stalker2_turn_tests` runs the real hooks on a made-up game. With a recorded `stalker2_view.csv` as argument it also checks the gain on it.
 
 ## Whether the player is in play
@@ -119,6 +176,11 @@ first loading screen). To the camera and the mouse that is play. Nor does the pr
 cutscene whose camera moves. An adapter for a game with such screens should set the state.
 
 ## Writing one for another game
+
+For another **Unreal 5** game, write a `Description` as in `stalker2_build.hpp`: the names, the functions' first bytes and the slots of
+its build. Give it to `unreal5_view::start`, and register the same `unreal5_view` functions. The rest has been tried on 5.5.4 only.
+Another version may lay out the view or the scene differently; the live checks then keep the turn off. For **another engine**, start from
+the toolkit and `xray.cpp`.
 
 ### 1. Look at a frame
 
@@ -160,7 +222,8 @@ Rules:
 
 ### 3. Register it
 
-- Add `{"<id>", "<name for the panel>", my_matches, my_create}` (and `short_name`, the panel's tab) to `table()` in `host.cpp`.
+- In `host.cpp`, add a function like `stalker2()` that fills an `AdapterDescriptor`: id, name for the panel, `matches`, `create`,
+  `short_name` (the panel's tab), and only the hooks and traits the game needs. Add it to `table()`.
 - Add the `.cpp` to the add-on's and `adapter_tests`' sources in `CMakeLists.txt`.
 
 ### 4. Mouse reads and view turn (optional)
@@ -182,7 +245,8 @@ retired that path.
 Windows merges raw mouse input for a background receiver - the presenter's own registration - into coarser reports, while
 the foreground game gets every report. An adapter whose game takes its mouse from raw input
 in its own process can offer `kCapForegroundMouse` (descriptor: `install_foreground_mouse`, `remove_foreground_mouse`). The
-X-Ray one (`xray_mouse.cpp`) finds the game's raw mouse registration (`GetRegisteredRawInputDevices`) and puts a
+toolkit's observer (`toolkit/mouse_observer.cpp`, `mouse_observer::install`) finds the game's raw mouse
+registration (`GetRegisteredRawInputDevices`) and puts a
 thread-specific `WH_GETMESSAGE` hook on the thread its `WM_INPUT` reaches - in the game's process only, no global hook. It
 counts a `WM_INPUT` only as it is removed (`PM_REMOVE`), reads it with `GetRawInputData`, passes it on untouched, and
 writes foreground (`RIM_INPUT`) relative motion to its channel (`shared/foreground_mouse.hpp`). It never registers,
@@ -210,6 +274,7 @@ observer on a real registration. Set FW_TEST_MOUSE_MOVES=1 to include injected r
 
 ### 5. Test
 
+- `tests/toolkit_tests.cpp`: the toolkit's rules, without an engine.
 - `tests/adapter_tests.cpp`: feed synthetic events; check what is classified, and when trust is given and lost.
 - In game: the Debug section shows the adapter's name, state, capabilities, and weapon outline draw/warp counters. Turn
   the camera for a minute before judging the predictive view, so the mouse gain is learned.
@@ -217,5 +282,6 @@ observer on a real registration. Set FW_TEST_MOUSE_MOVES=1 to include injected r
 ## What belongs in an adapter
 
 Put there only what is true of one engine or game: which draws, which shader, which depth range, which input API
-call. If a rule could hold for any game, try it in the generic module instead, and keep the adapter to hints for it.
+call. If a rule could hold for any game, try it in the generic module instead, and keep the adapter to hints for it. If it could hold for
+any engine but needs something only an adapter knows, it belongs in the toolkit.
 A threshold tuned on one game counts as specific to it.

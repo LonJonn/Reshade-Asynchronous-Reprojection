@@ -22,7 +22,7 @@
 //
 // Input feed (kCapInputFeed): X-Ray reads its mouse through DirectInput 8 - xray_input.hpp.
 // View turn (kCapViewTurn): the rendered camera turned without the game's aim, by hooks on the engine - xray_view.hpp.
-// Foreground mouse (kCapForegroundMouse): the raw input DirectInput takes the mouse from, observed on its thread - xray_mouse.hpp.
+// Foreground mouse (kCapForegroundMouse): the raw input DirectInput takes the mouse from, observed on its thread - toolkit/mouse_observer.hpp.
 // Direct camera (kCapDirectCamera, E030): Device's verified camera captured as each frame's rendering starts - xray_view.hpp.
 #include "addon/adapters/adapter.hpp"
 #include "addon/fourth_pattern.hpp"

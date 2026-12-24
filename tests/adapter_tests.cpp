@@ -4,7 +4,8 @@
 #include "addon/adapters/host_logic.hpp"
 #include "addon/adapters/rtti.hpp"
 #include "addon/adapters/xray.hpp"
-#include "addon/adapters/stalker2_first_person.hpp"
+#include "addon/adapters/stalker2.hpp"
+#include "addon/adapters/toolkit/aim.hpp"
 #include "addon/adapters/xray_view_layout.hpp"
 #include "addon/input_feed.hpp"
 #include "addon/ui_layer_aside.hpp"
@@ -491,12 +492,12 @@ static void test_view_math() {
     EXPECT(std::fabs(g.gain() - 0.0007) < 1e-9 && g.following(), "the zoom's sensitivity taken up: %f", g.gain());
 }
 
-// The forecast a turn reports (xray_view's axis_turn after view_target): only what it adds beyond the measured counts that passed
+// The forecast a turn reports (toolkit/aim.hpp axis_turn after view_target): only what it adds beyond the measured counts that passed
 // view_target's gates. Steep pitch (pitch_ok 0) with unread pitch and measured yaw only is a late turn, not a forecast (the 14 rows
 // of the second E007 trial reported -unread pitch as forecast and were labelled predictive).
 static void test_forecast_report() {
     using namespace fw;
-    namespace x = fw::adapters::xray_view;
+    namespace x = fw::adapters::toolkit;
     static PredictFeed f{};
     const std::int64_t freq = 10000000, ms = freq / 1000, now = 50 * freq;
     for (int i = 0; i < 40; ++i) f.raw[i] = {now - 14 * ms - (39 - i) * ms, 4, 6};  // (newest 14 ms old: past the forecast's cutoff)
@@ -1155,23 +1156,25 @@ PlaneMeasure distances(std::initializer_list<std::array<float, 3>> parts, float 
     return m;
 }
 void test_stalker2_first_person() {
+    using namespace fw::adapters::toolkit;
+    const auto parse_signal = [](const char* text, PlaneSignal& out) { return parse_plane_signal(text, out, 7); };
     PlaneSignal s;
-    EXPECT(parse_plane_signal("stencil:0xC0:0x40:-1", s) && s.source == PlaneSignal::kStencil && s.mask == 0xC0 && s.value == 0x40 && s.jitter_sign == -1, "a stencil value");
-    EXPECT(parse_plane_signal("target3.a:3:2", s) && s.source == PlaneSignal::kTarget && s.target == 3 && s.channel == 3 && s.min_targets == 7 && s.jitter_sign == 0, "a target's bits");
-    EXPECT(parse_plane_signal("target3.a:3:2:0:1", s) && s.frames_late == 1 && parse_plane_signal("target3.a:3:2:1:0", s) && s.frames_late == 0 && s.jitter_sign == 1, "...the camera a frame late");
+    EXPECT(parse_signal("stencil:0xC0:0x40:-1", s) && s.source == PlaneSignal::kStencil && s.mask == 0xC0 && s.value == 0x40 && s.jitter_sign == -1, "a stencil value");
+    EXPECT(parse_signal("target3.a:3:2", s) && s.source == PlaneSignal::kTarget && s.target == 3 && s.channel == 3 && s.min_targets == 7 && s.jitter_sign == 0, "a target's bits");
+    EXPECT(parse_signal("target3.a:3:2:0:1", s) && s.frames_late == 1 && parse_signal("target3.a:3:2:1:0", s) && s.frames_late == 0 && s.jitter_sign == 1, "...the camera a frame late");
     const PlaneSignal before = s;
     for (const char* bad : {"", "stencil", "stencil:0x40", "stencil:0:0", "stencil:0x40:0x80", "stencil:x:1", "stencil:1:1:2", "stencil:1:1:1:1", "target1.r:1:1:1:2", "target1.r:1:1:1:1:1", "target9.r:1:1", "target1.x:1:1", "target1:1:1", "depth:1"})
-        EXPECT(!parse_plane_signal(bad, s) && s.target == before.target, "refused: '%s'", bad);
-    set_stalker2_signal("");
-    EXPECT(Stalker2FirstPerson().capability() == kCapFirstPerson && Stalker2FirstPerson().plane(s) && s.source == PlaneSignal::kTarget && s.target == 2 && s.channel == 3 && s.mask == 0x40 &&
+        EXPECT(!parse_signal(bad, s) && s.target == before.target, "refused: '%s'", bad);
+    stalker2_set_signal("");
+    EXPECT(FirstPersonPlane(stalker2_hands()).capability() == kCapFirstPerson && FirstPersonPlane(stalker2_hands()).plane(s) && s.source == PlaneSignal::kTarget && s.target == 2 && s.channel == 3 && s.mask == 0x40 &&
                s.value == 0x40 && s.frames_late == 1 && s.jitter_sign == 1 && s.margin == 1 && s.depth_too && s.use_marks && s.near_distance == 64 && s.else_near == 0, "the game's own mark, depth to stand in, nothing by depth yet");
-    set_stalker2_signal("depth");
-    EXPECT(Stalker2FirstPerson().plane(s) && s.source == PlaneSignal::kDepth && s.near_distance == 0 && !s.depth_too, "by depth alone when asked, and nothing marked yet");
-    set_stalker2_signal("stencil:0xC0:0x40");
-    Stalker2FirstPerson exact;
+    stalker2_set_signal("depth");
+    EXPECT(FirstPersonPlane(stalker2_hands()).plane(s) && s.source == PlaneSignal::kDepth && s.near_distance == 0 && !s.depth_too, "by depth alone when asked, and nothing marked yet");
+    stalker2_set_signal("stencil:0xC0:0x40");
+    FirstPersonPlane exact{stalker2_hands()};
     EXPECT(exact.plane(s) && s.source == PlaneSignal::kStencil && s.near_distance > 64, "the exact mark replaces it");
-    set_stalker2_signal("");
-    EXPECT(stalker2_exe({L"D:\\x\\Stalker2-Win64-Shipping.exe"}) && !stalker2_exe({L"re9.exe"}) && !stalker2_exe({L"AnomalyDX11AVX.exe"}), "its executable only");
+    stalker2_set_signal("");
+    EXPECT(stalker2_matches({L"D:\\x\\Stalker2-Win64-Shipping.exe"}) && !stalker2_matches({L"re9.exe"}) && !stalker2_matches({L"AnomalyDX11AVX.exe"}), "its executable only");
 
     // An exact mark.
     PlaneMeasure good{921600, 54000, 54000, 54100, 0.022f, 0.04f, 54000, 53800, 100, 100, 50, {}};
@@ -1193,7 +1196,7 @@ void test_stalker2_first_person() {
             m.rest_tested = m.rest_carried = rest;
             return m;
         };
-        Stalker2FirstPerson both;
+        FirstPersonPlane both{stalker2_hands()};
         EXPECT(!both.depth(lo, hi), "nothing before the first measurement");
         EXPECT(both.measured(shot(near_wall, 87000, 87000, 0, 0)) == Verdict::kConfirmed && both.depth(lo, hi) && both.plane(s) && s.use_marks && s.else_near == 0,
                "up against a wall: the marks hold; by depth there would be nothing");
@@ -1214,7 +1217,7 @@ void test_stalker2_first_person() {
         EXPECT(both.plane(s) && s.source == PlaneSignal::kDepth && !s.depth_too && s.near_distance > 16 && both.depth(lo, hi), "most of the hands not marked, frame after frame: by depth from now on, without a break");
         both.reset();
         EXPECT(both.plane(s) && s.source == PlaneSignal::kDepth && s.near_distance == 0, "...for the run");
-        Stalker2FirstPerson others;  // (someone across the room marked as well: the cover pass leaves such frames empty)
+        FirstPersonPlane others{stalker2_hands()};  // (someone across the room marked as well: the cover pass leaves such frames empty)
         for (int i = 0; i < 40; ++i) {
             PlaneMeasure m = shot(open, 87000, 0, 0, 0);
             m.marked += 20000;
@@ -1245,7 +1248,7 @@ void test_stalker2_first_person() {
     EXPECT(find_depth_gap(distances({{4, 20, 900000}})).limit == 0, "the picture full of it: nothing");
     EXPECT(find_depth_gap(distances({{3.5f, 25, 87000}, {198, 250, 400000}}, 0.9f)).limit == 0, "near things moving as the scenery: nothing");
     EXPECT(find_depth_gap(PlaneMeasure{}).limit == 0, "nothing measured: nothing");
-    Stalker2FirstPerson first{PlaneSignal{PlaneSignal::kDepth}};
+    FirstPersonPlane first{PlaneSignal{PlaneSignal::kDepth}};
     for (int i = 0; i < 3; ++i) EXPECT(first.measured(hip) == Verdict::kNotSeen && !first.depth(lo, hi), "at rest: proves nothing; not yet used");
     first.measured(hip);
     EXPECT(first.depth(lo, hi) && first.plane(s) && s.near_distance > 16 && s.gap > s.near_distance && s.gap < 198, "four clear ones: used");
@@ -1259,8 +1262,31 @@ void test_stalker2_first_person() {
     EXPECT(!first.depth(lo, hi) && first.plane(s) && s.near_distance == 0, "a new session starts with nothing");
 }
 
+// (E063) What the core does differently for one game is its adapter's traits: by the game alone, all off for any other.
+void test_traits() {
+    std::vector<AdapterDescriptor> table = {{"xray", "X-Ray", xray_matches, xray_create}, {"stalker2", "S.T.A.L.K.E.R. 2", stalker2_matches, stalker2_create}, {"other", "Other", matches_other, create_fake}};
+    table[1].traits = kStalker2Traits;
+    table[2].traits.first_person_probe = true;
+    const auto of = [&](const wchar_t* exe) { return game_traits(table, GameInfo{exe}); };
+    const auto none = [](const GameTraits& t) { return !t.keeps_extra_devices && !t.first_person_probe; };
+    const GameTraits s2 = of(L"D:\\x\\Stalker2-Win64-Shipping.exe");
+    EXPECT(s2.keeps_extra_devices && s2.first_person_probe, "S.T.A.L.K.E.R. 2: extra devices kept, the probe allowed");
+    EXPECT(none(of(L"D:\\Anomaly\\bin\\AnomalyDX11AVX.exe")) && none(of(L"game.exe")) && none(of(L"")), "Anomaly and any other game: none");
+    EXPECT(!of(L"other.exe").keeps_extra_devices && of(L"other.exe").first_person_probe, "one at a time");
+    EXPECT(none(game_traits({}, GameInfo{L"Stalker2-Win64-Shipping.exe"})), "no adapters: none");
+    // Adapter=off (or another one forced) takes the adapter away, not what the game needs of the core.
+    CountingRegistrar reg;
+    HostCore host;
+    host.init(table, GameInfo{L"Stalker2-Win64-Shipping.exe"}, settings({{"Adapter", "off"}}), reg);
+    EXPECT(!host.active() && of(L"Stalker2-Win64-Shipping.exe").keeps_extra_devices, "Adapter=off: no adapter, the traits as they were");
+    host.init(table, GameInfo{L"game.exe"}, settings({{"Adapter", "stalker2"}}), reg);
+    EXPECT(host.active() && none(of(L"game.exe")), "an adapter forced on another game does not bring them");
+    host.shutdown();
+}
+
 int main() {
     test_stalker2_first_person();
+    test_traits();
     test_view_layout();
     test_camera_update();
     test_forecast_report();

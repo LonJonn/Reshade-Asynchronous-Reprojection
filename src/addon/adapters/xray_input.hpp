@@ -13,6 +13,18 @@ namespace fw::adapters::xray_input {
 // Patches the tables once (later calls do nothing). nullptr: installed, else why not.
 const char* install();
 
+// kCapForegroundMouse: the mouse observer (toolkit/mouse_observer.hpp), with the evidence below. nullptr: started, else why not.
+//
+// Whether the engine holds the mouse (E030). X-Ray reads its mouse once a frame through DirectInput 8 (CInput::MouseUpdate: GetDeviceData,
+// buffered, on a device made DISCL_FOREGROUND and by default DISCL_EXCLUSIVE; on DIERR_INPUTLOST / DIERR_NOTACQUIRED it acquires again and
+// reads again) and hands each frame's movement to its top input receiver - the level (the actor's camera) or a dialog of its own. Its
+// Windows cursor is hidden and clipped only at window activation and shown again at deactivation (device.cpp, OnWM_Activate): it never
+// follows the engine's menus, so a Windows cursor left showing (a ShowCursor count off by one) says nothing about who has the mouse. All
+// from xray-monolith's source (Xr_input.cpp, device.cpp); nothing here reads or writes the engine's memory. DirectInput keeps its raw mouse
+// registration only while the mouse is acquired. The evidence is this hook's: each consuming read, whether it succeeded, and what it
+// received; toolkit/mouse_capture.hpp judges it. [FrameWarp] XRayInputCapture=0 switches the claim off.
+const char* install_mouse();
+
 // Read and peek the same buffered relative device. A peek never consumes input.
 struct Reads {
     long dx = 0, dy = 0, unread_x = 0, unread_y = 0;

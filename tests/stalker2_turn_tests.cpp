@@ -1,7 +1,9 @@
-// The S.T.A.L.K.E.R. 2 view turn (addon/adapters/stalker2_turn.hpp, stalker2_view.cpp): its rules alone, then its real hooks on a made-up
+// The S.T.A.L.K.E.R. 2 view turn (addon/adapters/unreal5_view.cpp with stalker2_build.hpp): its real hooks on a made-up
 // game - a player, a camera, hands and a weapon in memory laid out as the engine's, a renderer that takes places over late, and
 // Streamline's cameras two views behind. With a recorded session's stalker2_view.csv as argument: the gain and the pending pitch on it.
-#include "addon/adapters/stalker2_view.cpp"
+#include "addon/adapters/unreal5_view.cpp"
+#include "addon/adapters/stalker2_build.hpp"
+#include "made_up_view.hpp"
 
 #include <cstdlib>
 #include <deque>
@@ -15,180 +17,16 @@ static int failures = 0;
 
 using namespace fw;
 using namespace fw::adapters;
-using namespace fw::adapters::stalker2;
-namespace live = fw::adapters::stalker2_view;
+using namespace fw::adapters::unreal5;
+namespace live = fw::adapters::unreal5_view;
 
-// (the observer and X-Ray's DirectInput half: made up)
+// (the mouse observer: made up)
 static fgmouse::Channel g_channel;
-namespace fw::adapters::xray_mouse {
-const char* install() { return nullptr; }
+namespace fw::adapters::mouse_observer {
 const fgmouse::Channel* channel() { return &g_channel; }
-}  // namespace fw::adapters::xray_mouse
+}  // namespace fw::adapters::mouse_observer
 
 namespace {
-
-bool near_to(double a, double b, double by = 1e-9) { return std::fabs(a - b) <= by; }
-
-EngineView looking(double yaw, double pitch, double roll = 0) {
-    EngineView v;
-    const double r[3] = {pitch, yaw, 0}, u[3] = {pitch + 90, yaw, 0}, s[3] = {0, yaw + 90, 0};
-    double up[3], right[3];
-    forward_of(r, v.forward); forward_of(u, up); forward_of(s, right);
-    const double c = std::cos(roll * kDegree), n = std::sin(roll * kDegree);
-    for (int i = 0; i < 3; ++i) { v.right[i] = right[i] * c - up[i] * n; v.up[i] = up[i] * c + right[i] * n; }
-    v.p00 = 1; v.p11 = 1.4;
-    return v;
-}
-Camera camera_of(const EngineView& v) {
-    Camera c{};
-    for (int i = 0; i < 3; ++i) { c.fwd[i] = float(v.forward[i]); c.up[i] = float(v.up[i]); c.right[i] = float(v.right[i]); }
-    return c;
-}
-double apart(const EngineView& a, const EngineView& b) { return std::max(angle_between(a.forward, b.forward), angle_between(a.up, b.up)); }
-
-void test_turn() {
-    for (const double roll : {0.0, 12.0}) {
-        const EngineView v = looking(33, -21, roll), want = looking(33 + 4, -21 + 2.5, roll);
-        const Rotation by = turn_of(v.forward, 4 * kDegree, 2.5 * kDegree);
-        const EngineView got = turned(v, by);
-        EXPECT(apart(got, want) < 1e-9, "the view of an aim 4 degrees on and 2.5 up, roll %.0f kept: %.2e off", roll, apart(got, want));
-    }
-    // A point of the world 10 m ahead, and one of the hands, before the camera: the world moves by the turn, the hand not at all.
-    EngineView v = looking(120, 10);
-    v.origin[0] = -51234.5; v.origin[1] = 88123.25; v.origin[2] = 1500;
-    const Rotation by = turn_of(v.forward, 0.05, -0.02);
-    const EngineView r = turned(v, by);
-    Pose hand{{0.1, -0.2, 0.3, 0.9273618495495704}, {v.origin[0] + 12, v.origin[1] - 20, v.origin[2] - 13}, 0, {1, 1, 1}, 0};
-    const Pose moved = turned(hand, v.origin, by);
-    const Seen a = seen_from(v, hand), b = seen_from(r, moved);
-    for (int i = 0; i < 3; ++i) EXPECT(near_to(a.at[i], b.at[i], 1e-7) && near_to(a.x[i], b.x[i]) && near_to(a.z[i], b.z[i]), "the hand stands where it stood (%d)", i);
-    Pose world = hand;
-    for (int i = 0; i < 3; ++i) world.t[i] = v.origin[i] + 1000 * v.forward[i];
-    const Seen far_off = seen_from(r, world);
-    EXPECT(far_off.at[0] < -45 && far_off.at[0] > -55 && far_off.at[1] > 15 && far_off.at[1] < 25, "the world goes left and up as the view turns right and down (%.1f, %.1f)", far_off.at[0], far_off.at[1]);
-    const Rotation back = turn_of(r.forward, -0.05, 0.02);
-    EXPECT(apart(turned(r, back), v) < 1e-9, "and back");
-}
-
-void test_gain() {
-    ExactGain g;
-    g.add(10, 10 * 0.000925);
-    EXPECT(g.gain() == 0, "one measurement is none");
-    g.add(-7, -7 * 0.000925);
-    EXPECT(near_to(g.gain(), 0.000925, 1e-12), "two that agree");
-    g.add(5, 5 * 0.000925 + 0.01);
-    EXPECT(near_to(g.gain(), 0.000925, 1e-12), "a kick of the weapon: kept");
-    g.add(5, 5 * 0.000925 + 0.02);
-    EXPECT(g.gain() == 0, "two views that do not fit: none");
-    g.add(5, 5 * 0.000925);
-    EXPECT(near_to(g.gain(), 0.000925, 1e-12), "it fits again");
-    g.add(5, 5 * 0.0008); g.add(5, 5 * 0.0007); g.add(5, 5 * 0.0006);
-    EXPECT(g.gain() == 0, "a scope on its way: none");
-    g.add(9, 9 * 0.000579); g.add(4, 4 * 0.000579);
-    EXPECT(near_to(g.gain(), 0.000579, 1e-12), "the scope's");
-    g.add(40, 0);
-    EXPECT(g.gain() == 0 && !g.listening(), "a menu: at once none");
-    g.add(1, 0.3);
-    EXPECT(g.gain() == 0, "a single count says nothing");
-    g.add(12, 12 * 0.000579);
-    EXPECT(near_to(g.gain(), 0.000579, 1e-12), "back in the game");
-    EXPECT(near_to(pending_pitch(10, 12, 10), 2 * kDegree) && pending_pitch(12, 12, 10) == 0 && near_to(pending_pitch(10.1, 12, 10), 2 * kDegree) &&
-           near_to(pending_pitch(-179.5, -178.5, -179.5), 1 * kDegree), "the pitch still to come");
-}
-
-void test_aim_time() {
-    AimTime a;
-    EXPECT(a.of(1000, 800, 950) == 950 && a.of(1200, 1000, 1160) == 1160, "read since the view before: then");
-    EXPECT(a.of(1400, 1200, 1160) == 1400 - 49, "the mouse still: as long before the view as usual (%lld)", static_cast<long long>(a.of(1400, 1200, 1160)));
-    EXPECT(a.of(1420, 1400, 1160) == 1400, "and after the view before");
-}
-
-void test_ledger() {
-    static PredictFeed f;
-    const std::int64_t freq = 10000000, ms = freq / 1000;
-    std::int64_t now = 100 * freq;
-    double out[2];
-    auto report = [&](std::int64_t at, int dx, int dy) { f.raw[f.raw_count % PredictFeed::kRing] = {at, dx, dy}; f.raw_count = f.raw_count + 1; };
-    Ledger l;
-    l.unread(f, now, now - 5 * ms, freq, out);
-    EXPECT(out[0] == 0 && out[1] == 0, "rest");
-    // 8 ms reports of 8 counts, the game's own come every ms and are read at `read`.
-    l.taken(now + 20 * ms, 20, 0);
-    report(now + 8 * ms, 8, 0); report(now + 16 * ms, 8, 0);
-    l.unread(f, now + 22 * ms, now + 20 * ms, freq, out);
-    EXPECT(out[0] == 0, "the presenter behind the game: nothing claimed (%.0f)", out[0]);
-    report(now + 24 * ms, 8, -3); report(now + 32 * ms, 8, -3);
-    l.unread(f, now + 32 * ms, now + 20 * ms, freq, out);
-    EXPECT(out[0] == 12 && out[1] == -6, "32 made, 20 taken (%.0f, %.0f)", out[0], out[1]);
-    l.taken(now + 33 * ms, -500, 0);
-    l.unread(f, now + 34 * ms, now + 33 * ms, freq, out);
-    EXPECT(out[0] <= 16 && out[0] >= 0, "never more than was reported lately (%.0f)", out[0]);
-    l.unread(f, now + 200 * ms, now + 190 * ms, freq, out);
-    EXPECT(out[0] == 0 && out[1] == 0, "rest: settled");
-    for (int i = 0; i < 700; ++i) report(now + 300 * ms + i, 1, 0);
-    l.unread(f, now + 301 * ms, now + 300 * ms + 690, freq, out);
-    EXPECT(out[0] == 9, "after a hole: only what came since the read (%.0f)", out[0]);
-}
-
-EngineView numbered(std::uint64_t seq, double yaw) { EngineView v = looking(yaw, 0); v.seq = seq; return v; }
-CameraUpdate by(double yaw) {
-    CameraUpdate u{};
-    u.active = yaw != 0 ? kCameraPredict : kCameraOff;
-    u.applied[0] = float(yaw * kDegree);
-    return u;
-}
-void test_pairing() {
-    Pairing p;
-    double yaw = 0;
-    std::map<std::uint64_t, double> shown, extra;
-    auto view = [&](std::uint64_t s, double turn, double add) { yaw += turn; shown[s] = yaw + add; extra[s] = add; p.add(numbered(s, yaw + add), by(add)); };
-    auto image = [&](std::uint64_t s, std::uint64_t frame) { return p.image(frame, camera_of(looking(shown[s], 0))); };
-    for (std::uint64_t s = 1; s <= 30; ++s) {
-        view(s, 0.5, 0);
-        if (s > 2) {
-            const auto r = image(s - 2, 100 + s);
-            EXPECT(r.kind == Pairing::kPaired && r.seq == s - 2, "two views behind (%llu)", static_cast<unsigned long long>(s));
-        }
-    }
-    EXPECT(p.ready(), "told apart");
-    // A forecast that comes true: two views that look the same, turned differently.
-    view(31, 0.5, 1.0); view(32, 1.0, 0); view(33, 0, 0.3); view(34, 0.3, 0);
-    auto r = image(29, 131); r = image(30, 132); r = image(31, 133);
-    EXPECT(r.kind == Pairing::kPaired && r.seq == 31 && near_to(r.update.applied[0], float(1.0 * kDegree), 1e-7), "the number says which, and its exact turn");
-    r = image(32, 134);
-    EXPECT(r.kind == Pairing::kPaired && r.seq == 32 && !view_mode(r.update.active), "the other");
-    EXPECT(p.image(134, camera_of(looking(77, 0))).seq == 32, "told again: the same image");
-    // A frame number left out: 33 comes as 136, and looks like 34 too.
-    view(35, 0.4, 0.2);
-    r = image(33, 136);
-    EXPECT(r.kind == Pairing::kPaired ? r.seq == 34 || r.seq == 33 : r.kind == Pairing::kLost, "a hole");
-    {
-        // The number says nothing yet and two agree, one of them turned: lost, not guessed.
-        Pairing q;
-        q.add(numbered(1, 10), by(0)); q.add(numbered(2, 11), by(1)); q.add(numbered(3, 11), by(0));
-        EXPECT(q.image(50, camera_of(looking(11, 0))).kind == Pairing::kLost && !q.ready(), "either: lost");
-        EXPECT(q.image(51, camera_of(looking(40, 0))).kind == Pairing::kLost, "none, with a turned view on its way: lost");
-        Pairing n;
-        n.add(numbered(1, 10), by(0)); n.add(numbered(2, 10), by(0));
-        EXPECT(n.image(50, camera_of(looking(10, 0))).kind == Pairing::kPlain, "either, none turned: plain");
-        for (std::uint64_t s = 3; s < 20; ++s) n.skip(s);
-        EXPECT(n.image(51, camera_of(looking(10, 0))).kind == Pairing::kPlain, "views passed on unread are none");
-        Pairing old;
-        old.add(numbered(1, 10), by(1));
-        for (std::uint64_t s = 2; s < 14; ++s) old.skip(s);
-        EXPECT(old.image(51, camera_of(looking(3, 0))).kind == Pairing::kPlain, "an old turned view is not waited for for ever");
-        // A jump of the numbers while turning: taken up by the camera alone, and trusted again only after a while.
-        Pairing j;
-        for (std::uint64_t s = 1; s < 40; ++s) {
-            j.add(numbered(s, s * 0.5), by(0));
-            if (s == 20) EXPECT(j.ready(), "before the jump");
-            const auto got = j.image(s + (s > 20 ? 7 : 0), camera_of(looking(s * 0.5, 0)));
-            EXPECT(got.kind == Pairing::kPaired && got.seq == s, "through the jump (%llu)", static_cast<unsigned long long>(s));
-            if (s == 21) EXPECT(!j.ready(), "after the jump");
-        }
-        EXPECT(j.ready(), "again");
-    }
-}
 
 void matrix_of(const Pose& p, double m[4][4]) {
     std::memset(m, 0, 128);
@@ -199,6 +37,8 @@ void matrix_of(const Pose& p, double m[4][4]) {
 
 // --- the made-up game ---------------------------------------------------------------------------------------------------------------
 
+constexpr const Description& kBuild = kStalker2Build;
+constexpr std::uint32_t kRenderDirty = 0x91;  // bit 0: its place is to be sent (cleared by sending it; the same patterns hold it)
 struct Game;
 Game* g_game = nullptr;
 
@@ -214,7 +54,7 @@ struct Game {
     std::map<std::uint8_t*, std::uint8_t*> proxies;
     std::map<std::uint8_t*, std::vector<std::uint8_t*>> children;
     void* table[128]{};
-    live::Probe* probe = new live::Probe;
+    live::Probe* probe = new live::Probe(kBuild);
     std::unique_ptr<Shared> shared = std::make_unique<Shared>();
 
     double aim_yaw = 20, aim_pitch = -5, camera_pitch = -5, x = 1000, gain = 0.000925, pitch_gain = -0.000694, sway = 0;
@@ -234,9 +74,9 @@ struct Game {
         std::uint8_t* o = make(0x800);
         put(o, 0, vtable); put(o, kObjectClass, type); put(o, kObjectName, name);
         put(o, 0xb8, parent);
-        o[kRenderState] = 3;
+        o[kBuild.render_state] = 3;
         if (parent) children[parent].push_back(o);
-        put(o, kSceneProxy, proxies[o] = make(0x500));
+        put(o, kBuild.scene_proxy, proxies[o] = make(0x500));
         return o;
     }
     Game() {
@@ -249,7 +89,7 @@ struct Game {
         l.use_first_person = {0x68, 4}; l.only_owner_see = {0x25d, 0x10};
         put(base, 0x100, class_controller); put(base, 0x108, class_scene); put(base, 0x110, class_primitive); put(base, 0x118, class_skeletal);
         put(class_primitive, kSuper, class_scene); put(class_skeletal, kSuper, class_primitive);
-        put(vtable, kSlotSendTransform * 8, base + 0x700); put(odd_vtable, kSlotSendTransform * 8, base + 0x710);
+        put(vtable, kBuild.slot_send_transform * 8, base + 0x700); put(odd_vtable, kBuild.slot_send_transform * 8, base + 0x710);
         put(player, kPlayerController, controller); put(controller, kObjectClass, class_controller);
         put(controller, l.pawn, pawn); put(controller, l.camera_manager, manager); put(manager, l.view_target, pawn);
         root = component(class_primitive, nullptr, 1);
@@ -285,22 +125,22 @@ struct Game {
         const EngineView v = looking(aim_yaw + sway, camera_pitch);
         const double at[3] = {x, 2000, 170};
         for (int i = 0; i < 3; ++i) p.t[i] = at[i] + right * v.right[i] + up * v.up[i] + forward * v.forward[i];
-        const Rotation q = turn_of(looking(0, 0).forward, (aim_yaw + sway) * kDegree, camera_pitch * kDegree);
+        const Rotation q = turn_of(looking(0, 0).forward, (aim_yaw + sway) * kDegree, camera_pitch * kDegree, Up::kZ);
         p.q[0] = q.x; p.q[1] = q.y; p.q[2] = q.z; p.q[3] = q.w;
         p.s[0] = p.s[1] = p.s[2] = 1;
         return p;
     }
-    void put_place(std::uint8_t* o, const Pose& p) { put(o, kComponentPose, p); std::memset(o + kBounds, 0x11, kBoundsSize); o[kRenderDirty] |= 1; }
+    void put_place(std::uint8_t* o, const Pose& p) { put(o, kBuild.component_pose, p); std::memset(o + kBuild.bounds, 0x11, kBoundsSize); o[kRenderDirty] |= 1; }
 
     static void send(void* component) {
         Game& g = *g_game;
         auto* o = static_cast<std::uint8_t*>(component);
         if (g.crash_in_send && o == g.weapon) RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr);
         ++g.sends;
-        std::memset(o + kBounds, 0x22, kBoundsSize);
-        o[kBoundsOnce] |= 1;
+        std::memset(o + kBuild.bounds, 0x22, kBoundsSize);
+        o[kBuild.bounds_once] |= 1;
         o[kRenderDirty] &= ~1;
-        g.now.push_back({o, load<Pose>(o + kComponentPose)});
+        g.now.push_back({o, load<Pose>(o + kBuild.component_pose)});
     }
     static bool projection(const void*, void*, void* data, int) {
         Game& g = *g_game;
@@ -350,18 +190,18 @@ struct Game {
         at_root.q[0] = at_root.q[1] = at_root.q[2] = 0; at_root.q[3] = 1;
         put_place(root, at_root); put(root, 0x130, x); std::memcpy(root + 0x130, at_root.t, 24);
         put_place(body, place(0, -158, 8)); put_place(shadow, place(0, -158, 8)); put_place(weapon, place(6, -13, 18)); put_place(part, place(7, -12, 40)); put_place(effect, place(7, -12, 60));
-        const Pose untouched[2] = {load<Pose>(weapon + kComponentPose), load<Pose>(body + kComponentPose)};
+        const Pose untouched[2] = {load<Pose>(weapon + kBuild.component_pose), load<Pose>(body + kBuild.component_pose)};
 
         double location[3]{}, rotation[3]{};
         now.clear();
         rendered = made;
         live::hook_calc(player, nullptr, location, rotation, nullptr, nullptr, -1);
-        EXPECT(!std::memcmp(&untouched[0], weapon + kComponentPose, sizeof(Pose)) && !std::memcmp(&untouched[1], body + kComponentPose, sizeof(Pose)) &&
-               (weapon[kBounds] == 0x11 || turn_now() == 0), "gameplay finds the hands as they were");  // (sent back: the bounds of the true place)
+        EXPECT(!std::memcmp(&untouched[0], weapon + kBuild.component_pose, sizeof(Pose)) && !std::memcmp(&untouched[1], body + kBuild.component_pose, sizeof(Pose)) &&
+               (weapon[kBuild.bounds] == 0x11 || turn_now() == 0), "gameplay finds the hands as they were");  // (sent back: the bounds of the true place)
         EXPECT(no_view || (location[0] == x && rotation[1] == aim_yaw + sway && rotation[0] == camera_pitch), "and the caller the camera's own place");
         if (engine_resends) for (std::uint8_t* o : {body, weapon, part}) o[kRenderDirty] |= 1;
         for (std::uint8_t* o : {root, body, shadow, weapon, part, effect})
-            if (o[kRenderDirty] & 1) { o[kRenderDirty] &= ~1; now.push_back({o, load<Pose>(o + kComponentPose)}); }
+            if (o[kRenderDirty] & 1) { o[kRenderDirty] &= ~1; now.push_back({o, load<Pose>(o + kBuild.component_pose)}); }
         render_queue.push_back(now);
         if (render_queue.size() > 1) {  // (the renderer is a view behind)
             if (!renderer_deaf) for (const Command& c : render_queue.front()) { double m[4][4]; matrix_of(c.place, m); std::memcpy(proxies[c.component] + 0x90, m, 128); }
@@ -386,7 +226,7 @@ struct Game {
             const double turn = angle_between(s.plain.forward, s.rendered.forward);
             if (s.lost) continue;
             if (view_mode(s.update.active)) {
-                const EngineView want = turned(s.plain, turn_of(s.plain.forward, s.update.applied[0], s.update.applied[1]));
+                const EngineView want = turned(s.plain, turn_of(s.plain.forward, s.update.applied[0], s.update.applied[1], Up::kZ));
                 EXPECT(apart(want, s.rendered) < 2e-7, "%s: image %zu told %.4f, %.4f rad: %.2e off", what, i, s.update.applied[0], s.update.applied[1], apart(want, s.rendered));
                 EXPECT(angle_between(s.update.game.fwd, s.plain.forward) < 1e-6 && angle_between(s.update.render.fwd, s.rendered.forward) < 1e-6, "%s: its two cameras", what);
             } else EXPECT(turn < 1e-9, "%s: image %zu was turned by %.4f and nobody told (%ld)", what, i, turn, long(s.update.reason));
@@ -419,30 +259,6 @@ void refuses(const char* what, void (*change)(Game&), LONG reason, bool for_good
     EXPECT(!g.probe->hands_turned, "%s: the hands sent back", what);
     EXPECT(bool(g.probe->turn_off) == for_good, "%s: %s", what, for_good ? "off for the run" : "only while it lasts");
     g.check_shown(from, what);
-}
-
-void test_play() {
-    constexpr std::int64_t kSecond = 1000000, kView = kSecond / 60;
-    PlayCheck c;
-    std::int64_t t = kSecond;
-    double yaw = 0;
-    const auto run = [&](int views, bool body, double turn, long counts) {
-        int on = 0;
-        for (int i = 0; i < views; ++i) on += c.add(body, yaw += turn, counts, t += kView, kSecond);
-        return on;
-    };
-    EXPECT(!run(200, false, 3, 30), "the main menu's hidden camera follows the mouse: not play");
-    EXPECT(!run(200, true, 0, 30), "a loading screen, the mouse moving: not play");
-    EXPECT(!run(5, true, 0, 0) && !run(1, true, 0.1, 0) && !run(60, true, 0, 0), "a cutscene sets the aim once: not play");
-    EXPECT(run(10, true, 0.5, 9) == 10, "the aim follows the mouse: play at once");
-    EXPECT(run(600, true, 0, 0) == 600, "standing still is play");
-    EXPECT(run(1, true, 0, 90) == 1 && run(5, true, 6, 90) == 5, "a flick from rest is play, the aim a view late");
-    EXPECT(run(8, true, 0, 30) == 8 && run(10, true, 0.5, 9) == 10, "a hitch in play is play");
-    run(12, true, 0, 30);
-    EXPECT(!run(100, true, 0, 30) && !run(100, true, 0, 0), "an inventory: not play until it closes");
-    EXPECT(run(5, true, -0.5, -9) == 5, "closed");
-    c.reset();
-    EXPECT(!run(11, true, 0.4, 0) && run(50, true, 0.4, 0) >= 48, "a controller's stick: play after a moment");
 }
 
 void test_game() {
@@ -497,7 +313,7 @@ void test_game() {
     refuses("a camera away from the aim", [](Game& g) { g.sway = 9; }, kViewNotPlayer);
     refuses("no player", [](Game& g) { Game::put(g.controller, 0x2f0, static_cast<std::uint8_t*>(nullptr)); }, kViewNotPlayer);
     refuses("third person", [](Game& g) { g.body[0x25d] = 0; }, kViewHands);
-    refuses("a part about to be made again", [](Game& g) { g.part[kRenderState] = 0x83; }, kViewHands);
+    refuses("a part about to be made again", [](Game& g) { g.part[kBuild.render_state] = 0x83; }, kViewHands);
     refuses("a weapon sent another way", [](Game& g) { Game::put(g.weapon, 0, g.odd_vtable); }, kViewHands);
     refuses("the mouse unwatched", [](Game& g) { g.channel_off(); }, kViewNoRead);
     refuses("the engine sends them again, unturned", [](Game& g) { g.engine_resends = true; }, kViewHands, true);
@@ -574,12 +390,6 @@ int recorded(const char* path) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    test_turn();
-    test_gain();
-    test_aim_time();
-    test_ledger();
-    test_pairing();
-    test_play();
     test_game();
     if (argc > 1) failures += recorded(argv[1]);
     if (!failures) std::printf("stalker2_turn_tests: all passed\n");
