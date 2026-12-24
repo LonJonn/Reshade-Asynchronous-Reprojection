@@ -1,4 +1,5 @@
 #include "addon/ui_probe.hpp"
+#include "shared/capture_key.hpp"
 #include "addon/game_cost.hpp"
 #include <reshade.hpp>
 #include <windows.h>
@@ -445,7 +446,7 @@ void shutdown() {
 
 void on_present(swapchain* chain, bool keys_on, std::uint64_t immediate_native) {
     if (immediate_native) g_immediate = immediate_native;
-    const bool down = keys_on && (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000) && (GetAsyncKeyState('D') & 0x8000);
+    const bool down = keys_on && capture_key_down();
     if (down && !g_key_down && g_state.load() == 0) g_state = 1;
     g_key_down = down;
     const int state = g_state.load();

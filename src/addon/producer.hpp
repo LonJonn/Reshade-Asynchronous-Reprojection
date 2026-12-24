@@ -225,7 +225,18 @@ private:
     std::atomic<std::int64_t> generated_qpc_{0};
     std::uint32_t generated_untaken_ = 0;     // calls since an image was last taken (generation_called)
     std::int64_t generated_refused_qpc_ = 0;  // the last call after giving up (0: not given up)
-    struct { std::uint32_t frames, marker, other, unmatched, unread, skipped, published; } gen_count_{};  // (generation_report)
+    struct { std::uint32_t frames, marker, other, unmatched, unread, skipped, published, waited; double wait_ms; } gen_count_{};  // (generation_report)
+    // The list a frame's pictures are copied on is frame generation's own, run on whatever queue and whenever it likes: the next present
+    // can well come first. So the GPU writes the frame's number here once it is past the copies (WriteBufferImmediate), and a present
+    // hands over only a frame whose number is there.
+    static constexpr int kMarkers = 64;
+    Microsoft::WRL::ComPtr<ID3D12Resource> markers_;
+    volatile std::uint32_t* marker_values_ = nullptr;
+    std::uint32_t marker_counter_ = 0;
+    std::uint32_t slot_marker_[kSlots] = {};  // (0: its pictures are not all in)
+    std::int64_t slot_marked_qpc_[kSlots] = {};
+    bool ensure_markers();
+    bool marker_reached(int slot) const { return slot_marker_[slot] && marker_values_ && marker_values_[slot_marker_[slot] % kMarkers] == slot_marker_[slot]; }
     int generated_slot();             // the newest frame with all its pictures in, for this present
     int generated_frame(const float* clip_to_prev);  // the slot of the frame an image is made for
     void generation_report();

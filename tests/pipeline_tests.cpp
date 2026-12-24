@@ -439,9 +439,37 @@ int main(int argc, char** argv) {
                 renderer.take_generated(false);
                 EXPECT(!renderer.read_back(20, b, bw, bh), "frame generation: its textures go once it is not wanted");
             }
+            // As in a game (S.T.A.L.K.E.R. 2, 24 December 2026): frame generation's list on a queue of its own, not run yet when the next
+            // present comes. The frame waits for a later one, and then has its own pictures.
+            {
+                ComPtr<ID3D12CommandQueue> own;
+                const D3D12_COMMAND_QUEUE_DESC qd{D3D12_COMMAND_LIST_TYPE_DIRECT, 0, D3D12_COMMAND_QUEUE_FLAG_NONE, 0};
+                game->CreateCommandQueue(&qd, IID_PPV_ARGS(&own));
+                ComPtr<ID3D12CommandAllocator> own_alloc;
+                game->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&own_alloc));
+                ComPtr<ID3D12GraphicsCommandList> own_list;
+                game->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, own_alloc.Get(), nullptr, IID_PPV_ARGS(&own_list));
+                ComPtr<ID3D12Fence> hold;
+                game->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&hold));
+                const Camera c = turned(0.025f);
+                open();
+                draw(153, c);
+                run_list();
+                producer.generation_called();
+                producer.on_generated(c.clip_to_prev_clip, 1, 1, gen.Get(), kRead, backbuffer.Get(), D3D12_RESOURCE_STATE_PRESENT, own_list.Get());
+                own_list->Close();
+                own->Wait(hold.Get(), 1);
+                ID3D12CommandList* own_lists[] = {own_list.Get()};
+                own->ExecuteCommandLists(1, own_lists);
+                own->Signal(hold.Get(), 2);
+                EXPECT(present(gen.Get()) == 0 && ready_slot(153) < 0, "frame generation: a frame the GPU has not finished is not handed over");
+                hold->Signal(1);
+                while (hold->GetCompletedValue() < 2) Sleep(1);
+                EXPECT(present(gen.Get()) == 154 && ready_slot(153) >= 0, "frame generation: it is at the next present once finished");
+            }
             // 6x: five pictures, one call each, no camera step given (the marker's frame then): 1, 3 and 5 kept, handed over after the last.
             open();
-            draw(153, turned(0.03f));
+            draw(154, turned(0.03f));
             for (std::uint32_t n = 1; n <= 5; ++n) {
                 if (n == 5) { run_list(); EXPECT(present(gen.Get()) == 0, "frame generation 6x: not before the last picture"); open(); }
                 producer.generation_called();
@@ -449,7 +477,7 @@ int main(int argc, char** argv) {
             }
             run_list();
             present(gen.Get());
-            const int s6 = ready_slot(153);
+            const int s6 = ready_slot(154);
             EXPECT(s6 >= 0 && sh.slots[s6].generated == 3 && sh.slots[s6].per_frame == 5 && sh.slots[s6].gen_index[0] == 1 && sh.slots[s6].gen_index[1] == 3 &&
                        sh.slots[s6].gen_index[2] == 5, "frame generation 6x: pictures 1, 3 and 5 kept");
             // Calls whose pictures cannot be taken: given up, the presents hand the frames over as without frame generation.
@@ -457,9 +485,9 @@ int main(int argc, char** argv) {
             for (int i = 0; i < 260; ++i) refused += !producer.generation_called();
             EXPECT(refused >= 50 && !producer.generation_active(), "frame generation: given up where nothing can be taken (%d)", refused);
             open();
-            draw(154, still);
+            draw(155, still);
             run_list();
-            EXPECT(present(backbuffer.Get()) == 155 && ready_slot(154) >= 0 && sh.slots[ready_slot(154)].generated == 0, "frame generation off: the presents hand over again");
+            EXPECT(present(backbuffer.Get()) == 156 && ready_slot(155) >= 0 && sh.slots[ready_slot(155)].generated == 0, "frame generation off: the presents hand over again");
             EXPECT(game->GetDeviceRemovedReason() == S_OK && renderer.device()->GetDeviceRemovedReason() == S_OK, "frame generation: both devices fine");
         }
 

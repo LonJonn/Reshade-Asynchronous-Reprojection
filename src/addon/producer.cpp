@@ -121,6 +121,9 @@ bool Producer::attach(ID3D12Device* device) {
         // (and every other object made on it - the HUD, learned-point and motion passes with their heaps and copies, the timestamps:
         // kept, the new device's lists were handed the old device's. Each made again where it is first needed)
         if (ts_readback_ && ts_mapped_) ts_readback_->Unmap(0, nullptr);
+        if (markers_) markers_->Unmap(0, nullptr);
+        markers_.Reset(); marker_values_ = nullptr;
+        for (auto& marker : slot_marker_) marker = 0;
         ts_heap_.Reset(); ts_readback_.Reset(); ts_mapped_ = nullptr; ts_next_ = 0; ts_failed_ = false;
         ui_pending_.Reset(); ui_pending_valid_ = false; hudless_pending_.Reset(); hudless_age_ = 2;
         ui_alpha_.Reset(); ui_root_.Reset(); ui_pso_.Reset(); ui_pso_inverted_.Reset(); ui_heap_.Reset(); ui_ring_ = 0; ui_pass_failed_ = false;
@@ -163,6 +166,7 @@ int Producer::slot_for_frame(std::uint64_t frame, bool create) {
         m.hud_candidate = 0; m.hud_learned = 0;
         m.fp_depth[0] = m.fp_depth[1] = 0;
         m.generated = m.per_frame = m.gen_last = 0;
+        slot_marker_[i] = 0;
         return true;
     };
     for (int i = 0; i < kSlots; ++i) if (shared_->slots[i].state == kFree && claim(i, kFree)) return i;
@@ -189,6 +193,9 @@ int Producer::slot_for_frame(std::uint64_t frame, bool create) {
 
 void Producer::collect_retired() {
     if (!fence_) return;
+    // (frame generation's lists are not ordered with the presents the fence counts: nothing goes while one may still write)
+    for (int i = 0; i < kSlots && generation_active(); ++i)
+        if (shared_->slots[i].state == kWriting && shared_->slots[i].per_frame && !marker_reached(i)) return;
     const auto done = fence_->GetCompletedValue();
     for (auto it = retired_.begin(); it != retired_.end();) {
         if (it->after_fence <= done) {
@@ -526,6 +533,19 @@ void Producer::release_generated_if_idle() {
     generated_qpc_ = 0;
 }
 
+bool Producer::ensure_markers() {
+    if (markers_) return true;
+    D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = kMarkers * sizeof(std::uint32_t); bd.Height = 1;
+    bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&markers_)))) return false;
+    void* mapped = nullptr;
+    if (FAILED(markers_->Map(0, nullptr, &mapped))) { markers_.Reset(); return false; }
+    marker_values_ = static_cast<volatile std::uint32_t*>(mapped);
+    for (int i = 0; i < kMarkers; ++i) marker_values_[i] = 0;
+    return true;
+}
+
 bool Producer::generation_called() {
     std::lock_guard lock(mutex_);
     if (!shared_ || !take_generated || !shared_->settings.enabled || !ready() || !fence_) return false;
@@ -569,6 +589,8 @@ void Producer::on_generated(const float* clip_to_prev, std::uint32_t index, std:
                             ID3D12Resource* real, D3D12_RESOURCE_STATES real_state, ID3D12GraphicsCommandList* list) {
     std::lock_guard lock(mutex_);
     if (!ready() || !generation_active() || !image || !real || !list) return;
+    Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList2> list2;
+    if (!ensure_markers() || FAILED(list->QueryInterface(IID_PPV_ARGS(&list2)))) { ++gen_count_.skipped; return; }
     per_frame = std::max<std::uint32_t>(per_frame, 1);
     const int slot = generated_frame(clip_to_prev);
     if (slot < 0 || !shared_->slots[slot].camera.valid) { ++gen_count_.skipped; return; }
@@ -609,6 +631,13 @@ void Producer::on_generated(const float* clip_to_prev, std::uint32_t index, std:
     m.per_frame = per_frame;
     m.gen_last = index;
     generated_untaken_ = 0;
+    if (index == per_frame) {
+        slot_marker_[slot] = ++marker_counter_ ? marker_counter_ : ++marker_counter_;  // (never 0)
+        slot_marked_qpc_[slot] = qpc_now();
+        const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER write{markers_->GetGPUVirtualAddress() + (slot_marker_[slot] % kMarkers) * sizeof(std::uint32_t), slot_marker_[slot]};
+        const D3D12_WRITEBUFFERIMMEDIATE_MODE mode = D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT;  // (once all before it on the list is done)
+        list2->WriteBufferImmediate(1, &write, &mode);
+    }
     // (0x100 | picture << 16 | per frame << 24)
     push_event(shared_, kEvFrameGen, m.frame_id, 0x100 | (std::uint64_t(index) << 16) | (std::uint64_t(per_frame) << 24));
     if (index == per_frame && ++gen_count_.frames % 600 == 0) generation_report();
@@ -620,12 +649,14 @@ int Producer::generated_slot() {
     int slot = -1;
     for (int i = 0; i < kSlots; ++i) {
         const auto& m = shared_->slots[i];
-        if (m.state == kWriting && m.per_frame && m.gen_last == m.per_frame && m.tex[kBackbuffer].valid &&
-            (slot < 0 || m.frame_id > shared_->slots[slot].frame_id)) slot = i;
+        if (m.state != kWriting || !slot_marker_[i]) continue;
+        if (!marker_reached(i)) { ++gen_count_.waited; continue; }  // (the GPU is not there yet: a later present's)
+        if (slot < 0 || m.frame_id > shared_->slots[slot].frame_id) slot = i;
     }
     push_event(shared_, kEvPresent, slot >= 0 ? shared_->slots[slot].frame_id : 0, slot >= 0 ? 4 : 0);
     if (slot < 0) return -1;
     ++gen_count_.published;
+    gen_count_.wait_ms += 1000.0 * double(qpc_now() - slot_marked_qpc_[slot]) / double(shared_->qpc_frequency);
     for (int i = 0; i < kSlots; ++i)
         if (i != slot && shared_->slots[i].state == kWriting && shared_->slots[i].frame_id < shared_->slots[slot].frame_id)
             InterlockedExchange(&shared_->slots[i].state, kFree);
@@ -634,10 +665,11 @@ int Producer::generated_slot() {
 }
 
 void Producer::generation_report() {
-    char text[320];
+    char text[400];
     std::snprintf(text, sizeof(text), "FrameWarp: frame generation - %u frames with their pictures in, %u handed over; paired by the present marker and the camera %u, "
-                  "by the camera alone %u, the camera agreeing with none %u, no camera to compare %u; pictures not taken %u",
-                  gen_count_.frames, gen_count_.published, gen_count_.marker, gen_count_.other, gen_count_.unmatched, gen_count_.unread, gen_count_.skipped);
+                  "by the camera alone %u, the camera agreeing with none %u, no camera to compare %u; pictures not taken %u; handed over %.1f ms after the last was asked for, %u presents too early for it",
+                  gen_count_.frames, gen_count_.published, gen_count_.marker, gen_count_.other, gen_count_.unmatched, gen_count_.unread, gen_count_.skipped,
+                  gen_count_.published ? gen_count_.wait_ms / gen_count_.published : 0.0, gen_count_.waited);
     if (log_line) log_line(text);
 }
 

@@ -169,7 +169,7 @@ Without one for the game, the tab says so. See [docs/game-adapters.md](docs/game
 | **Reset camera model** | Re-learns how the game's camera responds to mouse input. |
 | **Debug strip** | Draws a top-left indicator for every presented frame. |
 | **Show the mask** | Tints the active no-warp mask (magenta = kept still; green = learned HUD still learning). |
-| **Record detailed diagnostics** | Off by default. Enables routine logs, CSV recordings, and hotkeys: **Ctrl+Shift+M** (mark), **Ctrl+Shift+D** (capture frames), **Ctrl+Shift+F8** (record sequence). |
+| **Record detailed diagnostics** | Off by default. Enables routine logs, CSV recordings, and hotkeys: **Ctrl+Shift+M** (mark), **Ctrl+Shift+D** or **F10** (capture frames), **Ctrl+Shift+F8** (record sequence). |
 | **Even pacing (controller)** | On by default. Paces right-stick rotation to stick input fitted against the game's camera rather than frame arrival times. |
 | **Rotation extrapolation**, **Max extrapolation (ms)**, **Manual mouse gain** | Fine-tuning for residual rotation extrapolation and manual mouse gain/delay override. |
 | **Automatic present lead** / **Present lead (ms)** | On by default (manual initial value 6 ms). Adjusts how early each refresh starts so it reaches the vblank with the freshest camera. |

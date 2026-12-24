@@ -1,10 +1,10 @@
 #include "presenter/loop_state.hpp"
+#include "shared/capture_key.hpp"
 
 namespace fw::presenter {
 
 void LoopState::poll_generation_capture(const Settings& settings) {
-    const auto down = [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; };
-    const bool dump_down = settings.record_diagnostics != 0 && down(VK_CONTROL) && down(VK_SHIFT) && down('D');
+    const bool dump_down = settings.record_diagnostics != 0 && capture_key_down();
     const double now = now_seconds();
     if (dump_down && !g_app.dump_was_down && now >= fg_capture_until) {
         fg_capture_from = now + 0.7;
@@ -25,7 +25,7 @@ int LoopState::handle_capture_keys(const Settings& settings) {
     // Ctrl+Shift+D (development): saves the newest game frame, the warped output, the upscaler's output,
     // depth, motion vectors, the motion analysis and the masks (half-float RGBA, 8-byte header: width,
     // height) to captures\.
-    const bool dump_down = keys_on && (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000) && (GetAsyncKeyState('D') & 0x8000);
+    const bool dump_down = keys_on && capture_key_down();
     // The key keeps the current game frame's picture, depth and motion vectors on the GPU (quick), and the
     // next game frame's too; the capture itself is written on the one after, together with the two kept
     // ("prev2_", "prev_"): three consecutive game frames, and their cameras (_cameras.txt). (Reading

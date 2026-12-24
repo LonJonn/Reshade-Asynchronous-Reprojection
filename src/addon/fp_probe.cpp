@@ -1,4 +1,5 @@
 #include "addon/fp_probe.hpp"
+#include "shared/capture_key.hpp"
 #include "addon/diag.hpp"
 #include "addon/fp_capture.hpp"
 #include "addon/producer.hpp"
@@ -449,7 +450,7 @@ void press() { g_pressed = true; }
 
 void on_present(command_queue* queue, bool keys_on) {
     if (!queue || queue->get_device()->get_api() != device_api::d3d12) return;
-    const bool down = keys_on && (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000) && (GetAsyncKeyState('D') & 0x8000);
+    const bool down = keys_on && capture_key_down();
     const bool pressed = (down && !g_key_down) || g_pressed.exchange(false);
     g_key_down = down;
     if (!g_on) return;
