@@ -4,6 +4,7 @@
 // the final blit. Latewarp evaluation is recorded between ingest() and present().
 #include "presenter/hud_learn_rules.hpp"
 #include "presenter/fill_behind.hpp"
+#include "presenter/generated_picture.hpp"
 #include "shared/fill_rule.hpp"
 #include "presenter/latewarp12.hpp"
 #include "shared/protocol.hpp"
@@ -46,6 +47,7 @@ struct IngestedSource {
     // (E070: and taken in while take_generated is on: kPGen0 + i, the game's number gen_index[i])
     int generated = 0, per_frame = 0;
     int gen_index[kMaxGenerated] = {};
+    float generated_back() const { return per_frame > 0 && generated > 0 ? 1.0f - float(gen_index[0]) / float(per_frame + 1) : 0.0f; }  // (how far the first lies back to the frame before)
     // HUD learning (the add-on's hud_learn): where the final picture differs from a copy taken at a candidate point.
     bool has_probe = false;
     std::uint32_t hud_candidate = 0;
@@ -138,6 +140,13 @@ public:
     // The last frame's in the inputs' place, the no-warp mask left only where nothing is known (the hands are in the UI layer). false: none, `in` as it was.
     bool use_filled(const IngestedSource& src, LatewarpInputs& in) const;
     void skip_filled() { filled_ = false; fill_.forget(); }  // (this frame has none)
+    // E070: the picture the game's frame generation made before this frame got ready for the warp (generated_picture.hpp), and the scenery
+    // behind the hands filled in it too - before fill_behind_hands for the frame itself. false: not to be shown.
+    bool prepare_generated(const IngestedSource& src, const float clip_to_prev_clip[16], float scale_x, float scale_y, bool depth_inverted, bool fill, bool tight);
+    ID3D12Resource* generated_cover() const { return generated_ready_ ? generated_.cover() : nullptr; }
+    void use_generated(LatewarpInputs& in) const;         // in the frame's own place
+    bool use_generated_filled(LatewarpInputs& in) const;  // ...and its fill, as use_filled
+    const std::string& generated_note() const { return generated_.note(); }
     void release_filled();                                   // (switched off)
     const std::string& fill_note() const { return fill_.note(); }
     // Blits the warped output (or the unwarped private backbuffer) to the swapchain and presents.
@@ -423,7 +432,8 @@ public:
     void stash_source(int set = 0, bool hudless = false);
     // The capture's copies released once it is written (8 textures at output and render size).
     void release_stash();
-    void take_generated(bool on);  // (E070: the pictures of the game's frame generation taken in with each frame; off: their textures go)
+    enum TakeGenerated { kTakeNone, kTakeOne, kTakeAll };
+    void take_generated(TakeGenerated what);  // (E070: the pictures of the game's frame generation taken in with each frame: the one nearest the middle, or all; none: their textures go)
     // The presenter's textures, largest first (name WxH MB), and their total; for the log.
     std::string memory_report();
 private:
@@ -510,6 +520,8 @@ private:
     ComPtr<ID3D12PipelineState> cs_hudless_clear_, cs_hudless_trust_, cs_hudless_count_, cs_hudless_score_, cs_layer_hud_, cs_layer_check_clear_, cs_layer_check_, cs_layer_keep_, cs_obj_join_init_, cs_obj_join_, cs_obj_join_final_, cs_still_, cs_hold_fill_, cs_grow_init_, cs_grow_clear_, cs_grow_, cs_grow_final_;
     bool viewmodel_ = false;  // set_viewmodel
     FillBehind fill_;
+    GeneratedPicture generated_;
+    bool generated_ready_ = false, generated_filled_ = false;
     bool filled_ = false;     // (fill_ holds the frame last taken in)
     float vm_range_[2] = {0, 0};  // (the first-person depth range of the frame last taken in - take_viewmodel)
     bool vm_character_ = false;   // (the last analysis took the viewmodel mask as the character - viewmodel_character)
@@ -563,7 +575,7 @@ private:
     UINT64 bench_value_ = 0;
     float last_present_call_ms_ = 0;
     std::int64_t last_submit_qpc_ = 0;
-    bool take_generated_ = false;
+    TakeGenerated take_generated_ = kTakeNone;
     ComPtr<ID3D12Resource> hud_counts_, hud_readback_, scene_fit_, scene_stamps_readback_, hud_gate_args_;
     std::uint32_t hud_count_scale_[kRing] = {};  // (the camera check's counts per pixel counted - see build_no_warp_mask)
     // The game's HUD layer checked (cs_layer_check): 0 not yet, 1 a HUD (trusted: a frame without it shows no HUD), 2 not

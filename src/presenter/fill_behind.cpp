@@ -374,7 +374,9 @@ bool FillBehind::pipelines(ID3D12Device* device, const Compile& compile) {
     return true;
 }
 
-bool FillBehind::textures(ID3D12Device* device, const Frame& f, const Retire& retire) {
+bool FillBehind::textures(ID3D12Device* device, const Frame& f, const Retire& retire, bool aside) {
+    const unsigned set = aside;
+    const bool had = have_;
     const auto c = f.hudless->GetDesc(), z = f.depth->GetDesc(), u = f.ui->GetDesc();
     auto make = [&](Texture& t, UINT64 w, UINT h, DXGI_FORMAT format) {
         if (t) {
@@ -398,46 +400,54 @@ bool FillBehind::textures(ID3D12Device* device, const Frame& f, const Retire& re
     const UINT th = (c.Height + kTile - 1) / kTile;
     // (the game's own layer made anew, in the picture's precision; the coverage grown only where it ends at the hands)
     const DXGI_FORMAT layer = !f.own_layer ? u.Format : c.Format == DXGI_FORMAT_R8G8B8A8_UNORM ? c.Format : DXGI_FORMAT_R16G16B16A16_FLOAT;
-    if (!f.tight && grown_) { retire(grown_); grown_.Reset(); }
-    bool ok = make(ui_, c.Width, c.Height, layer) && (!f.tight || make(grown_, c.Width, c.Height, DXGI_FORMAT_R8_UNORM)) && make(shown_, c.Width, c.Height, c.Format) &&
-              make(light_, tw, th, DXGI_FORMAT_R16G16B16A16_FLOAT) && make(gain_, tw, th, DXGI_FORMAT_R16G16B16A16_FLOAT);
-    for (int i = 0; i < 2 && ok; ++i)
+    if (!f.tight && grown_[set]) { retire(grown_[set]); grown_[set].Reset(); }
+    bool ok = make(ui_[set], c.Width, c.Height, layer) && (!f.tight || make(grown_[set], c.Width, c.Height, DXGI_FORMAT_R8_UNORM)) && make(shown_[set], c.Width, c.Height, c.Format) &&
+              make(light_[set], tw, th, DXGI_FORMAT_R16G16B16A16_FLOAT) && make(gain_[set], tw, th, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    for (int i = aside ? 2 : 0; i < (aside ? 3 : 2) && ok; ++i)
         ok = make(colour_[i], c.Width, c.Height, c.Format) && make(unseen_[i], c.Width, c.Height, DXGI_FORMAT_R8_UNORM) &&
              make(hidden_[i], c.Width, c.Height, DXGI_FORMAT_R8_UNORM) && make(depth_[i], z.Width, z.Height, DXGI_FORMAT_R32_FLOAT);
     if (!ok) { release(retire); note_ = "its textures could not be made"; }
+    else if (aside) have_ = had;  // (what is remembered is in the other set)
     return ok;
 }
 
 void FillBehind::release(const Retire& retire) {
-    Texture* const all[] = {colour_, colour_ + 1, unseen_, unseen_ + 1, hidden_, hidden_ + 1, depth_, depth_ + 1,
-                            std::addressof(ui_), std::addressof(shown_), std::addressof(light_), std::addressof(gain_), std::addressof(grown_)};
+    release_aside(retire);
+    Texture* const all[] = {colour_, colour_ + 1, unseen_, unseen_ + 1, hidden_, hidden_ + 1, depth_, depth_ + 1, ui_, shown_, light_, gain_, grown_};
     for (Texture* t : all)
         if (*t) { retire(*t); t->Reset(); }
     have_ = false;
 }
+void FillBehind::release_aside(const Retire& retire) {
+    for (Texture* t : {colour_ + 2, unseen_ + 2, hidden_ + 2, depth_ + 2, ui_ + 1, shown_ + 1, light_ + 1, gain_ + 1, grown_ + 1})
+        if (*t) { retire(*t); t->Reset(); }
+}
 
-bool FillBehind::run(ID3D12Device* device, ID3D12GraphicsCommandList* list, const Frame& f, const Compile& compile, const Retire& retire) {
-    if (!f.hudless || !f.frame || !f.ui || !f.depth || !f.cover || !f.depth_rect[2] || !f.depth_rect[3]) { note_ = "missing inputs"; have_ = false; return false; }
+bool FillBehind::run(ID3D12Device* device, ID3D12GraphicsCommandList* list, const Frame& f, const Compile& compile, const Retire& retire, bool aside) {
+    const unsigned set = aside;
+    if (aside && (!have_ || f.cut)) { note_ = "nothing remembered yet"; return false; }  // (it only reads what is remembered)
+    const bool had = have_;
+    if (!f.hudless || !f.frame || !f.ui || !f.depth || !f.cover || !f.depth_rect[2] || !f.depth_rect[3]) { note_ = "missing inputs"; if (!aside) have_ = false; return false; }
     const auto c = f.hudless->GetDesc(), b = f.frame->GetDesc(), u = f.ui->GetDesc(), m = f.cover->GetDesc(), z = f.depth->GetDesc();
     auto same = [&](const D3D12_RESOURCE_DESC& d) { return d.Width == c.Width && d.Height == c.Height; };
     if (!same(b) || !same(u) || !same(m) || z.Format != DXGI_FORMAT_R32_FLOAT || (u.Format == DXGI_FORMAT_R8_UNORM && !f.own_layer) ||
-        f.depth_rect[0] + f.depth_rect[2] > z.Width || f.depth_rect[1] + f.depth_rect[3] > z.Height) { note_ = "sizes or formats"; have_ = false; return false; }
+        f.depth_rect[0] + f.depth_rect[2] > z.Width || f.depth_rect[1] + f.depth_rect[3] > z.Height) { note_ = "sizes or formats"; if (!aside) have_ = false; return false; }
     Constants k{};
     std::memcpy(k.to_prev, f.clip_to_prev, sizeof(k.to_prev));
     const bool camera = invert(f.clip_to_prev, k.from_prev);
-    if (!pipelines(device, compile) || !textures(device, f, retire)) { have_ = false; return false; }
+    if (!pipelines(device, compile) || !textures(device, f, retire, aside)) { have_ = aside && had && colour_[0]; return false; }
 
-    const unsigned was = now_;
-    now_ ^= 1;
+    const unsigned was = now_, now = aside ? 2 : now_ ^ 1;
+    if (!aside) now_ = now;
     k.size[0] = UINT(c.Width); k.size[1] = c.Height;
     k.flags = (f.depth_inverted ? 1u : 0u) | (have_ && camera && !f.cut ? 2u : 0u) | (u.Format == DXGI_FORMAT_R8_UNORM ? 4u : 0u) | (f.own_layer ? 8u : 0u);
     std::memcpy(k.ext, f.depth_rect, sizeof(k.ext));
     // The frame's own pictures copied, the hands' part of them written over.
-    std::vector<std::pair<ID3D12Resource*, ID3D12Resource*>> copies = {{colour_[now_].Get(), f.hudless}, {shown_.Get(), f.hudless}, {depth_[now_].Get(), f.depth}};
+    std::vector<std::pair<ID3D12Resource*, ID3D12Resource*>> copies = {{colour_[now].Get(), f.hudless}, {shown_[set].Get(), f.hudless}, {depth_[now].Get(), f.depth}};
     std::vector<D3D12_RESOURCE_BARRIER> x;
-    std::vector<ID3D12Resource*> sources = {f.hudless, f.depth}, own = {unseen_[now_].Get(), hidden_[now_].Get(), light_.Get(), gain_.Get()};
-    if (f.own_layer) own.push_back(ui_.Get());
-    else { copies.push_back({ui_.Get(), f.ui}); sources.push_back(f.ui); }
+    std::vector<ID3D12Resource*> sources = {f.hudless, f.depth}, own = {unseen_[now].Get(), hidden_[now].Get(), light_[set].Get(), gain_[set].Get()};
+    if (f.own_layer) own.push_back(ui_[set].Get());
+    else { copies.push_back({ui_[set].Get(), f.ui}); sources.push_back(f.ui); }
     for (const auto& p : copies) x.push_back(change(p.first, kRead, D3D12_RESOURCE_STATE_COPY_DEST));
     for (ID3D12Resource* r : sources) x.push_back(change(r, kRead, D3D12_RESOURCE_STATE_COPY_SOURCE));
     list->ResourceBarrier(UINT(x.size()), x.data());
@@ -446,7 +456,7 @@ bool FillBehind::run(ID3D12Device* device, ID3D12GraphicsCommandList* list, cons
     for (const auto& p : copies) x.push_back(change(p.first, D3D12_RESOURCE_STATE_COPY_DEST, kWrite));
     for (ID3D12Resource* r : sources) x.push_back(change(r, D3D12_RESOURCE_STATE_COPY_SOURCE, kRead));
     for (ID3D12Resource* r : own) x.push_back(change(r, kRead, kWrite));
-    if (f.tight) x.push_back(change(grown_.Get(), kRead, kWrite));
+    if (f.tight) x.push_back(change(grown_[set].Get(), kRead, kWrite));
     list->ResourceBarrier(UINT(x.size()), x.data());
 
     // (a table per frame in flight)
@@ -456,8 +466,8 @@ bool FillBehind::run(ID3D12Device* device, ID3D12GraphicsCommandList* list, cons
     auto gpu = heap_->GetGPUDescriptorHandleForHeapStart();
     cpu.ptr += SIZE_T(table_) * kViews * step;
     gpu.ptr += UINT64(table_) * kViews * step;
-    for (ID3D12Resource* r : {f.frame, f.ui, f.tight ? grown_.Get() : f.cover, colour_[was].Get(), unseen_[was].Get(), depth_[was].Get(), f.depth, hidden_[was].Get(), f.cover}) { device->CreateShaderResourceView(r, nullptr, cpu); cpu.ptr += step; }
-    for (ID3D12Resource* r : {colour_[now_].Get(), unseen_[now_].Get(), depth_[now_].Get(), ui_.Get(), hidden_[now_].Get(), shown_.Get(), light_.Get(), gain_.Get(), f.tight ? grown_.Get() : unseen_[now_].Get()}) { device->CreateUnorderedAccessView(r, nullptr, nullptr, cpu); cpu.ptr += step; }
+    for (ID3D12Resource* r : {f.frame, f.ui, f.tight ? grown_[set].Get() : f.cover, colour_[was].Get(), unseen_[was].Get(), depth_[was].Get(), f.depth, hidden_[was].Get(), f.cover}) { device->CreateShaderResourceView(r, nullptr, cpu); cpu.ptr += step; }
+    for (ID3D12Resource* r : {colour_[now].Get(), unseen_[now].Get(), depth_[now].Get(), ui_[set].Get(), hidden_[now].Get(), shown_[set].Get(), light_[set].Get(), gain_[set].Get(), f.tight ? grown_[set].Get() : unseen_[now].Get()}) { device->CreateUnorderedAccessView(r, nullptr, nullptr, cpu); cpu.ptr += step; }
     ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
     list->SetDescriptorHeaps(1, heaps);
     list->SetComputeRootSignature(root_.Get());
@@ -472,7 +482,7 @@ bool FillBehind::run(ID3D12Device* device, ID3D12GraphicsCommandList* list, cons
     if (f.own_layer) pass(kLayerPass, k.size[0], k.size[1]);
     if (f.tight) {
         pass(kGrowPass, k.size[0], k.size[1]);
-        const auto grown = change(grown_.Get(), kWrite, kRead);
+        const auto grown = change(grown_[set].Get(), kWrite, kRead);
         list->ResourceBarrier(1, &grown);
     }
     pass(kDepthPass, k.ext[2], k.ext[3]);

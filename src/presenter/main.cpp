@@ -538,7 +538,7 @@ void LoopState::run() {
         if (frame_generation) poll_generation_capture(settings);
         else fg_capture_from = fg_capture_until = 0;
         const bool fg_capture = frame_generation && now_seconds() < fg_capture_until;
-        renderer.take_generated(fg_capture);
+        renderer.take_generated(fg_capture ? Renderer::kTakeAll : Renderer::kTakeNone);
         auto generation_aside = [&]() { return frame_generation && !fg_capture; };
         const bool paced = wait_for_refresh(settings, generation_aside(), latewarp_aside);
         if (!renderer.session_open(sh.session)) {

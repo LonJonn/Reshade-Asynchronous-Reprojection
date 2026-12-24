@@ -42,14 +42,17 @@ public:
     using Retire = std::function<void(Microsoft::WRL::ComPtr<ID3D12Resource>&)>;
 
     // Records the fill for this frame. false: not done (note() says why), result() is not of this frame.
-    bool run(ID3D12Device* device, ID3D12GraphicsCommandList* list, const Frame& f, const Compile& compile, const Retire& retire);
+    // aside (E070): a picture in between, made by the game's frame generation - before the frame that follows it is given. It is filled from
+    // what is remembered (clip_to_prev: its own step to the frame before) and nothing is remembered of it.
+    bool run(ID3D12Device* device, ID3D12GraphicsCommandList* list, const Frame& f, const Compile& compile, const Retire& retire, bool aside = false);
     // For Latewarp in the frame's own textures' place, in NON_PIXEL_SHADER_RESOURCE.
-    ID3D12Resource* hudless() const { return shown_.Get(); }
-    ID3D12Resource* ui() const { return ui_.Get(); }
-    ID3D12Resource* depth() const { return depth_[now_].Get(); }
-    ID3D12Resource* unseen() const { return unseen_[now_].Get(); }  // the no-warp mask that is left (R8, the picture's size)
+    ID3D12Resource* hudless(bool aside = false) const { return shown_[aside].Get(); }
+    ID3D12Resource* ui(bool aside = false) const { return ui_[aside].Get(); }
+    ID3D12Resource* depth(bool aside = false) const { return depth_[aside ? 2 : now_].Get(); }
+    ID3D12Resource* unseen(bool aside = false) const { return unseen_[aside ? 2 : now_].Get(); }  // the no-warp mask that is left (R8, the picture's size)
     void forget() { have_ = false; }      // the next frame starts without a frame before it
     void release(const Retire& retire);   // the textures given back (about 130 MB at 3440x1440)
+    void release_aside(const Retire& retire);
     bool allocated() const { return colour_[0] != nullptr; }
     const std::string& note() const { return note_; }
     static const char* shaders();         // (all entry points cs_5_1)
@@ -57,13 +60,13 @@ public:
 private:
     using Texture = Microsoft::WRL::ComPtr<ID3D12Resource>;
     bool pipelines(ID3D12Device* device, const Compile& compile);
-    bool textures(ID3D12Device* device, const Frame& f, const Retire& retire);
+    bool textures(ID3D12Device* device, const Frame& f, const Retire& retire, bool aside);
 
-    static constexpr unsigned kPasses = 7, kTables = 4, kViews = 18;
+    static constexpr unsigned kPasses = 7, kTables = 8, kViews = 18;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_[kPasses];
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap_;
-    Texture colour_[2], unseen_[2], hidden_[2], depth_[2], ui_, shown_, light_, gain_, grown_;
+    Texture colour_[3], unseen_[3], hidden_[3], depth_[3], ui_[2], shown_[2], light_[2], gain_[2], grown_[2];  // (the last of each: aside)
     unsigned now_ = 0, table_ = 0;
     bool have_ = false, failed_ = false;
     std::string note_;

@@ -11,6 +11,9 @@
 //   (a prefix without a frame.f16: a frame without HUD)
 //   frame <path prefix> <camera file> <which> <basis: 12>    a new game frame; which: prev2 | prev | current (the camera file's names);
 //                                                            basis: position, right, up, forward
+//   made <file>                                             before `frame`: the picture frame generation made before it (halfway to the last frame)
+//   show made | real                                         which of the two the warps after it start from (the target stays: relative to the real frame)
+//   aim <basis: 12> | aim none                               the warps after it go to this camera, not to one relative to the frame
 //   crop <x> <y> <w> <h>                                     only this part of the warped pictures is written (w 0: all)
 //   dump <name> <n>                                          Renderer::read_back's texture n written
 //   fill_time <n>                                            GPU time of the scenery fill (set fill 1), n in a row
@@ -264,6 +267,7 @@ public:
         std::memcpy(cam.clip_to_prev_clip, c.back, 64);
         cam.mvec_scale[0] = c.mv[0]; cam.mvec_scale[1] = c.mv[1];
         cam.jitter[0] = c.proj[8] / 2 * float(dw_); cam.jitter[1] = -c.proj[9] / 2 * float(dh_);
+        before_ = basis_;
         basis_ = {{b[0], b[1], b[2]}, normalize(Vec3{b[3], b[4], b[5]}), normalize(Vec3{b[6], b[7], b[8]}), normalize(Vec3{b[9], b[10], b[11]})};
         for (int i = 0; i < 3; ++i) { cam.pos[i] = float(b[i]); cam.right[i] = float(b[3 + i]); cam.up[i] = float(b[6 + i]); cam.fwd[i] = float(b[9 + i]); }
         cam.fov = 2 * std::atan(1 / c.proj[0]); cam.aspect = float(w_) / float(h_);
@@ -284,12 +288,24 @@ public:
         g_lap.end("mask");
         const std::uint64_t id = ++frame_id_;
         ID3D12GraphicsCommandList* l = g_.list.Get();
+        ComPtr<ID3D12Resource> gt;
+        if (!made_.empty()) gt = upload_picture(g_, load(made_));
+        const bool with_made = !made_.empty();
+        made_.clear();
+        generation_ = generation_ || with_made;  // (from then on every frame comes as the game gives it with frame generation on)
+        renderer_.take_generated(with_made ? Renderer::kTakeOne : Renderer::kTakeNone);
         const auto common = D3D12_RESOURCE_STATE_COMMON;
         producer_.on_constants(id, cam);
         producer_.on_tag(id, kDepth, dt.Get(), common, 0, 0, dw_, dh_, l);
         producer_.on_tag(id, kMotion, mt.Get(), common, 0, 0, dw_, dh_, l);
         producer_.on_tag(id, kHudless, ht.Get(), common, 0, 0, w_, h_, l);
         if (cover) producer_.on_tag(id, kViewmodel, cover, common, 0, 0, w_, h_, l);
+        if (generation_) {
+            producer_.on_present_marker(id);
+            need(producer_.generation_called(), "frame generation");
+            producer_.on_generated(cam.clip_to_prev_clip, 1, 1, with_made ? gt.Get() : pt.Get(), common, pt.Get(), common, l);
+            g_.run();
+        }
         const auto token = producer_.begin_present(pt.Get(), l);
         need(SUCCEEDED(l->Close()), "the game's list");
         ID3D12CommandList* lists[] = {l};
@@ -312,6 +328,9 @@ public:
         source_ = renderer_.ingest(sh, slot);
         need(source_.valid && source_.has_hudless && source_.has_ui && source_.has_depth, "the frame taken in");
         renderer_.analyze_motion(source_, cam.clip_to_prev_clip, cam.mvec_scale[0], cam.mvec_scale[1], true, true, true, false, id, 0.0f, true);
+        made_ready_ = renderer_.prepare_generated(source_, cam.clip_to_prev_clip, cam.mvec_scale[0], cam.mvec_scale[1], true, fill_, false);
+        if (with_made) std::printf("made picture: %s%s\n", made_ready_ ? "ready" : "NOT ready - ", renderer_.generated_note().c_str());
+        made_shown_ = false;
         if (fill_ && !renderer_.fill_behind_hands(source_, cam.clip_to_prev_clip, true, false)) std::printf("not filled: %s\n", renderer_.fill_note().c_str());
         renderer_.submit_work();
         renderer_.wait_idle();
@@ -329,14 +348,17 @@ public:
         in.depth_inverted = true;
         CameraBasis to = apply_rotation(basis_, {0, 0, 1}, yaw, pitch, basis_.pos);
         to.pos = to.pos + to.right * side + to.fwd * ahead;
+        if (aimed_) to = aim_;
         NvidiaFramePrepInput np{};
         np.trusted_hud_layers = true; np.viewmodel_enabled = true; np.source_ui_from_hudless = source_.ui_from_hudless;
         np.exact_viewmodel_mask = renderer_.viewmodel_cover_mask(source_); np.color_rect = source_.color_rect;
+        if (made_shown_) { renderer_.use_generated(in); np.exact_viewmodel_mask = renderer_.generated_cover(); }
         prepare_nvidia_frame(in, np, log_);
-        if (fill_) need(renderer_.use_filled(source_, in), "the filled picture");
+        if (fill_ && !(made_shown_ ? renderer_.use_generated_filled(in) : renderer_.use_filled(source_, in))) { need(made_shown_, "the filled picture"); std::printf("the made picture: not filled\n"); }
+        const CameraBasis from = made_shown_ ? camera_between(before_, basis_, source_.generated_back()) : basis_;
         NvidiaSubmitInput si{};
         si.list = list; si.inputs = &in; si.first_eval = first_; si.module_logged = true;
-        si.target_view = view_matrix(to, basis_.pos); si.source_view = view_matrix(basis_, basis_.pos); si.projection = projection_;
+        si.target_view = view_matrix(to, basis_.pos); si.source_view = view_matrix(from, basis_.pos); si.projection = projection_;
         const auto done = submit_nvidia_frame(latewarp_, si);
         if (!done.warped) die("not warped: " + latewarp_.status());
         first_ = false;
@@ -356,6 +378,12 @@ public:
         save(out_ / (name + ".f16"), px, w, h);
         g_lap.end("writing");
     }
+    void aim(const double (*b)[12]) {
+        aimed_ = b != nullptr;
+        if (b) aim_ = {{(*b)[0], (*b)[1], (*b)[2]}, normalize(Vec3{(*b)[3], (*b)[4], (*b)[5]}), normalize(Vec3{(*b)[6], (*b)[7], (*b)[8]}), normalize(Vec3{(*b)[9], (*b)[10], (*b)[11]})};
+    }
+    void made(const std::string& file) { made_ = file; }
+    void show(bool made) { need(!made || made_ready_, "the made picture"); made_shown_ = made; first_ = true; }
     void crop(const Rect2& r) { need(r.x + r.w <= w_ && r.y + r.h <= h_, "the crop"); crop_ = r; }
     // A texture of the renderer's written out (read_back's numbers: 19 the HUD-less picture, 26 the UI layer).
     void dump(const std::string& name, int which) {
@@ -399,7 +427,10 @@ private:
     NvidiaHybridLogState log_{};
     IngestedSource source_{};
     Rect2 crop_{};
-    CameraBasis basis_{};
+    CameraBasis basis_{}, before_{};
+    std::string made_;
+    bool made_ready_ = false, made_shown_ = false, generation_ = false, aimed_ = false;
+    CameraBasis aim_{};
     Mat4 projection_{};
     std::uint64_t frame_id_ = 100;
     bool first_ = true, fill_ = false;
@@ -443,6 +474,13 @@ int wmain(int argc, wchar_t** argv) {
             s >> b;
             if (ok) bench->warp(a, yaw, pitch, side, ahead, b != "discard");
         } else if (what == "dump") { int which = 0; ok = bool(s >> a >> which); if (ok) bench->dump(a, which); }
+        else if (what == "made") { ok = bool(s >> a); if (ok) bench->made(a); }
+        else if (what == "aim") {
+            double b[12]; ok = true;
+            for (double& v : b) ok = ok && bool(s >> v);
+            bench->aim(ok ? &b : nullptr); ok = true;
+        }
+        else if (what == "show") { s >> a; ok = a == "made" || a == "real"; if (ok) bench->show(a == "made"); }
         else if (what == "fill_time") { int n = 0; ok = bool(s >> n); if (ok) bench->time_fill(n); }
         else if (what == "crop") { Rect2 r; ok = bool(s >> r.x >> r.y >> r.w >> r.h); if (ok) bench->crop(r); }
         else if (what == "cost") { s >> a; bench->cost(a.c_str()); }

@@ -70,6 +70,18 @@ inline double yaw_between(Vec3 a, Vec3 b, Vec3 up) {
 }
 inline double elevation(Vec3 fwd, Vec3 up) { return std::asin(std::clamp(dot(fwd, up), -1.0, 1.0)); }
 
+// The camera `back` of the way from b to a (a frame's step apart: straight between the axes is the same turn).
+inline CameraBasis camera_between(const CameraBasis& a, const CameraBasis& b, double back) {
+    CameraBasis c;
+    c.pos = b.pos + (a.pos - b.pos) * back;
+    c.fwd = normalize(b.fwd + (a.fwd - b.fwd) * back);
+    const Vec3 up = b.up + (a.up - b.up) * back;
+    c.up = normalize(up - c.fwd * dot(up, c.fwd));
+    c.right = cross(c.up, c.fwd);
+    if (dot(c.right, b.right) < 0) c.right = c.right * -1.0;
+    return c;
+}
+
 // Applies yaw about world up, then pitch about the (new) right axis, preserving roll.
 inline CameraBasis apply_rotation(const CameraBasis& c, Vec3 world_up, double yaw, double pitch, Vec3 pivot) {
     CameraBasis r = c;

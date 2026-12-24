@@ -1,4 +1,5 @@
 #include "presenter/renderer.hpp"
+#include "shared/camera_motion.hpp"
 #include "presenter/shaders.hpp"
 #include "presenter/output_effects.hpp"
 #include "presenter/pose.hpp"
@@ -406,6 +407,7 @@ std::vector<ShaderJob> shader_jobs() {
                                    {kShaders, "ps", "ps_5_0"}};
     for (const auto& k : kernels_of(kShadersX)) jobs.push_back({kShadersX, k, "cs_5_0"});
     for (const auto& k : kernels_of(FillBehind::shaders())) jobs.push_back({FillBehind::shaders(), k, "cs_5_1"});
+    for (const auto& k : kernels_of(GeneratedPicture::shaders())) jobs.push_back({GeneratedPicture::shaders(), k, "cs_5_1"});
     return jobs;
 }
 bool Renderer::bake_shaders(const std::wstring& file, std::string& report) {
@@ -3109,13 +3111,19 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
     }
     // The pictures the game's frame generation made before this frame, in order.
     out.per_frame = int(m.per_frame);
-    for (int i = 0; i < made && sources[kGen0 + i]; ++i) {
+    generated_ready_ = generated_filled_ = false;
+    int middle = 0;
+    for (int i = 1; i < made; ++i)
+        if (std::abs(2 * int(m.gen_index[i]) - int(m.per_frame) - 1) < std::abs(2 * int(m.gen_index[middle]) - int(m.per_frame) - 1)) middle = i;
+    for (int k = 0; k < (take_generated_ == kTakeOne ? std::min(made, 1) : made); ++k) {
+        const int i = take_generated_ == kTakeOne ? middle : k;
+        if (!sources[kGen0 + i]) break;
         const auto& g = m.tex[kGen0 + i];
-        const auto id = static_cast<PrivateId>(kPGen0 + i);
+        const auto id = static_cast<PrivateId>(kPGen0 + k);
         if (g.width != bb.width || g.height != bb.height || !ensure_private(id, bb.width, bb.height, colour_format(static_cast<DXGI_FORMAT>(g.format)))) break;
         convert(sources[kGen0 + i], static_cast<DXGI_FORMAT>(g.format), slot, kGen0 + i, id, bb.width, bb.height);
-        out.gen_index[i] = int(m.gen_index[i]);
-        out.generated = i + 1;
+        out.gen_index[k] = int(m.gen_index[i]);
+        out.generated = k + 1;
     }
     ingested_ = true;
     last_had_hudless_ = out.has_hudless;
@@ -3196,8 +3204,60 @@ bool Renderer::use_filled(const IngestedSource& src, LatewarpInputs& in) const {
     in.ui_premultiplied = true;
     return true;
 }
+bool Renderer::prepare_generated(const IngestedSource& src, const float clip_to_prev_clip[16], float scale_x, float scale_y, bool depth_inverted, bool fill, bool tight) {
+    generated_ready_ = generated_filled_ = false;
+    if (!src.valid || !src.generated || src.per_frame < 1 || !src.has_hudless || !src.has_ui || !src.has_depth || !src.has_motion || !private_[kPGen0].texture) return false;
+    for (const PrivateId id : {kPGen0, kPHudless, kPUi, kPDepth, kPMotion}) transition(private_[id], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    if (viewmodel_cover_mask(src)) transition(private_[kPVmCover], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    GeneratedPicture::Frame f;
+    f.picture = private_[kPGen0].texture.Get(); f.hudless = private_[kPHudless].texture.Get(); f.ui = private_[kPUi].texture.Get();
+    f.depth = private_[kPDepth].texture.Get(); f.motion = private_[kPMotion].texture.Get(); f.cover = viewmodel_cover_mask(src);
+    const Rect2& r = src.depth_rect;
+    const std::uint32_t rect[4] = {r.x, r.y, r.w, r.h};
+    std::memcpy(f.depth_rect, rect, sizeof(rect));
+    f.motion_scale[0] = scale_x; f.motion_scale[1] = scale_y;
+    f.back = src.generated_back();
+    f.depth_inverted = depth_inverted;
+    const auto go = [this](ComPtr<ID3D12Resource>& t) { retire_texture(t); };
+    generated_ready_ = generated_.run(device_.Get(), list_.Get(), f, [](const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, GeneratedPicture::shaders()); }, go);
+    // (its step to the frame before: the frame's own less the part back to it - the blend is the camera in between, see units.py in E070's run)
+    const M4 step = m4_from(clip_to_prev_clip);
+    M4 to_made{}, from_made{};
+    for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) to_made[i][j] = (i == j ? 1.0 - f.back : 0.0) + f.back * step[i][j];
+    if (generated_ready_ && fill && generated_.cover() && invert(to_made, from_made)) {
+        float back[16];
+        for (int i = 0; i < 4; ++i) {
+            const auto row = mul(from_made[i], step);
+            for (int j = 0; j < 4; ++j) back[i * 4 + j] = float(row[j]);
+        }
+        FillBehind::Frame b;
+        b.hudless = generated_.hudless(); b.frame = f.picture; b.ui = f.ui;
+        b.own_layer = !src.ui_from_hudless;
+        b.tight = tight;
+        b.depth = generated_.depth(); b.cover = generated_.cover();
+        std::memcpy(b.depth_rect, rect, sizeof(rect));
+        std::memcpy(b.clip_to_prev, back, sizeof(b.clip_to_prev));
+        b.depth_inverted = depth_inverted;
+        generated_filled_ = fill_.run(device_.Get(), list_.Get(), b, [](const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, FillBehind::shaders()); }, go, true);
+    }
+    ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
+    list_->SetDescriptorHeaps(1, heaps);  // (they have their own)
+    return generated_ready_;
+}
+void Renderer::use_generated(LatewarpInputs& in) const {
+    in.backbuffer = private_[kPGen0].texture.Get();
+    in.hudless = generated_.hudless();
+    in.depth = generated_.depth();
+}
+bool Renderer::use_generated_filled(LatewarpInputs& in) const {
+    if (!generated_filled_ || !in.no_warp_mask || in.no_warp_mask != generated_.cover() || in.ui != private_[kPUi].texture.Get()) return false;
+    in.hudless = fill_.hudless(true); in.ui = fill_.ui(true); in.depth = fill_.depth(true);
+    in.no_warp_mask = fill_.unseen(true);
+    in.ui_premultiplied = true;
+    return true;
+}
 void Renderer::release_filled() {
-    filled_ = false;
+    filled_ = generated_filled_ = false;
     if (fill_.allocated()) fill_.release([this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
 }
 
@@ -3359,10 +3419,17 @@ void Renderer::stash_source(int set, bool hudless) {
     wait_idle();
 }
 
-void Renderer::take_generated(bool on) {
-    if (take_generated_ == on) return;
-    take_generated_ = on;
-    if (!on) for (const PrivateId id : {kPGen0, kPGen1, kPGen2}) retire(id);
+void Renderer::take_generated(TakeGenerated what) {
+    if (take_generated_ == what) return;
+    take_generated_ = what;
+    if (what == kTakeAll) return;
+    retire(kPGen1); retire(kPGen2);
+    if (what == kTakeOne) return;
+    retire(kPGen0);
+    generated_ready_ = generated_filled_ = false;
+    const auto go = [this](ComPtr<ID3D12Resource>& t) { retire_texture(t); };
+    generated_.release(go);
+    fill_.release_aside(go);
 }
 
 void Renderer::release_stash() {
@@ -3416,9 +3483,16 @@ const Renderer::PrivateId Renderer::kCapture[] = {kPBackbuffer, kPOutput, kPScen
 
 bool Renderer::read_back(int which, std::vector<std::uint16_t>& pixels, std::uint32_t& w, std::uint32_t& h) {
     // (kPCount: a number no longer in use - the others keep theirs)
-    if (which < 0 || which >= int(std::size(kCapture)) || kCapture[which] == kPCount) return false;
-    auto& p = private_[kCapture[which]];
-    if (kCapture[which] == kPObject && !object_valid_) return false;
+    // (60-67: what was made of the generated picture - its cover, HUD-less picture and depth, with the scenery filled in: mask, picture, UI layer;
+    // the hands' motion a tile at a time, as measured and spread)
+    Private made;
+    if (which >= 60 && which <= 67 && generated_ready_ && (which < 63 || which > 65 || generated_filled_)) {
+        ID3D12Resource* const all[] = {generated_.cover(), generated_.hudless(), generated_.depth(), fill_.unseen(true), fill_.hudless(true), fill_.ui(true), generated_.tiles(), generated_.spread()};
+        made.texture = all[which - 60];
+        made.state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    } else if (which < 0 || which >= int(std::size(kCapture)) || kCapture[which] == kPCount) return false;
+    auto& p = made.texture ? made : private_[kCapture[which]];
+    if (!made.texture && kCapture[which] == kPObject && !object_valid_) return false;
     if (!p.texture) return false;
     wait_idle();
     const auto desc = p.texture->GetDesc();

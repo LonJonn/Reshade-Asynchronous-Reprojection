@@ -418,7 +418,7 @@ int main(int argc, char** argv) {
             EXPECT(present(backbuffer.Get()) == 0, "frame generation: the frame's own present after it hands nothing over");
             if (s1 >= 0) {
                 auto taken = [&](bool on) {
-                    renderer.take_generated(on);
+                    renderer.take_generated(on ? Renderer::kTakeAll : Renderer::kTakeNone);
                     renderer.begin_frame();
                     const IngestedSource s = renderer.ingest(sh, s1);
                     renderer.finish_frame(false, 0);
@@ -436,7 +436,7 @@ int main(int argc, char** argv) {
                     auto lit = [&](const std::vector<std::uint16_t>& p, UINT x) { return p[(std::size_t(H / 2) * W + x) * 4 + 1] > 0x3800; };  // (green over 0.5: the bar across is red)
                     EXPECT(lit(b, W / 2 - 30) && !lit(b, W / 2) && !lit(a, W / 2 - 30), "frame generation: the made picture is the made one, the frame's own its own");
                 }
-                renderer.take_generated(false);
+                renderer.take_generated(Renderer::kTakeNone);
                 EXPECT(!renderer.read_back(20, b, bw, bh), "frame generation: its textures go once it is not wanted");
             }
             // As in a game (S.T.A.L.K.E.R. 2, 24 December 2026): frame generation's list on a queue of its own, not run yet when the next

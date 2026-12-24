@@ -45,7 +45,7 @@ add_executable(fw_bench src/bench/fw_bench.cpp)
 target_link_libraries(fw_bench PRIVATE fw_options pdh winmm)
 
 # Out-of-process presenter (dynamic CRT to match NVIDIA's nvsdk_ngx_d.lib).
-add_library(fw_presenter_core STATIC src/presenter/renderer.cpp src/presenter/fill_behind.cpp src/presenter/latewarp12.cpp src/presenter/output_effects.cpp)
+add_library(fw_presenter_core STATIC src/presenter/renderer.cpp src/presenter/fill_behind.cpp src/presenter/generated_picture.cpp src/presenter/latewarp12.cpp src/presenter/output_effects.cpp)
 target_link_libraries(fw_presenter_core PUBLIC fw_options d3d12 dxgi dcomp d3dcompiler
                       "${FW_NGX_LIB}" advapi32 bcrypt version shlwapi shell32 ole32)
 target_include_directories(fw_presenter_core SYSTEM PUBLIC "${FW_NGX_INCLUDE}")
@@ -60,7 +60,7 @@ set_target_properties(shader_bake PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded
 set(FW_SHADER_PACK "${CMAKE_BINARY_DIR}/shaders.pack")
 add_custom_command(OUTPUT "${FW_SHADER_PACK}"
                    COMMAND shader_bake "${FW_SHADER_PACK}" "${CMAKE_BINARY_DIR}/shader_bake_cache"
-                   DEPENDS shader_bake src/presenter/renderer.cpp src/presenter/fill_behind.cpp src/presenter/shaders.hpp
+                   DEPENDS shader_bake src/presenter/renderer.cpp src/presenter/fill_behind.cpp src/presenter/generated_picture.cpp src/presenter/shaders.hpp
                    COMMENT "Compiling the presenter's shaders into shaders.pack")
 file(WRITE "${CMAKE_BINARY_DIR}/shaders.rc" "FW_SHADERS RCDATA \"${FW_SHADER_PACK}\"\n")
 set_source_files_properties("${CMAKE_BINARY_DIR}/shaders.rc" PROPERTIES OBJECT_DEPENDS "${FW_SHADER_PACK}")
