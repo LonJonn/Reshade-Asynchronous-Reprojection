@@ -3,6 +3,7 @@
 #include "addon/game_cost.hpp"
 #include "addon/adapters/plane_source.hpp"
 #include "addon/adapters/stalker2.hpp"
+#include "addon/adapters/stalker2_build.hpp"
 #include "addon/adapters/unreal5_view.hpp"
 #include "addon/adapters/xray.hpp"
 #include "addon/adapters/xray_input.hpp"
@@ -26,15 +27,40 @@ namespace {
 
 using namespace reshade::api;
 
-// The adapters there are. An entry: {id, name, matches, create}.
+// The adapters there are: all the core knows of any game.
+AdapterDescriptor xray() {
+    AdapterDescriptor d{"xray", "X-Ray (S.T.A.L.K.E.R. Anomaly)", xray_matches, xray_create};
+    d.short_name = "Anomaly";
+    d.install_input_feed = xray_input::install;
+    d.install_view_turn = xray_view::install;
+    d.remove_view_turn = xray_view::remove;
+    d.install_foreground_mouse = xray_input::install_mouse;
+    d.remove_foreground_mouse = mouse_observer::remove;
+    d.install_direct_camera = xray_view::install_camera;
+    return d;
+}
+AdapterDescriptor stalker2() {
+    AdapterDescriptor d{"stalker2", "S.T.A.L.K.E.R. 2", stalker2_matches, stalker2_create};
+    d.short_name = "S.T.A.L.K.E.R. 2";
+    d.install_input_feed = unreal5_view::install_input_feed;
+    d.install_view_turn = unreal5_view::install_view_turn;
+    d.remove_view_turn = unreal5_view::remove_view_turn;
+    d.install_foreground_mouse = mouse_observer::install;
+    d.remove_foreground_mouse = mouse_observer::remove;
+    d.start_probe = [] { unreal5_view::start(kStalker2Build); };
+    d.stop_probe = unreal5_view::stop;
+    d.set_first_person_signal = stalker2_set_signal;
+    d.traits = kStalker2Traits;
+    return d;
+}
 const std::vector<AdapterDescriptor>& table() {
-    static const std::vector<AdapterDescriptor> adapters = {
-        {"xray", "X-Ray (S.T.A.L.K.E.R. Anomaly)", xray_matches, xray_create, xray_input::install, xray_view::install, xray_view::remove,
-         xray_input::install_mouse, mouse_observer::remove, xray_view::install_camera, "Anomaly"},
-        {"stalker2", "S.T.A.L.K.E.R. 2", stalker2_matches, stalker2_create, stalker2_view::install_input_feed, stalker2_view::install_view_turn, stalker2_view::remove_view_turn,
-         mouse_observer::install, mouse_observer::remove, nullptr, "S.T.A.L.K.E.R. 2", stalker2_view::start, stalker2_view::stop},
-    };
+    static const std::vector<AdapterDescriptor> adapters = {xray(), stalker2()};
     return adapters;
+}
+GameInfo this_game() {
+    wchar_t exe[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    return GameInfo{exe};
 }
 
 HostCore g_core;
@@ -606,8 +632,7 @@ ReShadeRegistrar g_registrar;
 }  // namespace
 
 void init(HudSink hud_sink, ViewmodelWanted viewmodel_wanted, ViewmodelSink viewmodel_sink, FeedWanted feed_wanted) {
-    wchar_t exe[MAX_PATH]{};
-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    const GameInfo game = this_game();
     std::lock_guard lock(g_mutex);
     g_hud_sink = std::move(hud_sink);
     g_vm_wanted = std::move(viewmodel_wanted);
@@ -617,9 +642,9 @@ void init(HudSink hud_sink, ViewmodelWanted viewmodel_wanted, ViewmodelSink view
     g_fast_events = config("AdapterFastEvents") != "0";
     g_discovery_aside_on = config("HudDiscoveryAside") != "0";
     g_learn_aside_on = config("HudLearnAside") != "0";
-    g_match = select_adapter(table(), GameInfo{exe}, {});
-    if (stalker2_matches(GameInfo{exe})) set_stalker2_signal(config("AdapterFirstPersonSignal"));
-    g_core.init(table(), GameInfo{exe}, config, g_registrar);
+    g_match = select_adapter(table(), game, {});
+    if (g_match >= 0 && table()[g_match].set_first_person_signal) table()[g_match].set_first_person_signal(config("AdapterFirstPersonSignal"));
+    g_core.init(table(), game, config, g_registrar);
     g_target_details = !g_fast_events || g_core.needs_target_details();
     if (g_plane_signal.source != PlaneSignal::kNone) g_plane = std::make_unique<PlaneSource>(g_core, run_locked, g_vm_wanted);
     char text[200];
@@ -702,6 +727,8 @@ HudAside hud_aside() {
     said = now;
     return now;
 }
+
+GameTraits game_traits() { return adapters::game_traits(table(), this_game()); }
 
 Status status() {
     std::lock_guard lock(g_mutex);

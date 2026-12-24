@@ -1,4 +1,4 @@
-// The S.T.A.L.K.E.R. 2 adapter's live side: see unreal5_view.hpp.
+// An Unreal 5 adapter's live side: see unreal5_view.hpp.
 #include "addon/adapters/unreal5_view.hpp"
 #include "addon/adapters/rtti.hpp"
 #include "addon/adapters/toolkit/aim.hpp"
@@ -21,9 +21,10 @@
 #include <thread>
 #include <vector>
 
-namespace fw::adapters::stalker2_view {
+namespace fw::adapters::unreal5_view {
 namespace {
-using namespace stalker2;
+using namespace toolkit;
+using namespace unreal5;
 
 using CalcSceneViewFn = void* (*)(void* self, void* family, void* location, void* rotation, void* viewport, void* drawer, int stereo);
 using ProjectionDataFn = bool (*)(const void* self, void* viewport, void* data, int stereo);
@@ -36,9 +37,10 @@ std::int64_t qpc_frequency() {
 double milliseconds(std::int64_t ticks) {
     return double(ticks) * 1e3 / double(qpc_frequency());
 }
+std::atomic<const Description*> g_game{nullptr};  // (start's)
 void say(reshade::log::level level, const char* format, ...) {
     char text[900];
-    const int n = std::snprintf(text, sizeof text, "FrameWarp: S.T.A.L.K.E.R. 2 probe - ");
+    const int n = std::snprintf(text, sizeof text, "FrameWarp: %s probe - ", g_game.load()->name);
     va_list args;
     va_start(args, format);
     std::vsnprintf(text + n, sizeof text - n, format, args);
@@ -104,6 +106,8 @@ struct Totals {
 };
 
 struct Probe {
+    explicit Probe(const Description& d) : game(d) {}
+    const Description& game;
     Layout layout;
     const std::uint8_t* base = nullptr;
     void** table = nullptr;
@@ -153,7 +157,7 @@ std::atomic<Probe*> g_probe{nullptr};  // (never freed: a game thread may still 
 std::atomic<bool> g_started{false}, g_running{false}, g_stopping{false};
 std::atomic<std::uint64_t> g_presents{0};
 std::atomic<const char*> g_hook_error{nullptr};
-std::atomic<bool> g_wanted{false}, g_probe_allowed{true};  // the predictive view was switched on; [FrameWarp] Stalker2Probe
+std::atomic<bool> g_wanted{false}, g_probe_allowed{true};  // the predictive view was switched on; the game's switch (Description::probe_key)
 bool probing() { return diag() && g_probe_allowed.load(std::memory_order_relaxed); }
 constexpr std::size_t kBuffer = 8u << 20;
 
@@ -234,7 +238,7 @@ void collect(void* arg) {
     // (the hands and the weapon: skeletal meshes within an arm's reach of the camera)
     for (int i = 0; i < p.node_count && r.hand_count < kHands; ++i) {
         const Node& n = p.nodes[i];
-        if (!n.skeletal || n.distance < 0 || n.distance > 250) continue;
+        if (!n.skeletal || n.distance < 0 || n.distance > p.game.body_within) continue;
         r.hands[r.hand_count++] = {n.name, n.first_person, seen_from(r.view, at<Pose>(n.object, p.pose_offset))};
     }
 }
@@ -268,11 +272,11 @@ void turn_off(Probe& p, FeedReason reason, const char* why) {
 }
 
 bool sends_known(const Probe& p, Object o) {
-    return at<Object>(at<Object>(o, 0), kSlotSendTransform * 8) == p.base + p.layout.send_transform;
+    return at<Object>(at<Object>(o, 0), p.game.slot_send_transform * 8) == p.base + p.layout.send_transform;
 }
 // (the renderer has it, and is not about to be given it anew: that would come after ours, and unturned)
-bool in_scene(Object o) { return (at<std::uint8_t>(o, kRenderState) & 3) == 3; }
-bool to_be_made_again(Object o) { return (at<std::uint8_t>(o, kRenderState) & 0x80) != 0; }
+bool in_scene(const Probe& p, Object o) { return (at<std::uint8_t>(o, p.game.render_state) & 3) == 3; }
+bool to_be_made_again(const Probe& p, Object o) { return (at<std::uint8_t>(o, p.game.render_state) & 0x80) != 0; }
 
 // The hands and the weapon, among the components just walked: the body only its owner sees, any other skeletal mesh right at the camera,
 // and all that hangs on them. Empty when it is not clear that all of it can turn.
@@ -280,21 +284,21 @@ void gather(Probe& p) {
     p.hands.count = 0;
     p.arms_object = p.weapon_object = nullptr;
     p.other_senders = 0;
-    if (p.pose_offset != kComponentPose || p.node_count >= kNodes) return;
+    if (p.pose_offset != p.game.component_pose || p.node_count >= kNodes) return;
     bool in[kNodes]{};
     int arms = 0;
     for (int i = 0; i < p.node_count; ++i) {
         const Node& n = p.nodes[i];
-        const bool body = n.skeletal && n.owner_only && n.distance >= 0 && n.distance < 250;
-        const bool held = n.skeletal && !body && n.distance >= 0 && n.distance < 100;
+        const bool body = n.skeletal && n.owner_only && n.distance >= 0 && n.distance < p.game.body_within;
+        const bool held = n.skeletal && !body && n.distance >= 0 && n.distance < p.game.held_within;
         in[i] = body || held;
         for (int k = 0; k < i && !in[i]; ++k) in[i] = in[k] && p.nodes[k].object == n.parent;
-        if (!in[i] || !n.primitive || !in_scene(n.object)) continue;
+        if (!in[i] || !n.primitive || !in_scene(p, n.object)) continue;
         if (body) { ++arms; p.arms_object = n.object; }
         if (held && !p.weapon_object) p.weapon_object = n.object;
         const bool known = sends_known(p, n.object);
         if (!known && !n.skeletal) { ++p.other_senders; continue; }  // (an effect with a way of its own: left alone)
-        if (!known || to_be_made_again(n.object) || p.hands.count == kMost || !plausible(at<Pose>(n.object, kComponentPose))) { p.hands.count = 0; return; }
+        if (!known || to_be_made_again(p, n.object) || p.hands.count == kMost || !plausible(at<Pose>(n.object, p.game.component_pose))) { p.hands.count = 0; return; }
         p.hands.object[p.hands.count++] = const_cast<std::uint8_t*>(n.object);
     }
     if (arms != 1) p.hands.count = 0;
@@ -304,7 +308,7 @@ void gather(Probe& p) {
 void look(Probe& p, Making& m) {
     const std::uint64_t seq = m.row.view.seq;
     if (!p.scene_matrix && p.arms_object) {
-        if (const Object proxy = at<Object>(p.arms_object, kSceneProxy))
+        if (const Object proxy = at<Object>(p.arms_object, p.game.scene_proxy))
             for (std::uint64_t k = 1; k < 5 && k < seq && !p.scene_matrix; ++k) {
                 const Pose& was = p.arms_sent[(seq - k) % SceneCheck::kKept];
                 if (plausible(was) && was.t[0] != 0) p.scene_matrix = find_scene_matrix(proxy, p.scene_from, 0x400, was);
@@ -313,7 +317,7 @@ void look(Probe& p, Making& m) {
     if (!p.scene_matrix) return;
     for (const bool body : {true, false}) {
         const Object o = body ? p.arms_object : p.weapon_object;
-        const Object proxy = o ? at<Object>(o, kSceneProxy) : nullptr;
+        const Object proxy = o ? at<Object>(o, p.game.scene_proxy) : nullptr;
         if (!proxy) continue;
         double held[4][4];
         std::memcpy(held, proxy + p.scene_matrix, sizeof held);
@@ -351,7 +355,7 @@ void decide(Probe& p, Making& m) {
     if (next) for (int a = 0; a < 2; ++a) p.gain[a].add(m.counts[a], wrapped_degrees(p.aim[a] - before[a]) * kDegree);
     if (u.reason != kFeedOn) return;
     u.reason = kViewLayout;
-    if (!m.trusted || p.pose_offset != kComponentPose) return;
+    if (!m.trusted || p.pose_offset != p.game.component_pose) return;
     u.reason = kViewUnpaired;
     if (!m.paired) return;
     u.reason = kViewNoRead;
@@ -442,26 +446,28 @@ struct Turning { Probe* p; const Making* m; };
 void send_turned(void* arg) {
     auto& t = *static_cast<Turning*>(arg);
     Send& s = t.p->hands;
+    const Description& g = t.p->game;
     for (s.saved = 0; s.saved < s.count;) {
         const int i = s.saved;
         std::uint8_t* o = s.object[i];
-        s.place[i] = at<Pose>(o, kComponentPose);
-        std::memcpy(s.bounds[i], o + kBounds, kBoundsSize);
-        s.once[i] = o[kBoundsOnce];
+        s.place[i] = at<Pose>(o, g.component_pose);
+        std::memcpy(s.bounds[i], o + g.bounds, kBoundsSize);
+        s.once[i] = o[g.bounds_once];
         ++s.saved;
         const Pose to = turned(s.place[i], t.m->row.view.origin, t.m->by);
-        std::memcpy(o + kComponentPose, &to, sizeof to);
+        std::memcpy(o + g.component_pose, &to, sizeof to);
     }
     for (int i = 0; i < s.count; ++i) s.send(s.object[i]);
 }
 void put_back(void* arg) {
     Send& s = static_cast<Probe*>(arg)->hands;
+    const Description& g = static_cast<Probe*>(arg)->game;
     while (s.saved > 0) {
         const int i = --s.saved;
         std::uint8_t* o = s.object[i];
-        std::memcpy(o + kComponentPose, &s.place[i], sizeof(Pose));
-        std::memcpy(o + kBounds, s.bounds[i], kBoundsSize);
-        o[kBoundsOnce] = static_cast<std::uint8_t>((o[kBoundsOnce] & ~1) | (s.once[i] & 1));
+        std::memcpy(o + g.component_pose, &s.place[i], sizeof(Pose));
+        std::memcpy(o + g.bounds, s.bounds[i], kBoundsSize);
+        o[g.bounds_once] = static_cast<std::uint8_t>((o[g.bounds_once] & ~1) | (s.once[i] & 1));
     }
 }
 // What the renderer still holds turned, sent as it is: of those only what is still on the player (anything else is gone, or was sent
@@ -472,7 +478,7 @@ void send_back(void* arg) {
         const Object o = p.nodes[i].object;
         bool left = false;
         for (int k = 0; k < p.left_turned_count && !left; ++k) left = p.left_turned[k] == o;
-        if (left && p.nodes[i].primitive && in_scene(o) && !to_be_made_again(o) && sends_known(p, o)) p.hands.send(const_cast<std::uint8_t*>(o));
+        if (left && p.nodes[i].primitive && in_scene(p, o) && !to_be_made_again(p, o) && sends_known(p, o)) p.hands.send(const_cast<std::uint8_t*>(o));
     }
 }
 
@@ -553,7 +559,7 @@ void end_view(Probe& p, Making& m, bool made) {
             const Object o = body ? p.arms_object : p.weapon_object;
             if (!o) continue;
             Pose plain{};
-            std::memcpy(&plain, o + kComponentPose, sizeof plain);
+            std::memcpy(&plain, o + p.game.component_pose, sizeof plain);
             const Pose as_sent = m.turned ? turned(plain, r.view.origin, m.by) : plain;
             (body ? p.arms : p.weapon).sent(o, seq, plain, as_sent, m.turned);
             if (body) p.arms_sent[seq % SceneCheck::kKept] = as_sent;
@@ -670,8 +676,8 @@ void unhook(Probe& p) {
     static std::mutex once;  // (the probe's thread and the add-on's end can both come here: one would close the page the other writes)
     std::lock_guard lock(once);
     if (!p.table) return;
-    if (p.table[kSlotCalcSceneView] == reinterpret_cast<void*>(&hook_calc)) patch(&p.table[kSlotCalcSceneView], reinterpret_cast<void*>(p.calc));
-    if (p.table[kSlotProjectionData] == reinterpret_cast<void*>(&hook_projection)) patch(&p.table[kSlotProjectionData], reinterpret_cast<void*>(p.projection));
+    if (p.table[p.game.slot_calc_scene_view] == reinterpret_cast<void*>(&hook_calc)) patch(&p.table[p.game.slot_calc_scene_view], reinterpret_cast<void*>(p.calc));
+    if (p.table[p.game.slot_projection_data] == reinterpret_cast<void*>(&hook_projection)) patch(&p.table[p.game.slot_projection_data], reinterpret_cast<void*>(p.projection));
 }
 
 // Through the kernel, for the probe's own thread: an object gone is an error, never a fault.
@@ -745,7 +751,7 @@ const char* hook(Probe& p, std::string& why) {
     if (!text.begin || !rdata.begin) return "the exe's sections are not the ones known";
     const Image image{base, reinterpret_cast<std::uint64_t>(base), static_cast<std::uint32_t>(text.begin - base), static_cast<std::uint32_t>(text.end - text.begin),
                       static_cast<std::uint32_t>(rdata.begin - base), static_cast<std::uint32_t>(rdata.end - rdata.begin)};
-    why = find_engine(image, p.layout);
+    why = find_engine(image, p.game, p.layout);
     if (!why.empty()) return why.c_str();
     p.base = base;
     // (the class table is as assumed: a skeletal mesh component is a primitive component is a scene component)
@@ -758,10 +764,10 @@ const char* hook(Probe& p, std::string& why) {
     if (up != primitive) return "the engine's classes are not laid out as known";
     p.hands.send = reinterpret_cast<SendFn>(const_cast<std::uint8_t*>(base + p.layout.send_transform));
     p.table = reinterpret_cast<void**>(const_cast<std::uint8_t*>(base + p.layout.vtable));
-    p.calc = reinterpret_cast<CalcSceneViewFn>(p.table[kSlotCalcSceneView]);
-    p.projection = reinterpret_cast<ProjectionDataFn>(p.table[kSlotProjectionData]);
+    p.calc = reinterpret_cast<CalcSceneViewFn>(p.table[p.game.slot_calc_scene_view]);
+    p.projection = reinterpret_cast<ProjectionDataFn>(p.table[p.game.slot_projection_data]);
     g_probe.store(&p, std::memory_order_release);  // (before the first call can come through)
-    if (!patch(&p.table[kSlotProjectionData], reinterpret_cast<void*>(&hook_projection)) || !patch(&p.table[kSlotCalcSceneView], reinterpret_cast<void*>(&hook_calc))) {
+    if (!patch(&p.table[p.game.slot_projection_data], reinterpret_cast<void*>(&hook_projection)) || !patch(&p.table[p.game.slot_calc_scene_view], reinterpret_cast<void*>(&hook_calc))) {
         unhook(p);
         return "the engine's function table could not be written";
     }
@@ -780,7 +786,7 @@ const char* smoothing_text(const Probe& p) {
 void run() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     const std::int64_t began = qpc();
-    auto* probe = new Probe;
+    auto* probe = new Probe(*g_game.load());
     Probe& p = *probe;
     std::string why;
     if (const char* error = hook(p, why)) {
@@ -798,15 +804,16 @@ void run() {
     const bool recording = probing();
     const std::wstring dir = logs_directory();
     if (recording) CreateDirectoryW(dir.c_str(), nullptr);
+    const std::wstring file_names[] = {p.game.files + std::wstring(L"_view.csv"), p.game.files + std::wstring(L"_cameras.csv"), p.game.files + std::wstring(L"_components.txt")};
     FILE *views = nullptr, *cameras = nullptr, *components = nullptr;
-    if (recording) for (const wchar_t* name : {L"stalker2_view.csv", L"stalker2_cameras.csv", L"stalker2_components.txt"}) {
+    if (recording) for (const std::wstring& name : file_names) {
         CreateDirectoryW((dir + L"previous").c_str(), nullptr);
         MoveFileExW((dir + name).c_str(), (dir + L"previous\\" + name).c_str(), MOVEFILE_REPLACE_EXISTING);
     }
     if (recording) {
-        _wfopen_s(&views, (dir + L"stalker2_view.csv").c_str(), L"wb");
-        _wfopen_s(&cameras, (dir + L"stalker2_cameras.csv").c_str(), L"wb");
-        _wfopen_s(&components, (dir + L"stalker2_components.txt").c_str(), L"wb");
+        _wfopen_s(&views, (dir + file_names[0]).c_str(), L"wb");
+        _wfopen_s(&cameras, (dir + file_names[1]).c_str(), L"wb");
+        _wfopen_s(&components, (dir + file_names[2]).c_str(), L"wb");
     }
     if (views) {
         std::fprintf(views, "seq,qpc,stereo,fx,fy,fz,ux,uy,uz,x,y,z,p00,p11,controller,aim_pitch,aim_yaw,aim_roll,cam_pitch,cam_yaw,cam_roll,cam_x,cam_y,cam_z,fov,fp_fov,"
@@ -875,7 +882,7 @@ void run() {
                 std::snprintf(line, sizeof line, "%*s%s (%s) #%u%s%s\n", depth * 2, "", name.c_str(), type.c_str(), n.name,
                               n.primitive ? n.first_person == 0 ? "" : n.first_person == 1 ? " FIRST-PERSON" : " first-person type 2+" : "", n.owner_only ? " only-owner-sees" : "");
                 list += line;
-                if (n.skeletal && n.distance >= 0 && n.distance < 250) {
+                if (n.skeletal && n.distance >= 0 && n.distance < p.game.body_within) {
                     std::snprintf(line, sizeof line, "%s%s%s %.0f cm", brief.empty() ? "" : ", ", name.c_str(), n.first_person == 1 ? " [first-person]" : "", n.distance);
                     brief += line;
                 }
@@ -984,10 +991,11 @@ void remove_view_turn() {
     input_feed::set_in_flight(false);
 }
 
-void start() {
+void start(const Description& game) {
+    g_game = &game;
     char value[8]{};
     size_t size = sizeof value;
-    g_probe_allowed = !(reshade::get_config_value(nullptr, "FrameWarp", "Stalker2Probe", value, &size) && value[0] == '0');
+    g_probe_allowed = !(reshade::get_config_value(nullptr, "FrameWarp", game.probe_key, value, &size) && value[0] == '0');
     g_stopping = false;
     frame_points::g_observer.store(&on_point);
 }
@@ -1006,4 +1014,4 @@ void stop() {
     for (int i = 0; i < 50 && g_running; ++i) Sleep(10);
 }
 
-}  // namespace fw::adapters::stalker2_view
+}  // namespace fw::adapters::unreal5_view

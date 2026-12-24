@@ -5,6 +5,7 @@
 #include "addon/adapters/toolkit/aim.hpp"
 #include "addon/adapters/toolkit/images.hpp"
 #include "addon/adapters/toolkit/play_check.hpp"
+#include "addon/adapters/xray_view_math.hpp"
 #include "made_up_view.hpp"
 #include <cstdio>
 #include <map>
@@ -160,6 +161,18 @@ void test_pairing() {
     }
 }
 
+// The other up: the same turn as X-Ray's own arithmetic (y up, yaw from z towards x) makes of its view matrix.
+void test_y_up() {
+    namespace x = xray_view;
+    const x::Matrix from = x::turned(x::view_from({1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {3, 4, 5}), 1.1, -0.4);
+    const x::Matrix want = x::turned(from, 0.07, 0.03);
+    EngineView v;
+    for (int i = 0; i < 3; ++i) { v.right[i] = from.m[i][0]; v.up[i] = from.m[i][1]; v.forward[i] = from.m[i][2]; }
+    const EngineView got = turned(v, turn_of(v.forward, 0.07, 0.03, Up::kY));
+    for (int i = 0; i < 3; ++i)
+        EXPECT(near_to(got.right[i], want.m[i][0], 1e-6) && near_to(got.up[i], want.m[i][1], 1e-6) && near_to(got.forward[i], want.m[i][2], 1e-6), "axis %d as X-Ray's", i);
+}
+
 EngineView view(std::uint64_t seq, double yaw, double pitch = 0) { EngineView v = looking(yaw, pitch); v.seq = seq; v.qpc = static_cast<std::int64_t>(seq) * 100; return v; }
 void test_check() {
     ViewCheck still;
@@ -210,12 +223,27 @@ void test_play() {
     EXPECT(run(5, true, -0.5, -9) == 5, "closed");
     c.reset();
     EXPECT(!run(11, true, 0.4, 0) && run(50, true, 0.4, 0) >= 48, "a controller's stick: play after a moment");
+
+    // Without knowing of a body: by the aim alone.
+    const auto unknown = [&](int views, double turn, long counts) {
+        int on = 0;
+        for (int i = 0; i < views; ++i) on += c.add(PlayCheck::Body::kUnknown, yaw += turn, counts, t += kView, kSecond);
+        return on;
+    };
+    c.reset();
+    EXPECT(!unknown(200, 0, 30) && !unknown(60, 0, 0), "no body known: a loading screen is not play");
+    EXPECT(unknown(10, 0.5, 9) == 10 && unknown(100, 0, 0) == 100, "...the aim follows the mouse: play, and standing still");
+    unknown(12, 0, 30);
+    EXPECT(!unknown(100, 0, 30), "...an inventory: not play");
+    c.reset();
+    EXPECT(unknown(20, 3, 30) == 19, "...a menu over a world whose camera follows the mouse is taken for play");
 }
 
 }  // namespace
 
 int main() {
     test_turn();
+    test_y_up();
     test_gain();
     test_aim_time();
     test_ledger();

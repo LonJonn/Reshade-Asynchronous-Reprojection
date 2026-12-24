@@ -1,10 +1,11 @@
-// The S.T.A.L.K.E.R. 2 adapter's finding of the engine (addon/adapters/unreal5_engine.hpp) on a made-up image, its check of the engine's
-// view against Streamline's camera, and the adapter's own capabilities. With the game's exe as argument: the same finding on the real one
+// The S.T.A.L.K.E.R. 2 adapter's finding of the engine (addon/adapters/unreal5_engine.hpp) on a made-up image and its reading
+// of the engine's view, with stalker2_build.hpp's description, and the adapter's own capabilities. With the game's exe as argument: the same finding on the real one
 // (mapped as an image, read only, nothing run), its results printed.
 #include <windows.h>
 
 #include "addon/adapters/stalker2.hpp"
-#include "addon/adapters/toolkit/images.hpp"
+#include "addon/adapters/host_logic.hpp"
+#include "addon/adapters/stalker2_build.hpp"
 #include "addon/adapters/unreal5_engine.hpp"
 #include <cstdio>
 
@@ -13,9 +14,11 @@ static int failures = 0;
 
 using namespace fw;
 using namespace fw::adapters;
-using namespace fw::adapters::stalker2;
+using namespace fw::adapters::unreal5;
 
 namespace {
+
+constexpr const Description& kBuild = kStalker2Build;
 
 // Code at 0x1000, constants at 0x4000; pointers count from a base other than where it lies.
 struct Made {
@@ -28,7 +31,7 @@ struct Made {
 
     template <class T> void put(std::uint32_t at, T v) { std::memcpy(&bytes[at], &v, sizeof v); }
     void put_pattern(int i, std::uint32_t at) {
-        const Bytes b = parse(kPatterns[i].bytes);
+        const Bytes b = parse(kBuild.patterns[i].bytes);
         std::copy(b.value.begin(), b.value.end(), bytes.begin() + at);
     }
     std::uint32_t text(const void* s, std::size_t n) { const auto at = string_at; std::memcpy(&bytes[at], s, n); string_at += static_cast<std::uint32_t>((n + 9) & ~7u); return at; }
@@ -57,13 +60,13 @@ struct Made {
     }
     Made() {
         for (int i = 0; i < kPatternCount; ++i) put_pattern(i, functions[i]);
-        put<std::int32_t>(functions[4] + kUpdatesSendAt, static_cast<std::int32_t>(functions[5] - (functions[4] + kUpdatesSendAt + 4)));
-        bytes[functions[5] + kSendSceneCallAt] = 0xE8;
-        put<std::int32_t>(functions[5] + kSendSceneCallAt + 1, static_cast<std::int32_t>(functions[6] - (functions[5] + kSendSceneCallAt + 5)));
+        put<std::int32_t>(functions[4] + kBuild.updates_send_at, static_cast<std::int32_t>(functions[5] - (functions[4] + kBuild.updates_send_at + 4)));
+        bytes[functions[5] + kBuild.send_scene_call_at] = 0xE8;
+        put<std::int32_t>(functions[5] + kBuild.send_scene_call_at + 1, static_cast<std::int32_t>(functions[6] - (functions[5] + kBuild.send_scene_call_at + 5)));
         put<std::int32_t>(functions[0] + 16, static_cast<std::int32_t>(kTable - (functions[0] + 20)));
-        put<std::uint64_t>(kTable + kSlotCalcSceneView * 8, kBase + functions[1]);
-        put<std::uint64_t>(kTable + kSlotInitOptions * 8, kBase + functions[2]);
-        put<std::uint64_t>(kTable + kSlotProjectionData * 8, kBase + functions[3]);
+        put<std::uint64_t>(kTable + kBuild.slot_calc_scene_view * 8, kBase + functions[1]);
+        put<std::uint64_t>(kTable + kBuild.slot_init_options * 8, kBase + functions[2]);
+        put<std::uint64_t>(kTable + kBuild.slot_projection_data * 8, kBase + functions[3]);
         for (int c = 0; c < detail::kClassCount; ++c)
             for (int twice = 0; twice < 2; ++twice) register_class(c && twice ? class_name[c] : class_name[c] = text(detail::kClasses[c], (std::wcslen(detail::kClasses[c]) + 1) * 2), 0xA000 + c * 8);
         for (int n = 0; n < detail::kNameCount; ++n) {
@@ -84,7 +87,7 @@ struct Made {
     }
     std::uint32_t class_name[detail::kClassCount]{}, names[detail::kNameCount]{}, records[detail::kNameCount]{};
     Image image() const { return {bytes.data(), kBase, kText, kTextSize, kRdata, kRdataSize}; }
-    std::string find(Layout& l) const { return find_engine(image(), l); }
+    std::string find(Layout& l) const { return find_engine(image(), kBuild, l); }
 };
 
 void test_finding() {
@@ -99,16 +102,16 @@ void test_finding() {
 
     { Made m; m.put_pattern(1, 0x2000); EXPECT(!m.find(l).empty(), "a function found twice"); }
     { Made m; m.bytes[m.functions[3] + 60] ^= 1; EXPECT(!m.find(l).empty(), "a function changed"); }
-    { Made m; m.put<std::uint64_t>(Made::kTable + kSlotProjectionData * 8, Made::kBase + 0x1200); EXPECT(!m.find(l).empty(), "another function in a slot"); }
-    { Made m; m.put<std::int32_t>(m.functions[4] + kUpdatesSendAt, 0x40); EXPECT(!m.find(l).empty(), "the render updates send by another function"); }
-    { Made m; m.bytes[m.functions[5] + kSendSceneCallAt] = 0x90; EXPECT(!m.find(l).empty(), "the sending does not reach the scene"); }
+    { Made m; m.put<std::uint64_t>(Made::kTable + kBuild.slot_projection_data * 8, Made::kBase + 0x1200); EXPECT(!m.find(l).empty(), "another function in a slot"); }
+    { Made m; m.put<std::int32_t>(m.functions[4] + kBuild.updates_send_at, 0x40); EXPECT(!m.find(l).empty(), "the render updates send by another function"); }
+    { Made m; m.bytes[m.functions[5] + kBuild.send_scene_call_at] = 0x90; EXPECT(!m.find(l).empty(), "the sending does not reach the scene"); }
     { Made m; m.bytes[m.functions[5] + 112] ^= 0x10; EXPECT(!m.find(l).empty(), "the place in the world kept elsewhere"); }
     { Made m; m.put<std::int32_t>(m.functions[0] + 16, 0x7000000); EXPECT(!m.find(l).empty(), "a table outside the constants"); }
     { Made m; m.register_class(m.class_name[2], 0xB000); EXPECT(!m.find(l).empty(), "two classes of one name"); }
     { Made m; m.bytes[m.names[detail::kFpType]] = 'X'; EXPECT(!m.find(l).empty(), "a property gone"); }
     { Made m; m.property(m.names[detail::kRoot], detail::kObject, 0x40); EXPECT(!m.find(l).empty(), "a property named twice, and no way to tell"); }
     { Made m; m.bytes[0x3000 + 7] = 0x90; EXPECT(!m.find(l).empty(), "a bool's setter of another shape"); }
-    EXPECT(!find_engine(Image{}, l).empty(), "no image");
+    EXPECT(!find_engine(Image{}, kBuild, l).empty(), "no image");
 }
 
 EngineView view(std::uint64_t seq, double yaw_degrees, double pitch_degrees = 0) {
@@ -184,7 +187,7 @@ int real(const wchar_t* path) {
     for (const std::uint64_t pointers : {reinterpret_cast<std::uint64_t>(base), std::uint64_t{nt->OptionalHeader.ImageBase}, std::uint64_t{0x140000000}}) {
         m.pointers = pointers;
         QueryPerformanceCounter(&a);
-        why = find_engine(m, l);
+        why = find_engine(m, kBuild, l);
         QueryPerformanceCounter(&b);
         if (why.empty()) break;
     }

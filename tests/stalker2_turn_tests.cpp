@@ -1,7 +1,8 @@
-// The S.T.A.L.K.E.R. 2 view turn (addon/adapters/toolkit, unreal5_view.cpp): its rules alone, then its real hooks on a made-up
+// The S.T.A.L.K.E.R. 2 view turn (addon/adapters/unreal5_view.cpp with stalker2_build.hpp): its real hooks on a made-up
 // game - a player, a camera, hands and a weapon in memory laid out as the engine's, a renderer that takes places over late, and
 // Streamline's cameras two views behind. With a recorded session's stalker2_view.csv as argument: the gain and the pending pitch on it.
 #include "addon/adapters/unreal5_view.cpp"
+#include "addon/adapters/stalker2_build.hpp"
 #include "made_up_view.hpp"
 
 #include <cstdlib>
@@ -16,8 +17,8 @@ static int failures = 0;
 
 using namespace fw;
 using namespace fw::adapters;
-using namespace fw::adapters::stalker2;
-namespace live = fw::adapters::stalker2_view;
+using namespace fw::adapters::unreal5;
+namespace live = fw::adapters::unreal5_view;
 
 // (the mouse observer: made up)
 static fgmouse::Channel g_channel;
@@ -36,6 +37,8 @@ void matrix_of(const Pose& p, double m[4][4]) {
 
 // --- the made-up game ---------------------------------------------------------------------------------------------------------------
 
+constexpr const Description& kBuild = kStalker2Build;
+constexpr std::uint32_t kRenderDirty = 0x91;  // bit 0: its place is to be sent (cleared by sending it; the same patterns hold it)
 struct Game;
 Game* g_game = nullptr;
 
@@ -51,7 +54,7 @@ struct Game {
     std::map<std::uint8_t*, std::uint8_t*> proxies;
     std::map<std::uint8_t*, std::vector<std::uint8_t*>> children;
     void* table[128]{};
-    live::Probe* probe = new live::Probe;
+    live::Probe* probe = new live::Probe(kBuild);
     std::unique_ptr<Shared> shared = std::make_unique<Shared>();
 
     double aim_yaw = 20, aim_pitch = -5, camera_pitch = -5, x = 1000, gain = 0.000925, pitch_gain = -0.000694, sway = 0;
@@ -71,9 +74,9 @@ struct Game {
         std::uint8_t* o = make(0x800);
         put(o, 0, vtable); put(o, kObjectClass, type); put(o, kObjectName, name);
         put(o, 0xb8, parent);
-        o[kRenderState] = 3;
+        o[kBuild.render_state] = 3;
         if (parent) children[parent].push_back(o);
-        put(o, kSceneProxy, proxies[o] = make(0x500));
+        put(o, kBuild.scene_proxy, proxies[o] = make(0x500));
         return o;
     }
     Game() {
@@ -86,7 +89,7 @@ struct Game {
         l.use_first_person = {0x68, 4}; l.only_owner_see = {0x25d, 0x10};
         put(base, 0x100, class_controller); put(base, 0x108, class_scene); put(base, 0x110, class_primitive); put(base, 0x118, class_skeletal);
         put(class_primitive, kSuper, class_scene); put(class_skeletal, kSuper, class_primitive);
-        put(vtable, kSlotSendTransform * 8, base + 0x700); put(odd_vtable, kSlotSendTransform * 8, base + 0x710);
+        put(vtable, kBuild.slot_send_transform * 8, base + 0x700); put(odd_vtable, kBuild.slot_send_transform * 8, base + 0x710);
         put(player, kPlayerController, controller); put(controller, kObjectClass, class_controller);
         put(controller, l.pawn, pawn); put(controller, l.camera_manager, manager); put(manager, l.view_target, pawn);
         root = component(class_primitive, nullptr, 1);
@@ -127,17 +130,17 @@ struct Game {
         p.s[0] = p.s[1] = p.s[2] = 1;
         return p;
     }
-    void put_place(std::uint8_t* o, const Pose& p) { put(o, kComponentPose, p); std::memset(o + kBounds, 0x11, kBoundsSize); o[kRenderDirty] |= 1; }
+    void put_place(std::uint8_t* o, const Pose& p) { put(o, kBuild.component_pose, p); std::memset(o + kBuild.bounds, 0x11, kBoundsSize); o[kRenderDirty] |= 1; }
 
     static void send(void* component) {
         Game& g = *g_game;
         auto* o = static_cast<std::uint8_t*>(component);
         if (g.crash_in_send && o == g.weapon) RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr);
         ++g.sends;
-        std::memset(o + kBounds, 0x22, kBoundsSize);
-        o[kBoundsOnce] |= 1;
+        std::memset(o + kBuild.bounds, 0x22, kBoundsSize);
+        o[kBuild.bounds_once] |= 1;
         o[kRenderDirty] &= ~1;
-        g.now.push_back({o, load<Pose>(o + kComponentPose)});
+        g.now.push_back({o, load<Pose>(o + kBuild.component_pose)});
     }
     static bool projection(const void*, void*, void* data, int) {
         Game& g = *g_game;
@@ -187,18 +190,18 @@ struct Game {
         at_root.q[0] = at_root.q[1] = at_root.q[2] = 0; at_root.q[3] = 1;
         put_place(root, at_root); put(root, 0x130, x); std::memcpy(root + 0x130, at_root.t, 24);
         put_place(body, place(0, -158, 8)); put_place(shadow, place(0, -158, 8)); put_place(weapon, place(6, -13, 18)); put_place(part, place(7, -12, 40)); put_place(effect, place(7, -12, 60));
-        const Pose untouched[2] = {load<Pose>(weapon + kComponentPose), load<Pose>(body + kComponentPose)};
+        const Pose untouched[2] = {load<Pose>(weapon + kBuild.component_pose), load<Pose>(body + kBuild.component_pose)};
 
         double location[3]{}, rotation[3]{};
         now.clear();
         rendered = made;
         live::hook_calc(player, nullptr, location, rotation, nullptr, nullptr, -1);
-        EXPECT(!std::memcmp(&untouched[0], weapon + kComponentPose, sizeof(Pose)) && !std::memcmp(&untouched[1], body + kComponentPose, sizeof(Pose)) &&
-               (weapon[kBounds] == 0x11 || turn_now() == 0), "gameplay finds the hands as they were");  // (sent back: the bounds of the true place)
+        EXPECT(!std::memcmp(&untouched[0], weapon + kBuild.component_pose, sizeof(Pose)) && !std::memcmp(&untouched[1], body + kBuild.component_pose, sizeof(Pose)) &&
+               (weapon[kBuild.bounds] == 0x11 || turn_now() == 0), "gameplay finds the hands as they were");  // (sent back: the bounds of the true place)
         EXPECT(no_view || (location[0] == x && rotation[1] == aim_yaw + sway && rotation[0] == camera_pitch), "and the caller the camera's own place");
         if (engine_resends) for (std::uint8_t* o : {body, weapon, part}) o[kRenderDirty] |= 1;
         for (std::uint8_t* o : {root, body, shadow, weapon, part, effect})
-            if (o[kRenderDirty] & 1) { o[kRenderDirty] &= ~1; now.push_back({o, load<Pose>(o + kComponentPose)}); }
+            if (o[kRenderDirty] & 1) { o[kRenderDirty] &= ~1; now.push_back({o, load<Pose>(o + kBuild.component_pose)}); }
         render_queue.push_back(now);
         if (render_queue.size() > 1) {  // (the renderer is a view behind)
             if (!renderer_deaf) for (const Command& c : render_queue.front()) { double m[4][4]; matrix_of(c.place, m); std::memcpy(proxies[c.component] + 0x90, m, 128); }
@@ -310,7 +313,7 @@ void test_game() {
     refuses("a camera away from the aim", [](Game& g) { g.sway = 9; }, kViewNotPlayer);
     refuses("no player", [](Game& g) { Game::put(g.controller, 0x2f0, static_cast<std::uint8_t*>(nullptr)); }, kViewNotPlayer);
     refuses("third person", [](Game& g) { g.body[0x25d] = 0; }, kViewHands);
-    refuses("a part about to be made again", [](Game& g) { g.part[kRenderState] = 0x83; }, kViewHands);
+    refuses("a part about to be made again", [](Game& g) { g.part[kBuild.render_state] = 0x83; }, kViewHands);
     refuses("a weapon sent another way", [](Game& g) { Game::put(g.weapon, 0, g.odd_vtable); }, kViewHands);
     refuses("the mouse unwatched", [](Game& g) { g.channel_off(); }, kViewNoRead);
     refuses("the engine sends them again, unturned", [](Game& g) { g.engine_resends = true; }, kViewHands, true);

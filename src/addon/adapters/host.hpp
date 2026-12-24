@@ -48,6 +48,9 @@ struct HudAside {
 };
 HudAside hud_aside();
 
+// What the core does differently for this game (adapter.hpp). Any time, before init too.
+GameTraits game_traits();
+
 struct Status {
     const char* name = nullptr;  // nullptr: no adapter in use
     const char* match = nullptr;       // the adapter made for this game, in use or switched off; nullptr: there is none

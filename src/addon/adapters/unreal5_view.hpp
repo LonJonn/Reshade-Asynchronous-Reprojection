@@ -1,10 +1,11 @@
 #pragma once
-// The S.T.A.L.K.E.R. 2 adapter's live side.
+// An Unreal 5 adapter's live side: the probe, the exact view and mouse, the predictive view. The game comes as a Description
+// (unreal5_engine.hpp), given once by start. Written for and proven in S.T.A.L.K.E.R. 2 alone.
 //
 // The mouse: the toolkit's observer (toolkit/mouse_observer.hpp), for Unreal takes its mouse from raw input.
 //
 // The engine, found by name (unreal5_engine.hpp) once the game shows frames, and only if the probe or the predictive view wants it:
-// two functions go into UGSCLocalPlayer's function table - CalcSceneView, called on the game's thread once for each image, after gameplay
+// two functions go into the function table of the game's ULocalPlayer class - CalcSceneView, called on the game's thread once for each image, after gameplay
 // has moved the camera, and GetProjectionData inside it, whose result is the view rendered.
 //
 // The predictive view (install_view_turn; E048; rules in toolkit/; off until switched on in the panel). Inside CalcSceneView only,
@@ -15,16 +16,17 @@
 // hook returns. Nothing is turned until Streamline's camera has confirmed the engine's view, the last images were told apart, and the
 // renderer was seen to hold the hands where the engine had them; if it then holds them unturned, it is off for the run. A fault too.
 //
-// The probe (start; diagnostics on, and not [FrameWarp] Stalker2Probe=0): reads only. Per image stalker2_view.csv, each Streamline camera
-// in stalker2_cameras.csv, the player's components by name in stalker2_components.txt, a summary in ReShade.log every 10 s
-// ("S.T.A.L.K.E.R. 2 probe").
+// The probe (start; diagnostics on, and not switched off by the game's own ini key): reads only. Per image <files>_view.csv, each Streamline camera
+// in <files>_cameras.csv, the player's components by name in <files>_components.txt, a summary in ReShade.log every 10 s
+// ("<game> probe").
+#include "addon/adapters/unreal5_engine.hpp"
 
-namespace fw::adapters::stalker2_view {
+namespace fw::adapters::unreal5_view {
 
 const char* install_input_feed();
 const char* install_view_turn();  // nullptr: wanted from now on
 void remove_view_turn();
-void start();
+void start(const unreal5::Description& game);  // (kept, not copied)
 void stop();
 
-}  // namespace fw::adapters::stalker2_view
+}  // namespace fw::adapters::unreal5_view

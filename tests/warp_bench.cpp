@@ -167,7 +167,7 @@ struct Mask {
     bool on = true;
     int sign = 1;
     float margin = 1;
-    adapters::Stalker2FirstPerson first{adapters::PlaneSignal{adapters::PlaneSignal::kDepth}};
+    adapters::toolkit::FirstPersonPlane first{adapters::PlaneSignal{adapters::PlaneSignal::kDepth}};
     std::uint64_t id = 1;
 
     ID3D12Resource* make(Gpu& g, vc::Frame f, float& limit) {

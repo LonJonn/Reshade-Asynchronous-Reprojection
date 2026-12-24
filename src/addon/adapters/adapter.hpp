@@ -162,6 +162,14 @@ public:
     virtual bool needs_target_details() const { return true; }
 };
 
+// What the core does differently for one game, whatever its adapter gives and whether or not that is switched on (Adapter=off too): looked up
+// by the game alone (host_logic.hpp game_traits). All off for a game nobody has looked at.
+struct GameTraits {
+    bool keeps_extra_devices = false;  // the graphics devices the game makes beside its own are kept alive ([FrameWarp] KeepExtraDevices=0: not)
+    bool first_person_probe = false;   // the first-person probe may be switched on ([FrameWarp] HandsMarkProbe=1)
+    bool fills_behind = false;         // the remembered scenery behind the weapon is on by default
+};
+
 struct AdapterDescriptor {
     const char* id;    // the value of [FrameWarp] Adapter=<id>
     const char* name;  // for the panel and the log
@@ -185,6 +193,9 @@ struct AdapterDescriptor {
     // key and detailed diagnostics are on.
     void (*start_probe)() = nullptr;
     void (*stop_probe)() = nullptr;
+    // kCapFirstPerson on Direct3D 12: takes [FrameWarp] AdapterFirstPersonSignal (empty: not set), before create.
+    void (*set_first_person_signal)(const std::string& text) = nullptr;
+    GameTraits traits;
 };
 
 }  // namespace fw::adapters

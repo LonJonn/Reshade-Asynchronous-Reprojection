@@ -7,7 +7,7 @@
 //     through the game's own mark, as they are and with walls, a post or a body put in as near as the weapon.
 //   viewmodel_cover12_tests [folder]: the probe files stay there, for tools/fp_probe_report.py.
 #include "addon/adapters/plane_source.hpp"
-#include "addon/adapters/toolkit/first_person.hpp"
+#include "addon/adapters/stalker2.hpp"
 #include "addon/fp_capture.hpp"
 #include <dxgi1_6.h>
 #include <d3d12sdklayers.h>
@@ -414,7 +414,7 @@ void test_cover(Gpu& g, Scene& s) {
 
 struct StubAdapter final : GameAdapter {
     static inline PlaneSignal signal;
-    Stalker2FirstPerson first{signal};
+    toolkit::FirstPersonPlane first{signal};
     std::uint32_t capabilities() const override { return first.capability(); }
     void on_event(const AdapterEvent&, Output&) override {}
     Verdict end_frame() override { return Verdict::kNotSeen; }
@@ -438,7 +438,7 @@ struct Way {  // the add-on's, from the depth's tag to the slot
     bool no_copy = false;  // (the frame's plane taken back: a refused second copy)
     Way(Gpu& gpu, Scene& scene, bool place = true, const char* mark = "stencil:0xC0:0x40:1") : g(gpu), s(scene) {
         StubAdapter::signal = {};
-        EXPECT(parse_plane_signal(mark, StubAdapter::signal), "the signal reads");
+        EXPECT(toolkit::parse_plane_signal(mark, StubAdapter::signal, 7), "the signal reads");
         static const std::vector<AdapterDescriptor> table = {{"stub", "Stub", [](const GameInfo&) { return true; }, [] { return std::unique_ptr<GameAdapter>(std::make_unique<StubAdapter>()); }}};
         host.init(table, GameInfo{L"stub.exe"}, [](const std::string&) { return std::string(); }, events);
         source = std::make_unique<PlaneSource>(host, [](const std::function<void()>& f) { f(); return true; }, [] { return true; },
@@ -788,7 +788,7 @@ void replay(Gpu& g, const std::wstring& from, const std::wstring& to) {
                 for (int i = 0; i < 4; ++i) f.clip_to_prev[i * 5] = 1;  // (nothing turns in these: the judgement by motion is not tried here)
                 f.jitter[0] = jitter[0] * w; f.jitter[1] = jitter[1] * h;
                 f.by_depth = true; f.distance[0] = 1; f.guard_limit = n / kGapStray;
-                Stalker2FirstPerson first{PlaneSignal{PlaneSignal::kDepth}};
+                toolkit::FirstPersonPlane first{PlaneSignal{PlaneSignal::kDepth}};
                 PlaneSignal s;
                 ID3D12Resource* cover = nullptr;
                 float lo, hi;
@@ -884,7 +884,7 @@ void marked(Gpu& g, const std::wstring& from, const std::wstring& to) {
                 weapon[i] = z[i] > 1.0f / 64 && z[i] == d[i];
             }
             const auto mt = upload(g, moves.data(), w, h, 4, DXGI_FORMAT_R16G16_FLOAT), dt = upload(g, z.data(), w, h, 4, DXGI_FORMAT_R32_FLOAT), at = upload(g, marks.data(), w, h, 4, DXGI_FORMAT_B8G8R8A8_UNORM);
-            Stalker2FirstPerson first;
+            toolkit::FirstPersonPlane first{stalker2_hands()};
             PlaneSignal s;
             ID3D12Resource* cover = nullptr;
             for (int k = 0; k < 24; ++k) {
