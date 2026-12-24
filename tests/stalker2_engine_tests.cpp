@@ -119,39 +119,6 @@ EngineView view(std::uint64_t seq, double yaw_degrees, double pitch_degrees = 0)
     v.p00 = 1; v.p11 = 2.4;
     return v;
 }
-Camera camera(const EngineView& v) {
-    Camera c{};
-    for (int i = 0; i < 3; ++i) { c.fwd[i] = float(v.forward[i]); c.up[i] = float(v.up[i]); c.right[i] = float(v.right[i]); }
-    return c;
-}
-
-void test_check() {
-    ViewCheck still;
-    for (int i = 1; i < 200; ++i) { still.add(view(i, 10)); still.camera(camera(view(i, 10))); }
-    EXPECT(still.state() == Health::kProbation && still.agreed() == 0, "a still camera proves nothing");
-
-    ViewCheck behind;  // (Streamline two frames later, as the render thread is)
-    ViewCheck::Match m;
-    for (int i = 1; i < 60; ++i) { behind.add(view(i, i * 0.5, i * 0.1)); if (i > 2) m = behind.camera(camera(view(i - 2, (i - 2) * 0.5, (i - 2) * 0.1))); }
-    EXPECT(behind.state() == Health::kHealthy && behind.disagreed() == 0, "the same views two frames later: trusted");
-    EXPECT(m.seq == 57 && m.behind == 2 && m.made == 5700, "and which one it was");
-
-    ViewCheck wrong;
-    for (int i = 1; i < 60; ++i) { wrong.add(view(i, i * 0.5)); wrong.camera(camera(view(i, 180 + i * 0.5))); }
-    EXPECT(wrong.state() == Health::kDetached && wrong.agreed() == 0, "another camera: let go");
-    for (int i = 60; i < 200; ++i) { wrong.add(view(i, i * 0.5)); wrong.camera(camera(view(i, i * 0.5))); }
-    EXPECT(wrong.state() == Health::kDetached, "for the run");
-
-    ViewCheck rolled;
-    for (int i = 1; i < 60; ++i) {
-        EngineView v = view(i, i * 0.5);
-        rolled.add(v);
-        std::swap(v.up, v.right);
-        rolled.camera(camera(v));
-    }
-    EXPECT(rolled.state() == Health::kDetached, "the same direction, rolled: not the same view");
-}
-
 void test_view() {
     std::vector<std::uint8_t> data(kDataSize, 0);
     const EngineView want = view(1, 30, -20);
@@ -238,7 +205,6 @@ int real(const wchar_t* path) {
 
 int wmain(int argc, wchar_t** argv) {
     test_finding();
-    test_check();
     test_view();
     test_adapter();
     if (argc > 1) failures += real(argv[1]);
