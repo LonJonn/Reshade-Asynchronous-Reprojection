@@ -323,12 +323,6 @@ struct Saved { const char* key; int default_value; };
 constexpr Saved kSaved[] = {{"HudFromDlssOutput", 2}, {"HoldOrbitedCharacter", 1},
                             {"NearCameraRule", 1}, {"RecordDiagnostics", 0}, {"GameCameraCheck", 0},
                             {"GpuPriority", 0}, {"ForceBorderless", 0}, {"Controller", 1}};
-// Defaults of one game. (fill_behind: made and measured for S.T.A.L.K.E.R. 2 - E049 -, anywhere else a choice in the panel)
-void game_defaults(fw::Settings& s) {
-    wchar_t exe[MAX_PATH]{};
-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    s.fill_behind = fw::adapters::stalker2_exe({exe}) ? 1u : 0u;
-}
 // At start: the remembered values (none yet, or after an update: the defaults are written instead).
 void load_persisted(fw::Settings& s, bool reset) {
     for (std::size_t i = 0; i < kPersistedCount; ++i) {
@@ -359,7 +353,6 @@ void load_persisted(fw::Settings& s, bool reset) {
 void reset_all_settings(fw::Settings& s) {
     fw::Settings d;
     fw::default_settings(d);
-    game_defaults(d);
     d.enabled = s.enabled;
     d.reset_calibration = s.reset_calibration;
     s = d;
@@ -623,7 +616,6 @@ void attach_swapchain(swapchain* sc) {
         fw::g_diag = shared->settings.record_diagnostics != 0;  // (see diag.hpp)
         shared->settings.gpu_priority = static_cast<std::uint32_t>(std::clamp(saved("GpuPriority"), 0, 2));
         shared->settings.use_controller = saved("Controller") != 0;
-        game_defaults(shared->settings);
         load_persisted(shared->settings, settings_reset);
         // What the presenter found out about the game's own camera in an earlier run (Shared::game_camera_check).
         InterlockedExchange(&shared->game_camera_check, std::clamp(saved("GameCameraCheck"), 0, 2));
@@ -846,7 +838,7 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
         }
         fw::input_feed::set_shared(g_producer->shared());  // (the predicted camera - input_feed.hpp)
         // (the exact weapon/hands outline: automatic, wherever the game adapter can tell the first-person draws - E020)
-        g_producer->shared()->settings.viewmodel_mask = fw::adapters::host::viewmodel_available() ? 1u : 0u;
+        g_producer->shared()->settings.viewmodel_mask = !fw::adapters::host::viewmodel_available() ? 0u : immediate ? 2u : 1u;
         fw::g_diag = g_producer->shared()->settings.record_diagnostics != 0;  // (the add-on's log lines - see diag.hpp)
         {  // (E028: the HUD's work at the present)
         fw::game_cost::Scope hud_cost(fw::game_cost::kHudPresent);

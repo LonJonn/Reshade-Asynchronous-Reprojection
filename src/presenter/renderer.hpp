@@ -4,6 +4,7 @@
 // the final blit. Latewarp evaluation is recorded between ingest() and present().
 #include "presenter/hud_learn_rules.hpp"
 #include "presenter/fill_behind.hpp"
+#include "shared/fill_rule.hpp"
 #include "presenter/latewarp12.hpp"
 #include "shared/protocol.hpp"
 #include <d3d12.h>
@@ -127,8 +128,11 @@ public:
     // Latewarp inputs referring to the private textures of the last ingest.
     LatewarpInputs latewarp_inputs(const IngestedSource& src, bool use_ui_tags, bool for_latewarp = true);
     // E049 (Settings::fill_behind): the scenery behind the first-person hands filled from the frames before, once a game frame, after
-    // ingest - see fill_behind.hpp. false: not for this frame (no exact mask, no HUD layer taken from the two pictures, nothing to do).
-    bool fill_behind_hands(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool cut);
+    // ingest - see fill_behind.hpp. false: not for this frame (no exact mask, no HUD-less picture or HUD layer, nothing to do).
+    // tight: the mask ends at the hands' own edge (FillBehind::Frame::tight).
+    bool fill_behind_hands(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool cut, bool tight = false);
+    double fill_megabytes(const IngestedSource& src) const;  // (what its textures take, at this frame's sizes)
+    bool fill_allocated() const { return fill_.allocated(); }
     // The last frame's in the inputs' place, the no-warp mask left only where nothing is known (the hands are in the UI layer). false: none, `in` as it was.
     bool use_filled(const IngestedSource& src, LatewarpInputs& in) const;
     void skip_filled() { filled_ = false; fill_.forget(); }  // (this frame has none)

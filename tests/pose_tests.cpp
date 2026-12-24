@@ -1334,6 +1334,24 @@ static void feed_horizon_rules() {
         EXPECT(rule ? std::fabs(h.horizon() - 0.020) < 1e-9 : h.horizon() > 0.099, "after a loading screen (rule %d): %.4f", rule, h.horizon());
     }
 
+    // E064: an engine view's look-ahead is the measured age of the pictures up to 60 ms. A limit that follows the age further was replayed
+    // over seven S.T.A.L.K.E.R. 2 sessions and rejected: closer in turns only where frames are slow, and further past every stop there.
+    {
+        PredictFeed f{};
+        Settings s{};
+        const auto ahead = [&] { f.ahead_ms = float(h.horizon() * 1000.0); return feed_horizon_seconds(f, s, true); };
+        h.reset();
+        for (int i = 0; i < 240; ++i) h.add(0.045);
+        EXPECT(std::fabs(ahead() - 0.045) < 1e-6, "as old as the pictures are (%.4f)", ahead());
+        for (int i = 0; i < 240; ++i) {  // (a stall)
+            const double age = 0.050 + i / 240.0;
+            if (!picture_stands(age, 0.050, 0.020)) h.add(std::min(age, 0.1));
+        }
+        EXPECT(std::fabs(ahead() - 0.045) < 1e-6, "a stall leaves it (%.4f)", ahead());
+        for (int i = 0; i < 480; ++i) h.add(0.090);
+        EXPECT(std::fabs(ahead() - 0.060) < 1e-6 && h.horizon() > 0.089, "older pictures: 60 ms (%.4f)", ahead());
+    }
+
     // Sustained +20 ms step shift snaps within 60 refreshes (2 blocks of 30) instead of waiting 240.
     h.reset();
     for (int i = 0; i < 240; ++i) h.add(0.020);

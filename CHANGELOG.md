@@ -16,6 +16,8 @@ reprojection off and on).
   a game adapter's exact viewmodel coverage (`kCapFirstPerson`), Latewarp receives that R8 coverage as `NoWarpMask`;
   without trusted HUD layers, FrameWarp falls back to the generic no-warp mask (HUD detection/learning, follow share,
   character rules, and sight-window search).
+* **Remember the scenery behind the weapon** is automatic in every game now: it starts by itself where the game gives what it
+  takes, also with the game's own HUD layer, and the panel says why where it does not. `FillBehindWeapon=0` switches it off.
 * Removed with XPAR's own warp engine, their saved values in `ReShade.ini` ignored: Warp engine, Forward-splat warp,
   XPAR Frame Generation, Background memory and its resolution, Uncovered screen edges, Whole pixels, Overscan, Stretch
   around character/weapon, Fill behind the HUD, Let the ground around the character move with the orbit, Weapon outline

@@ -11,7 +11,7 @@ inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); re
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
 constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
-constexpr std::uint32_t kVersion = 115;  // E062: Shared::game_play. 114: E049, Settings::fill_behind. 113: E056, CameraUpdate::aim_qpc. 112: E048, PredictFeed::ahead_ms. 111: E038, NVIDIA-only layout. 110 was used by E042/E043.
+constexpr std::uint32_t kVersion = 116;  // E064: PresenterStatus::fill_state, viewmodel_mask 2. 115: E062: Shared::game_play. 114: E049, Settings::fill_behind. 113: E056, CameraUpdate::aim_qpc. 112: E048, PredictFeed::ahead_ms. 111: E038, NVIDIA-only layout. 110 was used by E042/E043.
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -180,7 +180,8 @@ struct Settings {
                                        // interpolated; the camera's turns always are. 0: none - movement steps at the game's frame rate
                                        // (PoseSettings::movement_refreshes; saved per game)
     std::uint32_t viewmodel_mask;      // automatic (E020, not saved; the old ViewmodelMask key is ignored): set by the add-on at each present
-                                       // to 1 while the game adapter offers its first-person draws (kCapFirstPerson, enabled, not detached).
+                                       // to 1 while the game adapter offers its first-person draws (kCapFirstPerson, enabled, not detached);
+                                       // 2 where the outline is those draws again (Direct3D 11): it ends at the hands' own edge.
                                        // The NVIDIA mask uses the adapter coverage (kViewmodel) and first-person depth range (fp_depth).
     std::uint32_t predict_camera;      // kCameraOff or kCameraPredict ("Predictive view"), saved as CameraUpdate (camera_selection). Never
                                        // changes what the game reads: only the rendered camera is turned.
@@ -188,10 +189,10 @@ struct Settings {
     float predict_horizon_ms;          // the forecast's horizon, ms; 0: auto, the presenter's (PredictFeed::horizon_ms) (saved)
     std::uint32_t exact_frame_time;    // images whose engine tells (CameraUpdate::aim_qpc): shown by its own mouse read, turn per count and
                                        // aim instead of what is learned (default on; saved; nothing to any other game)
-    std::uint32_t fill_behind;         // default off, on in S.T.A.L.K.E.R. 2 (addon.cpp, game_defaults): the scenery behind the
+    std::uint32_t fill_behind;         // 0 off, else automatic (default): the scenery behind the
                                        // first-person hands remembered from the frames before and given to Latewarp in place of a hole
-                                       // (presenter/fill_behind.hpp). Only with the exact outline and the HUD taken from the game's two
-                                       // pictures; without them the warp as before (saved per game)
+                                       // (presenter/fill_behind.hpp). Only where the game's frames bring what it takes, proven first
+                                       // (shared/fill_rule.hpp); without it the warp as before (saved per game)
 };
 // (Settings::dev_features_off: each bit one category, by what it does in the final picture)
 enum DevFeature : std::uint32_t {
@@ -284,6 +285,7 @@ struct PresenterStatus {
     std::uint32_t viewmodel_state;
     std::uint32_t viewmodel_refreshes, viewmodel_warped;
     char viewmodel_note[96];
+    std::uint32_t fill_state;  // (Settings::fill_behind: FillRule::Why - 0 in use, else why not)
 };
 
 struct HookStats {

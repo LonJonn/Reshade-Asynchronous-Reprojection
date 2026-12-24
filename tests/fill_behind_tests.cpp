@@ -1,6 +1,8 @@
 // E049: FillBehind on the GPU - a camera turning over a made-up wall with "hands" in front. What went behind them must come back exactly
 // where the camera's motion puts it, what was never seen must stay masked, a cut must forget, the frame's own textures must not change.
 #include "presenter/fill_behind.hpp"
+#include "shared/fill_rule.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -87,9 +89,47 @@ struct Gpu {
 bool hand(UINT x) { return x >= kHand0 && x < kHand1; }
 std::uint32_t wall(UINT x, UINT y, UINT n) { const UINT s = x + n * kStep; return 0xFF000000u | ((s * 5 + y) & 255) | (((s >> 3) * 37 & 255) << 8) | ((y * 2 & 255) << 16); }
 constexpr std::uint32_t kHandColour = 0xFF1020E0u;
+
+// E064: when it is used at all.
+void rule() {
+    using Rule = fw::FillRule;
+    Rule::Frame good;
+    good.wanted = good.outline = good.depth = good.hudless = good.layer = good.own_camera = good.camera_proven = good.hands = true;
+    const auto start = [&](Rule& r) { int n = 1; while (!r.step(good) && n < 1000) ++n; return n; };
+    Rule r;
+    EXPECT(start(r) == Rule::kProve && r.why() == Rule::kOn, "starts by itself after its proof");
+    auto f = good;
+    f.hands = false;
+    for (int i = 0; i < 500; ++i) EXPECT(!r.step(f) && r.why() == Rule::kNoHands && !r.let_go(), "no hands: a pause");
+    EXPECT(r.step(good), "...and straight on with them");
+    f = good; f.room = false;
+    EXPECT(r.step(f), "its own memory does not end it");
+    const struct { bool Rule::Frame::*what; bool value; Rule::Why why; bool at_once; } ends[] = {
+        {&Rule::Frame::wanted, false, Rule::kOff, true}, {&Rule::Frame::outline, false, Rule::kNoOutline, false}, {&Rule::Frame::memory_short, true, Rule::kMemory, true},
+        {&Rule::Frame::generated, true, Rule::kGenerated, false}, {&Rule::Frame::depth, false, Rule::kNoDepth, false}, {&Rule::Frame::hudless, false, Rule::kNoHudless, false},
+        {&Rule::Frame::layer, false, Rule::kNoLayer, false}, {&Rule::Frame::own_camera, false, Rule::kEstimated, false}, {&Rule::Frame::camera_proven, false, Rule::kCameraUnproven, false}};
+    for (const auto& e : ends) {
+        f = good; f.*e.what = e.value;
+        EXPECT(!r.step(f) && r.why() == e.why && *Rule::text(e.why), "ends without any one of them, and says which");
+        EXPECT(r.let_go() == e.at_once, "the memory back at once when switched off or short, not for a frame's gap");
+        EXPECT(start(r) == Rule::kProve, "and proves itself again");
+        for (int i = 0; i < Rule::kKeep; ++i) r.step(f);
+        EXPECT(r.let_go(), "the memory back after a while without it");
+        EXPECT(start(r) == Rule::kProve, "back");
+    }
+    Rule tight;
+    f = good; f.room = false;
+    for (int i = 0; i < 100; ++i) EXPECT(!tight.step(f) && tight.why() == Rule::kMemory, "not started without room");
+    r.failed();
+    int n = 0;
+    while (!r.step(good) && n < 5000) ++n;
+    EXPECT(n >= Rule::kRest - 1, "a failure is not tried again at once");
+    EXPECT(std::fabs(Rule::megabytes(3440, 1440, 4, 4, 1995, 835) - 111.9) < 1, "about 112 MB at 3440x1440 in 8 bits");
+}
 }  // namespace
 
 int main() {
+    rule();
     Gpu g;
     fw::FillBehind fill;
     const auto compile = [](const char* entry, std::string& error) {
@@ -209,6 +249,98 @@ int main() {
         }
         EXPECT(!off, "unturned, layer and picture add up to the frame");
     }
+    // E064: the game's own HUD layer, its colour straight (not premultiplied) or its coverage alone: a bar half through over scenery and hands.
+    for (const int kind : {0, 1, 2}) {  // (2: the layer from the two pictures, only told: the HUD there still counts as light - E064's report)
+        const bool coverage = kind == 1;
+        fw::FillBehind with;
+        const auto bar = [](UINT x, UINT y) { return y >= 40 && y < 70 && x >= 60 && x < 200; };
+        ComPtr<ID3D12Resource> hudless, frame, ui, depth, cover;
+        const UINT last = 6;  // (all behind the hands known by then)
+        const auto scene = [&](UINT x, UINT y, UINT n) { return hand(x) ? kHandColour : wall(x, y, n); };
+        const auto blended = [&](UINT x, UINT y, UINT n) {
+            const auto s = scene(x, y, n);
+            if (!bar(x, y)) return s;
+            std::uint32_t v = 0xFF000000u;
+            for (int c = 0; c < 24; c += 8) v |= std::uint32_t(((s >> c & 255) * 127 + 200 * 128 + 127) / 255) << c;
+            return v;
+        };
+        for (UINT n = 0; n <= last; ++n) {
+            hudless = g.texture<std::uint32_t>(DXGI_FORMAT_R8G8B8A8_UNORM, [&](UINT x, UINT y) { return scene(x, y, n); });
+            frame = g.texture<std::uint32_t>(DXGI_FORMAT_R8G8B8A8_UNORM, [&](UINT x, UINT y) { return blended(x, y, n); });
+            if (coverage) ui = g.texture<std::uint8_t>(DXGI_FORMAT_R8_UNORM, [&](UINT x, UINT y) { return std::uint8_t(bar(x, y) ? 128 : 0); });
+            else ui = g.texture<std::uint32_t>(DXGI_FORMAT_R8G8B8A8_UNORM, [&](UINT x, UINT y) { return bar(x, y) ? kind == 2 ? 0x80646464u : 0x80C8C8C8u : 0u; });
+            depth = g.texture<float>(DXGI_FORMAT_R32_FLOAT, [](UINT x, UINT) { return hand(x) ? 0.5f : 0.001f; });
+            cover = g.texture<std::uint8_t>(DXGI_FORMAT_R8_UNORM, [](UINT x, UINT) { return std::uint8_t(hand(x) ? 255 : 0); });
+            fw::FillBehind::Frame f;
+            f.hudless = hudless.Get(); f.frame = frame.Get(); f.ui = ui.Get(); f.own_layer = kind != 2; f.depth = depth.Get(); f.cover = cover.Get();
+            f.depth_rect[2] = W; f.depth_rect[3] = H;
+            for (int i = 0; i < 4; ++i) f.clip_to_prev[i * 5] = 1;
+            f.clip_to_prev[12] = 2.0f * kStep / W;
+            NEED(with.run(g.device.Get(), g.list.Get(), f, compile, retire));
+            g.go();
+        }
+        const auto shown = g.read<std::uint32_t>(with.hudless()), layer = g.read<std::uint32_t>(with.ui());
+        const auto unseen = g.read<std::uint8_t>(with.unseen());
+        int off = 0, scenery = 0, stray = 0, unknown = 0, through = 0, most = 0;
+        for (UINT y = 0; y < H; ++y) for (UINT x = 0; x < W; ++x) {
+            const UINT i = y * W + x, real = blended(x, y, last), under = wall(x, y, last);
+            const double a = (layer[i] >> 24) / 255.0;
+            unknown += unseen[i] != 0;
+            stray += !hand(x) && !bar(x, y) && layer[i];
+            through += !hand(x) && bar(x, y) && std::fabs(a - 0.5) > 0.02;
+            for (int c = 0; c < 24; c += 8) {
+                off += std::fabs((layer[i] >> c & 255) + (1 - a) * (shown[i] >> c & 255) - double(real >> c & 255)) > 2;
+                const int wrong = std::abs(int(shown[i] >> c & 255) - int(under >> c & 255));
+                scenery += wrong > 1;
+                most = std::max(most, wrong);
+            }
+        }
+        std::printf("the HUD over the hands, %s: %d not as in the frame, %d wrong behind (at most %d of 255), %d not known, %d stray, %d not half through\n", kind == 2 ? "layer from the two pictures" : coverage ? "own layer, coverage" : "own layer, straight colour", off, scenery, most, unknown, stray, through);
+        EXPECT(kind == 2 || !off && !scenery && !unknown && !stray && !through, "the HUD from the game's own layer over the remembered scenery");
+    }
+    // E064: a coverage that ends at the hands' own soft edge, and an upscaler's smear of their colour two pixels past it (Anomaly's captures).
+    // The wall goes left, so all that is remembered came in over the hands' right edge, smear and all.
+    double worst[2] = {};
+    int unknown[2] = {}, sum_off[2] = {};
+    for (const bool tight : {false, true}) {
+        fw::FillBehind edge;
+        const auto part = [](UINT x) { return x == kHand0 - 1 || x == kHand1 ? 0.5 : hand(x) ? 1.0 : 0.0; };
+        const auto smear = [&](UINT x) { return x == kHand0 - 2 || x == kHand1 + 1 ? 0.25 : x == kHand0 - 3 || x == kHand1 + 2 ? 0.10 : part(x); };
+        const auto flat = [](UINT x, UINT y, UINT n) { return 120.0 + ((x + n * kStep) / 16 + y / 16) % 4 * 5; };
+        const auto pixel = [&](UINT x, UINT y, UINT n) {
+            std::uint32_t v = 0xFF000000u;
+            for (int c = 0; c < 24; c += 8) v |= std::uint32_t(std::lround(flat(x, y, n) + smear(x) * (double(kHandColour >> c & 255) - flat(x, y, n)))) << c;
+            return v;
+        };
+        ComPtr<ID3D12Resource> picture, ui, depth, cover;
+        const UINT last = 10;
+        for (UINT n = 0; n <= last; ++n) {
+            picture = g.texture<std::uint32_t>(DXGI_FORMAT_R8G8B8A8_UNORM, [&](UINT x, UINT y) { return pixel(x, y, n); });
+            ui = g.texture<std::uint32_t>(DXGI_FORMAT_R8G8B8A8_UNORM, [](UINT, UINT) { return 0u; });
+            depth = g.texture<float>(DXGI_FORMAT_R32_FLOAT, [](UINT x, UINT) { return hand(x) ? 0.5f : 0.001f; });
+            cover = g.texture<std::uint8_t>(DXGI_FORMAT_R8_UNORM, [&](UINT x, UINT) { return std::uint8_t(part(x) * 255 + 0.5); });
+            fw::FillBehind::Frame f;
+            f.hudless = f.frame = picture.Get(); f.ui = ui.Get(); f.depth = depth.Get(); f.cover = cover.Get(); f.tight = tight;
+            f.depth_rect[2] = W; f.depth_rect[3] = H;
+            for (int i = 0; i < 4; ++i) f.clip_to_prev[i * 5] = 1;
+            f.clip_to_prev[12] = 2.0f * kStep / W;
+            NEED(edge.run(g.device.Get(), g.list.Get(), f, compile, retire));
+            g.go();
+        }
+        const auto shown = g.read<std::uint32_t>(edge.hudless()), layer = g.read<std::uint32_t>(edge.ui());
+        const auto unseen = g.read<std::uint8_t>(edge.unseen());
+        for (UINT y = 0; y < H; ++y) for (UINT x = kHand0 - 3; x < kHand1 + 3; ++x) {
+            const UINT i = y * W + x;
+            const double a = (layer[i] >> 24) / 255.0;
+            if (hand(x)) unknown[tight] += unseen[i] != 0;
+            for (int c = 0; c < 24 && !unseen[i]; c += 8) {
+                if (hand(x)) worst[tight] = std::max(worst[tight], std::fabs(double(shown[i] >> c & 255) - flat(x, y, last)));
+                sum_off[tight] += std::fabs((layer[i] >> c & 255) + (1 - a) * (shown[i] >> c & 255) - double(pixel(x, y, last) >> c & 255)) > 2;
+            }
+        }
+        std::printf("the hands' smear, %s: remembered scenery at most %.0f of 255 off, %d pixels not known, %d not as in the frame\n", tight ? "kept out" : "as it comes", worst[tight], unknown[tight], sum_off[tight]);
+    }
+    EXPECT(worst[1] <= 6 && worst[0] > 15 && !unknown[1] && !sum_off[1], "the hands' smear is not remembered as scenery");
     fw::FillBehind::Frame none;
     EXPECT(!fill.run(g.device.Get(), g.list.Get(), none, compile, retire) && !fill.note().empty(), "nothing without its inputs");
     std::printf(g_failed ? "%d FAILED\n" : "all passed\n", g_failed);

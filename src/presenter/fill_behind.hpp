@@ -26,8 +26,12 @@ public:
     struct Frame {  // all in D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
         ID3D12Resource *hudless = nullptr, *frame = nullptr;  // the picture without and with the HUD, one size and format
         ID3D12Resource* ui = nullptr;                         // premultiplied: frame = hudless * (1 - ui.a) + ui.rgb
+        bool own_layer = false;                               // ...or the game's own HUD layer, as it comes (a coverage alone, R8, too): only where
+                                                              // it draws and how much it covers is taken from it, its colour from the two pictures
         ID3D12Resource* depth = nullptr;                      // R32_FLOAT
         ID3D12Resource* cover = nullptr;                      // R8_UNORM, the hands' coverage, the picture's size
+        bool tight = false;                                   // the coverage ends at the hands' own edge (their draws again, Direct3D 11): the
+                                                              // upscaler's smear beyond it is not scenery and is not remembered (E064)
         std::uint32_t depth_rect[4] = {};                     // the frame's area in the depth: x, y, w, h
         float clip_to_prev[16] = {};                          // row vectors
         bool depth_inverted = true;
@@ -55,11 +59,11 @@ private:
     bool pipelines(ID3D12Device* device, const Compile& compile);
     bool textures(ID3D12Device* device, const Frame& f, const Retire& retire);
 
-    static constexpr unsigned kPasses = 5, kTables = 4, kViews = 16;
+    static constexpr unsigned kPasses = 7, kTables = 4, kViews = 18;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_[kPasses];
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap_;
-    Texture colour_[2], unseen_[2], hidden_[2], depth_[2], ui_, shown_, light_, gain_;
+    Texture colour_[2], unseen_[2], hidden_[2], depth_[2], ui_, shown_, light_, gain_, grown_;
     unsigned now_ = 0, table_ = 0;
     bool have_ = false, failed_ = false;
     std::string note_;
