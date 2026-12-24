@@ -160,6 +160,55 @@ int main() {
     fill.forget();
     NEED(run(9, false));
     check(9, kHand1);
+    // E057: a light that goes with the camera, half as bright right of the hands' middle as left of it, and a coverage reaching 3 pixels
+    // past the hands. The wall goes from right to left here, so what comes out on the left was remembered in the dark: too dark by half.
+    {
+        fw::FillBehind lit;
+        constexpr UINT kMargin = 3, kLeft = 64, kRight = 192, kMiddle = 128;  // (hands several of its tiles wide)
+        const auto palm = [](UINT x) { return x >= kLeft && x < kRight; };
+        const auto lamp = [&](UINT x, UINT y, UINT n) {
+            const UINT s = x + n * kStep, v = 80 + ((s * 7 + y * 3) & 31);
+            return x < kMiddle ? 0xFF000000u | v * 0x010101u * 2 : 0xFF000000u | v * 0x010101u;
+        };
+        std::vector<std::uint32_t> shown, layer;
+        std::vector<std::uint8_t> unseen;
+        ComPtr<ID3D12Resource> picture, ui, depth, cover;
+        const UINT last = 20;
+        for (UINT n = 0; n <= last; ++n) {
+            picture = g.texture<std::uint32_t>(DXGI_FORMAT_R8G8B8A8_UNORM, [&](UINT x, UINT y) { return palm(x) ? kHandColour : lamp(x, y, n); });
+            ui = g.texture<std::uint32_t>(DXGI_FORMAT_R8G8B8A8_UNORM, [](UINT, UINT) { return 0u; });
+            depth = g.texture<float>(DXGI_FORMAT_R32_FLOAT, [&](UINT x, UINT) { return palm(x) ? 0.5f : 0.001f; });
+            cover = g.texture<std::uint8_t>(DXGI_FORMAT_R8_UNORM, [&](UINT x, UINT) { return std::uint8_t(x + kMargin >= kLeft && x < kRight + kMargin ? 255 : 0); });
+            fw::FillBehind::Frame f;
+            f.hudless = f.frame = picture.Get(); f.ui = ui.Get(); f.depth = depth.Get(); f.cover = cover.Get();
+            f.depth_rect[2] = W; f.depth_rect[3] = H;
+            for (int i = 0; i < 4; ++i) f.clip_to_prev[i * 5] = 1;
+            f.clip_to_prev[12] = 2.0f * kStep / W;
+            NEED(lit.run(g.device.Get(), g.list.Get(), f, compile, retire));
+            g.go();
+        }
+        shown = g.read<std::uint32_t>(lit.hudless()); layer = g.read<std::uint32_t>(lit.ui()); unseen = g.read<std::uint8_t>(lit.unseen());
+        double out = 0, in = 0, share = 0;
+        int whole = 0, n = 0, ring = 0;
+        for (UINT y = 16; y < H - 16; ++y) {
+            for (UINT x = kLeft; x < kLeft + 6; ++x) { out += (shown[y * W + x] & 255) / double(lamp(x, y, last) & 255); ++n; }
+            for (UINT x = kRight - 6, k = 0; k < 6; ++k, ++x) in += (shown[y * W + x] & 255) / double(lamp(x, y, last) & 255);
+            for (UINT x = 0; x < kMargin - 1; ++x) { share += (layer[y * W + kLeft - kMargin + x] >> 24) / 255.0; ++ring; }
+            for (UINT x = kLeft + 6; x < kRight - 6; ++x) whole += layer[y * W + x] != kHandColour;
+        }
+        std::printf("in today's light: %.2f where it comes out (0.5 as remembered), %.2f where it goes in; the hands' share of the margin %.2f\n", out / n, in / n, share / ring);
+        EXPECT(std::fabs(out / n - 1) < 0.15, "what comes out has the light beside it");
+        EXPECT(std::fabs(in / n - 1) < 0.25, "what goes in keeps its own");
+        EXPECT(share / ring < 0.35, "the margin's scenery does not go along with the hands");
+        EXPECT(!whole, "the hands themselves are whole");
+        int off = 0;
+        const auto real = g.read<std::uint32_t>(picture.Get());
+        for (UINT i = 0; i < W * H; ++i) for (int c = 0; c < 24 && !unseen[i]; c += 8) {
+            const double a = (layer[i] >> 24) / 255.0;
+            off += std::fabs((layer[i] >> c & 255) + (1 - a) * (shown[i] >> c & 255) - double(real[i] >> c & 255)) > 2;
+        }
+        EXPECT(!off, "unturned, layer and picture add up to the frame");
+    }
     fw::FillBehind::Frame none;
     EXPECT(!fill.run(g.device.Get(), g.list.Get(), none, compile, retire) && !fill.note().empty(), "nothing without its inputs");
     std::printf(g_failed ? "%d FAILED\n" : "all passed\n", g_failed);

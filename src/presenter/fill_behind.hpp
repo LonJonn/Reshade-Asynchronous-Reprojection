@@ -7,6 +7,8 @@
 // Latewarp: each pixel behind the hands from where the camera's own motion says it was in the frame before (itself filled, so what went
 // behind the weapon long ago is still known). The hands go into the UI layer, which Latewarp lays over the turned picture without moving
 // it, and the no-warp mask is left only where nothing is known yet: there Latewarp fills as it always did.
+// What is remembered is shown in today's light, measured where it has just come out again, and the hands' layer leaves the scenery in
+// their soft edge behind (E057).
 //
 // Works on copies: the frame's own textures stay as they are, and where anything is missing the caller warps as before.
 #include <cstdint>
@@ -38,12 +40,12 @@ public:
     // Records the fill for this frame. false: not done (note() says why), result() is not of this frame.
     bool run(ID3D12Device* device, ID3D12GraphicsCommandList* list, const Frame& f, const Compile& compile, const Retire& retire);
     // For Latewarp in the frame's own textures' place, in NON_PIXEL_SHADER_RESOURCE.
-    ID3D12Resource* hudless() const { return colour_[now_].Get(); }
+    ID3D12Resource* hudless() const { return shown_.Get(); }
     ID3D12Resource* ui() const { return ui_.Get(); }
     ID3D12Resource* depth() const { return depth_[now_].Get(); }
     ID3D12Resource* unseen() const { return unseen_[now_].Get(); }  // the no-warp mask that is left (R8, the picture's size)
     void forget() { have_ = false; }      // the next frame starts without a frame before it
-    void release(const Retire& retire);   // the textures given back (about 100 MB at 3440x1440)
+    void release(const Retire& retire);   // the textures given back (about 130 MB at 3440x1440)
     bool allocated() const { return colour_[0] != nullptr; }
     const std::string& note() const { return note_; }
     static const char* shaders();         // (all entry points cs_5_1)
@@ -53,11 +55,11 @@ private:
     bool pipelines(ID3D12Device* device, const Compile& compile);
     bool textures(ID3D12Device* device, const Frame& f, const Retire& retire);
 
-    static constexpr unsigned kPasses = 2, kTables = 4, kViews = 11;
+    static constexpr unsigned kPasses = 5, kTables = 4, kViews = 16;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_[kPasses];
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap_;
-    Texture colour_[2], unseen_[2], depth_[2], ui_;
+    Texture colour_[2], unseen_[2], hidden_[2], depth_[2], ui_, shown_, light_, gain_;
     unsigned now_ = 0, table_ = 0;
     bool have_ = false, failed_ = false;
     std::string note_;

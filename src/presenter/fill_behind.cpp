@@ -22,10 +22,15 @@ Texture2D<float4> was_t : register(t3);
 Texture2D<float> was_unseen_t : register(t4);
 Texture2D<float> was_depth_t : register(t5);
 Texture2D<float> depth_t : register(t6);           // this frame's, as rendered
+Texture2D<float> was_hidden_t : register(t7);      // the hands' coverage in the frame before
 RWTexture2D<float4> colour_u : register(u0);
 RWTexture2D<unorm float> unseen_u : register(u1);  // the hands' coverage where nothing is known of what is behind them, else 0
 RWTexture2D<float> depth_u : register(u2);
 RWTexture2D<float4> ui_u : register(u3);
+RWTexture2D<unorm float> hidden_u : register(u4);
+RWTexture2D<float4> shown_u : register(u5);        // the picture for the warp: what is remembered, in today's light
+RWTexture2D<float4> light_u : register(u6);        // a tile: log(now / remembered) * samples, samples
+RWTexture2D<float4> gain_u : register(u7);         // a tile: log gain for what is remembered there
 
 groupshared uint g_any;
 
@@ -111,12 +116,12 @@ bool was_at(float2 uv, out float3 colour) {
     return near.a >= 0.5;
 }
 // The colour behind the hands from the frame before - only what was seen, now or earlier: made-up scenery looked worse than Latewarp's
-// own fill on real frames (E049). And the hands into the UI layer.
-[numthreads(8, 8, 1)] void cs_fill_colour(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
+// own fill on real frames (E049). Remembered as it was seen: the light is put right in the picture shown alone (cs_fill_show).
+[numthreads(8, 8, 1)] void cs_fill_colour(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= size)) return;
     const float m = cover_t.Load(int3(id.xy, 0));
+    hidden_u[id.xy] = m;
     if (m <= 0) { unseen_u[id.xy] = 0; return; }
-    ui_u[id.xy] = lerp(ui_t.Load(int3(id.xy, 0)), float4(frame_t.Load(int3(id.xy, 0)).rgb, 1), m);
     unseen_u[id.xy] = m;
     if (!(flags & 2)) return;
     const float2 uv = (float2(id.xy) + 0.5) / float2(size);
@@ -128,10 +133,143 @@ bool was_at(float2 uv, out float3 colour) {
     colour_u[id.xy] = float4(c, 1);
     unseen_u[id.xy] = 0;
 }
+
+// What is remembered keeps the light it had when it went behind the hands; a flashlight or a shadow has moved on since, and the strip a
+// turn uncovers stood out with the hands' outline as its edge (E057). How far off it is can be measured: scenery that has just come out
+// was remembered a frame ago and is seen now. On the other side, where scenery goes in, what was seen a frame ago does the same.
+static const uint kTile = 32;
+// Whether the hands come within this many tiles of a tile (looked up every 16 pixels: they are larger).
+bool hands_near(int2 tile, int reach) {
+    const int2 lo = max((tile - reach) * int(kTile), 0), hi = min((tile + reach + 1) * int(kTile), int2(size) - 1);
+    [loop] for (int y = lo.y; y <= hi.y; y += 16)
+        [loop] for (int x = lo.x; x <= hi.x; x += 16) if (cover_t.Load(int3(x, y, 0)) > 0) return true;
+    return false;
+}
+groupshared float4 g_now[64];
+groupshared float3 g_was[64];
+groupshared uint g_near;
+[numthreads(8, 8, 1)] void cs_fill_light(uint3 tile : SV_GroupID, uint3 at : SV_GroupThreadID, uint gi : SV_GroupIndex) {  // (a group a tile)
+    if (gi == 0) g_near = 0;
+    GroupMemoryBarrierWithGroupSync();
+    if (flags & 2) {  // (nothing to measure further than four tiles from the hands: 16x16 looks over 9x9 tiles, a thread four of them)
+        bool here = false;
+        [unroll] for (uint j = 0; j < 4; ++j) {
+            const int2 p = (int2(tile.xy) - 4) * int(kTile) + int2(at.xy * 2 + uint2(j & 1, j >> 1)) * 18 + 9;
+            here = here || cover_t.Load(int3(clamp(p, 0, int2(size) - 1), 0)) > 0;
+        }
+        uint was_near;
+        if (here) InterlockedOr(g_near, 1, was_near);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    float4 now = 0;
+    float3 was = 0;
+    [loop] for (uint k = 0; k < 2 && g_near; ++k) {  // (every fourth pixel of every fourth row, twice, staggered)
+        const uint2 p = tile.xy * kTile + uint2(at.x * 4 + k * 2, at.y * 4 + k * 2);
+        if (any(p >= size) || cover_t.Load(int3(p, 0)) > 0) continue;
+        const float2 uv = (float2(p) + 0.5) / float2(size);
+        float2 there;
+        if (!before(uv, depth_t[ext.xy + min(uint2(uv * float2(ext.zw)), ext.zw - 1)], there)) continue;
+        const int3 q = int3(there * float2(size), 0);
+        if (was_unseen_t.Load(q) > 0) continue;
+        if (was_hidden_t.Load(q) <= 0) {  // (seen in both: only if it is about to go behind the hands)
+            const float2 next = 2 * uv - there;
+            if (any(next < 0) || any(next >= 1) || cover_t.Load(int3(next * float2(size), 0)) <= 0) continue;
+        }
+        now += float4(frame_t.Load(int3(p, 0)).rgb, 1);
+        was += was_t.Load(q).rgb;
+    }
+    g_now[gi] = now;
+    g_was[gi] = was;
+    GroupMemoryBarrierWithGroupSync();
+    if (gi) return;
+    [loop] for (uint i = 1; i < 64; ++i) { now += g_now[i]; was += g_was[i]; }
+    const float n = now.a;
+    // (the light goes with the camera, and so do the hands: a few frames' measurements of one place are of the same thing)
+    const float4 kept = (flags & 2) ? light_u[tile.xy] * 0.6 : 0;
+    light_u[tile.xy] = kept + (n > 0 ? float4(clamp(log((max(now.rgb, 0) / n + 0.004) / (max(was, 0) / n + 0.004)), -1.6, 1.6), 1) * n : 0);
+}
+[numthreads(8, 8, 1)] void cs_fill_spread(uint3 id : SV_DispatchThreadID) {
+    const int2 tiles = int2((size + kTile - 1) / kTile), at = int2(id.xy);
+    if (any(at >= tiles)) return;
+    if (!hands_near(at, 1)) { gain_u[id.xy] = 0; return; }
+    float3 sum = 0;
+    float weight = 0.025;  // (nothing measured near: as remembered)
+    const int2 lo = max(at - 12, 0), hi = min(at + 12, tiles - 1);
+    [loop] for (int y = lo.y; y <= hi.y; ++y)
+        [loop] for (int x = lo.x; x <= hi.x; ++x) {
+            const float4 l = light_u[int2(x, y)];
+            const float2 d = float2(int2(x, y) - at);
+            const float w = 1 / ((dot(d, d) + 0.5) * (dot(d, d) + 0.5));
+            sum += l.rgb * w;
+            weight += l.a * w;
+        }
+    gain_u[id.xy] = float4(sum / weight, 0);
+}
+float3 gain_at(uint2 p) {
+    const float2 t = (float2(p) + 0.5) / kTile - 0.5;
+    const int2 b = int2(floor(t)), top = int2((size + kTile - 1) / kTile) - 1;
+    const float2 f = t - b;
+    const float3 up = lerp(gain_u[clamp(b, 0, top)].rgb, gain_u[clamp(b + int2(1, 0), 0, top)].rgb, f.x);
+    const float3 down = lerp(gain_u[clamp(b + int2(0, 1), 0, top)].rgb, gain_u[clamp(b + 1, 0, top)].rgb, f.x);
+    return exp(lerp(up, down, f.y));
+}
+// The picture and the UI layer for the warp. The hands' coverage reaches a few pixels past them (an upscaler spreads their edge), and what
+// is scenery there moved along with them as a thin halo: with the scenery behind it known, only the hands' own share of a pixel is kept.
+[numthreads(8, 8, 1)] void cs_fill_show(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= size)) return;
+    const float m = cover_t.Load(int3(id.xy, 0));
+    if (m <= 0) return;
+    const float3 c = frame_t.Load(int3(id.xy, 0)).rgb;
+    const float4 ui = ui_t.Load(int3(id.xy, 0));
+    if (unseen_u[id.xy] > 0) { ui_u[id.xy] = lerp(ui, float4(c, 1), m); return; }
+    const float3 behind = colour_u[id.xy].rgb * gain_at(id.xy);
+    shown_u[id.xy] = float4(behind, 1);
+    float a = m;
+    const int2 p = int2(id.xy), top = int2(size) - 1;
+    // (only near the edge, and not under the HUD)
+    bool edge = false;
+    [unroll] for (int k = 0; k < 8; ++k) {
+        static const int2 ring[8] = {int2(5, 0), int2(-5, 0), int2(0, 5), int2(0, -5), int2(4, 4), int2(-4, 4), int2(4, -4), int2(-4, -4)};
+        if (cover_t.Load(int3(clamp(p + ring[k], 0, top), 0)) < 0.5) edge = true;
+    }
+    if (edge && ui.a == 0) {
+        float nearest = 36;
+        float2 away = 0;
+        [loop] for (int y = -5; y <= 5; ++y)
+            [loop] for (int x = -5; x <= 5; ++x)
+                if (cover_t.Load(int3(clamp(p + int2(x, y), 0, top), 0)) < 0.5) {
+                    const float d = dot(float2(x, y), float2(x, y));
+                    away += float2(x, y) / max(d, 1);
+                    nearest = min(nearest, d);
+                }
+        const float deep = sqrt(nearest);
+        const float size_of = length(away);
+        if (deep < 5 && size_of > 1e-3) {
+            // the hands' own colour a little further in
+            const float2 in_ = -away / size_of;
+            float3 hand = 0;
+            float n = 0;
+            [unroll] for (int s = 4; s <= 6; ++s) {
+                const int2 q = clamp(p + int2(round(in_ * s)), 0, top);
+                if (cover_t.Load(int3(q, 0)) >= 1) { hand += frame_t.Load(int3(q, 0)).rgb; n += 1; }
+            }
+            if (n > 0) {
+                const float3 way = hand / n - behind;
+                float share = dot(c - behind, way) / max(dot(way, way), 1e-5);
+                const float3 left = c / max(behind, 1e-4);  // (never more scenery than the pixel holds)
+                share = max(share, 1 - min(left.r, min(left.g, left.b)));
+                a = min(m, clamp(share, saturate((deep - 2.5) / 2), 1));
+            }
+        }
+    }
+    // (unturned the two add up to the very pixel, whatever the share)
+    ui_u[id.xy] = a < m ? float4(max(c - behind * (1 - a), 0), a) : lerp(ui, float4(c, 1), m);
+}
 )";
 
-const char* const kEntries[] = {"cs_fill_depth", "cs_fill_colour"};
-enum Pass { kDepthPass, kColourPass };
+const char* const kEntries[] = {"cs_fill_depth", "cs_fill_colour", "cs_fill_light", "cs_fill_spread", "cs_fill_show"};
+enum Pass { kDepthPass, kColourPass, kLightPass, kSpreadPass, kShowPass };
+constexpr UINT kTile = 32;  // (the shaders')
 
 struct Constants {
     float to_prev[16], from_prev[16];
@@ -170,8 +308,8 @@ bool FillBehind::pipelines(ID3D12Device* device, const Compile& compile) {
     if (failed_) return false;
     failed_ = true;  // (tried once)
     D3D12_DESCRIPTOR_RANGE ranges[2]{};
-    ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 7, 0, 0, 0};
-    ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 4, 0, 0, 7};
+    ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 8, 0, 0, 0};
+    ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 8, 0, 0, 8};
     D3D12_ROOT_PARAMETER p[2]{};
     p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     p[0].Constants = {0, 0, sizeof(Constants) / 4};
@@ -216,15 +354,20 @@ bool FillBehind::textures(ID3D12Device* device, const Frame& f, const Retire& re
         have_ = false;
         return SUCCEEDED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, kRead, nullptr, IID_PPV_ARGS(t.ReleaseAndGetAddressOf())));
     };
-    bool ok = make(ui_, c.Width, c.Height, u.Format);
+    const UINT64 tw = (c.Width + kTile - 1) / kTile;
+    const UINT th = (c.Height + kTile - 1) / kTile;
+    bool ok = make(ui_, c.Width, c.Height, u.Format) && make(shown_, c.Width, c.Height, c.Format) &&
+              make(light_, tw, th, DXGI_FORMAT_R16G16B16A16_FLOAT) && make(gain_, tw, th, DXGI_FORMAT_R16G16B16A16_FLOAT);
     for (int i = 0; i < 2 && ok; ++i)
-        ok = make(colour_[i], c.Width, c.Height, c.Format) && make(unseen_[i], c.Width, c.Height, DXGI_FORMAT_R8_UNORM) && make(depth_[i], z.Width, z.Height, DXGI_FORMAT_R32_FLOAT);
+        ok = make(colour_[i], c.Width, c.Height, c.Format) && make(unseen_[i], c.Width, c.Height, DXGI_FORMAT_R8_UNORM) &&
+             make(hidden_[i], c.Width, c.Height, DXGI_FORMAT_R8_UNORM) && make(depth_[i], z.Width, z.Height, DXGI_FORMAT_R32_FLOAT);
     if (!ok) { release(retire); note_ = "its textures could not be made"; }
     return ok;
 }
 
 void FillBehind::release(const Retire& retire) {
-    Texture* const all[] = {colour_, colour_ + 1, unseen_, unseen_ + 1, depth_, depth_ + 1, std::addressof(ui_)};
+    Texture* const all[] = {colour_, colour_ + 1, unseen_, unseen_ + 1, hidden_, hidden_ + 1, depth_, depth_ + 1,
+                            std::addressof(ui_), std::addressof(shown_), std::addressof(light_), std::addressof(gain_)};
     for (Texture* t : all)
         if (*t) { retire(*t); t->Reset(); }
     have_ = false;
@@ -247,14 +390,18 @@ bool FillBehind::run(ID3D12Device* device, ID3D12GraphicsCommandList* list, cons
     k.flags = (f.depth_inverted ? 1u : 0u) | (have_ && camera && !f.cut ? 2u : 0u);
     std::memcpy(k.ext, f.depth_rect, sizeof(k.ext));
     // The frame's own pictures copied, the hands' part of them written over.
-    ID3D12Resource* const copies[][2] = {{colour_[now_].Get(), f.hudless}, {depth_[now_].Get(), f.depth}, {ui_.Get(), f.ui}};
+    ID3D12Resource* const copies[][2] = {{colour_[now_].Get(), f.hudless}, {shown_.Get(), f.hudless}, {depth_[now_].Get(), f.depth}, {ui_.Get(), f.ui}};
     std::vector<D3D12_RESOURCE_BARRIER> x;
-    for (const auto& p : copies) { x.push_back(change(p[0], kRead, D3D12_RESOURCE_STATE_COPY_DEST)); x.push_back(change(p[1], kRead, D3D12_RESOURCE_STATE_COPY_SOURCE)); }
+    ID3D12Resource* const sources[] = {f.hudless, f.depth, f.ui};
+    for (const auto& p : copies) x.push_back(change(p[0], kRead, D3D12_RESOURCE_STATE_COPY_DEST));
+    for (ID3D12Resource* r : sources) x.push_back(change(r, kRead, D3D12_RESOURCE_STATE_COPY_SOURCE));
     list->ResourceBarrier(UINT(x.size()), x.data());
     for (const auto& p : copies) list->CopyResource(p[0], p[1]);
     x.clear();
-    for (const auto& p : copies) { x.push_back(change(p[0], D3D12_RESOURCE_STATE_COPY_DEST, kWrite)); x.push_back(change(p[1], D3D12_RESOURCE_STATE_COPY_SOURCE, kRead)); }
-    x.push_back(change(unseen_[now_].Get(), kRead, kWrite));
+    ID3D12Resource* const own[] = {unseen_[now_].Get(), hidden_[now_].Get(), light_.Get(), gain_.Get()};
+    for (const auto& p : copies) x.push_back(change(p[0], D3D12_RESOURCE_STATE_COPY_DEST, kWrite));
+    for (ID3D12Resource* r : sources) x.push_back(change(r, D3D12_RESOURCE_STATE_COPY_SOURCE, kRead));
+    for (ID3D12Resource* r : own) x.push_back(change(r, kRead, kWrite));
     list->ResourceBarrier(UINT(x.size()), x.data());
 
     // (a table per frame in flight)
@@ -264,8 +411,8 @@ bool FillBehind::run(ID3D12Device* device, ID3D12GraphicsCommandList* list, cons
     auto gpu = heap_->GetGPUDescriptorHandleForHeapStart();
     cpu.ptr += SIZE_T(table_) * kViews * step;
     gpu.ptr += UINT64(table_) * kViews * step;
-    for (ID3D12Resource* r : {f.frame, f.ui, f.cover, colour_[was].Get(), unseen_[was].Get(), depth_[was].Get(), f.depth}) { device->CreateShaderResourceView(r, nullptr, cpu); cpu.ptr += step; }
-    for (ID3D12Resource* r : {colour_[now_].Get(), unseen_[now_].Get(), depth_[now_].Get(), ui_.Get()}) { device->CreateUnorderedAccessView(r, nullptr, nullptr, cpu); cpu.ptr += step; }
+    for (ID3D12Resource* r : {f.frame, f.ui, f.cover, colour_[was].Get(), unseen_[was].Get(), depth_[was].Get(), f.depth, hidden_[was].Get()}) { device->CreateShaderResourceView(r, nullptr, cpu); cpu.ptr += step; }
+    for (ID3D12Resource* r : {colour_[now_].Get(), unseen_[now_].Get(), depth_[now_].Get(), ui_.Get(), hidden_[now_].Get(), shown_.Get(), light_.Get(), gain_.Get()}) { device->CreateUnorderedAccessView(r, nullptr, nullptr, cpu); cpu.ptr += step; }
     ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
     list->SetDescriptorHeaps(1, heaps);
     list->SetComputeRootSignature(root_.Get());
@@ -280,8 +427,15 @@ bool FillBehind::run(ID3D12Device* device, ID3D12GraphicsCommandList* list, cons
     done.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
     list->ResourceBarrier(1, &done);
     pass(kColourPass, k.size[0], k.size[1]);
+    const UINT tiles[2] = {(k.size[0] + kTile - 1) / kTile, (k.size[1] + kTile - 1) / kTile};
+    pass(kLightPass, tiles[0] * 8, tiles[1] * 8);  // (a group a tile)
+    list->ResourceBarrier(1, &done);
+    pass(kSpreadPass, tiles[0], tiles[1]);
+    list->ResourceBarrier(1, &done);
+    pass(kShowPass, k.size[0], k.size[1]);
     x.clear();
-    for (ID3D12Resource* r : {colour_[now_].Get(), depth_[now_].Get(), ui_.Get(), unseen_[now_].Get()}) x.push_back(change(r, kWrite, kRead));
+    for (const auto& p : copies) x.push_back(change(p[0], kWrite, kRead));
+    for (ID3D12Resource* r : own) x.push_back(change(r, kWrite, kRead));
     list->ResourceBarrier(UINT(x.size()), x.data());
     have_ = true;
     note_.clear();
