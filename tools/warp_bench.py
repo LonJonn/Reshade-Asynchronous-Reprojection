@@ -18,6 +18,7 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 
 W, H, DW, DH = 3440, 1440, 1720, 720
+BUFFER = ''  # '2296 964': the captured depth's size where the game pads it (DW, DH: the frame's)
 SESSION = 'Data/runs/E048-stalker2-engine/session2'
 WHICH = {'prev2': 'prev2_', 'prev': 'prev_', 'current': ''}
 
@@ -71,7 +72,7 @@ def run(lab, out, lines, exe=None):
     os.makedirs(out, exist_ok=True)
     job = f'{out}/job.txt'
     with open(job, 'w') as f:
-        f.write(f'size {W} {H} {DW} {DH}\n' + '\n'.join(lines) + '\n')
+        f.write(f'size {W} {H} {DW} {DH} {BUFFER}\n' + '\n'.join(lines) + '\n')
     exe = exe or os.environ.get('FW_BENCH_EXE') or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'build', 'Release', 'warp_bench.exe')
     lock = os.environ.get('FW_GPU_LOCK')
     while lock:

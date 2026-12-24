@@ -67,8 +67,8 @@ public:
         }
         if (!signal(s)) return false;  // (kDepth: how near is what the numbers above made it)
         const Camera& c = p.meta->camera;
-        const TexInfo &d = p.meta->tex[kDepth], &b = p.meta->tex[kBackbuffer];
-        const bool marks_near = s.depth_too && viewmodel_cover12::whole(p.meta->frame_id, {d.ext_x, d.ext_y, d.ext_w, d.ext_h});
+        const TexInfo &d = p.meta->tex[kDepth], &v = p.meta->tex[kMotion], &b = p.meta->tex[kBackbuffer];
+        const bool marks_near = s.depth_too && viewmodel_cover12::whole(p.meta->frame_id, {d.ext_x, d.ext_y, d.ext_w, d.ext_h}, d.width, d.height);
         if (s.depth_too && !marks_near) {  // (no copy of this frame: by distance)
             s.source = PlaneSignal::kDepth;
             s.near_distance = s.else_near; s.gap = s.else_gap; s.most = s.else_most;
@@ -83,6 +83,7 @@ public:
         f.frame = p.meta->frame_id;
         f.depth = p.depth; f.motion = p.motion; f.picture = p.backbuffer;
         f.depth_ext = {d.ext_x, d.ext_y, d.ext_w, d.ext_h};
+        f.motion_ext = {v.ext_x, v.ext_y, v.ext_w, v.ext_h};
         f.out_w = b.width; f.out_h = b.height;
         f.picture_rect = picture_ ? picture_(*p.meta) : whole_picture(b.width, b.height, d.ext_w, d.ext_h);
         std::copy(c.clip_to_prev_clip, c.clip_to_prev_clip + 16, f.clip_to_prev);

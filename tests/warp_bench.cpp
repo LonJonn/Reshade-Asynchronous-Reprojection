@@ -5,7 +5,7 @@
 //   warp_bench --latewarp-dir <310.7 folder> --out <folder> --job <file>
 //
 // The job, one command a line (paths without spaces):
-//   size <w> <h> <render w> <render h>                       once, first
+//   size <w> <h> <render w> <render h> [<buffer w> <buffer h>]  once, first (buffer: the captured depth's, where padded; the motion is cut)
 //   mask <jitter sign> <margin> | mask none                  for the frames after it (as shipped: 1 1; before 227070a: 0 0)
 //   set <option> <value>                                     see apply_option
 //   (a prefix without a frame.f16: a frame without HUD)
@@ -219,8 +219,8 @@ class Bench {
 public:
     Bench(fs::path latewarp, fs::path out) : latewarp_dir_(std::move(latewarp)), out_(std::move(out)) {}
 
-    void size(std::uint32_t w, std::uint32_t h, std::uint32_t dw, std::uint32_t dh) {
-        w_ = w; h_ = h; dw_ = dw; dh_ = dh;
+    void size(std::uint32_t w, std::uint32_t h, std::uint32_t dw, std::uint32_t dh, std::uint32_t tw, std::uint32_t th) {
+        w_ = w; h_ = h; dw_ = dw; dh_ = dh; tw_ = tw ? tw : dw; th_ = th ? th : dh;
         g_.make();
         vc::set_device(g_.device.Get());
         WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"FwWarpBench";
@@ -245,8 +245,13 @@ public:
 
     void frame(const std::string& prefix, const std::string& cameras, const std::string& which, const double (&b)[12]) {
         g_lap.start();
-        const Half4 hudless = load(prefix + "hudless.f16"), picture = fs::exists(prefix + "frame.f16") ? load(prefix + "frame.f16") : hudless, depth = load(prefix + "depth.f16"), motion = load(prefix + "motion.f16");
-        need(picture.w == w_ && picture.h == h_ && hudless.w == w_ && hudless.h == h_ && depth.w == dw_ && depth.h == dh_ && motion.w == dw_ && motion.h == dh_, "the frame's sizes");
+        const Half4 hudless = load(prefix + "hudless.f16"), picture = fs::exists(prefix + "frame.f16") ? load(prefix + "frame.f16") : hudless, depth = load(prefix + "depth.f16");
+        Half4 motion = load(prefix + "motion.f16");
+        need(picture.w == w_ && picture.h == h_ && hudless.w == w_ && hudless.h == h_ && depth.w == tw_ && depth.h == th_ && motion.w == tw_ && motion.h == th_, "the frame's sizes");
+        if (tw_ != dw_ || th_ != dh_) {
+            for (std::uint32_t y = 0; y < dh_; ++y) std::copy_n(motion.v.begin() + std::size_t(y) * tw_ * 4, std::size_t(dw_) * 4, motion.v.begin() + std::size_t(y) * dw_ * 4);
+            motion.w = dw_; motion.h = dh_; motion.v.resize(std::size_t(dw_) * dh_ * 4);
+        }
         g_lap.end("reading");
         auto ht = upload_picture(g_, hudless), pt = fs::exists(prefix + "frame.f16") ? upload_picture(g_, picture) : ht;
         auto dt = upload_floats<float, 1>(g_, depth, DXGI_FORMAT_R32_FLOAT, half);
@@ -269,7 +274,7 @@ public:
         if (mask_.on) {
             vc::Frame f;
             f.depth = dt.Get(); f.motion = mt.Get(); f.picture = pt.Get();
-            f.depth_ext = {0, 0, dw_, dh_}; f.out_w = w_; f.out_h = h_; f.picture_rect = {0, 0, w_, h_};
+            f.depth_ext = f.motion_ext = {0, 0, dw_, dh_}; f.out_w = w_; f.out_h = h_; f.picture_rect = {0, 0, w_, h_};
             std::memcpy(f.clip_to_prev, cam.clip_to_prev_clip, 64);
             for (int i = 0; i < 2; ++i) { f.mv_scale[i] = cam.mvec_scale[i]; f.jitter[i] = cam.jitter[i]; }
             f.by_depth = true; f.distance[0] = 1; f.guard_limit = dw_ * dh_ / adapters::kGapStray;
@@ -384,7 +389,7 @@ public:
 
 private:
     fs::path latewarp_dir_, out_;
-    std::uint32_t w_ = 0, h_ = 0, dw_ = 0, dh_ = 0;
+    std::uint32_t w_ = 0, h_ = 0, dw_ = 0, dh_ = 0, tw_ = 0, th_ = 0;
     Gpu g_;
     HWND window_ = nullptr;
     Producer producer_;
@@ -419,7 +424,7 @@ int wmain(int argc, wchar_t** argv) {
         std::string what, a, b, c;
         if (!(s >> what) || what[0] == '#') continue;
         bool ok = true;
-        if (what == "size") { std::uint32_t v[4]; ok = bool(s >> v[0] >> v[1] >> v[2] >> v[3]); if (ok) bench->size(v[0], v[1], v[2], v[3]); }
+        if (what == "size") { std::uint32_t v[6] = {}; ok = bool(s >> v[0] >> v[1] >> v[2] >> v[3]); if (ok) { s >> v[4] >> v[5]; bench->size(v[0], v[1], v[2], v[3], v[4], v[5]); } }
         else if (what == "mask") {
             s >> a;
             float margin = 0;

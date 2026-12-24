@@ -360,7 +360,7 @@ void test_cover(Gpu& g, Scene& s) {
     }
     // GPU time, at rest and alone
     for (int i = 0; i < 40; ++i) {
-        vc::take(++id, s.depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, g.list.Get(), true, {});
+        vc::take(++id, s.depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, g.list.Get(), true, {0, 0, RW, RH});
         g.barrier(s.depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COMMON);
         g.barrier(s.motion.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
         const auto f = frame_of(s, id, s.depth.Get(), s.motion.Get(), s.picture[0].Get(), 1);
@@ -664,6 +664,63 @@ void test_capture(Gpu& g, Scene& s, const std::wstring& folder) {
     }
 }
 struct Half4 { UINT w = 0, h = 0; std::vector<std::uint16_t> v; };
+// E060: a frame in a corner of larger textures, the motion vectors padded otherwise (S.T.A.L.K.E.R. 2 at DLSS Quality: 2295x961 in 2296x964,
+// motion of 2295x961). What lies in the padding is marked, near and moving: none of it may be read as the frame's.
+void test_padded(Gpu& g) {
+    constexpr UINT W = 1275, H = 717, TW = 1276, TH = 720;
+    std::vector<float> depth(TW * TH, 0.5f);
+    std::vector<std::uint32_t> plane(TW * TH, 0x40u << 24);
+    std::vector<std::uint32_t> motion(W * H, 0);
+    std::uint32_t count = 0;
+    for (UINT y = 0; y < H; ++y) for (UINT x = 0; x < W; ++x) {
+        const bool in = hands((x + 0.5) * PW / W, (y + 0.5) * PH / H) < 0;
+        count += in;
+        depth[y * TW + x] = in ? 0.01f / 0.3f : 0.01f / 5;
+        plane[y * TW + x] = in ? 0x40u << 24 : 0;
+    }
+    std::vector<std::uint32_t> large(TW * TH, 0);
+    const auto dt = upload(g, depth.data(), TW, TH, 4, DXGI_FORMAT_R32_FLOAT), pt = upload(g, plane.data(), TW, TH, 4, DXGI_FORMAT_B8G8R8A8_UNORM);
+    const auto mt = upload(g, motion.data(), W, H, 4, DXGI_FORMAT_R16G16_FLOAT);
+    const auto odd = upload(g, large.data(), TW / 2, TH / 2, 4, DXGI_FORMAT_R16G16_FLOAT);
+    vc::reset();
+    vc::set_device(g.device.Get());
+    const auto frame = [&](std::uint64_t id) {
+        vc::Frame f;
+        f.frame = id; f.depth = dt.Get(); f.motion = mt.Get();
+        f.depth_ext = f.motion_ext = {0, 0, W, H};
+        f.out_w = OW; f.out_h = OH; f.picture_rect = {PX, 0, PW, PH};
+        for (int i = 0; i < 4; ++i) f.clip_to_prev[i * 5] = 1;
+        f.near_depth = 0.01f / 1.2f; f.mark = {3, 0x40, 0x40};
+        return f;
+    };
+    EXPECT(vc::take(1, pt.Get(), D3D12_RESOURCE_STATE_COMMON, g.list.Get(), false, {}), "padded: the plane copied, its area not said");
+    EXPECT(!vc::whole(1, {0, 0, W, H}, TW + 4, TH), "padded: a depth buffer of another size does not say the area");
+    EXPECT(vc::whole(1, {0, 0, W, H}, TW, TH), "padded: the depth buffer says it");
+    EXPECT(vc::take(9, pt.Get(), D3D12_RESOURCE_STATE_COMMON, g.list.Get(), false, {0, 0, TW, TH}) && !vc::whole(9, {0, 0, W, H}, TW, TH), "padded: an area that was said stands");
+    vc::Frame f = frame(1);
+    EXPECT(vc::measure(f, g.list.Get()), "padded: measured (%s)", vc::stats().reason);
+    ID3D12Resource* c = vc::cover(f, g.list.Get());
+    EXPECT(c != nullptr, "padded: covered (%s)", vc::stats().reason);
+    g.run();
+    double outside = 1;
+    const double e = c ? edge_error(g.read(c, 1), outside) : 99;
+    std::printf("padded: edge %.3f output px off, %.0f wrong away from it\n", e, outside);
+    EXPECT(e < 0.9 && outside == 0, "padded: the hands alone (edge %.3f, %.0f wrong)", e, outside);
+    for (std::uint64_t id = 2; id < 6; ++id) {  // (the numbers come back frames later)
+        vc::take(id, pt.Get(), D3D12_RESOURCE_STATE_COMMON, g.list.Get(), false, {});
+        vc::measure(frame(id), g.list.Get());
+        g.run();
+    }
+    vc::Measured m;
+    EXPECT(vc::poll(m) && m.pixels == W * H && m.marked == count && m.marked_near == count, "padded: only the frame's pixels counted (%u of %u)", m.marked, count);
+    // Motion of another scale, or of another place, is refused as before.
+    f = frame(5); f.motion = odd.Get(); f.motion_ext = {0, 0, TW / 2, TH / 2};
+    EXPECT(!vc::measure(f, g.list.Get()), "motion vectors at half size: refused");
+    f = frame(5); f.motion_ext = {};
+    EXPECT(!vc::measure(f, g.list.Get()), "motion vectors of another size that say no area: refused");
+    g.run();
+    vc::reset();
+}
 bool load(const std::wstring& path, Half4& t) {
     FILE* f = nullptr;
     if (_wfopen_s(&f, path.c_str(), L"rb") || !f) return false;
@@ -840,7 +897,7 @@ void marked(Gpu& g, const std::wstring& from, const std::wstring& to) {
                 for (int i = 0; i < 2; ++i) { f.jitter[i] = jitter[i]; f.mv_scale[i] = scale[i]; }
                 f.jitter_sign = s.jitter_sign; f.margin = s.margin; f.mark = {s.channel, s.mask, s.value};
                 f.distance[0] = 1; f.bins = f.near_only = true; f.near_depth = 1 / s.near_distance; f.most = s.most;
-                EXPECT(vc::take(id, at.Get(), D3D12_RESOURCE_STATE_COMMON, g.list.Get(), false, {}) && vc::whole(id, f.depth_ext), "taken: %s", vc::stats().reason);
+                EXPECT(vc::take(id, at.Get(), D3D12_RESOURCE_STATE_COMMON, g.list.Get(), false, {}) && vc::whole(id, f.depth_ext, w, h), "taken: %s", vc::stats().reason);
                 EXPECT(vc::measure(f, g.list.Get()), "measured: %s", vc::stats().reason);
                 float lo, hi;
                 cover = first.depth(lo, hi) && s.use_marks && s.depth_too ? vc::cover(f, g.list.Get()) : nullptr;
@@ -928,6 +985,9 @@ int wmain(int argc, wchar_t** argv) {
     timed("by depth");
     test_marked(g, s);
     timed("marked");
+    test_padded(g);
+    EXPECT(g.complaints() == 0, "Direct3D has nothing to say against padded textures");
+    timed("padded");
     wchar_t temp[MAX_PATH] = {};
     GetTempPathW(MAX_PATH, temp);
     const std::wstring folder = argc > 1 ? argv[1] : std::wstring(temp) + L"fw_cover12_" + std::to_wstring(GetCurrentProcessId());

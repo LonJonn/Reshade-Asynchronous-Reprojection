@@ -241,6 +241,7 @@ struct Plane {
     ComPtr<ID3D12Resource> texture;
     Rect ext;
     bool whole = false, stamped = false;
+    bool area_open = false;  // (ext not said when it was copied: the whole texture until the depth says)
 };
 struct Back {
     std::uint32_t seq = 0;  // 0: nothing on its way
@@ -393,12 +394,23 @@ void put_back(ID3D12GraphicsCommandList* list, D3D12_RESOURCE_BARRIER* b, UINT n
     list->ResourceBarrier(n, b);
 }
 
+bool same_size(const Rect& a, const Rect& b) { return a.w == b.w && a.h == b.h; }
+bool same_area(const Rect& a, const Rect& b) { return a.x == b.x && a.y == b.y && same_size(a, b); }
+// (E060: Unreal rounds its scene textures up to 4 pixels - DLSS Quality renders 2295x961 into 2296x964 - and says how much of them is the
+// frame's only with the depth it hands on)
+void say_area(Plane& p, const Rect& ext, std::uint64_t depth_w, std::uint32_t depth_h) {
+    if (!p.area_open || !p.texture) return;
+    const auto d = p.texture->GetDesc();
+    if (d.Width == depth_w && d.Height == depth_h) p.ext = ext;
+}
 Plane* plane_of(const Frame& f) {
     for (Plane& p : g.planes)
-        if (p.texture && p.frame == f.frame) return p.whole ? &p : nullptr;
+        if (p.texture && p.frame == f.frame) {
+            if (f.depth) { const auto d = f.depth->GetDesc(); say_area(p, f.depth_ext, d.Width, d.Height); }
+            return p.whole ? &p : nullptr;
+        }
     return nullptr;
 }
-bool same_size(const Rect& a, const Rect& b) { return a.w == b.w && a.h == b.h; }
 
 // Descriptors, constants and pipeline-independent state for one dispatch.
 void bind(ID3D12GraphicsCommandList* list, const Frame& f, const Plane& p, unsigned set, std::uint32_t seq, ID3D12Resource* target) {
@@ -456,7 +468,7 @@ void bind(ID3D12GraphicsCommandList* list, const Frame& f, const Plane& p, unsig
 
 bool usable(const Frame& f, const Plane* p) {
     if (!p) { g.reason = "no whole copy of the plane for this frame"; return false; }
-    if (!f.depth || !same_size(p->ext, f.depth_ext) || p->ext.x != f.depth_ext.x || p->ext.y != f.depth_ext.y) {
+    if (!f.depth || !same_area(p->ext, f.depth_ext)) {
         g.reason = "the plane and the depth are not of one size";
         return false;
     }
@@ -464,7 +476,10 @@ bool usable(const Frame& f, const Plane* p) {
     if (f.depth_ext.x + f.depth_ext.w > dd.Width || f.depth_ext.y + f.depth_ext.h > dd.Height) { g.reason = "the plane and the depth are not of one size"; return false; }
     if (f.motion) {
         const auto md = f.motion->GetDesc();
-        if (md.Width != dd.Width || md.Height != dd.Height) { g.reason = "motion vectors at another size"; return false; }
+        const Rect& e = f.depth_ext;
+        // (read at the depth's pixels: of its size, or - padded otherwise - filling the very same area)
+        const bool as_depth = md.Width == dd.Width && md.Height == dd.Height;
+        if (!as_depth && (!same_area(f.motion_ext, e) || e.x + e.w > md.Width || e.y + e.h > md.Height)) { g.reason = "motion vectors at another size"; return false; }
     }
     if (!ensure_pass()) { g.reason = "the pass could not be made"; return false; }
     return true;
@@ -500,7 +515,8 @@ bool take(std::uint64_t frame, ID3D12Resource* source, D3D12_RESOURCE_STATES sta
         return false;
     }
     if (list->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT) { g.reason = "the plane is not on a direct command list"; return false; }
-    if (!ext.w || !ext.h) ext = {0, 0, std::uint32_t(d.Width), d.Height};
+    p->area_open = !ext.w || !ext.h;
+    if (p->area_open) ext = {0, 0, std::uint32_t(d.Width), d.Height};
     if (ext.x + ext.w > d.Width || ext.y + ext.h > d.Height) { g.reason = "the frame's area is outside the plane"; return false; }
     if (!make_texture(p->texture, d.Width, d.Height, format, D3D12_RESOURCE_FLAG_NONE)) { g.reason = "the plane's copy could not be made"; return false; }
     p->ext = ext;
@@ -524,10 +540,10 @@ bool take(std::uint64_t frame, ID3D12Resource* source, D3D12_RESOURCE_STATES sta
     return true;
 }
 
-bool whole(std::uint64_t frame, Rect ext) {
+bool whole(std::uint64_t frame, Rect ext, std::uint32_t depth_w, std::uint32_t depth_h) {
     std::lock_guard lock(g_mutex);
-    for (const Plane& p : g.planes)
-        if (p.texture && p.frame == frame) return p.whole && p.ext.x == ext.x && p.ext.y == ext.y && same_size(p.ext, ext);
+    for (Plane& p : g.planes)
+        if (p.texture && p.frame == frame) { say_area(p, ext, depth_w, depth_h); return p.whole && same_area(p.ext, ext); }
     return false;
 }
 

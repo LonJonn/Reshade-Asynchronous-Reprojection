@@ -27,17 +27,19 @@ namespace fw::viewmodel_cover12 {
 struct Rect { std::uint32_t x = 0, y = 0, w = 0, h = 0; };
 
 // The game's plane as it is on `list` now (state: the whole resource's), for `frame`. stencil: the resource's stencil plane; else its
-// colour, read as raw bits (a format with no such reading: refused). ext: the frame's area in it. false: the frame has no whole copy.
+// colour, read as raw bits (a format with no such reading: refused). ext: the frame's area in it (w 0: not known here - the depth's, if
+// the depth buffer turns out to be of the plane's size). false: the frame has no whole copy.
 bool take(std::uint64_t frame, ID3D12Resource* source, D3D12_RESOURCE_STATES state, ID3D12GraphicsCommandList* list, bool stencil, Rect ext);
 
-// Whether `frame` has a whole copy, of this area.
-bool whole(std::uint64_t frame, Rect ext);
+// Whether `frame` has a whole copy, of this area of a depth buffer of this size.
+bool whole(std::uint64_t frame, Rect ext, std::uint32_t depth_w, std::uint32_t depth_h);
 
 struct Mark { std::uint32_t channel = 0, mask = 0, value = 0; };  // (marked: (plane[channel] & mask) == value)
 struct Frame {
     std::uint64_t frame = 0;
     ID3D12Resource *depth = nullptr, *motion = nullptr, *picture = nullptr;  // the frame's own copies, in COMMON (motion, picture: may be none)
     Rect depth_ext;                 // the frame's area in the depth (and motion)
+    Rect motion_ext;                // the area the motion vectors say they fill (w 0: not said - they must be of the depth's size)
     std::uint32_t out_w = 0, out_h = 0;  // the coverage's size
     Rect picture_rect;              // where in it the rendered image is shown
     float clip_to_prev[16] = {};    // row vectors, as SlotMeta's camera
