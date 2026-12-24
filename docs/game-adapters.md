@@ -105,6 +105,19 @@ came (`EngineClock`). `ExactFrameTime=0` in `[FrameWarp]`, or the checkbox under
 
 `stalker2_turn_tests` runs the real hooks on a made-up game. With a recorded `stalker2_view.csv` as argument it also checks the gain on it.
 
+## Whether the player is in play
+
+In a menu, a loading screen or a fixed-camera cutscene the picture must not be turned with the mouse. Two sources say so:
+
+- **The adapter**, where its engine tells: `input_feed::set_game_play` with `kPlayOn` or `kPlayNot`. Its word always stands.
+- **The presenter itself** otherwise (`kPlayUnknown`, E065, `presenter/play_judge.hpp`): the mouse went at least 40 counts sideways and the
+  camera has neither turned nor moved 0.15 s and 4 images later. The first image whose camera turns or moves ends it.
+  `HoldMenus=0` in `[FrameWarp]` switches it off.
+
+What only an adapter can tell: a hidden world whose camera **does follow the mouse** behind an opaque menu (S.T.A.L.K.E.R. 2's main menu and
+first loading screen). To the camera and the mouse that is play. Nor does the presenter tell a menu over a world that goes on moving, or a
+cutscene whose camera moves. An adapter for a game with such screens should set the state.
+
 ## Writing one for another game
 
 ### 1. Look at a frame

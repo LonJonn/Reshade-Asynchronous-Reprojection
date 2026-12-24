@@ -11,7 +11,7 @@ inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); re
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
 constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
-constexpr std::uint32_t kVersion = 116;  // E064: PresenterStatus::fill_state, viewmodel_mask 2. 115: E062: Shared::game_play. 114: E049, Settings::fill_behind. 113: E056, CameraUpdate::aim_qpc. 112: E048, PredictFeed::ahead_ms. 111: E038, NVIDIA-only layout. 110 was used by E042/E043.
+constexpr std::uint32_t kVersion = 117;  // 117: E065, Settings::hold_menus. 116: E064: PresenterStatus::fill_state, viewmodel_mask 2. 115: E062: Shared::game_play. 114: E049, Settings::fill_behind. 113: E056, CameraUpdate::aim_qpc. 112: E048, PredictFeed::ahead_ms. 111: E038, NVIDIA-only layout. 110 was used by E042/E043.
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -193,6 +193,9 @@ struct Settings {
                                        // first-person hands remembered from the frames before and given to Latewarp in place of a hole
                                        // (presenter/fill_behind.hpp). Only where the game's frames bring what it takes, proven first
                                        // (shared/fill_rule.hpp); without it the warp as before (saved per game)
+    std::uint32_t hold_menus;          // default on: where no adapter tells whether the player is in play (Shared::game_play), the presenter
+                                       // judges it from the camera and the mouse (presenter/play_judge.hpp) and shows menus and loading
+                                       // screens as the game made them (saved per game)
 };
 // (Settings::dev_features_off: each bit one category, by what it does in the final picture)
 enum DevFeature : std::uint32_t {

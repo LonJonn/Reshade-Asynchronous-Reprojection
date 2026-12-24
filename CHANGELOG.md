@@ -22,6 +22,8 @@ reprojection off and on).
   XPAR Frame Generation, Background memory and its resolution, Uncovered screen edges, Whole pixels, Overscan, Stretch
   around character/weapon, Fill behind the HUD, Let the ground around the character move with the orbit, Weapon outline
   view.
+* **Menus and loading screens held in any game:** where the camera ignores the mouse, the game's own picture is shown instead of a
+  turned one. On by default; `HoldMenus=0` in `[FrameWarp]` switches it off.
 * **New panel layout:** five tabs - *Overview*, *Feel*, *Picture*, *Adapter* and *Advanced*. Everything that only works with
   a game adapter is in *Adapter*: whether it is used, the predictive view, and a switch for each thing it provides (applied
   when the game is restarted). `ShowAllSettings` is gone: the settings it showed are in *Advanced*. Saved settings keep
