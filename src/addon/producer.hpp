@@ -4,6 +4,7 @@
 // barriers + copies into the game's own command lists, then signals a shared fence at present.
 #include "shared/protocol.hpp"
 #include "addon/vk_image.hpp"
+#include "addon/overlay_watch.hpp"
 #include <d3d11_4.h>
 #include <d3d12.h>
 #include <wrl/client.h>
@@ -240,6 +241,8 @@ private:
     int generated_slot();             // the newest frame with all its pictures in, for this present
     int generated_frame(const float* clip_to_prev);  // the slot of the frame an image is made for
     void generation_report();
+    OverlayWatch overlay_watch_;
+    void watch_overlay(ID3D12GraphicsCommandList* list, ID3D12Resource* backbuffer, int slot);  // (slot: the frame handed over now, -1 none)
     void release_generated_if_idle();
     void publish(int slot, ID3D12CommandQueue* queue);  // signals the fence on `queue`, marks the slot ready
     std::atomic<std::uint64_t> highest_frame_{0}, rendering_frame_{0};

@@ -37,7 +37,8 @@ games:
 
 **Frame generation**: works together with the game's DLSS frame generation (2x) in Direct3D 12 games
 that give FrameWarp their own HUD layer: the generated frames are shown between the real ones, both turned
-to the newest mouse movement. **Work with the game's frame generation** (Picture tab) turns it off. With
+to the newest mouse movement. While the ReShade menu or another tool's menu is open, the game's own
+picture shows. **Work with the game's frame generation** (Picture tab) turns it off. With
 FSR or XeSS frame generation FrameWarp pauses and shows the game's own picture.
 
 **Your ReShade preset stays on**: FrameWarp draws the game's ReShade effects on its own picture every

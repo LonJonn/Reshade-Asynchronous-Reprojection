@@ -480,6 +480,74 @@ int main(int argc, char** argv) {
             const int s6 = ready_slot(154);
             EXPECT(s6 >= 0 && sh.slots[s6].generated == 3 && sh.slots[s6].per_frame == 5 && sh.slots[s6].gen_index[0] == 1 && sh.slots[s6].gen_index[1] == 3 &&
                        sh.slots[s6].gen_index[2] == 5, "frame generation 6x: pictures 1, 3 and 5 kept");
+            // Drawn over what the game presents, after the pictures were taken (a frame generation mod's menu): noticed, and gone again.
+            {
+                auto& shw = *producer.shared();
+                shw.settings.enabled = 1;
+                ComPtr<ID3D12Resource> menu;  // (what is presented then: the made picture with a menu on it, 10% of the screen)
+                game->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &cd, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(&menu));
+                ComPtr<ID3D12DescriptorHeap> menu_rtv;
+                game->CreateDescriptorHeap(&gh, IID_PPV_ARGS(&menu_rtv));
+                game->CreateRenderTargetView(menu.Get(), nullptr, menu_rtv->GetCPUDescriptorHandleForHeapStart());
+                open();
+                list->ClearRenderTargetView(menu_rtv->GetCPUDescriptorHandleForHeapStart(), black, 0, nullptr);
+                list->ClearRenderTargetView(menu_rtv->GetCPUDescriptorHandleForHeapStart(), bright, 1, &gen_bar);
+                const D3D12_RECT panel{LONG(W / 10), LONG(H / 4), LONG(W / 10 + W / 5), LONG(H * 3 / 4)};
+                const float grey[4] = {0.1f, 0.1f, 0.1f, 1};
+                list->ClearRenderTargetView(menu_rtv->GetCPUDescriptorHandleForHeapStart(), grey, 1, &panel);
+                D3D12_RESOURCE_BARRIER to_present = readable;
+                to_present.Transition.pResource = menu.Get();
+                to_present.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
+                list->ResourceBarrier(1, &to_present);
+                run_list();
+                std::uint64_t fid = 160;
+                double spent = 0;
+                int presents = 0;
+                // (a frame: its picture made, then both presented; the slots it filled given back)
+                auto frame = [&](ID3D12Resource* first, ID3D12Resource* second) {
+                    open();
+                    draw(fid, turned(0.001f * float(fid)));
+                    producer.generation_called();
+                    producer.on_generated(nullptr, 1, 1, gen.Get(), kRead, backbuffer.Get(), D3D12_RESOURCE_STATE_PRESENT, list.Get());
+                    run_list();
+                    for (ID3D12Resource* p : {first, second}) {
+                        const std::int64_t t0 = qpc_now();
+                        present(p);
+                        spent += double(qpc_now() - t0) * 1000.0 / double(sh.qpc_frequency);
+                        ++presents;
+                    }
+                    for (int i = 0; i < kSlots; ++i) if (sh.slots[i].state == kReady) InterlockedExchange(&shw.slots[i].state, kFree);
+                    ++fid;
+                };
+                open();
+                D3D12_RESOURCE_BARRIER gen_state = readable;  // (the made picture is presented here as well)
+                gen_state.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                gen_state.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
+                D3D12_RESOURCE_BARRIER gen_back = gen_state;
+                std::swap(gen_back.Transition.StateBefore, gen_back.Transition.StateAfter);
+                ComPtr<ID3D12Resource> plain;  // (a copy of it, in the state a back buffer has)
+                game->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &cd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&plain));
+                gen_state.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+                gen_back.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+                list->ResourceBarrier(1, &gen_state);
+                list->CopyResource(plain.Get(), gen.Get());
+                list->ResourceBarrier(1, &gen_back);
+                D3D12_RESOURCE_BARRIER plain_state = readable;
+                plain_state.Transition.pResource = plain.Get();
+                plain_state.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+                plain_state.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
+                list->ResourceBarrier(1, &plain_state);
+                run_list();
+                bool ever = false;
+                for (int i = 0; i < 40; ++i) { frame(plain.Get(), backbuffer.Get()); ever = ever || sh.drawn_over; }
+                EXPECT(!ever, "drawn over: not while the game presents the pictures taken");
+                int noticed = -1, gone = -1;
+                for (int i = 0; i < 12; ++i) { frame(menu.Get(), menu.Get()); if (sh.drawn_over && noticed < 0) noticed = i; }
+                EXPECT(noticed >= 0 && noticed <= 6 && sh.drawn_over, "drawn over: a menu noticed within 6 frames, and for as long as it is there (%d)", noticed);
+                for (int i = 0; i < 12; ++i) { frame(plain.Get(), backbuffer.Get()); if (!sh.drawn_over && gone < 0) gone = i; }
+                EXPECT(gone >= 0 && gone <= 6 && !sh.drawn_over, "drawn over: gone within 6 frames of closing it (%d)", gone);
+                std::printf("drawn over: noticed after %d frames, gone after %d; %.3f ms per present here, GPU wait included\n", noticed, gone, spent / presents);
+            }
             // Calls whose pictures cannot be taken: given up, the presents hand the frames over as without frame generation.
             int refused = 0;
             for (int i = 0; i < 260; ++i) refused += !producer.generation_called();

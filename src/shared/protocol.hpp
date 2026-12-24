@@ -11,7 +11,7 @@ inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); re
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
 constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
-constexpr std::uint32_t kVersion = 119;  // 119: E070, Settings::show_generated. 118: E070, the pictures the game's frame generation makes (kGen0, SlotMeta::generated). 117: E065, Settings::hold_menus. 116: E064: PresenterStatus::fill_state, viewmodel_mask 2. 115: E062: Shared::game_play. 114: E049, Settings::fill_behind. 113: E056, CameraUpdate::aim_qpc. 112: E048, PredictFeed::ahead_ms. 111: E038, NVIDIA-only layout. 110 was used by E042/E043.
+constexpr std::uint32_t kVersion = 120;  // 120: E070, Shared::drawn_over. 119: E070, Settings::show_generated. 118: E070, the pictures the game's frame generation makes (kGen0, SlotMeta::generated). 117: E065, Settings::hold_menus. 116: E064: PresenterStatus::fill_state, viewmodel_mask 2. 115: E062: Shared::game_play. 114: E049, Settings::fill_behind. 113: E056, CameraUpdate::aim_qpc. 112: E048, PredictFeed::ahead_ms. 111: E038, NVIDIA-only layout. 110 was used by E042/E043.
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -482,6 +482,8 @@ struct Shared {
     // ...and calls the game made to its frame generation (DLSS FG evaluations, FSR frame generation
     // dispatches): frame generation is on even where ReShade sees only the rendered frames' presents.
     volatile LONG generation_calls;
+    // 1: with frame generation on, something else is drawn on what the game presents, after its pictures were taken (overlay_watch.hpp).
+    volatile LONG drawn_over;
     // 1: the game runs on Vulkan (the add-on, at its present) - the measured orbit pivot is never used there (main.cpp measured_orbit).
     volatile LONG game_vulkan;
     // The motion search's result, written by the presenter (motion_search.hpp): the add-on then hands that target over as the motion.

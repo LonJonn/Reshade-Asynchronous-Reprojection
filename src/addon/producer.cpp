@@ -208,6 +208,8 @@ void Producer::collect_retired() {
 }
 
 void Producer::release_textures() {
+    overlay_watch_.release();
+    if (shared_) InterlockedExchange(&shared_->drawn_over, 0);
     for (auto& slot : textures_)
         for (auto& t : slot) {
             if (vk_) vk_->destroy(t.vk);
@@ -1743,6 +1745,33 @@ void Producer::d3d12_taps(ID3D12GraphicsCommandList* list, int slot) {
     }
 }
 
+// (overlay_watch.hpp) Not while the game's own ReShade effects are on: they too are drawn after the pictures are taken.
+void Producer::watch_overlay(ID3D12GraphicsCommandList* list, ID3D12Resource* backbuffer, int slot) {
+    if (!shared_->settings.enabled || shared_->reshade_fx_active) {
+        overlay_watch_.pause();
+        InterlockedExchange(&shared_->drawn_over, 0);
+        return;
+    }
+    const bool before = overlay_watch_.trusted();
+    const LONG over = overlay_watch_.judge() ? 1 : 0;
+    char text[240];
+    if (over != shared_->drawn_over) {
+        InterlockedExchange(&shared_->drawn_over, over);
+        if (over) std::snprintf(text, sizeof(text), "FrameWarp: something is drawn over the game after its frame generation (%.0f%% of the screen) - its own picture is shown meanwhile", 100.0f * overlay_watch_.share());
+        else std::snprintf(text, sizeof(text), "FrameWarp: nothing drawn over the game any more");
+        if (log_line) log_line(text);
+    } else if (!before && (overlay_watch_.trusted() || overlay_watch_.judged() % 1200 == 1199)) {
+        std::snprintf(text, sizeof(text), "FrameWarp: the pictures presented with frame generation %s the ones taken (%.1f%% of the screen otherwise)",
+                      overlay_watch_.trusted() ? "are" : "are not", 100.0f * overlay_watch_.share());
+        if (log_line) log_line(text);
+    }
+    overlay_watch_.add(device_.Get(), list, backbuffer, true);
+    if (slot < 0) return;
+    if (auto& own = textures_[slot][kBackbuffer]; own.resource && shared_->slots[slot].tex[kBackbuffer].valid) overlay_watch_.add(device_.Get(), list, own.resource.Get(), false);
+    for (std::uint32_t i = 0; i < std::min<std::uint32_t>(shared_->slots[slot].generated, kMaxGenerated); ++i)
+        if (auto& t = textures_[slot][kGen0 + i]; t.resource) overlay_watch_.add(device_.Get(), list, t.resource.Get(), false);
+}
+
 std::uint64_t Producer::begin_present(ID3D12Resource* backbuffer, ID3D12GraphicsCommandList* list) {
     std::lock_guard lock(mutex_);
     if (!ready() || !backbuffer || !list) return 0;
@@ -1750,6 +1779,8 @@ std::uint64_t Producer::begin_present(ID3D12Resource* backbuffer, ID3D12Graphics
     // Frame generation: the frame's own picture is in its slot already, and the back buffer now holds one that was made.
     const bool made = generation_active();
     const int slot = made ? generated_slot() : present_slot();
+    if (made) watch_overlay(list, backbuffer, slot);
+    else if (shared_->drawn_over) { overlay_watch_.pause(); InterlockedExchange(&shared_->drawn_over, 0); }
     if (slot < 0) return 0;
     auto& m = shared_->slots[slot];
     const auto desc = backbuffer->GetDesc();

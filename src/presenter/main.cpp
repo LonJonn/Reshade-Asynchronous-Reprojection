@@ -673,14 +673,22 @@ void LoopState::run() {
                  sh.game_play == kPlayUnknown ? "judged by the camera and the mouse" : "told by its adapter");
         }
         if (made_shown && (now >= made_until || !fg_live)) { made_shown = false; first_eval = true; }  // (the frame itself, from here on)
-        if (source.valid && settings.enabled && !settings.show_original && !sh.overlay_open && !not_in_play_now && source.has_depth) {
+        if (source.valid && settings.enabled && !settings.show_original && !sh.overlay_open && !(frame_generation && sh.drawn_over) && !not_in_play_now && source.has_depth) {
             applied = predict_target_camera(settings, now);
             result = evaluate_latewarp(list, settings, applied, now);
         }
         // Menus and loading screens often skip the game's usual frame (no DLSS call, no tags): when several
         // presents in a row bring no frame, step aside and let the game's own picture show.
         // (Latewarp tried again after it failed: not before it has warped)
-        g_app.has_frames = source.valid && sh.presents_without_frame < 3 && session.latewarp_state.may_show(warped) && !(fg_capture && !fg_live);
+        // (with frame generation on, a menu drawn over the game - ReShade's, another tool's - is not in the pictures: the game's own output
+        // shows it. The frames are still taken in, and the window is back once the menu is closed)
+        const bool menu_over = frame_generation && (sh.overlay_open || sh.drawn_over);
+        if (static bool said = false; said != menu_over) {
+            said = menu_over;
+            logf("frame generation: %s", !menu_over ? "no menu over the game any more" : sh.overlay_open ? "the ReShade menu is open - the game's own picture shown"
+                                                                                                       : "something is drawn over the game - its own picture shown");
+        }
+        g_app.has_frames = source.valid && sh.presents_without_frame < 3 && session.latewarp_state.may_show(warped) && !(fg_capture && !fg_live) && !menu_over;
         // The same picture as the one presented last - this frame shown as it is again (the camera has not
         // moved, or nothing is warped), nothing drawn on it that changes: nothing to draw or present. With a still
         // camera the GPU does nothing at all between game frames.

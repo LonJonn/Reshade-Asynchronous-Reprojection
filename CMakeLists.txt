@@ -29,7 +29,7 @@ target_compile_definitions(fw_options INTERFACE WIN32_LEAN_AND_MEAN NOMINMAX UNI
 target_include_directories(fw_options INTERFACE src)
 
 # In-game ReShade add-on (static CRT so it has no runtime dependency inside the game).
-add_library(FrameWarpAddon SHARED src/addon/addon.cpp src/addon/panel.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/streamline_hooks.cpp
+add_library(FrameWarpAddon SHARED src/addon/addon.cpp src/addon/panel.cpp src/addon/producer.cpp src/addon/overlay_watch.cpp src/addon/vk_transport.cpp src/addon/streamline_hooks.cpp
             src/addon/ngx_hooks.cpp src/addon/ffx_hooks.cpp src/addon/reshade_feed.cpp src/addon/output_effects.cpp src/addon/depth_choice.cpp src/addon/ui_probe.cpp src/addon/mv_probe.cpp src/addon/camera_search.cpp src/addon/direct_camera.cpp src/addon/ui_layer.cpp src/addon/shader_scan.cpp src/addon/hud_learn.cpp src/addon/game_probe.cpp src/addon/frame_cap.cpp src/addon/fault_log.cpp src/addon/adapters/host.cpp src/addon/adapters/stalker2.cpp src/addon/adapters/unreal5_view.cpp src/addon/adapters/toolkit/first_person.cpp src/addon/adapters/toolkit/mouse_observer.cpp src/addon/adapters/xray.cpp src/addon/adapters/xray_input.cpp src/addon/adapters/xray_view.cpp src/addon/input_feed.cpp src/addon/viewmodel_cover.cpp src/addon/viewmodel_cover12.cpp src/addon/fp_capture.cpp src/addon/fp_probe.cpp src/addon/game_cost.cpp src/common/inline_hook.cpp)
 target_link_libraries(FrameWarpAddon PRIVATE fw_options d3d12 dxgi d3dcompiler ole32 oleaut32 advapi32)
 # Symbols (FrameWarp.pdb, kept in the build folder): the fault log's offsets resolve to functions and lines (fault_log.cpp)
@@ -131,13 +131,13 @@ if(BUILD_TESTING)
   add_test(NAME d3d11_transport COMMAND d3d11_tests)
   # (E044: the first-person plane on Direct3D 12 - copied, measured, trusted and covered through the producer - and the probe's captures)
   add_executable(viewmodel_cover12_tests tests/viewmodel_cover12_tests.cpp src/addon/viewmodel_cover12.cpp src/addon/fp_capture.cpp src/addon/adapters/stalker2.cpp src/addon/adapters/toolkit/first_person.cpp
-                 src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp)
+                 src/addon/input_feed.cpp src/addon/producer.cpp src/addon/overlay_watch.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp)
   target_link_libraries(viewmodel_cover12_tests PRIVATE fw_options d3d12 dxgi d3dcompiler user32 advapi32)
   target_include_directories(viewmodel_cover12_tests SYSTEM PRIVATE third_party/reshade/include third_party/vulkan/include)
   add_test(NAME viewmodel_cover12 COMMAND viewmodel_cover12_tests)
   set_tests_properties(viewmodel_cover12 PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
   # (...the probe's own events under a real ReShade: not a CTest, it needs ReShade's dxgi.dll beside it - see the file)
-  add_executable(fp_probe_harness tests/fp_probe_harness.cpp src/addon/fp_probe.cpp src/addon/fp_capture.cpp src/addon/input_feed.cpp src/addon/producer.cpp
+  add_executable(fp_probe_harness tests/fp_probe_harness.cpp src/addon/fp_probe.cpp src/addon/fp_capture.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/overlay_watch.cpp
                  src/addon/viewmodel_cover12.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp)
   target_link_libraries(fp_probe_harness PRIVATE fw_options d3d12 dxgi d3dcompiler user32 advapi32)
   target_include_directories(fp_probe_harness SYSTEM PRIVATE third_party/reshade/include third_party/imgui third_party/vulkan/include)
@@ -222,7 +222,7 @@ if(BUILD_TESTING)
   # E033: decisive GPU test for NVIDIA 310.7 NoWarpMask and trusted HUD semantics.
   # Kept out of FrameWarp/ (so 310.2 next to the presenter cannot shadow --latewarp-dir) and out of default CTest
   # (which runs parallel with 310.2); run serially with --latewarp-dir <310.7 folder>.
-  add_executable(latewarp_mask_tests tests/latewarp_mask_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
+  add_executable(latewarp_mask_tests tests/latewarp_mask_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/overlay_watch.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
   add_dependencies(latewarp_mask_tests shader_pack)
   target_link_libraries(latewarp_mask_tests PRIVATE fw_presenter_core user32 dxgi)
   target_include_directories(latewarp_mask_tests SYSTEM PRIVATE third_party/reshade/include third_party/vulkan/include)
@@ -230,7 +230,7 @@ if(BUILD_TESTING)
 
   # E038: the parity harness - what reaches NVIDIA Latewarp in NVIDIA mode per scenario, written out to compare two builds.
   # Not a CTest: it needs 310.7 (--latewarp-dir) and the GPU to itself. Outside FrameWarp/, as latewarp_mask_tests.
-  add_executable(latewarp_parity_harness tests/latewarp_parity_harness.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
+  add_executable(latewarp_parity_harness tests/latewarp_parity_harness.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/overlay_watch.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
   add_dependencies(latewarp_parity_harness shader_pack)
   target_link_libraries(latewarp_parity_harness PRIVATE fw_presenter_core user32 dxgi)
   target_include_directories(latewarp_parity_harness SYSTEM PRIVATE third_party/reshade/include third_party/vulkan/include)
@@ -238,14 +238,14 @@ if(BUILD_TESTING)
 
   # E049: captured game frames through mask, renderer and NVIDIA Latewarp, turned to any camera (tools/warp_bench.py). Not a CTest: it
   # needs 310.7, captures and the GPU to itself.
-  add_executable(warp_bench tests/warp_bench.cpp src/addon/viewmodel_cover12.cpp src/addon/adapters/toolkit/first_person.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
+  add_executable(warp_bench tests/warp_bench.cpp src/addon/viewmodel_cover12.cpp src/addon/adapters/toolkit/first_person.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/overlay_watch.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
   add_dependencies(warp_bench shader_pack)
   target_link_libraries(warp_bench PRIVATE fw_presenter_core user32 dxgi d3dcompiler)
   target_include_directories(warp_bench SYSTEM PRIVATE third_party/reshade/include third_party/vulkan/include)
   set_target_properties(warp_bench PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL" LINK_FLAGS "/ENTRY:wmainCRTStartup")
 
   # GPU coverage and previous-colour history tests.
-  add_executable(renderer_defer_tests tests/renderer_defer_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
+  add_executable(renderer_defer_tests tests/renderer_defer_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/overlay_watch.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
   add_dependencies(renderer_defer_tests shader_pack)
   target_link_libraries(renderer_defer_tests PRIVATE fw_presenter_core user32 dxgi)
   target_include_directories(renderer_defer_tests SYSTEM PRIVATE third_party/reshade/include third_party/vulkan/include)
@@ -262,7 +262,7 @@ if(BUILD_TESTING)
   set_tests_properties(fill_behind PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
 
   # End-to-end on the real GPU: producer on one device, presenter renderer + Latewarp on another.
-  add_executable(pipeline_tests tests/pipeline_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
+  add_executable(pipeline_tests tests/pipeline_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/overlay_watch.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
   add_dependencies(pipeline_tests shader_pack)  # (the built-in shaders, as the presenter has them - checked below)
   target_link_libraries(pipeline_tests PRIVATE fw_presenter_core user32 dxgi)
   target_include_directories(pipeline_tests SYSTEM PRIVATE third_party/reshade/include third_party/vulkan/include)
