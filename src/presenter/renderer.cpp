@@ -405,6 +405,7 @@ std::vector<ShaderJob> shader_jobs() {
     std::vector<ShaderJob> jobs = {{kShaders, "cs_color", "cs_5_0"}, {kShaders, "cs_depth", "cs_5_0"}, {kShaders, "vs", "vs_5_0"},
                                    {kShaders, "ps", "ps_5_0"}};
     for (const auto& k : kernels_of(kShadersX)) jobs.push_back({kShadersX, k, "cs_5_0"});
+    for (const auto& k : kernels_of(FillBehind::shaders())) jobs.push_back({FillBehind::shaders(), k, "cs_5_1"});
     return jobs;
 }
 bool Renderer::bake_shaders(const std::wstring& file, std::string& report) {
@@ -658,7 +659,7 @@ bool Renderer::create_pipelines(std::string& error) {
     }
     struct { const char* entry; ComPtr<ID3D12PipelineState>* pso; } xs[] = {
         {"cs_analyze", &cs_analyze_}, {"cs_reduce", &cs_reduce_},
-        {"cs_hud", &cs_hud_}, {"cs_mask", &cs_mask_}, {"cs_clear_score", &cs_clear_score_}, {"cs_hudless_clear", &cs_hudless_clear_}, {"cs_hudless_count", &cs_hudless_count_},
+        {"cs_hud", &cs_hud_}, {"cs_mask", &cs_mask_}, {"cs_clear_score", &cs_clear_score_}, {"cs_hudless_clear", &cs_hudless_clear_}, {"cs_hudless_trust", &cs_hudless_trust_}, {"cs_hudless_count", &cs_hudless_count_},
         {"cs_hudless_score", &cs_hudless_score_}, {"cs_layer_hud", &cs_layer_hud_}, {"cs_layer_check_clear", &cs_layer_check_clear_}, {"cs_layer_check", &cs_layer_check_}, {"cs_layer_keep", &cs_layer_keep_},
         {"cs_hud_count", &cs_hud_count_}, {"cs_clear_counts", &cs_clear_counts_}, {"cs_hud_apply", &cs_hud_apply_}, {"cs_hud_gate", &cs_hud_gate_}, {"cs_sample", &cs_sample_}, {"cs_camera_fill", &cs_camera_fill_}, {"cs_tint", &cs_tint_}, {"cs_rec_down", &cs_rec_down_}, {"cs_hud_tiles", &cs_hud_tiles_}, {"cs_hud_spread", &cs_hud_spread_},
         {"cs_scene_clear", &cs_scene_clear_}, {"cs_scene_accum", &cs_scene_accum_}, {"cs_scene_finish", &cs_scene_finish_},
@@ -722,6 +723,10 @@ bool Renderer::create_pipelines(std::string& error) {
     if (FAILED(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&seam_counts_)))) {
         error = "HUD layer seam buffer"; return false;
     }
+    bd.Width = 48;  // the HUD layer from the HUD-less picture: what differs, what the game marks, its proof kept (cs_hudless_trust)
+    if (FAILED(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&marking_counts_)))) {
+        error = "HUD marking buffer"; return false;
+    }
     bd.Width = 16;  // the HUD layer's check (cs_layer_check)
     if (FAILED(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&layer_counts_)))) {
         error = "HUD layer check buffer"; return false;
@@ -774,6 +779,10 @@ bool Renderer::create_pipelines(std::string& error) {
     bd.Width = kRing * 32;
     if (FAILED(device_->CreateCommittedResource(&rbh, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&seam_readback_)))) {
         error = "HUD layer seam readback"; return false;
+    }
+    bd.Width = kRing * 16;
+    if (FAILED(device_->CreateCommittedResource(&rbh, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&marking_readback_)))) {
+        error = "HUD marking readback"; return false;
     }
     bd.Width = kRing * 16;
     if (FAILED(device_->CreateCommittedResource(&rbh, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&hud_readback_)))) {
@@ -2242,6 +2251,17 @@ ID3D12GraphicsCommandList* Renderer::begin_frame() {
             seam_readback_->Unmap(0, &none);
         }
     }
+    if (marking_pending_[frame_index_] && marking_readback_) {
+        marking_pending_[frame_index_] = false;
+        std::uint32_t* v = nullptr;
+        D3D12_RANGE range{frame_index_ * 16, frame_index_ * 16 + 16};
+        if (SUCCEEDED(marking_readback_->Map(0, &range, reinterpret_cast<void**>(&v)))) {
+            hud_marking_ = v[frame_index_ * 4] >= 30;  // ([28] and [36])
+            menu_held_ = v[frame_index_ * 4 + 2] != 0;
+            D3D12_RANGE none{0, 0};
+            marking_readback_->Unmap(0, &none);
+        }
+    }
     if (layer_pending_[frame_index_] && layer_readback_) {
         layer_pending_[frame_index_] = false;
         std::uint32_t* v = nullptr;
@@ -3026,17 +3046,20 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
         h.flags = (ui_before ? 1u : 0u) | (hud_keep_check_ ? 2u : 0u) | (hudless_float ? 8u : 0u);
         D3D12_UNORDERED_ACCESS_VIEW_DESC raw{};
         raw.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; raw.Format = DXGI_FORMAT_R32_TYPELESS;
-        raw.Buffer.NumElements = 4; raw.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+        raw.Buffer.NumElements = 12; raw.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
         for (UINT i = 0; i < kXSrvCount; ++i) { set_x_srv(kXHudUiSrv + i, kPHudless); set_x_srv(kXHudKeepSrv + i, kPHudless); }
         set_x_srv(kXHudUiSrv + 0, kPBackbuffer); set_x_srv(kXHudKeepSrv + 0, kPBackbuffer);
+        set_x_srv(kXHudKeepSrv + 2, kPUi);
         set_x_uav(kXHudUiUav + 0, kPUi); set_x_uav(kXHudKeepUav + 0, kPHudless);
-        device_->CreateUnorderedAccessView(hud_counts_.Get(), nullptr, &raw, cpu(kXHudUiUav + 1));
-        device_->CreateUnorderedAccessView(hud_counts_.Get(), nullptr, &raw, cpu(kXHudKeepUav + 1));
-        D3D12_RESOURCE_BARRIER counts{}; counts.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; counts.UAV.pResource = hud_counts_.Get();
+        device_->CreateUnorderedAccessView(marking_counts_.Get(), nullptr, &raw, cpu(kXHudUiUav + 1));
+        device_->CreateUnorderedAccessView(marking_counts_.Get(), nullptr, &raw, cpu(kXHudKeepUav + 1));
+        D3D12_RESOURCE_BARRIER counts{}; counts.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; counts.UAV.pResource = marking_counts_.Get();
         h.threshold = 3.0f / 255.0f;  // (the count: as cs_hudless_score's)
         x_dispatch(cs_hudless_clear_.Get(), &h, kXHudUiSrv, kXHudUiUav, 1, 1);
         list_->ResourceBarrier(1, &counts);
         x_dispatch(cs_hudless_count_.Get(), &h, kXHudUiSrv, kXHudUiUav, (bb.width + 7) / 8, (bb.height + 7) / 8);
+        list_->ResourceBarrier(1, &counts);
+        x_dispatch(cs_hudless_trust_.Get(), &h, kXHudUiSrv, kXHudUiUav, 1, 1);
         list_->ResourceBarrier(1, &counts);
         h.threshold = 1.5f / 255.0f;
         transition(private_[kPUi], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -3047,6 +3070,14 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
         transition(private_[kPHudless], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         out.has_ui = true;
         out.ui_from_hudless = true;
+        if (!marking_pending_[frame_index_]) {  // (only to tell: the log)
+            auto to_copy = transition_barrier(marking_counts_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            list_->ResourceBarrier(1, &to_copy);
+            list_->CopyBufferRegion(marking_readback_.Get(), UINT64(frame_index_) * 16, marking_counts_.Get(), 28, 16);
+            std::swap(to_copy.Transition.StateBefore, to_copy.Transition.StateAfter);
+            list_->ResourceBarrier(1, &to_copy);
+            marking_pending_[frame_index_] = true;
+        }
         ui_synth_last_ = true;
     }
     const auto& pb = m.tex[kHudProbe];
@@ -3113,6 +3144,48 @@ LatewarpInputs Renderer::latewarp_inputs(const IngestedSource& src, bool use_ui_
     }
     if (in.output) transition(private_[kPOutput], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     return in;
+}
+
+double Renderer::fill_megabytes(const IngestedSource& src) const {
+    const Private &p = private_[kPHudless], &z = private_[kPDepth];
+    if (!src.valid || !src.has_hudless || !src.has_depth || !p.texture || !z.texture) return 0;
+    return FillRule::megabytes(p.width, p.height, p.format == DXGI_FORMAT_R16G16B16A16_FLOAT ? 8 : 4, p.format == DXGI_FORMAT_R8G8B8A8_UNORM ? 4 : 8, z.width, z.height);
+}
+bool Renderer::fill_behind_hands(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool cut, bool tight) {
+    filled_ = false;
+    // (a frame without the exact mask shows the hands in the picture themselves: nothing of it may be remembered as scenery)
+    if (!src.valid || !src.has_viewmodel || !src.has_hudless || !src.has_ui || !src.has_depth || !viewmodel_cover_mask(src)) {
+        fill_.forget();
+        return false;
+    }
+    for (const PrivateId id : {kPHudless, kPBackbuffer, kPUi, kPDepth, kPVmCover}) transition(private_[id], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    FillBehind::Frame f;
+    f.hudless = private_[kPHudless].texture.Get(); f.frame = private_[kPBackbuffer].texture.Get(); f.ui = private_[kPUi].texture.Get();
+    f.own_layer = !src.ui_from_hudless;
+    f.tight = tight;
+    f.depth = private_[kPDepth].texture.Get(); f.cover = private_[kPVmCover].texture.Get();
+    const Rect2& r = src.depth_rect;
+    const std::uint32_t rect[4] = {r.x, r.y, r.w, r.h};
+    std::memcpy(f.depth_rect, rect, sizeof(rect));
+    std::memcpy(f.clip_to_prev, clip_to_prev_clip, sizeof(f.clip_to_prev));
+    f.depth_inverted = depth_inverted;
+    f.cut = cut;
+    filled_ = fill_.run(device_.Get(), list_.Get(), f, [](const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, FillBehind::shaders()); },
+                        [this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
+    ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
+    list_->SetDescriptorHeaps(1, heaps);  // (it has its own)
+    return filled_;
+}
+bool Renderer::use_filled(const IngestedSource& src, LatewarpInputs& in) const {
+    if (!filled_ || !src.has_viewmodel || !in.no_warp_mask || in.no_warp_mask != private_[kPVmCover].texture.Get() || in.ui != private_[kPUi].texture.Get()) return false;
+    in.hudless = fill_.hudless(); in.ui = fill_.ui(); in.depth = fill_.depth();
+    in.no_warp_mask = fill_.unseen();
+    in.ui_premultiplied = true;
+    return true;
+}
+void Renderer::release_filled() {
+    filled_ = false;
+    if (fill_.allocated()) fill_.release([this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
 }
 
 void Renderer::submit_work(bool continuation) {

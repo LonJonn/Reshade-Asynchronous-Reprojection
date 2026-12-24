@@ -17,6 +17,10 @@ std::mutex g_mutex;
 CameraUpdate g_scope{};
 bool g_open = false, g_bound = false, g_paired = false, g_ambiguous = false;
 std::uint64_t g_frame = 0;
+// (views in flight: the images bound last, under g_mutex)
+struct Bound { std::uint64_t frame = 0; Image image = Image::kPlain; CameraUpdate update{}; bool set = false; };
+Bound g_images[16];
+std::atomic<bool> g_in_flight{false};
 std::atomic<bool> g_view_allowed{false};
 std::atomic<FeedReason> g_view_status{kViewUnavailable};
 std::uint32_t g_selection = kCameraOff;
@@ -73,7 +77,8 @@ bool view_target(CameraUpdate& u, double target[2]) {
     u.reason = view_status();
     if (u.reason != kFeedOn) return false;
     return fw::view_target(s->feed, s->settings, s->overlay_open != 0, true,
-                           u.render_qpc, u.read_qpc, s->qpc_frequency, unread, target, u.reason, &u) && u.reason == kFeedOn;
+                           u.render_qpc, u.read_qpc, s->qpc_frequency, unread, target, u.reason, &u, false,
+                           g_in_flight.load(std::memory_order_acquire)) && u.reason == kFeedOn;
 }
 
 void publish_view(const CameraUpdate& u) {
@@ -87,8 +92,51 @@ void end_view() {
     if (g_open) g_paired = g_bound && !g_ambiguous;
     g_open = false;
 }
+void set_in_flight(bool on) {
+    std::lock_guard lock(g_mutex);
+    for (Bound& b : g_images) b = {};
+    g_in_flight.store(on, std::memory_order_release);
+}
+bool views_in_flight() { return g_in_flight.load(std::memory_order_acquire); }
+const Shared* shared() { return g_shared.load(std::memory_order_acquire); }
+void set_game_play(LONG play) {
+    if (Shared* s = g_shared.load(std::memory_order_acquire); s && s->game_play != play) InterlockedExchange(&s->game_play, play);
+}
+CameraUpdate begin_in_flight() {
+    CameraUpdate u{};
+    const Shared* s = g_shared.load(std::memory_order_acquire);
+    u.requested = s ? s->settings.predict_camera : kCameraOff;
+    u.render_qpc = qpc_now();
+    u.reason = !s || !s->settings.enabled || u.requested != kCameraPredict ? kFeedOff : view_status();
+    std::lock_guard lock(g_mutex);
+    if (u.requested != g_selection) {
+        g_selection = u.requested;
+        g_late_frames = g_predicted_frames = 0;
+    }
+    return u;
+}
+void bind_image(std::uint64_t frame, Image image, const CameraUpdate& update) {
+    std::lock_guard lock(g_mutex);
+    Bound& b = g_images[frame % 16];
+    if (image == Image::kPaired && !(b.set && b.frame == frame)) {
+        if (update.active == kCameraLate) ++g_late_frames;
+        if (update.active == kCameraPredict) ++g_predicted_frames;
+    }
+    b = {frame, image, update, true};
+}
+bool lost_image(std::uint64_t frame) {
+    if (!g_in_flight.load(std::memory_order_acquire)) return false;
+    std::lock_guard lock(g_mutex);
+    const Bound& b = g_images[frame % 16];
+    return b.set && b.frame == frame && b.image == Image::kLost;
+}
 CameraUpdate capture(std::uint64_t frame, const Shared& shared) {
     std::lock_guard lock(g_mutex);
+    if (g_in_flight.load(std::memory_order_relaxed)) {
+        const Bound& b = g_images[frame % 16];
+        if (b.set && b.frame == frame && b.image == Image::kPaired) return b.update;
+        g_open = false;  // (below: no scope)
+    }
     if (g_open && g_bound && g_frame != frame) g_ambiguous = true;
     if (g_open && (!g_bound || g_frame == frame)) {
         // Count the first association only. These survive opening the menu,
@@ -114,7 +162,8 @@ CameraUpdate capture(std::uint64_t frame, const Shared& shared) {
 Stats stats() {
     Stats st;
     st.install_error = g_install_error.load(std::memory_order_acquire);
-    if (Shared* s = g_shared.load(std::memory_order_acquire)) st.horizon_ms = s->feed.horizon_ms;
+    if (Shared* s = g_shared.load(std::memory_order_acquire)) 
+        st.horizon_ms = g_in_flight.load(std::memory_order_acquire) ? s->feed.ahead_ms : s->feed.horizon_ms;
     st.view_status = view_status();
     std::lock_guard lock(g_mutex);
     st.selection = g_selection;

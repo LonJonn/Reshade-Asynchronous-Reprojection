@@ -62,12 +62,17 @@ void stamp(FILE* f) {
     std::fprintf(f, "%04u-%02u-%02u %02u:%02u:%02u.%03u ", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
 }
 
-// The stack, unwound from a context (x64 unwind data; a frame without any: a leaf, its return address on top)
-void stack(FILE* f, CONTEXT c) {
+// The stack, unwound from a context (x64 unwind data; a frame without any: a leaf, its return address on top). True: the graphics driver
+// working on its shader cache, and nothing of the add-on or of ReShade called from it (ReShade passes the call that begins it on).
+bool stack(FILE* f, CONTEXT c) {
+    bool driver = false, cache = false, ours = false;
     char at[MAX_PATH + 32];
     for (int i = 0; i < 48 && c.Rip; ++i) {
         where(c.Rip, at, sizeof(at));
         std::fprintf(f, "  %2d %s\n", i, at);
+        driver |= _strnicmp(at, "nvwgf2umx", 9) == 0;
+        cache |= !driver && (_strnicmp(at, "D3DSCache", 9) == 0 || _strnicmp(at, "D3D12Core", 9) == 0);
+        ours |= !driver && (_strnicmp(at, "FrameWarp", 9) == 0 || _strnicmp(at, "dxgi.dll", 8) == 0);
         DWORD64 image = 0;
         PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(c.Rip, &image, nullptr);
         if (fn) {
@@ -80,6 +85,7 @@ void stack(FILE* f, CONTEXT c) {
             c.Rsp += 8;
         }
     }
+    return driver && cache && !ours;
 }
 
 // The current thread's own stack, from here
@@ -197,7 +203,9 @@ LONG CALLBACK on_exception(EXCEPTION_POINTERS* e) {
                      static_cast<unsigned long long>(r.ExceptionInformation[1]));
     std::fprintf(f, "\n");
     // (a breakpoint too: id Tech's engine stops itself with one when a check fails - DOOM Eternal - its stack shows which call)
-    if (is_fatal || r.ExceptionCode == EXCEPTION_BREAKPOINT) stack(f, *e->ContextRecord);
+    if ((is_fatal || r.ExceptionCode == EXCEPTION_BREAKPOINT) && stack(f, *e->ContextRecord) && is_fatal)
+        std::fprintf(f, "  => the graphics driver failed while compiling a shader (its shader cache), not FrameWarp or ReShade. If the game stays black, "
+                        "end it and start it again.\n");
     if (r.ExceptionCode == EXCEPTION_BREAKPOINT) { texts(f, *e->ContextRecord); modules(f); all_threads(f); }
     std::fclose(f);
     return EXCEPTION_CONTINUE_SEARCH;
@@ -244,7 +252,10 @@ void install_fault_log(const std::wstring& logs_dir) {
         modules(f);
         std::fclose(f);
     }
-    AddVectoredExceptionHandler(1, on_exception);
+    // (the one before taken back: ReShade loads the add-on again for each of the game's first devices, and each fault was written four times)
+    static void* handler = nullptr;
+    if (handler) RemoveVectoredExceptionHandler(handler);
+    handler = AddVectoredExceptionHandler(1, on_exception);
     // (the add-on's own C runtime - static: these catch what goes wrong in it; the game's own runtime has its own)
     std::signal(SIGABRT, on_abort);
     std::set_terminate(on_terminate);

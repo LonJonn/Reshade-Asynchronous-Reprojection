@@ -16,11 +16,19 @@ reprojection off and on).
   a game adapter's exact viewmodel coverage (`kCapFirstPerson`), Latewarp receives that R8 coverage as `NoWarpMask`;
   without trusted HUD layers, FrameWarp falls back to the generic no-warp mask (HUD detection/learning, follow share,
   character rules, and sight-window search).
+* **Remember the scenery behind the weapon** is automatic in every game now: it starts by itself where the game gives what it
+  takes, also with the game's own HUD layer, and the panel says why where it does not. `FillBehindWeapon=0` switches it off.
 * Removed with XPAR's own warp engine, their saved values in `ReShade.ini` ignored: Warp engine, Forward-splat warp,
   XPAR Frame Generation, Background memory and its resolution, Uncovered screen edges, Whole pixels, Overscan, Stretch
   around character/weapon, Fill behind the HUD, Let the ground around the character move with the orbit, Weapon outline
   view.
-* **Panel:** the *Warp* section is renamed to *Picture*; *Feature test (development)* keeps only the remaining
+* **Menus and loading screens held in any game:** where the camera ignores the mouse, the game's own picture is shown instead of a
+  turned one. On by default; `HoldMenus=0` in `[FrameWarp]` switches it off.
+* **New panel layout:** five tabs - *Overview*, *Feel*, *Picture*, *Adapter* and *Advanced*. Everything that only works with
+  a game adapter is in *Adapter*: whether it is used, the predictive view, and a switch for each thing it provides (applied
+  when the game is restarted). `ShowAllSettings` is gone: the settings it showed are in *Advanced*. Saved settings keep
+  their names and values. *Reset all settings* also resets the adapter's switches.
+* **Panel:** *Feature test* keeps only the remaining
   categories (*Weapon / character carried with the camera*, *HUD kept still*, *Camera from the engine*).
 * The game's own frame generation pauses XPAR and shows the game's own picture; its generated images are no longer
   captured.

@@ -2,6 +2,7 @@
 #include "addon/adapters/xray_view.hpp"
 #include "addon/game_cost.hpp"
 #include "addon/adapters/rtti.hpp"
+#include "addon/adapters/toolkit/aim.hpp"
 #include "addon/adapters/xray_input.hpp"
 #include "addon/adapters/xray_view_layout.hpp"
 #include "addon/diag.hpp"
@@ -128,6 +129,10 @@ void try_turn(void* self, CameraUpdate& u, const xray_input::Reads& reads) {
         g_pitch.add(reads.dy, pitch - g_aim_pitch);
     }
     g_have_aim = true; g_aim_yaw = yaw; g_aim_pitch = pitch;
+    // (what the presenter times and turns the image by, turned here or not: the gain it learns itself is an average over the zooms, seconds
+    // behind a change - E068)
+    u.aim_qpc = reads.qpc;
+    u.turn_per_count[0] = g_yaw.told(); u.turn_per_count[1] = g_pitch.told();
 
     double target[2]{};
     if (!input_feed::view_target(u, target)) return;
@@ -136,7 +141,7 @@ void try_turn(void* self, CameraUpdate& u, const xray_input::Reads& reads) {
     bool predicted = false;
     for (int a = 0; a < 2; ++a) {
         if (!gain[a]->following() || gain[a]->gain() == 0.0) { u.forecast[a] = 0; continue; }
-        const AxisTurn turn = axis_turn(target[a], u.forecast[a], gain[a]->gain());
+        const toolkit::AxisTurn turn = toolkit::axis_turn(target[a], u.forecast[a], gain[a]->gain());
         counts[a] = turn.counts;
         target[a] = turn.target;
         if (a && std::fabs(pitch + turn.angle) > 89.0 * kRadians) { u.forecast[a] = 0; continue; }

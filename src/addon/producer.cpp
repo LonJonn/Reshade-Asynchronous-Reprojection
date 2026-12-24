@@ -67,6 +67,9 @@ void default_settings(Settings& s) {
     s.even_pacing = 1;     // the stick's turn shown evenly (PoseSettings::input_paced)
     s.movement_frames = fw::kMovementNoLimit;  // walking and strafing glide over the whole game frame
     s.predict_strength = 1.0f;  // (the predictive view, when on: the whole forecast, auto horizon)
+    s.exact_frame_time = 1;
+    s.fill_behind = 1;  // (automatic: where the game's frames bring what it takes - shared/fill_rule.hpp)
+    s.hold_menus = 1;
     // (viewmodel_mask: automatic - the add-on sets it at each present while the game adapter offers first-person draws)
 }
 
@@ -363,6 +366,7 @@ void Producer::time_report(ID3D12CommandQueue* queue) {
 }
 
 void Producer::on_constants(std::uint64_t frame, const Camera& camera) {
+    if (input_feed::lost_image(frame)) return;  // (E048: which view it shows is not known: as an image without a camera, not handed over)
     std::lock_guard lock(mutex_);
     note_frame(frame);
     if (!ready()) return;
@@ -487,6 +491,12 @@ void Producer::on_tag(std::uint64_t frame, Tex kind, ID3D12Resource* source, D3D
     const int timed = time_begin(list, kind == kDepth ? kTDepth : kind == kMotion ? kTMotion : kTOtherTag);
     copy_into(list, source, state, t.resource.Get());
     time_end(list, timed);
+    if ((kind == kDepth || kind == kMotion) && (taps_[0] || taps_[1])) {
+        TexInfo area{};
+        area.ext_x = ext_x; area.ext_y = ext_y; area.ext_w = ext_w; area.ext_h = ext_h;
+        if (!ext_w || !ext_h) { area.ext_x = area.ext_y = 0; area.ext_w = static_cast<std::uint32_t>(desc.Width); area.ext_h = desc.Height; }
+        for (FrameTap* tap : taps_) if (tap) tap->tagged(frame, kind, source, state, area, list);
+    }
     tl_tagging = false;
     slot_list_[slot] = tl_tag_list ? tl_tag_list : reinterpret_cast<std::uint64_t>(list);
     auto& info = shared_->slots[slot].tex[kind];
@@ -1534,6 +1544,27 @@ static DXGI_FORMAT typed_format(DXGI_FORMAT f) {
     }
 }
 
+// The viewmodel mask's coverage into the presented frame, with the depth range (as d3d11_viewmodel) - from exactly this frame's plane.
+void Producer::d3d12_taps(ID3D12GraphicsCommandList* list, int slot) {
+    if (!taps_[0] && !taps_[1]) return;
+    auto& m = shared_->slots[slot];
+    FrameTap::Present present{&m, textures_[slot][kBackbuffer].resource.Get(), m.tex[kDepth].valid ? textures_[slot][kDepth].resource.Get() : nullptr,
+                              m.tex[kMotion].valid ? textures_[slot][kMotion].resource.Get() : nullptr, list};
+    for (FrameTap* tap : taps_) {
+        FrameTap::Cover cover;
+        if (!tap || !tap->presenting(present, cover) || !cover.texture || !(cover.hi > cover.lo) || m.tex[kViewmodel].valid) continue;
+        const auto desc = cover.texture->GetDesc();
+        if (desc.Width != m.tex[kBackbuffer].width || desc.Height != m.tex[kBackbuffer].height || !ensure_texture(slot, kViewmodel, desc)) continue;
+        auto& t = textures_[slot][kViewmodel];
+        copy_into(list, cover.texture, D3D12_RESOURCE_STATE_COMMON, t.resource.Get());
+        auto& info = m.tex[kViewmodel];
+        info.width = static_cast<std::uint32_t>(t.desc.Width); info.height = t.desc.Height; info.format = t.desc.Format;
+        info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = info.width; info.ext_h = info.height;
+        info.valid = 1;
+        m.fp_depth[0] = cover.lo; m.fp_depth[1] = cover.hi;
+    }
+}
+
 std::uint64_t Producer::begin_present(ID3D12Resource* backbuffer, ID3D12GraphicsCommandList* list) {
     std::lock_guard lock(mutex_);
     if (!ready() || !backbuffer || !list) return 0;
@@ -1552,6 +1583,7 @@ std::uint64_t Producer::begin_present(ID3D12Resource* backbuffer, ID3D12Graphics
         info.valid = 1;
         d3d12_motion(list, slot);  // (the motion search's candidate, or the motion found)
         d3d12_probe(list, slot);  // (HUD learning: the copy at this frame's candidate point, against this picture)
+        d3d12_taps(list, slot);
     }
     if (probe_age_ < 2) ++probe_age_;
     if (probe_end_age_ < 2) ++probe_end_age_;

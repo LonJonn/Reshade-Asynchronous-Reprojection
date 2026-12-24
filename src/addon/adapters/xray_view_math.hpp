@@ -35,18 +35,6 @@ inline bool valid_view(const Matrix& m) {
     return true;
 }
 
-// One axis of the turn, counts. target and forecast come from view_target, so target - forecast is the measured part that passed
-// its gates: zero on an axis it left out (pitch past its limit), whatever the unread counts. The forecast reported is the turn
-// beyond that measured part after the cap and rounding - never the raw unread taken from a suppressed zero.
-constexpr double kMaxTurn = 0.5;  // radians (a wild estimate is never turned further)
-struct AxisTurn { double target; long counts; double angle; float forecast; };  // (target: before cap and rounding)
-inline AxisTurn axis_turn(double target, double forecast, double gain) {
-    const double measured = target - forecast;
-    const double limit = std::floor(kMaxTurn / std::fabs(gain));
-    const long counts = std::lround(std::clamp(target, -limit, limit));
-    return {target, counts, counts * gain, float(counts - std::lround(std::clamp(measured, -limit, limit)))};
-}
-
 inline Vec camera_position(const Matrix& v) {
     return (column(v, 0) * v.m[3][0] + column(v, 1) * v.m[3][1] + column(v, 2) * v.m[3][2]) * -1.0;
 }
@@ -168,6 +156,7 @@ public:
     }
     bool known() const { return next_ >= kNeed; }
     bool following() const { return known() && misses_ < 2; }
+    float told() const { return following() ? float(gain()) : 0.0f; }  // CameraUpdate::turn_per_count (0: not known now)
     double gain() const {
         if (!known()) return 0.0;
         double sorted[kKeep];

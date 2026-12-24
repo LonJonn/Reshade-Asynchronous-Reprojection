@@ -3,6 +3,8 @@
 // swapchain on the overlay window, conversion of shared captures into typed private textures, and
 // the final blit. Latewarp evaluation is recorded between ingest() and present().
 #include "presenter/hud_learn_rules.hpp"
+#include "presenter/fill_behind.hpp"
+#include "shared/fill_rule.hpp"
 #include "presenter/latewarp12.hpp"
 #include "shared/protocol.hpp"
 #include <d3d12.h>
@@ -125,6 +127,17 @@ public:
     IngestedSource ingest(const Shared& shared, int slot, const std::function<void(const IngestedSource&)>& after_depth = {});
     // Latewarp inputs referring to the private textures of the last ingest.
     LatewarpInputs latewarp_inputs(const IngestedSource& src, bool use_ui_tags, bool for_latewarp = true);
+    // E049 (Settings::fill_behind): the scenery behind the first-person hands filled from the frames before, once a game frame, after
+    // ingest - see fill_behind.hpp. false: not for this frame (no exact mask, no HUD-less picture or HUD layer, nothing to do).
+    // tight: the mask ends at the hands' own edge (FillBehind::Frame::tight).
+    bool fill_behind_hands(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool cut, bool tight = false);
+    double fill_megabytes(const IngestedSource& src) const;  // (what its textures take, at this frame's sizes)
+    bool fill_allocated() const { return fill_.allocated(); }
+    // The last frame's in the inputs' place, the no-warp mask left only where nothing is known (the hands are in the UI layer). false: none, `in` as it was.
+    bool use_filled(const IngestedSource& src, LatewarpInputs& in) const;
+    void skip_filled() { filled_ = false; fill_.forget(); }  // (this frame has none)
+    void release_filled();                                   // (switched off)
+    const std::string& fill_note() const { return fill_.note(); }
     // Blits the warped output (or the unwarped private backbuffer) to the swapchain and presents.
     // marker: 0 none, 1 green (warped), 2 red (original).
     // newest: the swapchain shows the newest finished frame at each refresh and drops one still waiting (paced:
@@ -247,6 +260,9 @@ public:
     bool blend_linear() const { return blend_linear_; }
     bool layer_linear() const { return layer_linear_; }
     bool layer_fits() const { return layer_fits_; }
+    // The game's own marking of its HUD in the picture's alpha has proven itself; a menu over the whole screen kept still (cs_hudless_trust)
+    bool hud_marking() const { return hud_marking_; }
+    bool menu_held() const { return menu_held_; }
     void set_hud_keep_check(bool on) { hud_keep_check_ = on; }
     // (the share measured against the camera's whole motion - see share_measure_at, flag 256)
     void set_share_whole(bool on) { share_whole_ = on; }
@@ -488,8 +504,10 @@ private:
     // Passes with the second constant block and 10 SRVs (the XPAR warp and the moving objects).
     void w_dispatch(ID3D12PipelineState* pso, const void* constants, const float w[kWConstants], UINT table, UINT groups_x, UINT groups_y);
     bool ensure_hud_gate();
-    ComPtr<ID3D12PipelineState> cs_hudless_clear_, cs_hudless_count_, cs_hudless_score_, cs_layer_hud_, cs_layer_check_clear_, cs_layer_check_, cs_layer_keep_, cs_obj_join_init_, cs_obj_join_, cs_obj_join_final_, cs_still_, cs_hold_fill_, cs_grow_init_, cs_grow_clear_, cs_grow_, cs_grow_final_;
+    ComPtr<ID3D12PipelineState> cs_hudless_clear_, cs_hudless_trust_, cs_hudless_count_, cs_hudless_score_, cs_layer_hud_, cs_layer_check_clear_, cs_layer_check_, cs_layer_keep_, cs_obj_join_init_, cs_obj_join_, cs_obj_join_final_, cs_still_, cs_hold_fill_, cs_grow_init_, cs_grow_clear_, cs_grow_, cs_grow_final_;
     bool viewmodel_ = false;  // set_viewmodel
+    FillBehind fill_;
+    bool filled_ = false;     // (fill_ holds the frame last taken in)
     float vm_range_[2] = {0, 0};  // (the first-person depth range of the frame last taken in - take_viewmodel)
     bool vm_character_ = false;   // (the last analysis took the viewmodel mask as the character - viewmodel_character)
     bool object_valid_ = false;   // (E036B: kPObject was written by the last analyze_motion; false on fit-only)
@@ -546,7 +564,7 @@ private:
     std::uint32_t hud_count_scale_[kRing] = {};  // (the camera check's counts per pixel counted - see build_no_warp_mask)
     // The game's HUD layer checked (cs_layer_check): 0 not yet, 1 a HUD (trusted: a frame without it shows no HUD), 2 not
     // a HUD (ignored, the HUD is detected). Counts every second pixel: covered, and of them drawn over the picture.
-    ComPtr<ID3D12Resource> layer_counts_, layer_readback_, seam_counts_, seam_readback_;
+    ComPtr<ID3D12Resource> layer_counts_, layer_readback_, seam_counts_, seam_readback_, marking_counts_, marking_readback_;
     ComPtr<ID3D12Resource> probe_sums_, probe_readback_;  // (score_hud_probe)
     bool probe_pending_[kRing] = {};
     std::uint32_t probe_pending_cand_[kRing] = {}, probe_pending_tiles_[kRing] = {};
@@ -586,7 +604,8 @@ private:
     // comes and goes - RE2 in 2 of 8 frames sampled, Armored Core VI's mech in 10 of 24)
     std::uint64_t ret_seen_bits_ = 0;
     bool layer_pending_[kRing] = {};
-    bool seam_pending_[kRing] = {};
+    bool seam_pending_[kRing] = {}, marking_pending_[kRing] = {};
+    bool hud_marking_ = false, menu_held_ = false;  // (see cs_hudless_trust)
     double seam_stored_ = 0, seam_linear_ = 0;  // (the blend space's misfit each way - see cs_layer_unblend)
     double layer_raw_ = 0, layer_enc_ = 0;      // (the layer's colour against the frame where opaque: as it is, encoded)
     // Whether a colour layer is laid as it holds it (its opaque pixels, counted as the misfits are): Armored Core VI's frame

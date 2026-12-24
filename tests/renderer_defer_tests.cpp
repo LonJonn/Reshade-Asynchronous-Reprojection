@@ -2,10 +2,12 @@
 //   A. No adapter (no coverage, no HUD-less picture), then a frame with both, the coverage lost and back: viewmodel_cover_mask
 //      is there exactly for the frames that have it.
 //   B. Exact coverage remains available on consecutive frames.
+//   F. E064: the scenery behind the hands with the game's own HUD layer.
 //   C. E036A: the previous colour rotated instead of copied, checked by its pixels.
 #include "addon/producer.hpp"
 #include "presenter/pose.hpp"
 #include "presenter/renderer.hpp"
+#include <functional>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -142,7 +144,7 @@ int main() {
 
     const Shared& sh = *producer.shared();
     std::uint64_t next_frame = 1;
-    auto publish = [&](bool with_hudless, bool with_vm) -> int {
+    auto publish = [&](bool with_hudless, bool with_vm, ID3D12Resource* game_ui = nullptr) -> int {
         // Free all slots so Producer always has room.
         for (int i = 0; i < kSlots; ++i)
             const_cast<Shared&>(sh).slots[i].state = kFree;
@@ -153,6 +155,7 @@ int main() {
         producer.on_tag(fid, kDepth, depth.Get(), D3D12_RESOURCE_STATE_COMMON, 0, 0, DW, DH, list.Get());
         if (with_hudless) producer.on_tag(fid, kHudless, hudless.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, 0, 0, W, H, list.Get());
         if (with_vm) producer.on_tag(fid, kViewmodel, vm_cover.Get(), D3D12_RESOURCE_STATE_COMMON, 0, 0, W, H, list.Get());
+        if (game_ui) producer.on_tag(fid, kUi, game_ui, D3D12_RESOURCE_STATE_COMMON, 0, 0, W, H, list.Get());
         const auto token = producer.begin_present(backbuffer.Get(), list.Get());
         EXPECT(token != 0, "begin_present succeeded (frame %llu)", static_cast<unsigned long long>(fid));
         list->Close();
@@ -556,6 +559,187 @@ int main() {
 
         std::printf("previous_colour_history: rotations=%u copies=%u\n",
                     renderer.previous_colour_rotations(), renderer.previous_colour_copies());
+    }
+
+    // === Case D: E059, a game that sharpens after its HUD-less picture. The sharpened scenery is scenery, the HUD the HUD; and a HUD over
+    // a picture that is not sharpened is taken as before ===
+    {
+        Renderer renderer;
+        std::string error;
+        EXPECT(renderer.init(sh.adapter, window, W, H, kColour, 0, error), "renderer init D: %s", error.c_str());
+        EXPECT(renderer.open_session(sh.producer_pid, sh.session, error), "open_session D: %s", error.c_str());
+        renderer.set_ui_from_hudless(true);
+        const auto letter = [](UINT x, UINT y) { return y >= 40 && y < 60 && x >= 100 && x < 180; };   // white, solid
+        bool wide = false;  // (a HUD that outnumbers the sharpened pixels: a quest on screen did)
+        const auto panel = [&](UINT x, UINT y) { return (y >= 80 && y < 120 && x >= 100 && x < 220) || (wide && y >= 200); };   // black, half through
+        const auto scenery = [](UINT x, UINT y, int c) { return 60 + int((x * 7 + y * 13) % 5) * 25 + c * 8; };  // (as grass: another value at each pixel)
+        const auto sharpened = [&](UINT x, UINT y) { return (scenery(x, y, 0) - 110) / 5; };  // (at most 10 of 255; the same in every channel)
+        std::function<int(UINT, UINT)> marked = [](UINT, UINT) { return 0; };  // (the picture's alpha, of 255: case E)
+        const auto write = [&](ID3D12Resource* to, D3D12_RESOURCE_STATES state, auto value) {
+            D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{}; UINT64 n = 0;
+            const auto desc = to->GetDesc();
+            game->GetCopyableFootprints(&desc, 0, 1, 0, &fp, nullptr, nullptr, &n);
+            D3D12_HEAP_PROPERTIES up{}; up.Type = D3D12_HEAP_TYPE_UPLOAD;
+            D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = n; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
+            bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            ComPtr<ID3D12Resource> buffer;
+            game->CreateCommittedResource(&up, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&buffer));
+            char* p = nullptr; buffer->Map(0, nullptr, reinterpret_cast<void**>(&p));
+            for (UINT y = 0; y < H; ++y) for (UINT x = 0; x < W; ++x) {
+                std::uint32_t v = 0;
+                for (int c = 0; c < 3; ++c) v |= std::uint32_t(value(x, y, c)) << (kColour == DXGI_FORMAT_R10G10B10A2_UNORM ? 10 * c : 8 * c);
+                v |= kColour == DXGI_FORMAT_R10G10B10A2_UNORM ? std::uint32_t((marked(x, y) * 3 + 127) / 255) << 30 : std::uint32_t(marked(x, y)) << 24;
+                reinterpret_cast<std::uint32_t*>(p + y * fp.Footprint.RowPitch)[x] = v;
+            }
+            buffer->Unmap(0, nullptr);
+            alloc->Reset(); list->Reset(alloc.Get(), nullptr);
+            D3D12_RESOURCE_BARRIER b{}; b.Transition = {to, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, state, D3D12_RESOURCE_STATE_COPY_DEST};
+            list->ResourceBarrier(1, &b);
+            D3D12_TEXTURE_COPY_LOCATION dst{to, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}}, src{buffer.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
+            src.PlacedFootprint = fp;
+            list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+            std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+            list->ResourceBarrier(1, &b);
+            list->Close();
+            ID3D12CommandList* lists[] = {list.Get()};
+            queue->ExecuteCommandLists(1, lists);
+            queue->Signal(gfence.Get(), ++gval);
+            gfence->SetEventOnCompletion(gval, gevent); WaitForSingleObject(gevent, 5000);
+        };
+        const int k = kColour == DXGI_FORMAT_R10G10B10A2_UNORM ? 4 : 1;
+        for (const int kind : {0, 1, 2}) {
+            const bool sharp = kind != 1;
+            wide = kind == 2;
+            const char* name = wide ? "sharpened under a wide HUD" : sharp ? "sharpened" : "not sharpened";
+            const auto value = [&](UINT x, UINT y, int c) {
+                const int s = scenery(x, y, c) + (sharp && (!wide || y < 120) ? sharpened(x, y) : 0);
+                return k * (letter(x, y) ? 250 : panel(x, y) ? s / 2 : s);
+            };
+            write(hudless.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, [&](UINT x, UINT y, int c) { return k * scenery(x, y, c); });
+            write(backbuffer.Get(), D3D12_RESOURCE_STATE_PRESENT, value);
+            const int slot = publish(true, false);
+            renderer.begin_frame();
+            const IngestedSource src = renderer.ingest(sh, slot);
+            EXPECT(src.valid && src.has_ui && src.ui_from_hudless, "D: the layer is made");
+            renderer.finish_frame(false, 0);
+            renderer.wait_idle();
+            std::vector<std::uint16_t> scene, layer;
+            std::uint32_t w = 0, h = 0;
+            EXPECT(renderer.read_back(19, scene, w, h) && renderer.read_back(26, layer, w, h) && w == W && h == H, "D: read back");
+            int specks = 0, letters = 0, faint = 0, soft = 0, panels = 0;
+            for (UINT y = 2; y < H - 2; ++y) for (UINT x = 2; x < W - 2; ++x) {
+                const std::size_t i = (std::size_t(y) * W + x) * 4;
+                const float a = half_to_float(layer[i + 3]);
+                if (letter(x, y)) letters += a < 0.5f;
+                else if (panel(x, y)) ++panels, faint += a < 0.3f;
+                else {
+                    specks += a > 0;
+                    soft += std::fabs(half_to_float(scene[i]) - float(value(x, y, 0)) / (k * 255.0f)) > 0.006f;
+                }
+            }
+            std::printf("D %s: %d scenery pixels in the HUD, %d of the letters and %d of the panel not in it, %d scenery pixels not as in the frame\n",
+                        name, specks, letters, faint, soft);
+            EXPECT(!specks && !letters && faint * 50 < panels && !soft, "D: the HUD and the scenery told apart (%s)", name);
+        }
+
+        // === Case E: E061, the game's own marking of its HUD in the picture's alpha - used once proven, never where it means something else ===
+        wide = false;
+        const auto dim = [](UINT x, UINT y) { return y >= 140 && y < 150 && x >= 100 && x < 180; };  // (a HUD's faint grey bar that looks as sharpening does)
+        const auto play = [&](UINT x, UINT y, int c) {
+            const int s = scenery(x, y, c) + sharpened(x, y);
+            return k * (letter(x, y) ? 250 : panel(x, y) ? s / 2 : dim(x, y) ? scenery(x, y, c) + 5 : s);
+        };
+        const auto menu = [&](UINT x, UINT y, int c) { return k * (20 + int((x / 9 + y / 7 + c) % 3) * 90); };
+        const auto hud = [&](UINT x, UINT y) { return letter(x, y) ? 255 : panel(x, y) || dim(x, y) ? 85 : 0; };
+        for (const int kind : {0, 1, 2, 3}) {  // (proven; alpha 1 everywhere always; alpha of something else; a menu before anything is proven)
+            HWND own = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"FrameWarp defer test E", WS_POPUP, 0, 0, W, H, nullptr, nullptr, wc.hInstance, nullptr);
+            Renderer r;
+            EXPECT(r.init(sh.adapter, own, W, H, kColour, 0, error), "renderer init E: %s", error.c_str());
+            EXPECT(r.open_session(sh.producer_pid, sh.session, error), "open_session E: %s", error.c_str());
+            r.set_ui_from_hudless(true);
+            std::vector<std::uint16_t> layer;
+            std::uint32_t w = 0, h = 0;
+            const auto take = [&] {
+                const int slot = publish(true, false);
+                r.begin_frame();
+                const IngestedSource src = r.ingest(sh, slot);
+                EXPECT(src.valid && src.has_ui && src.ui_from_hudless, "E: the layer is made");
+                r.finish_frame(false, 0);
+                r.wait_idle();
+            };
+            const auto count = [&](auto wrong) {
+                EXPECT(r.read_back(26, layer, w, h) && w == W && h == H, "E: read back");
+                int n = 0;
+                for (UINT y = 2; y < H - 2; ++y) for (UINT x = 2; x < W - 2; ++x) n += wrong(x, y, &layer[(std::size_t(y) * W + x) * 4]);
+                return n;
+            };
+            marked = [&](UINT x, UINT y) { return kind == 0 ? hud(x, y) : kind == 1 ? 255 : y < 30 ? 255 : 0; };
+            write(backbuffer.Get(), D3D12_RESOURCE_STATE_PRESENT, play);
+            if (kind != 3) for (int i = 0; i < 40; ++i) take();
+            if (kind == 0) {
+                const int lost = count([&](UINT x, UINT y, const std::uint16_t* p) { return dim(x, y) && scenery(x, y, 0) + 5 != scenery(x, y, 0) && half_to_float(p[3]) == 0; });
+                const int specks = count([&](UINT x, UINT y, const std::uint16_t* p) { return !hud(x, y) && half_to_float(p[3]) > 0; });
+                std::printf("E proven: %d pixels of the faint bar not in the HUD, %d scenery pixels in it\n", lost, specks);
+                EXPECT(!lost && !specks, "E: a marked pixel is the HUD's");
+            }
+            marked = [&](UINT, UINT) { return 255; };
+            write(backbuffer.Get(), D3D12_RESOURCE_STATE_PRESENT, menu);
+            for (int i = 0; i < 6; ++i) take();
+            const int held = count([&](UINT x, UINT y, const std::uint16_t* p) { return half_to_float(p[3]) == 1.0f && std::fabs(half_to_float(p[1]) - menu(x, y, 1) / (k * 255.0f)) < 0.005f; });
+            const int whole = int((W - 4) * (H - 4));
+            std::printf("E kind %d: %d of %d menu pixels kept still, marking %d, menu %d\n", kind, held, whole, int(r.hud_marking()), int(r.menu_held()));
+            EXPECT(held == (kind == 0 ? whole : 0) && r.hud_marking() == (kind == 0) && r.menu_held() == (kind == 0), "E: a menu kept still only with a marking that is proven (kind %d)", kind);
+            if (kind == 0) {
+                marked = hud;
+                write(backbuffer.Get(), D3D12_RESOURCE_STATE_PRESENT, play);
+                take();
+                const int stuck = count([&](UINT x, UINT y, const std::uint16_t* p) { return letter(x, y) ? half_to_float(p[3]) < 0.5f : half_to_float(p[3]) > (hud(x, y) ? 0.9f : 0.0f); });
+                std::printf("E closed: %d pixels still as in the menu\n", stuck);
+                EXPECT(!stuck, "E: nothing of the menu left when it closes");
+            }
+        }
+    }
+
+    // === Case F: E064, the scenery behind the hands with the game's own HUD layer (tagged) beside its HUD-less picture ===
+    {
+        Renderer renderer;
+        std::string error;
+        HWND own = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"FrameWarp defer test F", WS_POPUP, 0, 0, W, H, nullptr, nullptr, wc.hInstance, nullptr);
+        EXPECT(renderer.init(sh.adapter, own, W, H, kColour, 0, error), "renderer init F: %s", error.c_str());
+        EXPECT(renderer.open_session(sh.producer_pid, sh.session, error), "open_session F: %s", error.c_str());
+        renderer.set_viewmodel(true);
+        renderer.set_ui_from_hudless(true);
+        for (const DXGI_FORMAT format : {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT}) {
+            D3D12_RESOURCE_DESC ud = cd;
+            ud.Format = format;
+            ComPtr<ID3D12Resource> game_ui;
+            game->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &ud, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&game_ui));
+            const int slot = publish(true, true, game_ui.Get());
+            if (slot < 0) continue;
+            renderer.begin_frame();
+            const IngestedSource src = renderer.ingest(sh, slot);
+            EXPECT(src.valid && src.has_ui && src.has_hudless && !src.ui_from_hudless, "F: the game's own layer is taken (format %d)", int(format));
+            const bool filled = renderer.fill_behind_hands(src, identity, true, false, format == DXGI_FORMAT_R8_UNORM);
+            EXPECT(filled, "F: filled (format %d): %s", int(format), renderer.fill_note().c_str());
+            EXPECT(renderer.fill_allocated() && renderer.fill_megabytes(src) > 0, "F: its memory is told");
+            LatewarpInputs in = renderer.latewarp_inputs(src, true, true);
+            in.no_warp_mask = renderer.viewmodel_cover_mask(src);
+            const ID3D12Resource* const ui_before = in.ui;
+            EXPECT(renderer.use_filled(src, in) && in.ui != ui_before && in.ui_premultiplied, "F: given to the warp as a premultiplied layer (format %d)", int(format));
+            renderer.finish_frame(false, 0);
+            renderer.wait_idle();
+            EXPECT(renderer.device_removed_reason() == S_OK, "F: device survived");
+        }
+        const int plain = publish(false, true);
+        if (plain >= 0) {
+            renderer.begin_frame();
+            const IngestedSource src = renderer.ingest(sh, plain);
+            EXPECT(!renderer.fill_behind_hands(src, identity, true, false), "F: nothing without the HUD-less picture");
+            renderer.release_filled();
+            EXPECT(!renderer.fill_allocated(), "F: its memory given back");
+            renderer.finish_frame(false, 0);
+            renderer.wait_idle();
+        }
     }
 
     if (gevent) CloseHandle(gevent);

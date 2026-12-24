@@ -52,6 +52,52 @@ excluding incomplete and disjoint samples.
 The weapon is held as the game's frame has it; its own sway and animation step at the game's frame
 rate.
 
+### The scenery behind the hands (E049, E064)
+
+*Remember the scenery behind the weapon* (`FillBehindWeapon`: 0 off, else automatic, the default) is used in any game whose
+frames bring all of this for 30 frames in a row (`shared/fill_rule.hpp`): the exact mask, the HUD-less picture, the HUD as a
+layer (taken from the two pictures or the game's own), depth, the game's own camera confirmed by its motion, no generated
+frames, and video memory to spare. The panel and the log say what is missing. The memory guard's first step switches it off.
+On Direct3D 11 the mask ends at the hands' own edge, so two more pixels round it are not remembered: an upscaler smears the
+hands' colour that far.
+
+### Direct3D 12: a plane the game writes, or distance (E044, E048)
+
+On Direct3D 12 the draws cannot safely be recorded again: a command list's bound state cannot be read back. Instead
+`viewmodel_cover12` turns something each rendered pixel already has into the coverage. `adapters/plane_source.hpp` measures it on
+each frame against the depth and motion, and hands nothing over until 30 turning frames confirm that it stands with the camera.
+An adapter names one of three sources (`PlaneSignal`):
+
+- **Its stencil, or some bits of a G-buffer target.** One value of it marks the models. This is exact per rendered pixel.
+  On test frames the edge lies 0.23 output pixels off on average with the jitter's sign known.
+- **Distance** (`kDepth`). Whatever lies nearer than an empty gap in the frame's distances is marked. This is **not exact**: it knows
+  how far a thing is, not what it is. The edge follows the rendered resolution, so antialiased pixels do not get their true share.
+
+S.T.A.L.K.E.R. 2 marks its hands and weapon itself (E052, `adapters/stalker2.cpp`, judged by `adapters/toolkit/first_person.cpp`): bit 0x40 in the alpha of the base
+pass's third target. `host.cpp` copies that target as the base pass ends, when it becomes readable; later in the frame the engine
+writes it again and the mark is mostly gone. Only marks within 64 cm are covered, and each frame checks on the GPU that nearly all of
+its marks are that near. If the marks move with the scenery, or leave out more than they mark, for several frames, they are given up.
+What sets the bit in the engine is not known; the evidence is six probe files of one session.
+
+Distance stands in for a frame without a copy, and for the rest of the run once the marks are given up. By distance there is no
+mask, and the frame goes the ordinary way, when:
+
+- the gap is under 1.41 times the distance: up against a wall, or tall grass around the weapon;
+- the weapon reaches past 28.5 cm (the captures: 16 at the hip, 26 aimed) and no turn has shown yet that it stands with the camera;
+- near pixels move with the scenery, or something past the gap stands with the camera too;
+- four measurements in a row have not yet found the gap.
+
+The choice is made from numbers two or three frames old, so each frame also checks itself on the GPU: something in the gap, or a third
+more marked than before, and that frame's coverage comes out empty.
+
+To look for such a mark again (another version of the game, or another game), use the probe and `tools/hands_mark_search.py` as in
+[Game adapters](game-adapters.md#1-look-at-a-frame). For the jitter's sign, also run
+`tools/fp_probe_report.py --first-person-only <file>=hands|none ...` on the `FrameWarp\captures\fp_probe_<n>.fwp` files. It prints an
+`AdapterFirstPersonSignal` line for `[FrameWarp]`, or says what is missing. The same words go into `kSignal`, one line, to make it
+the default. The tool scores the last copy of each target in a file; an earlier one can hold a mark the last has lost.
+`AdapterFirstPersonSignal=depth` goes back to distance, and `AdapterFirstPerson=0` (the panel's "Exact weapon outline")
+turns the mask off.
+
 ## Predictive view
 
 `CameraUpdate` stores the panel's single choice. Its value does not reset on an update, and neither

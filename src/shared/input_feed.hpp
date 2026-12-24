@@ -10,6 +10,9 @@ namespace fw {
 
 constexpr double kFeedWindow = 0.016;   // the speed's span: the reports over this much before the read (s)
 constexpr double kFeedMaxHorizon = 0.1;
+constexpr float kBalancedAheadMs = 15;  // (an engine view's automatic look-ahead in Balanced, auto_prediction 6)
+constexpr float kEngineAheadMs = 60;    // (...and at most this in any mode; the slider goes further. Newest shows a picture 68 ms after its mouse was
+                                        // read: replayed turns leave 77 px beside the weapon at 60, 134 at 40, and no less beyond - E058)
 constexpr double kFeedPitchLimit = 75.0 * 3.14159265358979 / 180.0;  // (pitch not fed past it: games clamp near straight up/down)
 
 // The raw counts in (now - window, now] (qpc), per axis.
@@ -61,9 +64,12 @@ inline bool report_speed(const PredictFeed& f, std::int64_t now, std::int64_t fr
     return true;
 }
 
-// The horizon fed: the override, else the presenter's (s).
-inline double feed_horizon_seconds(const PredictFeed& f, const Settings& s) {
-    const double ms = s.predict_horizon_ms > 0.0f ? double(s.predict_horizon_ms) : double(f.horizon_ms);
+// The horizon fed: the override, else the presenter's (s). engine_view: the turn starts from the engine's own camera and its exact
+// mouse read, so the horizon is only how far the camera shown runs ahead of that camera. The learned delay (mouse to the game's
+// constants) lies in both and cancels; horizon_ms adds it. Where it is 0 (Anomaly) the two are the same. In S.T.A.L.K.E.R. 2 it is
+// -40 to -50 ms: views were turned ~55 ms ahead and shown ~12 ms ahead (E048, session 3).
+inline double feed_horizon_seconds(const PredictFeed& f, const Settings& s, bool engine_view = false) {
+    const double ms = s.predict_horizon_ms > 0.0f ? double(s.predict_horizon_ms) : double(engine_view ? std::min(f.ahead_ms, kEngineAheadMs) : f.horizon_ms);
     return std::clamp(std::isfinite(ms) ? ms / 1000.0 : 0.0, 0.0, kFeedMaxHorizon);
 }
 
@@ -223,7 +229,7 @@ inline void flick_forecast(const PredictFeed& f, std::int64_t now, std::int64_t 
 // strength when rest >= 16 ms.
 inline bool view_target(const PredictFeed& f, const Settings& s, bool overlay_open, bool allowed, std::int64_t now, std::int64_t read,
                         std::int64_t freq, const double unread[2], double target[2], LONG& reason, CameraUpdate* info = nullptr,
-                        bool fixed_window = false) {
+                        bool fixed_window = false, bool engine_view = false) {
     target[0] = target[1] = 0;
     if (overlay_open) { reason = kFeedMenu; return false; }
     reason = !s.enabled || s.predict_camera != kCameraPredict ? kFeedOff : !allowed ? kFeedNotTrusted
@@ -231,7 +237,7 @@ inline bool view_target(const PredictFeed& f, const Settings& s, bool overlay_op
            : !read || read > now || now - read > freq / 10 ? kViewStale
            : f.ok ? kFeedOn : f.reason == kFeedOn ? kFeedNoPresenter : f.reason;
     if (reason != kFeedOn) return true;
-    const double rest = std::max(0.0, feed_horizon_seconds(f, s) - double(now - read) / double(freq));
+    const double rest = std::max(0.0, feed_horizon_seconds(f, s, engine_view) - double(now - read) / double(freq));
     const double k = std::isfinite(s.predict_strength) ? std::clamp(double(s.predict_strength), 0.0, 1.5) : 0.0;
     const auto n = f.raw_count;
     const MouseEvent last = n > 0 ? f.raw[(n - 1) % PredictFeed::kRing] : MouseEvent{};
@@ -261,6 +267,9 @@ inline bool view_target(const PredictFeed& f, const Settings& s, bool overlay_op
     }
     return true;
 }
+
+// Whether the picture stands still: its newest frame older (s) than frames usually are when they come and two frames more.
+inline bool picture_stands(double age, double latency, double frame) { return frame > 0 && age > latency + 2 * frame; }
 
 // The presenter's auto horizon: how far past its frame's input cutoff the camera shown is - each refresh's displayed
 // camera time less the newest frame's time and the learned delay, the median of the last 240 refreshes (~1 s at 240 Hz), taken anew

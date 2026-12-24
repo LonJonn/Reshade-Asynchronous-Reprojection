@@ -11,7 +11,7 @@ inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); re
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
 constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
-constexpr std::uint32_t kVersion = 111;  // E038: NVIDIA-only layout. 110 was used by E042/E043.
+constexpr std::uint32_t kVersion = 117;  // 117: E065, Settings::hold_menus. 116: E064: PresenterStatus::fill_state, viewmodel_mask 2. 115: E062: Shared::game_play. 114: E049, Settings::fill_behind. 113: E056, CameraUpdate::aim_qpc. 112: E048, PredictFeed::ahead_ms. 111: E038, NVIDIA-only layout. 110 was used by E042/E043.
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -83,6 +83,10 @@ struct CameraUpdate {
     std::int64_t read_qpc, render_qpc, report_qpc;
     float unread[2], forecast[2], applied[2];  // counts, counts and radians
     ViewAxes game, render;
+    // Told by an engine whose view, aim and mouse the adapter reads (S.T.A.L.K.E.R. 2), turned or not; all 0 from any other:
+    std::int64_t aim_qpc;    // when the mouse was last read into this view's aim
+    float turn_per_count[2]; // radians the aim turns by per count (0: not known now)
+    float pending_pitch;     // radians the aim is ahead of the view's own camera
 };
 
 struct SlotMeta {
@@ -169,19 +173,29 @@ struct Settings {
     std::uint32_t even_pacing;         // default on: while the controller's right stick turns the camera, the turn shown goes with the stick,
                                        // fitted to the game's camera over its last frames, not with when the game's frames came - even at any
                                        // frame rate, also where frames carry uneven game time (PoseSettings::input_paced; saved per game)
-    std::uint32_t dev_features_off;    // development (the panel's "Feature test", shown with ShowAllSettings=1; never saved, 0 each launch):
+    std::uint32_t dev_features_off;    // development (the panel's "Feature test" in Advanced; never saved, 0 each launch):
                                        // categories of work switched off by what they do in the picture - DevFeature bits, applied over the
                                        // settings above by the presenter (main.cpp, apply_feature_test) and the add-on's HUD capture
     std::uint32_t movement_frames;     // default kMovementNoLimit: the most refreshes after a game frame over which walking and strafing are
                                        // interpolated; the camera's turns always are. 0: none - movement steps at the game's frame rate
                                        // (PoseSettings::movement_refreshes; saved per game)
     std::uint32_t viewmodel_mask;      // automatic (E020, not saved; the old ViewmodelMask key is ignored): set by the add-on at each present
-                                       // to 1 while the game adapter offers its first-person draws (kCapFirstPerson, enabled, not detached).
+                                       // to 1 while the game adapter offers its first-person draws (kCapFirstPerson, enabled, not detached);
+                                       // 2 where the outline is those draws again (Direct3D 11): it ends at the hands' own edge.
                                        // The NVIDIA mask uses the adapter coverage (kViewmodel) and first-person depth range (fp_depth).
     std::uint32_t predict_camera;      // kCameraOff or kCameraPredict ("Predictive view"), saved as CameraUpdate (camera_selection). Never
                                        // changes what the game reads: only the rendered camera is turned.
     float predict_strength;            // 0..1.5, default 1: the share of the forecast applied (saved)
     float predict_horizon_ms;          // the forecast's horizon, ms; 0: auto, the presenter's (PredictFeed::horizon_ms) (saved)
+    std::uint32_t exact_frame_time;    // images whose engine tells (CameraUpdate::aim_qpc): shown by its own mouse read, turn per count and
+                                       // aim instead of what is learned (default on; saved; nothing to any other game)
+    std::uint32_t fill_behind;         // 0 off, else automatic (default): the scenery behind the
+                                       // first-person hands remembered from the frames before and given to Latewarp in place of a hole
+                                       // (presenter/fill_behind.hpp). Only where the game's frames bring what it takes, proven first
+                                       // (shared/fill_rule.hpp); without it the warp as before (saved per game)
+    std::uint32_t hold_menus;          // default on: where no adapter tells whether the player is in play (Shared::game_play), the presenter
+                                       // judges it from the camera and the mouse (presenter/play_judge.hpp) and shows menus and loading
+                                       // screens as the game made them (saved per game)
 };
 // (Settings::dev_features_off: each bit one category, by what it does in the final picture)
 enum DevFeature : std::uint32_t {
@@ -274,6 +288,7 @@ struct PresenterStatus {
     std::uint32_t viewmodel_state;
     std::uint32_t viewmodel_refreshes, viewmodel_warped;
     char viewmodel_note[96];
+    std::uint32_t fill_state;  // (Settings::fill_behind: FillRule::Why - 0 in use, else why not)
 };
 
 struct HookStats {
@@ -365,6 +380,7 @@ enum FeedReason : LONG {
     kViewUnavailable, kViewLayout, kViewNoRead, kViewPeek, kViewLearning, kViewStationary,
     kViewInvalid, kViewUnpaired, kViewStale, kViewDraining, kViewNoForecast,
     kViewLayoutFailed, kViewFault,
+    kViewNotPlayer, kViewHands,  // (E048)
 };
 inline const char* feed_reason_text(LONG r) {
     switch (r) {
@@ -373,6 +389,8 @@ inline const char* feed_reason_text(LONG r) {
         case kViewLayout: return "camera layout unverified";
         case kViewLayoutFailed: return "camera layout check failed for this session";
         case kViewFault: return "camera adapter faulted for this session";
+        case kViewNotPlayer: return "not the player's own steady view (a menu, a cutscene, a scope moving, a cut)";
+        case kViewHands: return "the hands and weapon cannot turn with the view now";
         case kViewNoRead: return "no buffered mouse read";
         case kViewPeek: return "unread input unavailable";
         case kViewLearning: return "learning sensitivity";
@@ -401,6 +419,7 @@ struct PredictFeed {
     volatile LONG64 raw_count;
     MouseEvent raw[kRing];
     float horizon_ms;
+    float ahead_ms;  // how far the camera shown runs ahead of its own image's camera: the horizon of a view read from the engine
     volatile LONG ok, pitch_ok, reason;
     volatile LONG64 published_qpc;
 };
@@ -477,7 +496,11 @@ struct Shared {
     volatile LONG64 timeline_count;
     TimelineEvent timeline[kTimeline];
     DirectStatus direct;  // (E030: the direct camera - see DirectStatus)
+    // E062: whether the player's own view is on the screen, from a game adapter whose engine tells (GamePlay). Not: a main menu over a hidden
+    // world whose camera still follows the mouse, a loading screen, a menu, a cutscene - the frame is shown as it is, nothing turned.
+    volatile LONG game_play;
 };
+enum GamePlay : LONG { kPlayUnknown = 0, kPlayOn = 1, kPlayNot = 2 };
 
 inline void push_event(Shared* s, EventKind kind, std::uint64_t frame, std::uint64_t extra = 0) {
     if (!s) return;

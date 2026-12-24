@@ -24,6 +24,12 @@ inline int select_adapter(const std::vector<AdapterDescriptor>& table, const Gam
     return -1;
 }
 
+// The game's traits: its adapter's, whatever the switches say.
+inline GameTraits game_traits(const std::vector<AdapterDescriptor>& table, const GameInfo& game) {
+    const int i = select_adapter(table, game, {});
+    return i >= 0 ? table[i].traits : GameTraits{};
+}
+
 // The file name of a path, lower case (for matches()).
 inline std::wstring exe_name(const std::wstring& path) {
     const std::size_t slash = path.find_last_of(L"\\/");
@@ -81,6 +87,14 @@ private:
 };
 inline const char* health_name(Health::State s) {
     return s == Health::kHealthy ? "trusted" : s == Health::kDetached ? "let go" : "checking";
+}
+
+// Whether any capability switched on needs the frame's draws, targets and pipelines. Otherwise only the present and a new swap
+// chain are listened to: a game recording on many threads is not made to take the host's lock at every bind for nothing.
+// (a first person told by one of the frame's planes needs none of its own: host.cpp follows a G-buffer target by the wide binds alone)
+inline bool needs_draw_events(std::uint32_t enabled, PlaneSignal::Source plane = PlaneSignal::kNone) {
+    if (plane != PlaneSignal::kNone) enabled &= ~std::uint32_t(kCapFirstPerson);
+    return (enabled & (kCapHud | kCapFirstPerson | kCapSceneBehind | kCapOverlays)) != 0;
 }
 
 // The ReShade events, registered only when the game has an adapter (host.cpp; the tests count the calls).
@@ -160,6 +174,15 @@ public:
     bool first_person(const AdapterEvent& e) const { return !e.deferred && gives(kCapFirstPerson) && adapter_->first_person_draw(e); }
     bool first_person_depth(float& lo, float& hi) const {
         return gives(kCapFirstPerson) && adapter_->first_person_depth(lo, hi) && lo >= 0 && hi <= 1 && hi > lo;
+    }
+    // Direct3D 12: the plane to copy and measure - while checked too, not once let go - and a frame's measurement judged.
+    bool first_person_plane(PlaneSignal& s) const {
+        return adapter_ && !faulted_ && (enabled_ & kCapFirstPerson) && first_.state() != Health::kDetached && adapter_->first_person_plane(s) &&
+               (s.source == PlaneSignal::kDepth || (s.source != PlaneSignal::kNone && s.mask != 0));
+    }
+    std::string first_person_note() const { return adapter_ && !faulted_ ? adapter_->first_person_note() : ""; }
+    void first_person_measured(const PlaneMeasure& m) {
+        if (adapter_ && !faulted_ && (enabled_ & kCapFirstPerson)) first_.add(adapter_->first_person_measured(m));
     }
     // (E030) Whether draws on `context` may change what the adapter says (GameAdapter::draws_matter); no adapter or faulted:
     // true - the host then passes them on as before, and dispatch drops them.

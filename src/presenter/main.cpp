@@ -84,7 +84,7 @@ void open_recordings() {
             "frame,qpc_sim,qpc_constants,qpc_present,qpc_ingest,px,py,pz,fx,fy,fz,ux,uy,uz,rx,ry,rz,fov,aspect,reset,mouse_gate,has_depth,has_hudless,"
             "p00,p01,p02,p03,p10,p11,p12,p13,p20,p21,p22,p23,p30,p31,p32,p33,"
             "c00,c01,c02,c03,c10,c11,c12,c13,c20,c21,c22,c23,c30,c31,c32,c33,fed_x,fed_y,"
-            "run_id,requested,active,reason,read_qpc,render_qpc,report_qpc,unread_x,unread_y,forecast_x,forecast_y,turn_yaw,turn_pitch,report_times,overscan_shown");
+            "run_id,requested,active,reason,read_qpc,render_qpc,report_qpc,unread_x,unread_y,forecast_x,forecast_y,turn_yaw,turn_pitch,report_times,overscan_shown,aim_qpc,frame_time");
         {
             std::string header = "frame,mode,near_spots,measured,turn2,motion_dot_turn,w_turn2,w_motion_dot_turn,w_sum_x1000,share_sum_x250,"
                                  "motion_len_x10,turn_len_x10,info_sum,motion_over_2turn";
@@ -211,7 +211,7 @@ void set_status(const char* format, ...) {
 }
 
 
-// Feature test (development - Settings::dev_features_off, the panel's "Feature test", shown with ShowAllSettings=1): each
+// Feature test (development - Settings::dev_features_off, the panel's "Feature test" in Advanced): each
 // category of work switched off over the settings by what it does in the picture, so that a game shows what each costs and
 // what it gives. Each change first writes the GPU lines of the time before it (main loop, g_feature_flush), then the new state.
 std::uint32_t g_features_off = 0;  // (the categories off as last applied)
@@ -276,7 +276,8 @@ void save_profile() {
     // (a model that explains the camera poorly is not saved: the last good one stays - see kMinFitQuality)
     if (x.quality < kMinFitQuality || y.quality < kMinFitQuality) return;
     std::ostringstream out;
-    out << 4 << ' ' << x.gain << ' ' << x.tau << ' ' << x.delay << ' ' << y.gain << ' ' << y.tau << ' ' << y.delay << ' '
+    const double back = g_app.model.moved_back();  // (saved, as they are loaded, against when the images come)
+    out << 4 << ' ' << x.gain << ' ' << x.tau << ' ' << x.delay - back << ' ' << y.gain << ' ' << y.tau << ' ' << y.delay - back << ' '
         << x.stick_gain << ' ' << x.stick_power << ' ' << y.stick_gain << ' ' << y.stick_power << ' ' << x.quality << ' ' << y.quality << '\n';
     g_files.replace(g_app.profile_path, out.str());  // (written by the file thread: see FileWriter)
 }
@@ -502,9 +503,12 @@ void LoopState::run() {
             // (forecast only while the camera shown follows the mouse: the model's gate open, the camera following, a gain fitted)
             LONG reason = kFeedOn;
             if (!g_app.visible || !settings.enabled || settings.show_original || !g_app.has_frames || !source.has_depth) reason = kFeedNoPresenter;
-            else if (!settings.use_mouse || !g_app.model.camera_follows_mouse() || !g_app.model.mouse_gate() ||
+            else if (not_in_play() || !settings.use_mouse || !g_app.model.camera_follows_mouse() || !g_app.model.mouse_gate() ||
                      (g_app.model.gain(0) == 0.0 && g_app.model.gain(1) == 0.0)) reason = kFeedNotFollowing;
             fd.horizon_ms = float(feed_horizon.horizon() * 1000.0);
+            // (Balanced shows no camera ahead of the rendered ones, so what it shows says 0 and the view was never turned: a fixed one there,
+            // which moves the rendered cameras, and with them what it may show - E053: 69 to 62 ms behind the hand in simulation)
+            fd.ahead_ms = settings.auto_prediction == 6 ? kBalancedAheadMs : float(feed_ahead.horizon() * 1000.0);
             InterlockedExchange(&fd.pitch_ok, std::fabs(g_app.model.source_pitch()) < kFeedPitchLimit ? 1 : 0);
             InterlockedExchange(&fd.reason, reason);
             InterlockedExchange(&fd.ok, reason == kFeedOn ? 1 : 0);
@@ -512,8 +516,8 @@ void LoopState::run() {
             if (settings.predict_camera == kCameraPredict) {
                 if (reason != feed_reason_was) logf("predictive view input: %s", feed_status_text(reason));
                 if (t - feed_logged >= 5.0) {
-                    logf("predictive view input: horizon %.1f ms (auto; override %.1f), strength %.2f, speed from report times; %s",
-                         feed_horizon.horizon() * 1000.0, double(settings.predict_horizon_ms), double(settings.predict_strength),
+                    logf("predictive view input: horizon %.1f ms (auto; from an engine view %.1f; override %.1f), strength %.2f, speed from report times; %s",
+                         feed_horizon.horizon() * 1000.0, double(fd.ahead_ms), double(settings.predict_horizon_ms), double(settings.predict_strength),
                          feed_status_text(reason));
                     if (shown_frame && source_update.requested == settings.predict_camera)
                         logf("camera update: frame %llu requested %s, active %s (%s)", static_cast<unsigned long long>(shown_frame),
@@ -656,7 +660,13 @@ void LoopState::run() {
         WarpResult result;
         const auto& [warped, hybrid_decision, hybrid_vm_used] = result;
         update_viewmodel_status(settings);
-        if (source.valid && settings.enabled && !settings.show_original && !sh.overlay_open && source.has_depth) {
+        const bool not_in_play_now = not_in_play();  // (E062, E065)
+        if (static bool said = false; said != not_in_play_now) {
+            said = not_in_play_now;
+            logf("the game: %s (%s)", said ? "not in play - a menu, a loading screen, a cutscene: its picture shown as it is" : "in play",
+                 sh.game_play == kPlayUnknown ? "judged by the camera and the mouse" : "told by its adapter");
+        }
+        if (source.valid && settings.enabled && !settings.show_original && !sh.overlay_open && !not_in_play_now && source.has_depth) {
             applied = predict_target_camera(settings, now);
             result = evaluate_latewarp(list, settings, applied, now);
         }

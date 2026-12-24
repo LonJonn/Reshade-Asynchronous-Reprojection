@@ -4,7 +4,7 @@
 //
 // Why: Windows delivers raw mouse input to a background receiver (the presenter's RIDEV_INPUTSINK window) merged into ~8 ms
 // reports, while the foreground process gets every report (E021, live run 20261219-214624-27360: foreground 0.995 ms, background
-// 8 ms). The game is the foreground process, so a game adapter that can see the game's own WM_INPUT (adapters/xray_mouse.hpp)
+// 8 ms). The game is the foreground process, so a game adapter that can see the game's own WM_INPUT (adapters/toolkit/mouse_observer.hpp)
 // observes it - never consuming, re-registering or changing it - and writes each report here, stamped as the game's input thread
 // retrieves it.
 //

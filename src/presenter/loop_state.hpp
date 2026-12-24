@@ -1,5 +1,6 @@
 #pragma once
 #include "presenter/latewarp_session.hpp"
+#include "presenter/play_judge.hpp"
 #include "presenter/presenter_runtime.hpp"
 
 namespace fw::presenter {
@@ -211,12 +212,16 @@ struct LoopState {
     void learn_from_fit(const MotionFit& fit);
     bool take_in(int newest, const Settings& settings);
     bool take_in_finish(const Settings& settings);
+    void take_engine_time(const CameraUpdate& update, const Settings& settings);
     bool take_in_start(int newest, const Settings& settings);
     int find_newest();
     bool wait_for_refresh(const Settings& settings, bool generation_aside, bool latewarp_aside);
     void resync_pacing();
     void update_latency_and_lead(const Settings& settings, bool same_picture, bool warped, const Prediction& applied, double now);
     void configure_pose(const Settings& settings);
+    void judge_play(const CameraBasis& aim, bool cut, std::uint32_t epoch, bool estimated, bool trusted, const Settings& settings);
+    // The player is not in play - an adapter's word, else the presenter's own judgement: the frame is shown as the game made it.
+    bool not_in_play() const { return sh.game_play == kPlayNot || (sh.game_play == kPlayUnknown && play_judge.held()); }
     Prediction predict_target_camera(const Settings& settings, double now);
     void update_viewmodel_status(const Settings& settings);
     void write_output_csv(const Settings& settings, bool same_picture, bool warped, const Prediction& applied,
@@ -247,8 +252,14 @@ struct LoopState {
     CameraUpdate source_update{};
     RenderHistory render_history;
     double source_time = 0;
+    double source_presented = 0;  // (when it came, whatever its time - EngineClock moves that)
     FrameClock frame_clock;
+    EngineClock engine_clock;
+    PlayJudge play_judge;
     std::uint64_t source_frame = 0;
+    std::uint64_t fill_frame = 0;  // (the last frame renderer.fill_behind_hands took)
+    FillRule fill_rule;            // whether it is asked to at all
+    std::uint32_t fill_said = FillRule::kProving, fill_same = 0;  // (the log: what it said last, and for how many frames it has been otherwise)
     bool first_eval = false;
     std::uint32_t last_reset = 0;
     double stat_start = 0, last_profile_save = 0;
@@ -422,6 +433,7 @@ struct LoopState {
     // The predictive view (input_feed.hpp): the forecast's horizon, how far past its frame's input cutoff each refresh's camera is
     // (the auto horizon); the log every 5 s.
     FeedHorizon feed_horizon;
+    FeedHorizon feed_ahead;  // (the same without the learned delay: PredictFeed::ahead_ms)
     double feed_logged = 0;
     LONG feed_reason_was = -1;
     // Auto latency 7 (XPAR adds no latency): the shown camera's time against the planned wake-up (s, followed gently), and the

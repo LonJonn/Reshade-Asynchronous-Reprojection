@@ -19,7 +19,7 @@ int LoopState::find_newest() {
         const auto& m = sh.slots[i];
         const std::int64_t q = m.qpc_sim_start ? m.qpc_sim_start : m.qpc_constants;
         if (m.state == kReady && m.frame_id < source_frame && m.camera.valid && m.fence_value <= game_done &&
-            seconds(q) > source_time && (newest < 0 || m.frame_id > sh.slots[newest].frame_id)) newest = i;
+            seconds(q) > source_presented && (newest < 0 || m.frame_id > sh.slots[newest].frame_id)) newest = i;
     }
     if (newest >= 0) {
         logf("the game's frame numbers started over (%llu after %llu): following them",
@@ -47,6 +47,14 @@ bool LoopState::take_in_start(int newest, const Settings& settings) {
     renderer.set_viewmodel(settings.viewmodel_mask != 0);
     intake = {};
     intake.slot = newest;
+    {   // (E061: cs_hudless_trust; as the frames taken in before left it)
+        static bool marking = false, menu = false;
+        if (marking != renderer.hud_marking()) {
+            marking = renderer.hud_marking();
+            logf(marking ? "HUD marking: the picture's alpha marks the game's HUD (proven) - used beside the HUD-less picture" : "HUD marking: not used, the picture's alpha does not mark the HUD any more");
+        }
+        if (menu != renderer.menu_held()) { menu = renderer.menu_held(); logf(menu ? "HUD marking: a menu over the whole screen, kept still" : "HUD marking: the menu closed"); }
+    }
     const bool wants_samples = m.camera.estimated != 0;
     intake.s = renderer.ingest(sh, newest, [&](const IngestedSource& early) {
         bool want = wants_samples;
@@ -487,13 +495,15 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             mv_scale.locked[1] = sh.motion_scale_y / s.depth_rect.h;
         }
         const CameraBasis basis = to_basis(cam);
-        const CameraUpdate update = m.update;
+        const CameraUpdate update = told(m.update, settings.exact_frame_time != 0);
         // Frames that come without a simulation time and with an estimated camera (the ReShade path, its motion estimated or found;
         // an upscaler's data alone): timed at the game's steady pace instead of when they were presented (see FrameClock).
         const double presented = seconds(m.qpc_sim_start ? m.qpc_sim_start : m.qpc_constants);
         source_has_sim = m.qpc_sim_start != 0 && !cam.estimated;  // (a marker of the game's alone does not say it is this frame's: Reflex without a camera, Cyberpunk without DLSS)
         if (!m.qpc_sim_start && (s.motion_estimated || cam.estimated)) source_time = frame_clock.next(m.frame_id, presented);
         else { source_time = presented; frame_clock.reset(); }
+        source_presented = source_time;
+        take_engine_time(update, settings);
         source_frame = m.frame_id;
         g_bench.note_frame(m.frame_id, m.qpc_present);
         frame_times.emplace_back(m.frame_id, source_time);
@@ -502,8 +512,10 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         if (!cam.estimated || camera_followed_now || camera_agrees_now) game_camera_t = now_seconds();  // (the game's camera: see measured_orbit)
         camera_agrees_now = false;
         if (!cam.estimated) sh.presenter.estimate_unreliable_pct = 0;
-        g_app.model.add_source(m.frame_id, source_time, seconds(qpc_now()), game_basis(basis, update), cam.reset != 0, now_seconds(),
-                               cam.position_epoch);
+        const CameraBasis aim = aim_basis(basis, update, g_app.model.world_up());
+        g_app.model.add_source(m.frame_id, source_time, seconds(qpc_now()), aim, cam.reset != 0, now_seconds(), cam.position_epoch);
+        judge_play(aim, cam.reset != 0, cam.position_epoch, cam.estimated && !camera_followed_now,
+                   (!cam.estimated || estimate_trusted) && !overlay_frame, settings);
         if (rec(g_app.csv_sources)) {
             const auto& c = cam;
             wr(g_app.csv_sources,
@@ -517,10 +529,11 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             for (float v : c.clip_to_prev_clip) wr(g_app.csv_sources, ",%.7g", v);
             const auto& u = update;
             // (fed_x, fed_y: the retired legacy mouse input's columns, kept for the recordings' layout - always 0 since E020)
-            wr(g_app.csv_sources, ",0,0,%llu,%s,%s,%ld,%lld,%lld,%lld,%.0f,%.0f,%.0f,%.0f,%.8f,%.8f,%u,%.6f\n",
+            wr(g_app.csv_sources, ",0,0,%llu,%s,%s,%ld,%lld,%lld,%lld,%.0f,%.0f,%.0f,%.0f,%.8f,%.8f,%u,%.6f,%lld,%.0f\n",
                static_cast<unsigned long long>(sh.session),
                camera_mode_name(u.requested), camera_mode_name(u.active), u.reason, u.read_qpc, u.render_qpc, u.report_qpc,
-               u.unread[0], u.unread[1], u.forecast[0], u.forecast[1], u.applied[0], u.applied[1], u.report_times, 0.0);
+               u.unread[0], u.unread[1], u.forecast[0], u.forecast[1], u.applied[0], u.applied[1], u.report_times, 0.0,
+               u.aim_qpc, source_time * double(g_qpc_frequency));
         }
         game_has_hud_layers = s.has_hudless && s.has_ui && settings.use_ui_tags;
         // With trusted HUD layers the NVIDIA path routes the exact viewmodel mask directly to
@@ -549,6 +562,43 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                                 float(mv_scale.scale(1, s.depth_rect.h)), mv_scale.valid, cam.depth_inverted != 0,
                                 settings.near_camera_rule != 0, settings.turn_rule != 0, m.frame_id, 0.0f,
                                 analyze_fit_only);
+        // The scenery behind the hands (Settings::fill_behind). A frame missed between leaves nothing to follow it by: it starts again.
+        // E064: by itself, in any game whose frames bring what it takes (shared/fill_rule.hpp).
+        {
+            FillRule::Frame f;
+            f.wanted = settings.fill_behind && !settings.show_mask;
+            f.outline = settings.viewmodel_mask != 0;
+            f.memory_short = memory_guard.level > 0;
+            f.room = renderer.fill_allocated() || vram.budget_mb <= 0 || vram.own_mb + renderer.fill_megabytes(s) < 0.9 * vram.budget_mb;
+            f.generated = frame_generation;
+            f.depth = s.has_depth;
+            f.hudless = s.has_hudless && settings.use_ui_tags;
+            f.layer = s.has_ui;
+            // (sent by the game and matching its motion vectors, or read out of its engine and proven - the direct camera)
+            f.own_camera = !source_was_estimated || direct_used;
+            f.camera_proven = direct_used || camera_check.verdict == CameraCheck::kTrusted;
+            f.hands = renderer.viewmodel_cover_mask(s) != nullptr;
+            if (fill_rule.step(f)) {
+                if (!renderer.fill_behind_hands(s, cam.clip_to_prev_clip, cam.depth_inverted != 0, cam.reset != 0 || m.frame_id != fill_frame + 1,
+                                                settings.viewmodel_mask == 2)) fill_rule.failed();
+                fill_frame = m.frame_id;
+            } else {
+                renderer.skip_filled();
+                if (fill_rule.let_go()) renderer.release_filled();
+            }
+            const std::uint32_t why = fill_rule.why();
+            sh.presenter.fill_state = why;
+            // (said once it has been so for a moment: a weapon going down and up again is not worth a line)
+            fill_same = why == fill_said || why == FillRule::kProving ? 0 : fill_same + 1;
+            if (fill_same >= 15) {
+                fill_said = why; fill_same = 0;
+                if (why == FillRule::kOn)
+                    logf("scenery behind the weapon: filled from the frames before (%s, about %.0f MB)",
+                         s.ui_from_hudless ? "the HUD from the game's two pictures" : "the game's own HUD layer", renderer.fill_megabytes(s));
+                else logf("scenery behind the weapon: not filled - %s%s", FillRule::text(why),
+                          why != FillRule::kFailed || renderer.fill_note().empty() ? "" : (": " + renderer.fill_note()).c_str());
+            }
+        }
         // (2: the viewmodel mask's first-person depth slice - Renderer::viewmodel_character, with the mask on and its coverage in)
         sh.presenter.character_source = renderer.character_source();
         {
@@ -659,7 +709,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             }
             if (!mask_logged) { logf("no-warp mask: %s%s", hud_mask ? "HUD (the game has no HUD layers)" : "", attached_mask ? (hud_mask ? " + character/weapon" : "character/weapon") : ""); mask_logged = true; }
             if (settings.hold_reticles && attached_mask && !reticles_logged) {
-                logf("sight reticles: what is on the glass the character/weapon encloses is learned as a layer that moves with the gun (option, XPAR engine)");
+                logf("sight reticles: what is on the glass the character/weapon encloses is learned as a layer that moves with the gun");
                 reticles_logged = true;
             }
             if (hud_mask && s.has_hudless && !s.has_ui && !hudless_hud_logged) {
@@ -753,6 +803,39 @@ bool LoopState::take_in(int newest, const Settings& settings) {
     }
     take_in_finish(settings);
     return true;
+}
+
+// The frame's time from its engine's own mouse read, where that is told (EngineClock): source_time, and the model's past with it when the
+// engine's times are taken up or given up, so that the camera shown does not jump.
+void LoopState::take_engine_time(const CameraUpdate& update, const Settings& settings) {
+    double back = 0;
+    if (settings.exact_frame_time) source_time = engine_clock.next(source_time, seconds(update.aim_qpc), back);
+    else if (engine_clock.known()) { back = -g_app.model.moved_back(); engine_clock.reset(); }
+    if (back != 0) {
+        g_app.model.move_times_back(back);
+        zero_offset -= back;
+        for (auto& f : frame_times) f.second -= back;
+        logf(back > 0 ? "frame times: by the engine's own mouse read, %.1f ms before the images come" : "frame times: by when the images come (%.1f ms later)", std::fabs(back) * 1000.0);
+    }
+    g_app.model.set_exact_gain(engine_clock.gain(0, update.turn_per_count[0], source_time), engine_clock.gain(1, update.turn_per_count[1], source_time),
+                               update.turn_per_count[0] != 0 || update.turn_per_count[1] != 0);
+}
+
+// One image for the judgement of whether the player is in play, where the game's adapter does not say (PlayJudge).
+void LoopState::judge_play(const CameraBasis& aim, bool cut, std::uint32_t epoch, bool estimated, bool trusted, const Settings& settings) {
+    if (sh.game_play != kPlayUnknown || !settings.hold_menus) { play_judge.reset(); return; }
+    PlayJudge::Image i;
+    i.t = source_time;
+    const Vec3* const from[3] = {&aim.fwd, &aim.up, &aim.pos};
+    double* const to[3] = {i.fwd, i.up, i.pos};
+    for (int k = 0; k < 3; ++k) { to[k][0] = from[k]->x; to[k][1] = from[k]->y; to[k][2] = from[k]->z; }
+    i.cut = cut;
+    i.epoch = epoch;
+    i.estimated = estimated;
+    i.trusted = trusted;
+    i.counts = g_app.model.mouse.counts(0, play_judge.last(), source_time);
+    i.gain = g_app.model.gain(0);
+    play_judge.add(i);
 }
 
 // What the intake's motion fits teach (they come back a few frames later): the motion vectors' scale and whether the
