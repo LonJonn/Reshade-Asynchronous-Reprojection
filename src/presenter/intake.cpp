@@ -47,6 +47,14 @@ bool LoopState::take_in_start(int newest, const Settings& settings) {
     renderer.set_viewmodel(settings.viewmodel_mask != 0);
     intake = {};
     intake.slot = newest;
+    {   // (E061: cs_hudless_trust; as the frames taken in before left it)
+        static bool marking = false, menu = false;
+        if (marking != renderer.hud_marking()) {
+            marking = renderer.hud_marking();
+            logf(marking ? "HUD marking: the picture's alpha marks the game's HUD (proven) - used beside the HUD-less picture" : "HUD marking: not used, the picture's alpha does not mark the HUD any more");
+        }
+        if (menu != renderer.menu_held()) { menu = renderer.menu_held(); logf(menu ? "HUD marking: a menu over the whole screen, kept still" : "HUD marking: the menu closed"); }
+    }
     const bool wants_samples = m.camera.estimated != 0;
     intake.s = renderer.ingest(sh, newest, [&](const IngestedSource& early) {
         bool want = wants_samples;

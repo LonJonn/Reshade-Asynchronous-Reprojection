@@ -256,6 +256,9 @@ public:
     bool blend_linear() const { return blend_linear_; }
     bool layer_linear() const { return layer_linear_; }
     bool layer_fits() const { return layer_fits_; }
+    // The game's own marking of its HUD in the picture's alpha has proven itself; a menu over the whole screen kept still (cs_hudless_trust)
+    bool hud_marking() const { return hud_marking_; }
+    bool menu_held() const { return menu_held_; }
     void set_hud_keep_check(bool on) { hud_keep_check_ = on; }
     // (the share measured against the camera's whole motion - see share_measure_at, flag 256)
     void set_share_whole(bool on) { share_whole_ = on; }
@@ -497,7 +500,7 @@ private:
     // Passes with the second constant block and 10 SRVs (the XPAR warp and the moving objects).
     void w_dispatch(ID3D12PipelineState* pso, const void* constants, const float w[kWConstants], UINT table, UINT groups_x, UINT groups_y);
     bool ensure_hud_gate();
-    ComPtr<ID3D12PipelineState> cs_hudless_clear_, cs_hudless_count_, cs_hudless_score_, cs_layer_hud_, cs_layer_check_clear_, cs_layer_check_, cs_layer_keep_, cs_obj_join_init_, cs_obj_join_, cs_obj_join_final_, cs_still_, cs_hold_fill_, cs_grow_init_, cs_grow_clear_, cs_grow_, cs_grow_final_;
+    ComPtr<ID3D12PipelineState> cs_hudless_clear_, cs_hudless_trust_, cs_hudless_count_, cs_hudless_score_, cs_layer_hud_, cs_layer_check_clear_, cs_layer_check_, cs_layer_keep_, cs_obj_join_init_, cs_obj_join_, cs_obj_join_final_, cs_still_, cs_hold_fill_, cs_grow_init_, cs_grow_clear_, cs_grow_, cs_grow_final_;
     bool viewmodel_ = false;  // set_viewmodel
     FillBehind fill_;
     bool filled_ = false;     // (fill_ holds the frame last taken in)
@@ -557,7 +560,7 @@ private:
     std::uint32_t hud_count_scale_[kRing] = {};  // (the camera check's counts per pixel counted - see build_no_warp_mask)
     // The game's HUD layer checked (cs_layer_check): 0 not yet, 1 a HUD (trusted: a frame without it shows no HUD), 2 not
     // a HUD (ignored, the HUD is detected). Counts every second pixel: covered, and of them drawn over the picture.
-    ComPtr<ID3D12Resource> layer_counts_, layer_readback_, seam_counts_, seam_readback_;
+    ComPtr<ID3D12Resource> layer_counts_, layer_readback_, seam_counts_, seam_readback_, marking_counts_, marking_readback_;
     ComPtr<ID3D12Resource> probe_sums_, probe_readback_;  // (score_hud_probe)
     bool probe_pending_[kRing] = {};
     std::uint32_t probe_pending_cand_[kRing] = {}, probe_pending_tiles_[kRing] = {};
@@ -597,7 +600,8 @@ private:
     // comes and goes - RE2 in 2 of 8 frames sampled, Armored Core VI's mech in 10 of 24)
     std::uint64_t ret_seen_bits_ = 0;
     bool layer_pending_[kRing] = {};
-    bool seam_pending_[kRing] = {};
+    bool seam_pending_[kRing] = {}, marking_pending_[kRing] = {};
+    bool hud_marking_ = false, menu_held_ = false;  // (see cs_hudless_trust)
     double seam_stored_ = 0, seam_linear_ = 0;  // (the blend space's misfit each way - see cs_layer_unblend)
     double layer_raw_ = 0, layer_enc_ = 0;      // (the layer's colour against the frame where opaque: as it is, encoded)
     // Whether a colour layer is laid as it holds it (its opaque pixels, counted as the misfits are): Armored Core VI's frame

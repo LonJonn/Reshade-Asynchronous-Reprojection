@@ -152,7 +152,7 @@ ComPtr<ID3D12Resource> upload_picture(Gpu& g, const Half4& p) {  // R10G10B10A2,
         return t;
     }();
     auto unorm = [](std::uint16_t x) { return std::uint32_t(table[x]); };
-    for (std::size_t i = 0; i < v.size(); ++i) v[i] = unorm(p.v[i * 4]) | unorm(p.v[i * 4 + 1]) << 10 | unorm(p.v[i * 4 + 2]) << 20 | 3u << 30;
+    for (std::size_t i = 0; i < v.size(); ++i) v[i] = unorm(p.v[i * 4]) | unorm(p.v[i * 4 + 1]) << 10 | unorm(p.v[i * 4 + 2]) << 20 | std::uint32_t(half(p.v[i * 4 + 3]) * 3.0f + 0.5f) << 30;  // (its alpha: the game marks its HUD there)
     return g.upload(v.data(), p.w, p.h, 4, DXGI_FORMAT_R10G10B10A2_UNORM);
 }
 template <class T, int N, class F>

@@ -6,6 +6,7 @@
 #include "addon/producer.hpp"
 #include "presenter/pose.hpp"
 #include "presenter/renderer.hpp"
+#include <functional>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -571,6 +572,7 @@ int main() {
         const auto panel = [&](UINT x, UINT y) { return (y >= 80 && y < 120 && x >= 100 && x < 220) || (wide && y >= 200); };   // black, half through
         const auto scenery = [](UINT x, UINT y, int c) { return 60 + int((x * 7 + y * 13) % 5) * 25 + c * 8; };  // (as grass: another value at each pixel)
         const auto sharpened = [&](UINT x, UINT y) { return (scenery(x, y, 0) - 110) / 5; };  // (at most 10 of 255; the same in every channel)
+        std::function<int(UINT, UINT)> marked = [](UINT, UINT) { return 0; };  // (the picture's alpha, of 255: case E)
         const auto write = [&](ID3D12Resource* to, D3D12_RESOURCE_STATES state, auto value) {
             D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{}; UINT64 n = 0;
             const auto desc = to->GetDesc();
@@ -584,6 +586,7 @@ int main() {
             for (UINT y = 0; y < H; ++y) for (UINT x = 0; x < W; ++x) {
                 std::uint32_t v = 0;
                 for (int c = 0; c < 3; ++c) v |= std::uint32_t(value(x, y, c)) << (kColour == DXGI_FORMAT_R10G10B10A2_UNORM ? 10 * c : 8 * c);
+                v |= kColour == DXGI_FORMAT_R10G10B10A2_UNORM ? std::uint32_t((marked(x, y) * 3 + 127) / 255) << 30 : std::uint32_t(marked(x, y)) << 24;
                 reinterpret_cast<std::uint32_t*>(p + y * fp.Footprint.RowPitch)[x] = v;
             }
             buffer->Unmap(0, nullptr);
@@ -635,6 +638,63 @@ int main() {
             std::printf("D %s: %d scenery pixels in the HUD, %d of the letters and %d of the panel not in it, %d scenery pixels not as in the frame\n",
                         name, specks, letters, faint, soft);
             EXPECT(!specks && !letters && faint * 50 < panels && !soft, "D: the HUD and the scenery told apart (%s)", name);
+        }
+
+        // === Case E: E061, the game's own marking of its HUD in the picture's alpha - used once proven, never where it means something else ===
+        wide = false;
+        const auto dim = [](UINT x, UINT y) { return y >= 140 && y < 150 && x >= 100 && x < 180; };  // (a HUD's faint grey bar that looks as sharpening does)
+        const auto play = [&](UINT x, UINT y, int c) {
+            const int s = scenery(x, y, c) + sharpened(x, y);
+            return k * (letter(x, y) ? 250 : panel(x, y) ? s / 2 : dim(x, y) ? scenery(x, y, c) + 5 : s);
+        };
+        const auto menu = [&](UINT x, UINT y, int c) { return k * (20 + int((x / 9 + y / 7 + c) % 3) * 90); };
+        const auto hud = [&](UINT x, UINT y) { return letter(x, y) ? 255 : panel(x, y) || dim(x, y) ? 85 : 0; };
+        for (const int kind : {0, 1, 2, 3}) {  // (proven; alpha 1 everywhere always; alpha of something else; a menu before anything is proven)
+            HWND own = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"FrameWarp defer test E", WS_POPUP, 0, 0, W, H, nullptr, nullptr, wc.hInstance, nullptr);
+            Renderer r;
+            EXPECT(r.init(sh.adapter, own, W, H, kColour, 0, error), "renderer init E: %s", error.c_str());
+            EXPECT(r.open_session(sh.producer_pid, sh.session, error), "open_session E: %s", error.c_str());
+            r.set_ui_from_hudless(true);
+            std::vector<std::uint16_t> layer;
+            std::uint32_t w = 0, h = 0;
+            const auto take = [&] {
+                const int slot = publish(true, false);
+                r.begin_frame();
+                const IngestedSource src = r.ingest(sh, slot);
+                EXPECT(src.valid && src.has_ui && src.ui_from_hudless, "E: the layer is made");
+                r.finish_frame(false, 0);
+                r.wait_idle();
+            };
+            const auto count = [&](auto wrong) {
+                EXPECT(r.read_back(26, layer, w, h) && w == W && h == H, "E: read back");
+                int n = 0;
+                for (UINT y = 2; y < H - 2; ++y) for (UINT x = 2; x < W - 2; ++x) n += wrong(x, y, &layer[(std::size_t(y) * W + x) * 4]);
+                return n;
+            };
+            marked = [&](UINT x, UINT y) { return kind == 0 ? hud(x, y) : kind == 1 ? 255 : y < 30 ? 255 : 0; };
+            write(backbuffer.Get(), D3D12_RESOURCE_STATE_PRESENT, play);
+            if (kind != 3) for (int i = 0; i < 40; ++i) take();
+            if (kind == 0) {
+                const int lost = count([&](UINT x, UINT y, const std::uint16_t* p) { return dim(x, y) && scenery(x, y, 0) + 5 != scenery(x, y, 0) && half_to_float(p[3]) == 0; });
+                const int specks = count([&](UINT x, UINT y, const std::uint16_t* p) { return !hud(x, y) && half_to_float(p[3]) > 0; });
+                std::printf("E proven: %d pixels of the faint bar not in the HUD, %d scenery pixels in it\n", lost, specks);
+                EXPECT(!lost && !specks, "E: a marked pixel is the HUD's");
+            }
+            marked = [&](UINT, UINT) { return 255; };
+            write(backbuffer.Get(), D3D12_RESOURCE_STATE_PRESENT, menu);
+            for (int i = 0; i < 6; ++i) take();
+            const int held = count([&](UINT x, UINT y, const std::uint16_t* p) { return half_to_float(p[3]) == 1.0f && std::fabs(half_to_float(p[1]) - menu(x, y, 1) / (k * 255.0f)) < 0.005f; });
+            const int whole = int((W - 4) * (H - 4));
+            std::printf("E kind %d: %d of %d menu pixels kept still, marking %d, menu %d\n", kind, held, whole, int(r.hud_marking()), int(r.menu_held()));
+            EXPECT(held == (kind == 0 ? whole : 0) && r.hud_marking() == (kind == 0) && r.menu_held() == (kind == 0), "E: a menu kept still only with a marking that is proven (kind %d)", kind);
+            if (kind == 0) {
+                marked = hud;
+                write(backbuffer.Get(), D3D12_RESOURCE_STATE_PRESENT, play);
+                take();
+                const int stuck = count([&](UINT x, UINT y, const std::uint16_t* p) { return letter(x, y) ? half_to_float(p[3]) < 0.5f : half_to_float(p[3]) > (hud(x, y) ? 0.9f : 0.0f); });
+                std::printf("E closed: %d pixels still as in the menu\n", stuck);
+                EXPECT(!stuck, "E: nothing of the menu left when it closes");
+            }
         }
     }
 
