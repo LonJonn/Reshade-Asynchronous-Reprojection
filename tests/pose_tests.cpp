@@ -805,7 +805,7 @@ static void view_target_rules() {
     EXPECT(std::fabs(t[0] - 220.0) < 5.0, "an engine view: unread + speed x (ahead - age): %.1f (220)", t[0]);
     f.ahead_ms = 100;  // (a picture that stood still once made it so)
     view_target(f, s, false, true, now, now - 4 * ms, freq, unread, t, reason, nullptr, false, true);
-    EXPECT(std::fabs(t[0] - 480.0) < 5.0, "never more than 40 ms by itself: %.1f (480)", t[0]);
+    EXPECT(std::fabs(t[0] - 680.0) < 5.0, "never more than 60 ms by itself: %.1f (680)", t[0]);
     {   // Balanced's covered time (camera_update.hpp): cameras a line of 1 rad/s, the rendered ones at `from`..`to` seconds
         auto found = [](double from, double to) { return latest_covered(-0.05, 0.05, [&](double x) { return std::max({0.0, x - to, from - x}); }); };
         EXPECT(found(-1, 1) == 0.05, "all covered: the newest");

@@ -11,7 +11,8 @@ namespace fw {
 constexpr double kFeedWindow = 0.016;   // the speed's span: the reports over this much before the read (s)
 constexpr double kFeedMaxHorizon = 0.1;
 constexpr float kBalancedAheadMs = 15;  // (an engine view's automatic look-ahead in Balanced, auto_prediction 6)
-constexpr float kEngineAheadMs = 40;    // (...and at most this in any mode; the slider goes further)
+constexpr float kEngineAheadMs = 60;    // (...and at most this in any mode; the slider goes further. Newest shows a picture 68 ms after its mouse was
+                                        // read: replayed turns leave 77 px beside the weapon at 60, 134 at 40, and no less beyond - E058)
 constexpr double kFeedPitchLimit = 75.0 * 3.14159265358979 / 180.0;  // (pitch not fed past it: games clamp near straight up/down)
 
 // The raw counts in (now - window, now] (qpc), per axis.
