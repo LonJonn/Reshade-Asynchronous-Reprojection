@@ -129,6 +129,10 @@ void try_turn(void* self, CameraUpdate& u, const xray_input::Reads& reads) {
         g_pitch.add(reads.dy, pitch - g_aim_pitch);
     }
     g_have_aim = true; g_aim_yaw = yaw; g_aim_pitch = pitch;
+    // (what the presenter times and turns the image by, turned here or not: the gain it learns itself is an average over the zooms, seconds
+    // behind a change - E068)
+    u.aim_qpc = reads.qpc;
+    u.turn_per_count[0] = g_yaw.told(); u.turn_per_count[1] = g_pitch.told();
 
     double target[2]{};
     if (!input_feed::view_target(u, target)) return;

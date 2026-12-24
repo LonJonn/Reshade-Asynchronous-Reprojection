@@ -156,6 +156,7 @@ public:
     }
     bool known() const { return next_ >= kNeed; }
     bool following() const { return known() && misses_ < 2; }
+    float told() const { return following() ? float(gain()) : 0.0f; }  // CameraUpdate::turn_per_count (0: not known now)
     double gain() const {
         if (!known()) return 0.0;
         double sorted[kKeep];

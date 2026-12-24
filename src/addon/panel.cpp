@@ -552,12 +552,10 @@ void Panel::adapter_tab() {
             hint("How far ahead to forecast, from the game's mouse read to the camera shown. Auto: how far past its frame's input "
                  "cutoff the camera shown is (the median of the last ~2 s) - what the latency mode in use really shows. Remembered "
                  "per game.");
-            if (fw::input_feed::views_in_flight()) {
-                bool exact = s.exact_frame_time != 0;
-                if (ImGui::Checkbox("Exact mouse timing", &exact)) s.exact_frame_time = exact ? 1 : 0;
-                hint("On: each image is timed by the moment the game read the mouse for it, and turned by the game's own turn per count. "
-                     "Newest then shows the mouse as of now. Off: both are learned from the images, as before. Remembered per game.");
-            }
+            bool exact = s.exact_frame_time != 0;
+            if (ImGui::Checkbox("Exact mouse timing", &exact)) s.exact_frame_time = exact ? 1 : 0;
+            hint("On: each image is timed by the moment the game read the mouse for it, and turned by the game's own turn per count, at once "
+                 "right after a zoom. Off: what is not known is learned from the images, as before. Remembered per game.");
         }
     }
 

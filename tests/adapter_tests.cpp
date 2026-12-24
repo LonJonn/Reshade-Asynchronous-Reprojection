@@ -482,10 +482,11 @@ static void test_view_math() {
     for (int i = 0; i < 6; ++i) g.add(20 + i, (20 + i) * 0.0021);
     g.add(1, 0.5);  // (too few counts to measure by)
     EXPECT(g.following() && std::fabs(g.gain() - 0.0021) < 1e-9, "the gain from the game's turns: %f", g.gain());
+    EXPECT(Gain{}.told() == 0.0f && g.told() == float(g.gain()), "told to the presenter once measured");
     g.add(30, 0.0);
     EXPECT(g.following(), "one frame that did not turn");
     g.add(30, 0.0);
-    EXPECT(!g.following(), "two: the game is not turning with the mouse (a cursor, a cutscene)");
+    EXPECT(!g.following() && g.told() == 0.0f, "two: the game is not turning with the mouse (a cursor, a cutscene), and none is told");
     g.add(25, 25 * 0.0021);
     EXPECT(g.following(), "it turns again");
     for (int i = 0; i < 3; ++i) g.add(40, 40 * 0.0007);  // (zoomed in: a third of the sensitivity)

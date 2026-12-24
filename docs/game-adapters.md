@@ -156,7 +156,9 @@ as they were, so aiming never sees the turn.
 
 **Exact mouse timing (E056).** Turned or not, each image is told when the mouse was last read into its aim (`CameraUpdate::aim_qpc`),
 the turn per count, and how far its camera's pitch lags the aim. The presenter times the image by that read instead of when it
-came (`EngineClock`). `ExactFrameTime=0` in `[FrameWarp]`, or the checkbox under the predictive view, goes back. Not yet tried in play.
+came (`EngineClock`). `ExactFrameTime=0` in `[FrameWarp]`, or the checkbox under the predictive view, goes back.
+X-Ray (E068) tells the read and the turn per count. Its images were timed by that read already, within 0.1 ms, so what is new there is the
+turn per count: right within a few moving frames of a zoom, where the learned one stays wrong for seconds.
 
 `toolkit_tests` checks the rules one by one.
 `stalker2_turn_tests` runs the real hooks on a made-up game. With a recorded `stalker2_view.csv` as argument it also checks the gain on it.
