@@ -534,7 +534,12 @@ void LoopState::run() {
         sh.presenter.memory_guard = memory_guard.status();
         apply_gpu_priority(settings.gpu_priority);
         // The game's frame generation is on: step aside, its own picture shows.
-        auto generation_aside = [&]() { return frame_generation; };
+        // (but for a capture of it: everything as usual, nothing shown - poll_generation_capture)
+        if (frame_generation) poll_generation_capture(settings);
+        else fg_capture_from = fg_capture_until = 0;
+        const bool fg_capture = frame_generation && now_seconds() < fg_capture_until;
+        renderer.take_generated(fg_capture);
+        auto generation_aside = [&]() { return frame_generation && !fg_capture; };
         const bool paced = wait_for_refresh(settings, generation_aside(), latewarp_aside);
         if (!renderer.session_open(sh.session)) {
             held.clear(); source = {}; source_frame = 0; intake.slot = -1;
@@ -673,7 +678,7 @@ void LoopState::run() {
         // Menus and loading screens often skip the game's usual frame (no DLSS call, no tags): when several
         // presents in a row bring no frame, step aside and let the game's own picture show.
         // (Latewarp tried again after it failed: not before it has warped)
-        g_app.has_frames = source.valid && sh.presents_without_frame < 3 && session.latewarp_state.may_show(warped);
+        g_app.has_frames = source.valid && sh.presents_without_frame < 3 && session.latewarp_state.may_show(warped) && !fg_capture;
         // The same picture as the one presented last - this frame shown as it is again (the camera has not
         // moved, or nothing is warped), nothing drawn on it that changes: nothing to draw or present. With a still
         // camera the GPU does nothing at all between game frames.

@@ -10,7 +10,7 @@
 namespace fw {
 
 struct FrameCapStatus {
-    bool active = false;      // capping now (on, frames measured, no Reflex)
+    bool active = false;      // capping now (on, frames measured, no Reflex, no frame generation)
     bool reflex = false;      // the game's NVIDIA Reflex low-latency mode is on (the cap stands aside)
     bool gpu_bound = false;   // the cap stands aside: frames queued although it held the game back (the GPU is the limit)
     float cap_fps = 0;        // the cap
@@ -22,8 +22,9 @@ struct FrameCapStatus {
 };
 
 // After every present of the game's swapchain (ReShade's finish_present). enabled: the option (and reprojection on);
-// Never capped while the game's own NVIDIA Reflex is on (it does the same).
-void frame_cap_after_present(reshade::api::command_queue* queue, bool enabled);
+// generation: the game's frame generation is presenting (never capped: its presents are not the game's frames).
+// Never capped either while the game's own NVIDIA Reflex is on (it does the same).
+void frame_cap_after_present(reshade::api::command_queue* queue, bool enabled, bool generation);
 FrameCapStatus frame_cap_status();
 // Present ceiling (always on, after every present of the game's swapchain): a game presenting faster than twice the
 // refresh rate of the monitor its window is on - an uncapped menu, splash or loading screen, well over a thousand

@@ -2,6 +2,18 @@
 
 namespace fw::presenter {
 
+void LoopState::poll_generation_capture(const Settings& settings) {
+    const auto down = [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; };
+    const bool dump_down = settings.record_diagnostics != 0 && down(VK_CONTROL) && down(VK_SHIFT) && down('D');
+    const double now = now_seconds();
+    if (dump_down && !g_app.dump_was_down && now >= fg_capture_until) {
+        fg_capture_from = now + 0.7;
+        fg_capture_until = now + 4.0;
+        logf("frame generation: a capture asked for - its frames taken in for it, nothing shown");
+    }
+    g_app.dump_was_down = dump_down;
+}
+
 int LoopState::handle_capture_keys(const Settings& settings) {
     // Ctrl+Shift+M marks "it looks bad now" in the log. Both keys (this and Ctrl+Shift+D below) only with
     // "Record detailed diagnostics" ticked: pressed by accident, a capture freezes the game for a second.
@@ -26,6 +38,7 @@ int LoopState::handle_capture_keys(const Settings& settings) {
         for (int k = 0; k < 2; ++k) d.mv[k] = mv_scale.scale(k, k ? source.depth_rect.h : source.depth_rect.w);
         return d;
     };
+    if (fg_capture_from > 0 && now_seconds() >= fg_capture_from) { fg_capture_from = 0; dump_requested = true; }
     const bool dump_now = source.valid && intake.slot < 0;
     if (dump_down && !g_app.dump_was_down && !dump_stage) dump_requested = true;
     if (dump_requested && dump_now) {
@@ -58,6 +71,8 @@ int LoopState::handle_capture_keys(const Settings& settings) {
                                           std::pair{11, L"prev_depth"}, std::pair{12, L"prev_motion"}, std::pair{14, L"prev_hudless"},
                                           std::pair{15, L"prev2_frame"}, std::pair{16, L"prev2_hudless"}, std::pair{17, L"prev2_depth"},
                                           std::pair{18, L"prev2_motion"}, std::pair{19, L"hudless"},
+                                          std::pair{20, L"generated1"}, std::pair{21, L"generated2"}, std::pair{22, L"generated3"},
+                                          std::pair{23, L"viewmodel"},
                                           std::pair{26, L"ui"},
                                           std::pair{35, L"share"}}) {
             std::vector<std::uint16_t> px;
@@ -65,6 +80,8 @@ int LoopState::handle_capture_keys(const Settings& settings) {
             if (which == 2 && !source.has_scene) { logf("capture %d: no upscaler output this frame", n); continue; }
             if (which == 19 && !source.has_hudless) continue;
             if (which == 26 && !source.has_ui) continue;
+            if (which >= 20 && which <= 22 && which - 20 >= source.generated) continue;
+            if (which == 23 && !source.has_viewmodel) continue;
             if (!renderer.read_back(which, px, cw, ch)) continue;
             const auto path = dir / (L"capture_" + std::to_wstring(n) + L"_" + name + L".f16");
             FILE* f = nullptr;
@@ -91,12 +108,16 @@ int LoopState::handle_capture_keys(const Settings& settings) {
                 for (float v : d.cam.view_to_clip) std::fprintf(f, " %.9g", v);
                 std::fprintf(f, "\n%s clip_to_prev_clip", kNames[i]);
                 for (float v : d.cam.clip_to_prev_clip) std::fprintf(f, " %.9g", v);
-                std::fprintf(f, "\n");
+                // (the engine's camera, and the one the picture was drawn with where the view was turned)
+                std::fprintf(f, "\n%s axes", kNames[i]);
+                for (const float* v : {d.cam.right, d.cam.up, d.cam.fwd, d.cam.pos}) std::fprintf(f, " %.9g %.9g %.9g", v[0], v[1], v[2]);
+                std::fprintf(f, "\n%s gen_index %d %d %d\n", kNames[i], d.s.gen_index[0], d.s.gen_index[1], d.s.gen_index[2]);
             }
             std::fclose(f);
         }
         logf("capture %d saved: game frames %llu (prev2_), %llu (prev_), %llu", n, static_cast<unsigned long long>(dump_frames[0].frame),
              static_cast<unsigned long long>(dump_frames[1].frame), static_cast<unsigned long long>(shown_frame));
+        fg_capture_until = 0;
         renderer.release_stash();  // (its copies of the earlier frames: written, not kept in video memory)
     }
     g_app.dump_was_down = dump_down;

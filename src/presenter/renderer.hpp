@@ -43,7 +43,9 @@ struct IngestedSource {
     bool motion_estimated = false;  // ...or none from the game: XPAR's own, estimated from the picture
     std::uint32_t motion_candidate = 0;  // the motion search: the candidate in kPMotionProbe (0: none)
     // Frame generation (the game's own): images published with this frame, of per_frame per frame (they are not taken in).
+    // (E070: and taken in while take_generated is on: kPGen0 + i, the game's number gen_index[i])
     int generated = 0, per_frame = 0;
+    int gen_index[kMaxGenerated] = {};
     // HUD learning (the add-on's hud_learn): where the final picture differs from a copy taken at a candidate point.
     bool has_probe = false;
     std::uint32_t hud_candidate = 0;
@@ -421,6 +423,7 @@ public:
     void stash_source(int set = 0, bool hudless = false);
     // The capture's copies released once it is written (8 textures at output and render size).
     void release_stash();
+    void take_generated(bool on);  // (E070: the pictures of the game's frame generation taken in with each frame; off: their textures go)
     // The presenter's textures, largest first (name WxH MB), and their total; for the log.
     std::string memory_report();
 private:
@@ -430,7 +433,7 @@ private:
         DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
         D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     };
-    enum PrivateId { kPBackbuffer, kPHudless, kPUi, kPDepth, kPMotion, kPZeroUi, kPOutput, kPObject, kPObjKindA, kPObjKindB, kPPrevious, kPHudScore, kPMask, kPScene, kPAttached, kPWorld, kPHudKind, kPStashColor, kPStashDepth, kPStashMotion, kPStashHudless, kPStash2Color, kPStash2Hudless, kPStash2Depth, kPStash2Motion, kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB, kPRetCells, kPRetEncl, kPHudLearned, kPHudTiles, kPStill, kPGrowA, kPGrowB, kPProbe, kPProbeTilesA, kPProbeTilesB, kPShareA, kPShareB, kPShareT, kPShare, kPShareT2, kPShareHalf, kPRecColour, kPRecUi, kPAttHist, kPMotionProbe, kPMotionGame, kPProbeFoot, kPLayerPrev, kPVmCover, kPCount };
+    enum PrivateId { kPBackbuffer, kPHudless, kPUi, kPDepth, kPMotion, kPZeroUi, kPOutput, kPObject, kPObjKindA, kPObjKindB, kPPrevious, kPHudScore, kPMask, kPScene, kPAttached, kPWorld, kPHudKind, kPStashColor, kPStashDepth, kPStashMotion, kPStashHudless, kPStash2Color, kPStash2Hudless, kPStash2Depth, kPStash2Motion, kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB, kPRetCells, kPRetEncl, kPHudLearned, kPHudTiles, kPStill, kPGrowA, kPGrowB, kPProbe, kPProbeTilesA, kPProbeTilesB, kPShareA, kPShareB, kPShareT, kPShare, kPShareT2, kPShareHalf, kPRecColour, kPRecUi, kPAttHist, kPMotionProbe, kPMotionGame, kPProbeFoot, kPLayerPrev, kPVmCover, kPGen0, kPGen1, kPGen2, kPCount };
 
     static const PrivateId kCapture[];
     bool create_pipelines(std::string& error);
@@ -560,6 +563,7 @@ private:
     UINT64 bench_value_ = 0;
     float last_present_call_ms_ = 0;
     std::int64_t last_submit_qpc_ = 0;
+    bool take_generated_ = false;
     ComPtr<ID3D12Resource> hud_counts_, hud_readback_, scene_fit_, scene_stamps_readback_, hud_gate_args_;
     std::uint32_t hud_count_scale_[kRing] = {};  // (the camera check's counts per pixel counted - see build_no_warp_mask)
     // The game's HUD layer checked (cs_layer_check): 0 not yet, 1 a HUD (trusted: a frame without it shows no HUD), 2 not

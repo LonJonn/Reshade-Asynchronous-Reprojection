@@ -902,7 +902,7 @@ void on_finish_present(command_queue* queue, swapchain* chain) {
     if (queue && game_chain && frame_presented && g_producer && g_producer->shared()) {
         auto* sh = g_producer->shared();
         fw::game_cost::Scope cost(fw::game_cost::kPacingCap);
-        fw::frame_cap_after_present(queue, sh->settings.frame_cap != 0 && sh->settings.enabled != 0);
+        fw::frame_cap_after_present(queue, sh->settings.frame_cap != 0 && sh->settings.enabled != 0, g_producer->generation_active());
         const fw::FrameCapStatus cap = fw::frame_cap_status();
         sh->hooks.cap_active = cap.active; sh->hooks.cap_reflex = cap.reflex; sh->hooks.cap_gpu_bound = cap.gpu_bound;
         sh->hooks.cap_fps = cap.cap_fps; sh->hooks.cap_game_fps = cap.game_fps;
@@ -994,6 +994,9 @@ void register_callbacks() {
     int probe = 0;  // (any Direct3D 12 game, only with [FrameWarp] HandsMarkProbe=1 - nothing is registered otherwise: it listens to every
     reshade::get_config_value(nullptr, "FrameWarp", "HandsMarkProbe", probe);  // draw and writes up to 290 MB a capture)
     fw::fp_probe::init(probe == 1, g_producer.get());
+    int take = 1;
+    reshade::get_config_value(nullptr, "FrameWarp", "TakeGenerated", take);
+    if (g_producer) g_producer->take_generated = take != 0;
     if (traits.keeps_extra_devices) {
         int keep = 1;
         reshade::get_config_value(nullptr, "FrameWarp", "KeepExtraDevices", keep);

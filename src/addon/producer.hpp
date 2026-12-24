@@ -204,7 +204,32 @@ public:
     // (where informational lines go - ReShade's log, set by the add-on; none in the replay tools)
     void (*log_line)(const char* text) = nullptr;
 
+    // Frame generation (E070): picture `index` (1 .. per_frame) of the `per_frame` the game's DLSS makes between the previous frame and
+    // the one it presented last, copied right where it is made (on `list`, after it) into that frame's slot - at most kMaxGenerated, spread
+    // evenly - with `real`, the frame's own finished picture. clip_to_prev: the camera step DLSS was given (null: not known), the
+    // frame's own: it names the frame where the present marker does not. The frame is handed over at the next present: that one shows
+    // what was made, so its queue runs after all of this (begin_present).
+    void on_generated(const float* clip_to_prev, std::uint32_t index, std::uint32_t per_frame, ID3D12Resource* image, D3D12_RESOURCE_STATES image_state,
+                      ID3D12Resource* real, D3D12_RESOURCE_STATES real_state, ID3D12GraphicsCommandList* list);
+    // The game called its frame generation just before an image is made. False: its images are not taken now.
+    bool generation_called();
+    // ...within the last half second, its images taken: the presents (made and real pictures, in frame generation's own order and one
+    // behind the present marker) name no frame.
+    bool generation_active() const {
+        const std::int64_t last = generated_qpc_.load();
+        return last && shared_ && qpc_now() - last < shared_->qpc_frequency / 2;
+    }
+    std::atomic<bool> take_generated{true};  // ([FrameWarp] TakeGenerated=0: never)
+
 private:
+    std::atomic<std::int64_t> generated_qpc_{0};
+    std::uint32_t generated_untaken_ = 0;     // calls since an image was last taken (generation_called)
+    std::int64_t generated_refused_qpc_ = 0;  // the last call after giving up (0: not given up)
+    struct { std::uint32_t frames, marker, other, unmatched, unread, skipped, published; } gen_count_{};  // (generation_report)
+    int generated_slot();             // the newest frame with all its pictures in, for this present
+    int generated_frame(const float* clip_to_prev);  // the slot of the frame an image is made for
+    void generation_report();
+    void release_generated_if_idle();
     void publish(int slot, ID3D12CommandQueue* queue);  // signals the fence on `queue`, marks the slot ready
     std::atomic<std::uint64_t> highest_frame_{0}, rendering_frame_{0};
     // Each slot's last tag's command list, and whether it was handed to the GPU since (under mutex_).
@@ -246,7 +271,7 @@ private:
     // GPU timestamps around the add-on's own work in the game's frames (Direct3D 12): the copies into the slots, the HUD
     // layer's pass, the HUD learning's - what they cost the game, logged every 600 presents. A ring of pairs, each read
     // when it comes round again (long done).
-    enum TimeTag { kTBackbuffer, kTDepth, kTMotion, kTOtherTag, kTUiTake, kTUiPass, kTUiSlot, kTHudlessTake, kTHudlessSlot, kTProbe, kTCount };
+    enum TimeTag { kTBackbuffer, kTDepth, kTMotion, kTOtherTag, kTUiTake, kTUiPass, kTUiSlot, kTHudlessTake, kTHudlessSlot, kTProbe, kTGenerated, kTCount };
     int time_begin(ID3D12GraphicsCommandList* list, int tag);
     void time_end(ID3D12GraphicsCommandList* list, int pair);
     void time_report(ID3D12CommandQueue* queue);

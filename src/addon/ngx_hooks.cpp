@@ -267,6 +267,7 @@ std::uint32_t before_evaluate(NgxStats* s, const NVSDK_NGX_Handle* handle, const
 NVSDK_NGX_Result NVSDK_CONV hk_evaluate(ID3D12GraphicsCommandList* list, const NVSDK_NGX_Handle* handle, const NVSDK_NGX_Parameter* params,
                                         PFN_NVSDK_NGX_ProgressCallback callback) {
     DlssOutput<ID3D12Resource> out;
+    struct { ID3D12Resource *image = nullptr, *real = nullptr; std::uint32_t index = 0, per_frame = 1; bool has_step = false; float step[16]; } made;
     if (auto* s = stats()) {
         // (DLSS inputs are in a shader-resource state when evaluated)
         const std::uint32_t feature = before_evaluate(s, handle, params, out, [list](std::uint64_t frame, Tex kind, ID3D12Resource* r, std::uint32_t w, std::uint32_t h) {
@@ -285,6 +286,17 @@ NVSDK_NGX_Result NVSDK_CONV hk_evaluate(ID3D12GraphicsCommandList* list, const N
             }
             push_event(g_producer->shared(), kEvFrameGen, id, 7 | (std::uint64_t(index) << 8) | (std::uint64_t(count) << 16) | (std::uint64_t(enable) << 24));
             if (enable) InterlockedIncrement(&g_producer->shared()->generation_calls);
+            if (enable && g_producer->generation_called()) {
+                if (params->Get("DLSSG.OutputInterpolated", &made.image) != NVSDK_NGX_Result_Success) made.image = nullptr;
+                if (params->Get("DLSSG.Backbuffer", &made.real) != NVSDK_NGX_Result_Success) made.real = nullptr;
+                made.index = index <= count ? index : 0u;
+                made.per_frame = count ? count : 1u;
+                void* step = nullptr;
+                if (params->Get("DLSSG.ClipToPrevClip", &step) == NVSDK_NGX_Result_Success && step) {
+                    std::memcpy(made.step, step, sizeof(made.step));
+                    made.has_step = true;
+                }
+            }
         }
     }
     fw::ui_probe::mark(reinterpret_cast<std::uint64_t>(list), "upscaler: NGX evaluate (DLSS)");
@@ -293,6 +305,11 @@ NVSDK_NGX_Result NVSDK_CONV hk_evaluate(ID3D12GraphicsCommandList* list, const N
     // resource, recorded on this list just now.
     if (out.frame && out.resource && result == NVSDK_NGX_Result_Success)
         g_producer->on_tag(out.frame, kScene, out.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 0, 0, out.w, out.h, list);
+    // DLSS frame generation: one evaluation a picture, written as an unordered-access output, from the frame's own finished picture (an
+    // input, shader-readable as DLSS's are).
+    if (made.image && result == NVSDK_NGX_Result_Success)
+        g_producer->on_generated(made.has_step ? made.step : nullptr, made.index, made.per_frame, made.image, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, made.real,
+                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, list);
     return result;
 }
 

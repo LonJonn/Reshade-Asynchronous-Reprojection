@@ -2020,7 +2020,7 @@ bool Renderer::rotate_previous_colour(PrivateId from) {
     return true;
 }
 
-static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "ObjKindA", "ObjKindB", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "HudLearned", "HudTiles", "Still", "GrowA", "GrowB", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "ShareT2", "ShareHalf", "RecColour", "RecUi", "AttHist", "MotionProbe", "MotionGame", "ProbeFoot", "LayerPrev", "VmCover"};
+static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "ObjKindA", "ObjKindB", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "HudLearned", "HudTiles", "Still", "GrowA", "GrowB", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "ShareT2", "ShareHalf", "RecColour", "RecUi", "AttHist", "MotionProbe", "MotionGame", "ProbeFoot", "LayerPrev", "VmCover", "Gen0", "Gen1", "Gen2"};
 
 void Renderer::transition(Private& p, D3D12_RESOURCE_STATES to) {
     if (p.state == to) return;
@@ -2815,6 +2815,9 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
     ID3D12Resource* sources[kTexCount]{};
     for (int k : {kBackbuffer, kHudless, kUi, kDepth, kMotion, kScene, kHudProbe, kMotionProbe, kViewmodel})
         if (m.tex[k].valid) sources[k] = shared_texture(slot, k, m.tex[k].generation);
+    const int made = std::min<int>(int(m.generated), kMaxGenerated);
+    for (int i = 0; take_generated_ && i < made; ++i)
+        if (m.tex[kGen0 + i].valid) sources[kGen0 + i] = shared_texture(slot, kGen0 + i, m.tex[kGen0 + i].generation);
     if (!sources[kBackbuffer]) return out;
     {  // (the textures every frame is written into made first: one that could not be - the GPU's memory full - leaves this frame out,
        // the last one stays shown. Found missing halfway, its barriers and passes went to a texture that was not there)
@@ -3104,6 +3107,16 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
             srv_resource_[kSrcSrv + s * kTexCount + kScene] = nullptr;
         }
     }
+    // The pictures the game's frame generation made before this frame, in order.
+    out.per_frame = int(m.per_frame);
+    for (int i = 0; i < made && sources[kGen0 + i]; ++i) {
+        const auto& g = m.tex[kGen0 + i];
+        const auto id = static_cast<PrivateId>(kPGen0 + i);
+        if (g.width != bb.width || g.height != bb.height || !ensure_private(id, bb.width, bb.height, colour_format(static_cast<DXGI_FORMAT>(g.format)))) break;
+        convert(sources[kGen0 + i], static_cast<DXGI_FORMAT>(g.format), slot, kGen0 + i, id, bb.width, bb.height);
+        out.gen_index[i] = int(m.gen_index[i]);
+        out.generated = i + 1;
+    }
     ingested_ = true;
     last_had_hudless_ = out.has_hudless;
     mark_stage();
@@ -3346,6 +3359,12 @@ void Renderer::stash_source(int set, bool hudless) {
     wait_idle();
 }
 
+void Renderer::take_generated(bool on) {
+    if (take_generated_ == on) return;
+    take_generated_ = on;
+    if (!on) for (const PrivateId id : {kPGen0, kPGen1, kPGen2}) retire(id);
+}
+
 void Renderer::release_stash() {
     wait_idle();
     for (const PrivateId id : {kPStashColor, kPStashDepth, kPStashMotion, kPStashHudless, kPStash2Color, kPStash2Hudless, kPStash2Depth, kPStash2Motion})
@@ -3393,7 +3412,7 @@ std::string Renderer::memory_report() {
 
 const Renderer::PrivateId Renderer::kCapture[] = {kPBackbuffer, kPOutput, kPScene, kPDepth, kPMotion, kPObject, kPMask, kPHudScore, kPWorld, kPCount,
                                        kPStashColor, kPStashDepth, kPStashMotion, kPFlowB, kPStashHudless, kPStash2Color, kPStash2Hudless,
-                                       kPStash2Depth, kPStash2Motion, kPHudless, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPUi, kPCount, kPCount, kPCount, kPCount, kPCount, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPRetCells, kPCount, kPCount, kPCount, kPCount, kPPrevious};
+                                       kPStash2Depth, kPStash2Motion, kPHudless, kPGen0, kPGen1, kPGen2, kPVmCover, kPCount, kPCount, kPUi, kPCount, kPCount, kPCount, kPCount, kPCount, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPRetCells, kPCount, kPCount, kPCount, kPCount, kPPrevious};
 
 bool Renderer::read_back(int which, std::vector<std::uint16_t>& pixels, std::uint32_t& w, std::uint32_t& h) {
     // (kPCount: a number no longer in use - the others keep theirs)

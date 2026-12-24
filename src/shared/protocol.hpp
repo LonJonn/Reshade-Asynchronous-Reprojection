@@ -11,7 +11,7 @@ inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); re
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
 constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
-constexpr std::uint32_t kVersion = 117;  // 117: E065, Settings::hold_menus. 116: E064: PresenterStatus::fill_state, viewmodel_mask 2. 115: E062: Shared::game_play. 114: E049, Settings::fill_behind. 113: E056, CameraUpdate::aim_qpc. 112: E048, PredictFeed::ahead_ms. 111: E038, NVIDIA-only layout. 110 was used by E042/E043.
+constexpr std::uint32_t kVersion = 118;  // 118: E070, the pictures the game's frame generation makes (kGen0, SlotMeta::generated). 117: E065, Settings::hold_menus. 116: E064: PresenterStatus::fill_state, viewmodel_mask 2. 115: E062: Shared::game_play. 114: E049, Settings::fill_behind. 113: E056, CameraUpdate::aim_qpc. 112: E048, PredictFeed::ahead_ms. 111: E038, NVIDIA-only layout. 110 was used by E042/E043.
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -25,9 +25,11 @@ constexpr int kSlots = 4;
 // kMotionProbe: the motion search (motion_search.hpp) - one of the game's render targets, tried as its motion vectors.
 // kViewmodel: the first-person models' exact coverage at the picture's size (R8, in 1/8 steps: how much of each pixel they cover),
 // from a game adapter's first-person draws drawn again (viewmodel_cover.hpp); with SlotMeta::fp_depth, for the viewmodel mask.
-enum Tex : int { kBackbuffer = 0, kHudless, kUi, kDepth, kMotion, kScene, kHudProbe, kMotionProbe, kViewmodel, kTexCount };
+enum Tex : int { kBackbuffer = 0, kHudless, kUi, kDepth, kMotion, kScene, kHudProbe, kMotionProbe, kViewmodel, kGen0, kGen1, kGen2, kTexCount };
+// kGen0..2: the pictures the game's DLSS frame generation made between the previous frame and this one (SlotMeta::generated)
+constexpr int kMaxGenerated = 3;
 inline const char* tex_name(int t) {
-    static const char* n[] = {"backbuffer", "hudless", "ui", "depth", "motion", "scene", "hudprobe", "motionprobe", "viewmodel"};
+    static const char* n[] = {"backbuffer", "hudless", "ui", "depth", "motion", "scene", "hudprobe", "motionprobe", "viewmodel", "generated1", "generated2", "generated3"};
     return t >= 0 && t < kTexCount ? n[t] : "?";
 }
 
@@ -109,6 +111,11 @@ struct SlotMeta {
     // The viewmodel mask (with kViewmodel): the depth range, as the depth buffer stores it, the first-person models are drawn in
     // (a game adapter's - X-Ray squashes them into 0 .. 0.02). hi <= lo: none.
     float fp_depth[2];
+    // Frame generation (E070): of the `per_frame` pictures the game made between the previous frame and this one (2x: 1), `generated`
+    // are here (kGen0..). Picture i is the game's number gen_index[i] (1 .. per_frame), the moment gen_index[i] / (per_frame + 1) of
+    // the way from the previous frame to this one. gen_last: the highest number seen so far. All 0 without frame generation.
+    std::uint32_t generated, per_frame, gen_last;
+    std::uint32_t gen_index[kMaxGenerated];
 };
 
 // Settings are written by the add-on UI and read by the presenter.

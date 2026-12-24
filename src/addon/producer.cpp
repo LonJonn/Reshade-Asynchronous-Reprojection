@@ -162,6 +162,7 @@ int Producer::slot_for_frame(std::uint64_t frame, bool create) {
         for (auto& t : m.tex) t.valid = 0;
         m.hud_candidate = 0; m.hud_learned = 0;
         m.fp_depth[0] = m.fp_depth[1] = 0;
+        m.generated = m.per_frame = m.gen_last = 0;
         return true;
     };
     for (int i = 0; i < kSlots; ++i) if (shared_->slots[i].state == kFree && claim(i, kFree)) return i;
@@ -339,7 +340,7 @@ void Producer::time_report(ID3D12CommandQueue* queue) {
     UINT64 frequency = 0;
     if (FAILED(queue->GetTimestampFrequency(&frequency)) || !frequency) return;
     static const char* const kNames[kTCount] = {"picture", "depth", "motion vectors", "other tags", "HUD layer taken", "HUD layer pass",
-                                                "HUD layer to slot", "HUD-less taken", "HUD-less to slot", "HUD learning"};
+                                                "HUD layer to slot", "HUD-less taken", "HUD-less to slot", "HUD learning", "frame generation's pictures"};
     char text[512];
     // (per present of the game, not per frame handed over: the copies' ticks add up on presents that hand no frame too - menus,
     // loading, a launch - and divided by the 600 frames alone a launch read as "HUD learning 4.0 ms per present", AC6: ~2.4 s
@@ -510,6 +511,136 @@ void Producer::on_tag(std::uint64_t frame, Tex kind, ID3D12Resource* source, D3D
     push_event(shared_, kEvTag, frame, static_cast<std::uint64_t>(kind) | (static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(source)) << 8));
 }
 
+void Producer::release_generated_if_idle() {
+    const std::int64_t last = generated_qpc_.load();
+    if (!last || qpc_now() - last < shared_->qpc_frequency * 3) return;
+    for (int slot = 0; slot < kSlots; ++slot)
+        for (int i = 0; i < kMaxGenerated; ++i) {
+            auto& t = textures_[slot][kGen0 + i];
+            if (!t.resource) continue;
+            retired_.push_back({t.resource, t.handle, fence_value_ + 1, t.vk, t.d11});
+            const std::uint32_t generation = t.generation;  // (a new one gets a new name: the old may still be open)
+            t = Texture{};
+            t.generation = generation;
+        }
+    generated_qpc_ = 0;
+}
+
+bool Producer::generation_called() {
+    std::lock_guard lock(mutex_);
+    if (!shared_ || !take_generated || !shared_->settings.enabled || !ready() || !fence_) return false;
+    const std::int64_t now = qpc_now();
+    // (none could be taken for two seconds of calls: the presents hand the frames over as before, until frame generation has been off for a while)
+    if (generated_refused_qpc_) {
+        const bool again = now - generated_refused_qpc_ > shared_->qpc_frequency * 2;
+        generated_refused_qpc_ = again ? 0 : now;
+        if (!again) return false;
+    }
+    if (++generated_untaken_ > 200) {
+        generated_untaken_ = 0;
+        generated_refused_qpc_ = now;
+        generated_qpc_ = 0;
+        if (log_line) log_line("FrameWarp: frame generation - none of its pictures could be taken: left alone until it has been off");
+        return false;
+    }
+    // (from the call on the presents hand nothing over: they run ahead of it by the marker, and the frame would be gone each time)
+    generated_qpc_ = now;
+    return true;
+}
+
+int Producer::generated_frame(const float* clip_to_prev) {
+    const int named = slot_for_frame(pending_present_frame_, false);
+    if (!clip_to_prev) { ++gen_count_.unread; return named; }
+    auto matches = [&](int slot) {
+        const auto& cam = shared_->slots[slot].camera;
+        if (!cam.valid || cam.estimated) return false;
+        for (int i = 0; i < 16; ++i)
+            if (std::fabs(cam.clip_to_prev_clip[i] - clip_to_prev[i]) > 1e-5f * std::max(1.0f, std::fabs(clip_to_prev[i]))) return false;
+        return true;
+    };
+    if (named >= 0 && matches(named)) { ++gen_count_.marker; return named; }
+    for (int i = 0; i < kSlots; ++i)
+        if (i != named && shared_->slots[i].state == kWriting && matches(i)) { ++gen_count_.other; return i; }
+    ++gen_count_.unmatched;  // (DLSS was given another step than the game's: the marker's frame)
+    return named;
+}
+
+void Producer::on_generated(const float* clip_to_prev, std::uint32_t index, std::uint32_t per_frame, ID3D12Resource* image, D3D12_RESOURCE_STATES image_state,
+                            ID3D12Resource* real, D3D12_RESOURCE_STATES real_state, ID3D12GraphicsCommandList* list) {
+    std::lock_guard lock(mutex_);
+    if (!ready() || !generation_active() || !image || !real || !list) return;
+    per_frame = std::max<std::uint32_t>(per_frame, 1);
+    const int slot = generated_frame(clip_to_prev);
+    if (slot < 0 || !shared_->slots[slot].camera.valid) { ++gen_count_.skipped; return; }
+    auto& m = shared_->slots[slot];
+    if (!index) index = m.gen_last + 1;
+    if (index > per_frame || index <= m.gen_last) { ++gen_count_.skipped; return; }
+    // (a compute list cannot leave graphics-only states)
+    constexpr auto graphics_only = D3D12_RESOURCE_STATE_RENDER_TARGET | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_DEPTH_WRITE |
+                                   D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_INDEX_BUFFER;
+    if (list->GetType() == D3D12_COMMAND_LIST_TYPE_COMPUTE && ((image_state | real_state) & graphics_only)) { ++gen_count_.skipped; return; }
+    // More than kMaxGenerated per frame (6x: 5): the first, the last and evenly in between (1, 3, 5).
+    bool take = per_frame <= std::uint32_t(kMaxGenerated);
+    constexpr std::uint32_t gaps = kMaxGenerated - 1;
+    for (std::uint32_t k = 0; k < std::uint32_t(kMaxGenerated) && !take; ++k) take = index == 1 + (2 * k * (per_frame - 1) + gaps) / (2 * gaps);
+    collect_retired();
+    auto copy = [&](Tex kind, ID3D12Resource* from, D3D12_RESOURCE_STATES state) {
+        const auto desc = from->GetDesc();
+        if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1 || !ensure_texture(slot, kind, desc)) {
+            ++shared_->hooks.copies_failed;
+            return false;
+        }
+        auto& t = textures_[slot][kind];
+        // (timed where the list's clock is the presents' own)
+        const int timed = list->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT ? time_begin(list, kTGenerated) : -1;
+        copy_into(list, from, state, t.resource.Get());
+        time_end(list, timed);
+        auto& info = m.tex[kind];
+        info.width = static_cast<std::uint32_t>(t.desc.Width); info.height = t.desc.Height; info.format = t.desc.Format;
+        info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = info.width; info.ext_h = info.height;
+        info.valid = 1;
+        return true;
+    };
+    if (!m.tex[kBackbuffer].valid) {
+        if (!copy(kBackbuffer, real, real_state)) { ++gen_count_.skipped; return; }
+        m.qpc_present = qpc_now();
+    }
+    if (take && m.generated < std::uint32_t(kMaxGenerated) && copy(static_cast<Tex>(kGen0 + m.generated), image, image_state)) m.gen_index[m.generated++] = index;
+    m.per_frame = per_frame;
+    m.gen_last = index;
+    generated_untaken_ = 0;
+    // (0x100 | picture << 16 | per frame << 24)
+    push_event(shared_, kEvFrameGen, m.frame_id, 0x100 | (std::uint64_t(index) << 16) | (std::uint64_t(per_frame) << 24));
+    if (index == per_frame && ++gen_count_.frames % 600 == 0) generation_report();
+}
+
+int Producer::generated_slot() {
+    InterlockedIncrement(&shared_->presents_total);
+    InterlockedExchange(&shared_->presents_without_frame, 0);
+    int slot = -1;
+    for (int i = 0; i < kSlots; ++i) {
+        const auto& m = shared_->slots[i];
+        if (m.state == kWriting && m.per_frame && m.gen_last == m.per_frame && m.tex[kBackbuffer].valid &&
+            (slot < 0 || m.frame_id > shared_->slots[slot].frame_id)) slot = i;
+    }
+    push_event(shared_, kEvPresent, slot >= 0 ? shared_->slots[slot].frame_id : 0, slot >= 0 ? 4 : 0);
+    if (slot < 0) return -1;
+    ++gen_count_.published;
+    for (int i = 0; i < kSlots; ++i)
+        if (i != slot && shared_->slots[i].state == kWriting && shared_->slots[i].frame_id < shared_->slots[slot].frame_id)
+            InterlockedExchange(&shared_->slots[i].state, kFree);
+    collect_retired();
+    return slot;
+}
+
+void Producer::generation_report() {
+    char text[320];
+    std::snprintf(text, sizeof(text), "FrameWarp: frame generation - %u frames with their pictures in, %u handed over; paired by the present marker and the camera %u, "
+                  "by the camera alone %u, the camera agreeing with none %u, no camera to compare %u; pictures not taken %u",
+                  gen_count_.frames, gen_count_.published, gen_count_.marker, gen_count_.other, gen_count_.unmatched, gen_count_.unread, gen_count_.skipped);
+    if (log_line) log_line(text);
+}
+
 int Producer::present_slot() {
     InterlockedIncrement(&shared_->presents_total);
     // Which frame is being presented: the PCL present-start marker when the game sends it; otherwise the newest frame
@@ -608,6 +739,20 @@ void Producer::on_hudless_copy(ID3D12Resource* source, D3D12_RESOURCE_STATES sta
     const auto desc = source->GetDesc();
     if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1) return;
     const DXGI_FORMAT format = copy_format(desc.Format);
+    if (generation_active()) {  // (into the frame being drawn at once: the present that would fetch it comes after the next frame's)
+        const int slot = slot_for_frame(prev_frame_, false);
+        if (slot < 0 || shared_->slots[slot].tex[kHudless].valid || !ensure_texture(slot, kHudless, desc)) return;
+        auto& t = textures_[slot][kHudless];
+        const int timed = time_begin(list, kTHudlessSlot);
+        copy_into(list, source, state, t.resource.Get());
+        time_end(list, timed);
+        auto& info = shared_->slots[slot].tex[kHudless];
+        info.width = static_cast<std::uint32_t>(t.desc.Width); info.height = t.desc.Height; info.format = t.desc.Format;
+        info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = info.width; info.ext_h = info.height;
+        info.valid = 1;
+        ++shared_->hooks.hudless_copies; ++shared_->hooks.hudless_handed;
+        return;
+    }
     if (!hudless_pending_ || hudless_pending_->GetDesc().Width != desc.Width || hudless_pending_->GetDesc().Height != desc.Height ||
         hudless_pending_->GetDesc().Format != format) {
         if (hudless_pending_) retired_.push_back({hudless_pending_, nullptr, fence_value_ + 1, {}, nullptr});
@@ -1568,11 +1713,19 @@ void Producer::d3d12_taps(ID3D12GraphicsCommandList* list, int slot) {
 std::uint64_t Producer::begin_present(ID3D12Resource* backbuffer, ID3D12GraphicsCommandList* list) {
     std::lock_guard lock(mutex_);
     if (!ready() || !backbuffer || !list) return 0;
-    const int slot = present_slot();
+    release_generated_if_idle();
+    // Frame generation: the frame's own picture is in its slot already, and the back buffer now holds one that was made.
+    const bool made = generation_active();
+    const int slot = made ? generated_slot() : present_slot();
     if (slot < 0) return 0;
     auto& m = shared_->slots[slot];
     const auto desc = backbuffer->GetDesc();
-    if (ensure_texture(slot, kBackbuffer, desc)) {
+    if (made) {
+        d3d12_taps(list, slot);
+        // (the copies waiting for a present may be the next frame's by now: a HUD-less one went straight to its frame - on_hudless_copy)
+        ui_pending_valid_ = false;
+        hudless_age_ = 2;
+    } else if (ensure_texture(slot, kBackbuffer, desc)) {
         auto& t = textures_[slot][kBackbuffer];
         const int timed = time_begin(list, kTBackbuffer);
         copy_into(list, backbuffer, D3D12_RESOURCE_STATE_PRESENT, t.resource.Get());
@@ -1682,7 +1835,7 @@ std::uint64_t Producer::begin_present(ID3D12Resource* backbuffer, ID3D12Graphics
     // after 60 frames with one, until 600 frames without - a loading screen does not start it again)
     if (m.tex[kUi].valid || m.tex[kHudless].valid) { game_hud_frames_ = std::min(game_hud_frames_ + 1, 60u); game_hud_missing_ = 0; }
     else if (++game_hud_missing_ >= 600) game_hud_frames_ = 0;
-    d3d12_learned(list, slot);  // (HUD learning: the learned point, where nothing else gave the HUD)
+    if (!made) d3d12_learned(list, slot);  // (HUD learning: the learned point, where nothing else gave the HUD)
     // Frames in a row the game handed its HUD over (a HUD-less picture, a UI layer it tags, or the HUD layer the add-on takes
     // once the presenter has checked it - until then the check needs the upscaler's output; and then a frame without it is
     // one where the game hides its HUD): past 60 the upscaler's output is no longer copied (on_tag); at 300 its slot

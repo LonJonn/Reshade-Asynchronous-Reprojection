@@ -18,7 +18,7 @@ Presenter (single D3D12 queue)
          -> predicted camera -> NVIDIA Latewarp 310.7 -> composition overlay
 ```
 
-The shared contract is [protocol.hpp](../src/shared/protocol.hpp) (`kVersion = 109`). Four slots move through `Free -> Writing -> Ready -> Reading -> Free`. Texture generations distinguish recreated resources; frame metadata and fences associate captures with GPU completion.
+The shared contract is [protocol.hpp](../src/shared/protocol.hpp) (`kVersion = 118`). Four slots move through `Free -> Writing -> Ready -> Reading -> Free`. Texture generations distinguish recreated resources; frame metadata and fences associate captures with GPU completion.
 
 D3D12 resources use shared handles. The D3D11 transport opens compatible D3D12 textures and shared fences on the game's adapter. Vulkan uses the interop implementation in [vk_transport.cpp](../src/addon/vk_transport.cpp). The overlay can appear on a display driven by another adapter through Windows composition, with extra copy cost.
 
@@ -84,7 +84,7 @@ The loaded module is verified again after NGX initialization and first evaluatio
 * **`kFallbackStandardMask`**: no trusted HUD layers -> builds the generic no-warp mask (`Renderer::build_no_warp_mask`) from HUD detection/learning, follow-share motion analysis, character rules, and sight-window search (`hold_reticles`).
 * **`kStandard`**: no mask.
 
-While the game's own frame generation is detected (`presents_total`, `frames_total`, `generation_calls`), the presenter steps aside, hides its overlay, and lets the game's own output show.
+While the game's own frame generation is detected (`presents_total`, `frames_total`, `generation_calls`), the presenter steps aside, hides its overlay, and lets the game's own output show. The add-on goes on taking frames, now at the DLSS frame generation evaluation: the frame's own picture and up to three that were made go straight into the slot whose camera step matches `DLSSG.ClipToPrevClip`, and the next present hands the slot over. The present marker cannot be used alone here, it runs a frame ahead of the pictures. `TakeGenerated=0` turns this off. With detailed diagnostics on, Ctrl+Shift+D records these frames while FrameWarp steps aside.
 
 ## Camera prediction and diagnostics
 

@@ -361,6 +361,108 @@ int main(int argc, char** argv) {
             EXPECT(renderer.device()->GetDeviceRemovedReason() == S_OK, "the device is fine after skipped refreshes");
         }
 
+        // The game's own frame generation (E070): the pictures it makes are taken where they are made, into the frame whose camera step
+        // they were made with, and handed over with that frame at the next present - not with the one the present marker names.
+        {
+            ComPtr<ID3D12Resource> gen;
+            game->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &cd, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(&gen));
+            ComPtr<ID3D12DescriptorHeap> gen_rtv;
+            D3D12_DESCRIPTOR_HEAP_DESC gh{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+            game->CreateDescriptorHeap(&gh, IID_PPV_ARGS(&gen_rtv));
+            game->CreateRenderTargetView(gen.Get(), nullptr, gen_rtv->GetCPUDescriptorHandleForHeapStart());
+            auto turned = [&](float step) { Camera c = still; c.clip_to_prev_clip[12] = step; return c; };
+            auto open = [&] { alloc->Reset(); list->Reset(alloc.Get(), nullptr); };
+            auto run_list = [&] {
+                list->Close();
+                queue->ExecuteCommandLists(1, lists);
+                queue->Signal(gf.Get(), ++gfv);
+                while (gf->GetCompletedValue() < gfv) Sleep(1);
+            };
+            auto draw = [&](std::uint64_t fid, const Camera& c) {
+                producer.on_constants(fid, c);
+                producer.on_tag(fid, kDepth, depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, 0, 0, DW, DH, list.Get());
+                producer.on_tag(fid, kMotion, motion.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, 0, 0, DW, DH, list.Get());
+                producer.on_present_marker(fid);
+            };
+            auto ready_slot = [&](std::uint64_t fid) {
+                for (int i = 0; i < kSlots; ++i) if (sh.slots[i].state == kReady && sh.slots[i].frame_id == fid) return i;
+                return -1;
+            };
+            auto present = [&](ID3D12Resource* shown) {
+                open();
+                const auto token = producer.begin_present(shown, list.Get());
+                run_list();
+                producer.finish_present(queue.Get(), token);
+                return token;
+            };
+            open();
+            const float black[4] = {0, 0, 0, 1}, bright[4] = {1, 1, 1, 1};
+            list->ClearRenderTargetView(gen_rtv->GetCPUDescriptorHandleForHeapStart(), black, 0, nullptr);
+            const D3D12_RECT gen_bar{LONG(W / 2) - 34, 0, LONG(W / 2) - 26, LONG(H)};  // (30 px left of the frame's own)
+            list->ClearRenderTargetView(gen_rtv->GetCPUDescriptorHandleForHeapStart(), bright, 1, &gen_bar);
+            const D3D12_RESOURCE_BARRIER readable = {D3D12_RESOURCE_BARRIER_TYPE_TRANSITION, D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                {{gen.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE}}};
+            list->ResourceBarrier(1, &readable);
+            // Frame 151 made, then 152 already drawn and its marker sent before 151's picture is made: the camera step tells.
+            const Camera c1 = turned(0.01f), c2 = turned(0.02f);
+            draw(151, c1);
+            draw(152, c2);
+            EXPECT(!producer.generation_active() && producer.generation_called() && producer.generation_active(), "frame generation: noticed at its first call");
+            constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            producer.on_generated(c1.clip_to_prev_clip, 1, 1, gen.Get(), kRead, backbuffer.Get(), D3D12_RESOURCE_STATE_PRESENT, list.Get());
+            run_list();
+            EXPECT(ready_slot(151) < 0, "frame generation: nothing handed over before the present that follows");
+            EXPECT(present(gen.Get()) == 152, "frame generation: the present hands over the frame its pictures were made for (151)");
+            const int s1 = ready_slot(151);
+            EXPECT(s1 >= 0 && sh.slots[s1].generated == 1 && sh.slots[s1].per_frame == 1 && sh.slots[s1].gen_index[0] == 1, "frame generation: with its picture");
+            EXPECT(present(backbuffer.Get()) == 0, "frame generation: the frame's own present after it hands nothing over");
+            if (s1 >= 0) {
+                auto taken = [&](bool on) {
+                    renderer.take_generated(on);
+                    renderer.begin_frame();
+                    const IngestedSource s = renderer.ingest(sh, s1);
+                    renderer.finish_frame(false, 0);
+                    renderer.wait_idle();
+                    return s;
+                };
+                const IngestedSource without = taken(false), with = taken(true);
+                EXPECT(without.valid && without.generated == 0 && without.per_frame == 1, "frame generation: the picture left out where it is not wanted");
+                EXPECT(with.generated == 1 && with.per_frame == 1 && with.gen_index[0] == 1, "frame generation: taken in where it is");
+                std::vector<std::uint16_t> a, b;
+                std::uint32_t aw = 0, ah = 0, bw = 0, bh = 0;
+                const bool read = renderer.read_back(0, a, aw, ah) && renderer.read_back(20, b, bw, bh);
+                EXPECT(read && aw == W && bw == W && ah == H && bh == H, "frame generation: both pictures read back");
+                if (read) {
+                    auto lit = [&](const std::vector<std::uint16_t>& p, UINT x) { return p[(std::size_t(H / 2) * W + x) * 4 + 1] > 0x3800; };  // (green over 0.5: the bar across is red)
+                    EXPECT(lit(b, W / 2 - 30) && !lit(b, W / 2) && !lit(a, W / 2 - 30), "frame generation: the made picture is the made one, the frame's own its own");
+                }
+                renderer.take_generated(false);
+                EXPECT(!renderer.read_back(20, b, bw, bh), "frame generation: its textures go once it is not wanted");
+            }
+            // 6x: five pictures, one call each, no camera step given (the marker's frame then): 1, 3 and 5 kept, handed over after the last.
+            open();
+            draw(153, turned(0.03f));
+            for (std::uint32_t n = 1; n <= 5; ++n) {
+                if (n == 5) { run_list(); EXPECT(present(gen.Get()) == 0, "frame generation 6x: not before the last picture"); open(); }
+                producer.generation_called();
+                producer.on_generated(nullptr, n, 5, gen.Get(), kRead, backbuffer.Get(), D3D12_RESOURCE_STATE_PRESENT, list.Get());
+            }
+            run_list();
+            present(gen.Get());
+            const int s6 = ready_slot(153);
+            EXPECT(s6 >= 0 && sh.slots[s6].generated == 3 && sh.slots[s6].per_frame == 5 && sh.slots[s6].gen_index[0] == 1 && sh.slots[s6].gen_index[1] == 3 &&
+                       sh.slots[s6].gen_index[2] == 5, "frame generation 6x: pictures 1, 3 and 5 kept");
+            // Calls whose pictures cannot be taken: given up, the presents hand the frames over as without frame generation.
+            int refused = 0;
+            for (int i = 0; i < 260; ++i) refused += !producer.generation_called();
+            EXPECT(refused >= 50 && !producer.generation_active(), "frame generation: given up where nothing can be taken (%d)", refused);
+            open();
+            draw(154, still);
+            run_list();
+            EXPECT(present(backbuffer.Get()) == 155 && ready_slot(154) >= 0 && sh.slots[ready_slot(154)].generated == 0, "frame generation off: the presents hand over again");
+            EXPECT(game->GetDeviceRemovedReason() == S_OK && renderer.device()->GetDeviceRemovedReason() == S_OK, "frame generation: both devices fine");
+        }
+
     }
 
     // No-warp mask for games without HUD layers. The camera moves (uniform screen motion `shift` in uv);
