@@ -30,9 +30,9 @@ using namespace reshade::api;
 const std::vector<AdapterDescriptor>& table() {
     static const std::vector<AdapterDescriptor> adapters = {
         {"xray", "X-Ray (S.T.A.L.K.E.R. Anomaly)", xray_matches, xray_create, xray_input::install, xray_view::install, xray_view::remove,
-         xray_mouse::install, xray_mouse::remove, xray_view::install_camera, "Anomaly"},
+         xray_input::install_mouse, mouse_observer::remove, xray_view::install_camera, "Anomaly"},
         {"stalker2", "S.T.A.L.K.E.R. 2", stalker2_matches, stalker2_create, stalker2_view::install_input_feed, stalker2_view::install_view_turn, stalker2_view::remove_view_turn,
-         stalker2_view::install_mouse, xray_mouse::remove, nullptr, "S.T.A.L.K.E.R. 2", stalker2_view::start, stalker2_view::stop},
+         mouse_observer::install, mouse_observer::remove, nullptr, "S.T.A.L.K.E.R. 2", stalker2_view::start, stalker2_view::stop},
     };
     return adapters;
 }
@@ -715,7 +715,7 @@ Status status() {
     s.enabled = g_core.enabled();
     s.view_error = g_view_error;
     s.fg_mouse_error = g_fg_mouse_error;
-    s.fg_mouse = g_fg_mouse_running ? xray_mouse::channel() : nullptr;
+    s.fg_mouse = g_fg_mouse_running ? mouse_observer::channel() : nullptr;
     s.direct_error = g_direct_error;
     return s;
 }

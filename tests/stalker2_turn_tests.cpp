@@ -18,12 +18,11 @@ using namespace fw::adapters;
 using namespace fw::adapters::stalker2;
 namespace live = fw::adapters::stalker2_view;
 
-// (the observer and X-Ray's DirectInput half: made up)
+// (the mouse observer: made up)
 static fgmouse::Channel g_channel;
-namespace fw::adapters::xray_mouse {
-const char* install() { return nullptr; }
+namespace fw::adapters::mouse_observer {
 const fgmouse::Channel* channel() { return &g_channel; }
-}  // namespace fw::adapters::xray_mouse
+}  // namespace fw::adapters::mouse_observer
 
 namespace {
 
@@ -49,14 +48,14 @@ double apart(const EngineView& a, const EngineView& b) { return std::max(angle_b
 void test_turn() {
     for (const double roll : {0.0, 12.0}) {
         const EngineView v = looking(33, -21, roll), want = looking(33 + 4, -21 + 2.5, roll);
-        const Rotation by = turn_of(v.forward, 4 * kDegree, 2.5 * kDegree);
+        const Rotation by = turn_of(v.forward, 4 * kDegree, 2.5 * kDegree, Up::kZ);
         const EngineView got = turned(v, by);
         EXPECT(apart(got, want) < 1e-9, "the view of an aim 4 degrees on and 2.5 up, roll %.0f kept: %.2e off", roll, apart(got, want));
     }
     // A point of the world 10 m ahead, and one of the hands, before the camera: the world moves by the turn, the hand not at all.
     EngineView v = looking(120, 10);
     v.origin[0] = -51234.5; v.origin[1] = 88123.25; v.origin[2] = 1500;
-    const Rotation by = turn_of(v.forward, 0.05, -0.02);
+    const Rotation by = turn_of(v.forward, 0.05, -0.02, Up::kZ);
     const EngineView r = turned(v, by);
     Pose hand{{0.1, -0.2, 0.3, 0.9273618495495704}, {v.origin[0] + 12, v.origin[1] - 20, v.origin[2] - 13}, 0, {1, 1, 1}, 0};
     const Pose moved = turned(hand, v.origin, by);
@@ -66,7 +65,7 @@ void test_turn() {
     for (int i = 0; i < 3; ++i) world.t[i] = v.origin[i] + 1000 * v.forward[i];
     const Seen far_off = seen_from(r, world);
     EXPECT(far_off.at[0] < -45 && far_off.at[0] > -55 && far_off.at[1] > 15 && far_off.at[1] < 25, "the world goes left and up as the view turns right and down (%.1f, %.1f)", far_off.at[0], far_off.at[1]);
-    const Rotation back = turn_of(r.forward, -0.05, 0.02);
+    const Rotation back = turn_of(r.forward, -0.05, 0.02, Up::kZ);
     EXPECT(apart(turned(r, back), v) < 1e-9, "and back");
 }
 
@@ -285,7 +284,7 @@ struct Game {
         const EngineView v = looking(aim_yaw + sway, camera_pitch);
         const double at[3] = {x, 2000, 170};
         for (int i = 0; i < 3; ++i) p.t[i] = at[i] + right * v.right[i] + up * v.up[i] + forward * v.forward[i];
-        const Rotation q = turn_of(looking(0, 0).forward, (aim_yaw + sway) * kDegree, camera_pitch * kDegree);
+        const Rotation q = turn_of(looking(0, 0).forward, (aim_yaw + sway) * kDegree, camera_pitch * kDegree, Up::kZ);
         p.q[0] = q.x; p.q[1] = q.y; p.q[2] = q.z; p.q[3] = q.w;
         p.s[0] = p.s[1] = p.s[2] = 1;
         return p;
@@ -386,7 +385,7 @@ struct Game {
             const double turn = angle_between(s.plain.forward, s.rendered.forward);
             if (s.lost) continue;
             if (view_mode(s.update.active)) {
-                const EngineView want = turned(s.plain, turn_of(s.plain.forward, s.update.applied[0], s.update.applied[1]));
+                const EngineView want = turned(s.plain, turn_of(s.plain.forward, s.update.applied[0], s.update.applied[1], Up::kZ));
                 EXPECT(apart(want, s.rendered) < 2e-7, "%s: image %zu told %.4f, %.4f rad: %.2e off", what, i, s.update.applied[0], s.update.applied[1], apart(want, s.rendered));
                 EXPECT(angle_between(s.update.game.fwd, s.plain.forward) < 1e-6 && angle_between(s.update.render.fwd, s.rendered.forward) < 1e-6, "%s: its two cameras", what);
             } else EXPECT(turn < 1e-9, "%s: image %zu was turned by %.4f and nobody told (%ld)", what, i, turn, long(s.update.reason));
@@ -428,7 +427,7 @@ void test_play() {
     double yaw = 0;
     const auto run = [&](int views, bool body, double turn, long counts) {
         int on = 0;
-        for (int i = 0; i < views; ++i) on += c.add(body, yaw += turn, counts, t += kView, kSecond);
+        for (int i = 0; i < views; ++i) on += c.add(body ? PlayCheck::Body::kThere : PlayCheck::Body::kNone, yaw += turn, counts, t += kView, kSecond);
         return on;
     };
     EXPECT(!run(200, false, 3, 30), "the main menu's hidden camera follows the mouse: not play");

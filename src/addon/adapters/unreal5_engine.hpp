@@ -10,7 +10,6 @@
 // function table is read from the constructor of UGSCLocalPlayer, and must hold the view's three in the slots expected. The other three
 // are how a mesh's place reaches the renderer (unreal5_view.cpp): their bytes hold the few offsets no property names, and each must
 // refer to the next.
-#include "addon/adapters/toolkit/scene_check.hpp"
 #include "addon/adapters/toolkit/view.hpp"
 #include "shared/protocol.hpp"
 #include <algorithm>
@@ -328,19 +327,31 @@ inline std::uint32_t find_pose_offset(const std::uint8_t* component, std::uint32
     return found;
 }
 
-// The same into FSceneViewProjectionData's rotation (its columns are the view's axes; nothing else of it changes).
+// A view into FSceneViewProjectionData's rotation (its columns are the view's axes; nothing else of it changes).
 inline void write_view(std::uint8_t* data, const EngineView& v) {
     double r[4][4];
     std::memcpy(r, data + kDataRotation, sizeof r);
     for (int i = 0; i < 3; ++i) { r[i][0] = v.right[i]; r[i][1] = v.up[i]; r[i][2] = v.forward[i]; }
     std::memcpy(data + kDataRotation, r, sizeof r);
 }
-// Where a scene proxy keeps that matrix (0: not in there now).
+// Whether a matrix (row vectors, doubles: a scene proxy's local to world) is a component's place. Centimetres.
+inline bool holds_place(const double m[4][4], const Pose& p) {
+    const Rotation q{p.q[0], p.q[1], p.q[2], p.q[3]};
+    for (int i = 0; i < 3; ++i) {
+        if (!(std::fabs(m[3][i] - p.t[i]) <= 1e-4)) return false;
+        double axis[3] = {};
+        axis[i] = p.s[i];
+        rotate(q, axis, axis);
+        for (int k = 0; k < 3; ++k) if (!(std::fabs(m[i][k] - axis[k]) <= 1e-6 * std::max(1.0, std::fabs(p.s[i])))) return false;
+    }
+    return std::fabs(m[3][3] - 1) < 1e-9;
+}
+// Where a scene proxy keeps it (0: not in there now).
 inline std::uint32_t find_scene_matrix(const std::uint8_t* proxy, std::uint32_t from, std::uint32_t size, const Pose& p) {
     for (std::uint32_t o = from; o + 128 <= size; o += 8) {
         double m[4][4];
         std::memcpy(m, proxy + o, sizeof m);
-        if (SceneCheck::holds(m, p)) return o;
+        if (holds_place(m, p)) return o;
     }
     return 0;
 }

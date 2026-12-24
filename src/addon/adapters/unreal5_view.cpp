@@ -3,7 +3,6 @@
 #include "addon/adapters/rtti.hpp"
 #include "addon/adapters/toolkit/aim.hpp"
 #include "addon/adapters/toolkit/images.hpp"
-#include "addon/adapters/toolkit/mouse_capture.hpp"
 #include "addon/adapters/toolkit/mouse_observer.hpp"
 #include "addon/adapters/toolkit/play_check.hpp"
 #include "addon/adapters/toolkit/scene_check.hpp"
@@ -319,7 +318,7 @@ void look(Probe& p, Making& m) {
         double held[4][4];
         std::memcpy(held, proxy + p.scene_matrix, sizeof held);
         SceneCheck& check = body ? p.arms : p.weapon;
-        const SceneCheck::Held is = check.look(o, seq, held);
+        const SceneCheck::Held is = check.look(o, seq, [&](const Pose& place) { return holds_place(held, place); });
         check.latch();
         if (body) {
             p.scene_other = is == SceneCheck::kOther && !check.good() ? p.scene_other + 1 : 0;
@@ -404,7 +403,7 @@ void decide(Probe& p, Making& m) {
         u.reason = target[0] || target[1] ? kViewLearning : kViewStationary;
         return;
     }
-    m.by = turn_of(v.forward, u.applied[0], u.applied[1]);
+    m.by = turn_of(v.forward, u.applied[0], u.applied[1], Up::kZ);
     m.rendered = turned(v, m.by);
     m.turned = true;
     u.game = axes_of(v);
@@ -421,7 +420,7 @@ void judge_play(Probe& p, const Making& m) {
     if (bodies && !p.pose_offset) { p.play.reset(); input_feed::set_game_play(kPlayUnknown); return; }  // (where they are is not known yet)
     if (r.mouse || !r.hand_count) p.watched_qpc = r.view.qpc;
     else if (milliseconds(r.view.qpc - p.watched_qpc) > 1000) { p.play.reset(); input_feed::set_game_play(kPlayUnknown); return; }  // (nor whether the mouse moves)
-    input_feed::set_game_play(p.play.add(r.controller && r.hand_count > 0, r.control[1], m.counts[0], r.view.qpc, qpc_frequency()) ? kPlayOn : kPlayNot);
+    input_feed::set_game_play(p.play.add(r.controller && r.hand_count > 0 ? PlayCheck::Body::kThere : PlayCheck::Body::kNone, r.control[1], m.counts[0], r.view.qpc, qpc_frequency()) ? kPlayOn : kPlayNot);
 }
 
 struct Prepare { Collect collect; bool live; };
@@ -494,7 +493,7 @@ void begin_view(Probe& p, const void* player, void* data, int stereo, Making& m)
     r.view.seq = ++p.seq;
     r.view.qpc = begin;
     m.rendered = r.view;
-    if (const fgmouse::Channel* ch = xray_mouse::channel()) {
+    if (const fgmouse::Channel* ch = mouse_observer::channel()) {
         const LONG64 written = ch->written;
         LONG64 i = std::max(p.mouse_read, written - fgmouse::kRing + 64);
         for (; i < written; ++i) {
@@ -890,7 +889,7 @@ void run() {
         const std::int64_t now = qpc();
         if (milliseconds(now - said_at) < 10000 || !diag()) continue;
         const std::uint64_t presents = g_presents.load();
-        const fgmouse::Channel* ch = xray_mouse::channel();
+        const fgmouse::Channel* ch = mouse_observer::channel();
         const double n = std::max<double>(1, double(t.views));
         say(reshade::log::level::info, "%llu views for %llu presents in %.0f s; view %s; Streamline agreed %llu, not %llu; it comes %.1f ms later (views behind 0-5+: %llu %llu %llu "
             "%llu %llu %llu); no controller %llu, unreadable %llu; the engine's camera cache off on %llu (worst %.5f rad); first-person fov %.1f scale %.2f used %d; mouse %s "
@@ -965,12 +964,7 @@ void on_point(frame_points::Point point, std::uint32_t frame, const Camera* came
 
 }  // namespace
 
-const char* install_mouse() {
-    xray_capture::g_binding.store(nullptr, std::memory_order_release);  // (before the observer starts: DirectInput stays unhooked)
-    return xray_mouse::install();
-}
-
-const char* install_input_feed() { return g_hook_error.load(); }  // (the mouse: the observer above, nothing more to hook)
+const char* install_input_feed() { return g_hook_error.load(); }  // (the mouse: toolkit/mouse_observer.hpp, nothing more to hook)
 
 // The engine is looked for on a thread of its own, once the game shows frames (on_point): until then, and until each check has passed,
 // the view stays as it is and the panel says why.

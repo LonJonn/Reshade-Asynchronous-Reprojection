@@ -1,8 +1,7 @@
 #pragma once
 // The S.T.A.L.K.E.R. 2 adapter's live side.
 //
-// The mouse (install_mouse): X-Ray's observer (toolkit/mouse_observer.hpp), which knows nothing of the engine: Unreal takes its mouse from raw
-// input too. Without X-Ray's DirectInput evidence.
+// The mouse: the toolkit's observer (toolkit/mouse_observer.hpp), for Unreal takes its mouse from raw input.
 //
 // The engine, found by name (unreal5_engine.hpp) once the game shows frames, and only if the probe or the predictive view wants it:
 // two functions go into UGSCLocalPlayer's function table - CalcSceneView, called on the game's thread once for each image, after gameplay
@@ -22,7 +21,6 @@
 
 namespace fw::adapters::stalker2_view {
 
-const char* install_mouse();       // nullptr: started, else why not (AdapterDescriptor::install_foreground_mouse)
 const char* install_input_feed();
 const char* install_view_turn();  // nullptr: wanted from now on
 void remove_view_turn();

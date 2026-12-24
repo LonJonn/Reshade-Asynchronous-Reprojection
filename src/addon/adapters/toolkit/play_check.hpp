@@ -1,5 +1,6 @@
 #pragma once
-// Whether the player is in play, from the aim and the mouse, as plain values.
+// Whether the player is in play, from the aim and the mouse, as plain values. The adapter tells the aim's yaw and the counts the game took;
+// whether the player has a body only if it knows.
 #include "addon/adapters/toolkit/view.hpp"
 #include <cmath>
 #include <cstdint>
@@ -12,12 +13,15 @@ namespace fw::adapters::toolkit {
 // stays where it is while the mouse moves. A controller's stick turns the aim without counts: in play once it has done so for a while. (9 recorded sessions: every menu told, no view that was turned taken for one)
 class PlayCheck {
 public:
-    // One view: whether the player has a body near the camera, its aim's yaw (degrees), the sideways counts the game took since the view before.
-    bool add(bool body, double yaw, long counts, std::int64_t now, std::int64_t freq) {
+    // Without knowing of a body (kUnknown) it goes by the aim alone: a menu over a hidden world whose camera follows the mouse is then taken
+    // for play. Every other menu is told as with one.
+    enum class Body { kUnknown, kNone, kThere };
+    // One view: the player's body near the camera, its aim's yaw (degrees), the sideways counts the game took since the view before.
+    bool add(Body body, double yaw, long counts, std::int64_t now, std::int64_t freq) {
         const bool turned = seen_ && std::fabs(wrapped_degrees(yaw - yaw_)) > 1e-4;
         yaw_ = yaw;
         seen_ = true;
-        if (!body) { play_ = false; ignored_ = 0; alone_ = 0; return play_; }
+        if (body == Body::kNone) { play_ = false; ignored_ = 0; alone_ = 0; return play_; }
         const long moved = std::labs(counts), lately = moved + before_[0] + before_[1];  // (the aim may follow a view or two later)
         before_[1] = before_[0];
         before_[0] = moved;

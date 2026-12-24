@@ -1,36 +1,25 @@
 #pragma once
-// Whether what was turned for the renderer reaches it, as plain values.
+// Whether what was turned for the renderer reaches it, as plain values. For an engine whose renderer keeps a copy of each model's place that
+// the adapter can read: how the copy is laid out is the adapter's (look's `holds`).
 #include "addon/adapters/toolkit/view.hpp"
 #include <algorithm>
-#include <cmath>
 #include <cstdint>
 #include <cstring>
 
 namespace fw::adapters::toolkit {
 
-// The renderer's own copy of a component's place (a matrix, kept somewhere in its scene proxy) against the places the engine had at the
+// The renderer's own copy of a model's place against the places the engine had at the
 // last views, as sent. It must hold one of those: untouched first, over kNeed views in which the place changed, before anything is
 // turned; then the turned one. Holding the untouched place of a view that was turned means the hands stayed behind.
 class SceneCheck {
 public:
     static constexpr int kKept = 8, kBack = 5, kNeed = 30, kBad = 8;
     enum Held { kNothing, kSent, kBehind, kOther };
-    static bool holds(const double m[4][4], const Pose& p) {
-        const Rotation q{p.q[0], p.q[1], p.q[2], p.q[3]};
-        for (int i = 0; i < 3; ++i) {
-            if (!(std::fabs(m[3][i] - p.t[i]) <= 1e-4)) return false;
-            double axis[3] = {};
-            axis[i] = p.s[i];
-            rotate(q, axis, axis);
-            for (int k = 0; k < 3; ++k) if (!(std::fabs(m[i][k] - axis[k]) <= 1e-6 * std::max(1.0, std::fabs(p.s[i])))) return false;
-        }
-        return std::fabs(m[3][3] - 1) < 1e-9;
-    }
     void sent(const void* component, std::uint64_t seq, const Pose& plain, const Pose& as_sent, bool was_turned) {
         rows_[seq % kKept] = {component, seq, plain, as_sent, was_turned};
     }
-    // At view `seq`, before sent(): what the renderer holds now.
-    Held look(const void* component, std::uint64_t seq, const double m[4][4]) {
+    // At view `seq`, before sent(): what the renderer holds now - holds(place): whether its copy is that place.
+    template <class Holds> Held look(const void* component, std::uint64_t seq, const Holds& holds) {
         Held held = kNothing;
         held_seq_ = 0;
         bool any = false, moved = false, turned_lately = false;
@@ -42,7 +31,7 @@ public:
             turned_lately |= r.turned;
             if (last && std::memcmp(&last->sent, &r.sent, sizeof(Pose))) moved = true;
             last = &r;
-            if (held == kNothing && holds(m, r.sent)) { held = kSent; held_seq_ = r.seq; }
+            if (held == kNothing && holds(r.sent)) { held = kSent; held_seq_ = r.seq; }
         }
         if (!any) return kNothing;
         if (held == kNothing) {
@@ -50,7 +39,7 @@ public:
             for (int k = 1; k <= kBack && std::uint64_t(k) < seq; ++k) {
                 const Row& r = rows_[(seq - k) % kKept];
                 if (r.component != component || r.seq != seq - k) break;
-                if (r.turned && holds(m, r.plain)) { held = kBehind; held_seq_ = r.seq; }
+                if (r.turned && holds(r.plain)) { held = kBehind; held_seq_ = r.seq; }
             }
         }
         if (!moved) return held;  // (all the same place: says nothing)

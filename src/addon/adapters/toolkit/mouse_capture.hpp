@@ -1,22 +1,17 @@
 #pragma once
-// The X-Ray adapter's evidence that the engine holds the mouse (E030; shared/game_input.hpp says what the presenter does with it).
+// Whether the engine holds the mouse, from an adapter's evidence (E030; shared/game_input.hpp says what the presenter does with it). For an
+// engine whose Windows cursor says nothing about who has the mouse, and whose own mouse reads the adapter can count (X-Ray: xray_input.hpp).
 //
-// X-Ray reads its mouse once a frame through DirectInput 8 (CInput::MouseUpdate: GetDeviceData, buffered, on a device made
-// DISCL_FOREGROUND and by default DISCL_EXCLUSIVE; on DIERR_INPUTLOST / DIERR_NOTACQUIRED it acquires again and reads again) and
-// hands each frame's movement to its top input receiver - the level (the actor's camera) or a dialog of its own. Its Windows cursor
-// is hidden and clipped only at window activation and shown again at deactivation (device.cpp, OnWM_Activate): it never follows
-// the engine's menus, so a Windows cursor left showing (a ShowCursor count off by one) says nothing about who has the mouse. All
-// from xray-monolith's source (Xr_input.cpp, device.cpp); nothing here reads or writes the engine's memory.
-//
-// The evidence, all of it observed through Windows and DirectInput (no engine addresses), judged every pass of the foreground mouse
-// observer's maintenance thread (toolkit/mouse_observer.cpp, ~100 ms):
+// Judged every pass of the mouse observer's maintenance thread (mouse_observer.cpp, ~100 ms), all of it observed through Windows and those
+// reads:
 // - the game's own window is the foreground window and not minimized;
-// - the engine's mouse is acquired: a raw mouse registration in the game's process (DirectInput keeps one only while acquired) and
-//   the engine's own consuming reads of its relative mouse succeeding, the last one recent (xray_input.cpp counts them, unchanged);
+// - the engine's mouse is acquired: a raw mouse registration in the game's process and the engine's own consuming reads of its relative
+//   mouse succeeding, the last one recent;
 // - the engine's reads receive the mouse: movement it read since it was last in the foreground (proof), and not "the game's own raw
 //   input kept moving and the engine read again and again and received none of it" (starved - an overlay inside the game taking the
 //   mouse, ReShade's menu). Movement missed once and then still (the engine flushing its buffer as a dialog opens) is not
 //   starvation. Proof is dropped with the foreground, an unacquired mouse or starvation, and must come again.
+// Without an adapter's evidence nothing is claimed: the Windows cursor decides.
 // Plain values only: the tests drive CaptureJudge with recorded passes.
 #include <windows.h>
 #include <atomic>
@@ -24,10 +19,10 @@
 
 #include "shared/game_input.hpp"
 
-namespace fw::adapters::xray_capture {
+namespace fw::adapters::mouse_capture {
 
-// The engine's consuming reads of its relative mouse (written by xray_input.cpp's GetDeviceData hook, which passes every read on
-// unchanged; read by the judge). One writer at a time (the hook's lock); plain relaxed atomics.
+// The engine's consuming reads of its relative mouse (written by the adapter's hook on them, which passes every read on unchanged; read by
+// the judge). One writer at a time (the hook's lock); plain relaxed atomics.
 struct EngineReads {
     std::atomic<bool> hooked{false};                  // the hook is in place
     std::atomic<std::int64_t> reads{0}, ok_qpc{0};    // reads that succeeded, the last one's time
@@ -35,28 +30,28 @@ struct EngineReads {
     std::atomic<std::int64_t> counts{0};              // |dx| + |dy| received
     std::atomic<long> error{0};                       // the last failure's HRESULT
 };
-inline EngineReads g_engine;
 
-inline void note_engine_read(std::int64_t qpc, long hr, long dx, long dy) {
-    if (hr == 0 || hr == 1) {  // (DI_OK, DI_BUFFEROVERFLOW: the read took what was buffered)
-        g_engine.counts.fetch_add(std::int64_t(dx < 0 ? -dx : dx) + std::int64_t(dy < 0 ? -dy : dy), std::memory_order_relaxed);
-        g_engine.ok_qpc.store(qpc, std::memory_order_relaxed);
-        g_engine.reads.fetch_add(1, std::memory_order_release);
+inline void note_engine_read(EngineReads& engine, std::int64_t qpc, long hr, long dx, long dy) {
+    if (hr == 0 || hr == 1) {  // (S_OK, S_FALSE: DirectInput's DI_OK and DI_BUFFEROVERFLOW - the read took what was buffered)
+        engine.counts.fetch_add(std::int64_t(dx < 0 ? -dx : dx) + std::int64_t(dy < 0 ? -dy : dy), std::memory_order_relaxed);
+        engine.ok_qpc.store(qpc, std::memory_order_relaxed);
+        engine.reads.fetch_add(1, std::memory_order_release);
     } else {
-        g_engine.error.store(hr, std::memory_order_relaxed);
-        g_engine.fail_qpc.store(qpc, std::memory_order_relaxed);
-        g_engine.failures.fetch_add(1, std::memory_order_release);
+        engine.error.store(hr, std::memory_order_relaxed);
+        engine.fail_qpc.store(qpc, std::memory_order_relaxed);
+        engine.failures.fetch_add(1, std::memory_order_release);
     }
 }
 
-// What the add-on's ReShade side gives the judge (set once by xray_input.cpp, which is built with ReShade; nullptr in the tests'
-// builds without it): the switch, the hook on the engine's reads, and the log.
-struct Binding {
-    bool (*enabled)() = nullptr;               // [FrameWarp] XRayInputCapture (on unless 0)
-    const char* (*install_reads)() = nullptr;  // the engine's mouse reads observed (xray_input::install; nullptr: installed)
+// What an adapter gives the judge (mouse_observer::install): its engine's reads and the hook on them, the switch, and the log.
+struct Evidence {
+    const char* engine = "";                   // for the log
+    const char* switch_key = "";               // the switch's name in [FrameWarp], for the log
+    EngineReads* reads = nullptr;
+    bool (*enabled)() = nullptr;               // (nullptr: on)
+    const char* (*install_reads)() = nullptr;  // the engine's mouse reads observed (once; nullptr: installed, else why not)
     void (*log)(bool warning, const char* text) = nullptr;  // the add-on's diagnostics log (only while recording)
 };
-inline std::atomic<const Binding*> g_binding{nullptr};
 
 // One pass's observations.
 struct Pass {
@@ -128,4 +123,4 @@ private:
     std::int64_t pending_ = 0, pending_since_ = 0, pending_reads_ = 0, prev_qpc_ = 0;
 };
 
-}  // namespace fw::adapters::xray_capture
+}  // namespace fw::adapters::mouse_capture

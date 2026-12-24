@@ -7,6 +7,7 @@
 
 #include "addon/adapters/xray_input.hpp"
 #include "addon/adapters/toolkit/mouse_capture.hpp"
+#include "addon/adapters/toolkit/mouse_observer.hpp"
 #include "addon/diag.hpp"
 #include "addon/input_feed.hpp"
 
@@ -28,6 +29,8 @@ Table g_tables[2];  // (the A and W devices' tables; the same one twice is kept 
 std::atomic<int> g_table_count{0};
 std::once_flag g_once;
 const char* g_result = "not installed";
+
+mouse_capture::EngineReads g_engine;  // (E030: the engine's reads, counted for the judge of who holds the mouse)
 
 LONG64 qpc() { LARGE_INTEGER q; QueryPerformanceCounter(&q); return q.QuadPart; }
 
@@ -92,12 +95,12 @@ HRESULT STDMETHODCALLTYPE get_device_data(void* self, DWORD cb, DIDEVICEOBJECTDA
     }
     if (hr != DI_OK && hr != DI_BUFFEROVERFLOW) {
         g_reads.invalid = true;
-        xray_capture::note_engine_read(qpc(), hr, 0, 0);  // (E030: the engine's mouse not acquired, or lost)
+        mouse_capture::note_engine_read(g_engine, qpc(), hr, 0, 0);  // (E030: the engine's mouse not acquired, or lost)
         return hr;
     }
     long dx = 0, dy = 0;
     sum_read(cb, od, *inout, dx, dy);
-    xray_capture::note_engine_read(qpc(), hr, dx, dy);  // (E030: the engine received its mouse - toolkit/mouse_capture.hpp)
+    mouse_capture::note_engine_read(g_engine, qpc(), hr, dx, dy);  // (E030: the engine received its mouse - toolkit/mouse_capture.hpp)
     if (input_feed::observe_reads()) note_read(self, cb, dx, dy, hr == DI_BUFFEROVERFLOW);
     else { g_read_device.Reset(); g_reads = {}; }
     return hr;
@@ -121,7 +124,7 @@ void take_table(void** table) {
     g_table_count.store(n + 1, std::memory_order_release);  // (known before the hooks can be reached)
     if (patch(table, kSlotData, reinterpret_cast<void*>(&get_device_data))) {
         g_result = nullptr;
-        xray_capture::g_engine.hooked.store(true, std::memory_order_relaxed);
+        g_engine.hooked.store(true, std::memory_order_relaxed);
     }
 }
 
@@ -151,17 +154,15 @@ void do_install() {
     if (g_result) g_result = g_table_count.load() == 0 ? "no DirectInput mouse device could be made" : "buffered mouse hook failed";
 }
 
-// E030: what the foreground mouse observer's judge of the engine's mouse (toolkit/mouse_capture.hpp, judged in toolkit/mouse_observer.cpp, which
-// is built without ReShade for its own tests) takes from here: the switch, this hook on the engine's reads, and the log.
+// E030: what the judge of who holds the mouse (toolkit/mouse_capture.hpp) takes from here: the switch, this hook on the engine's reads, and
+// the log.
 bool capture_enabled() {
     char value[8] = {};
     size_t size = sizeof(value);
     return !(reshade::get_config_value(nullptr, "FrameWarp", "XRayInputCapture", value, &size) && value[0] == '0');
 }
 void capture_log(bool warning, const char* text) { diag_log(warning ? reshade::log::level::warning : reshade::log::level::info, text); }
-const xray_capture::Binding g_capture_binding{&capture_enabled, &install, &capture_log};
-// (bound as the add-on loads: the observer is started only later, at a present)
-[[maybe_unused]] const bool g_capture_bound = (xray_capture::g_binding.store(&g_capture_binding, std::memory_order_release), true);
+const mouse_capture::Evidence g_evidence{"X-Ray", "XRayInputCapture", &g_engine, &capture_enabled, &install, &capture_log};
 
 }  // namespace
 
@@ -169,6 +170,8 @@ const char* install() {
     std::call_once(g_once, do_install);
     return g_result;
 }
+
+const char* install_mouse() { return mouse_observer::install(g_evidence); }
 
 Reads take_reads(bool peek) {
     std::lock_guard lock(g_reads_mutex);

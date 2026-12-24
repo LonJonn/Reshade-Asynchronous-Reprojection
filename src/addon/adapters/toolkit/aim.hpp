@@ -1,5 +1,8 @@
 #pragma once
 // The mouse and the aim, as plain values: the exact turn per count, when it was read, what waits unread, and the turn made of it.
+//
+// Units: counts are the mouse's own, radians an engine's aim. Signs are the engine's: a gain is negative where a count down (or right)
+// lowers the angle. Times are QueryPerformanceCounter's ticks.
 #include "addon/adapters/toolkit/view.hpp"
 #include "shared/input_feed.hpp"
 #include <algorithm>
@@ -9,8 +12,8 @@
 
 namespace fw::adapters::toolkit {
 
-// Radians of aim per count, one axis, from the engine itself: the change of the aim over the counts it took in the same view. The game
-// turns by an exact number per count (no smoothing), so two measurements that agree are the gain, and one that does not is either
+// Radians of aim per count, one axis, from the engine itself: the change of the aim over the counts it took in the same view. For a game that
+// turns by an exact number per count (no smoothing): two measurements that agree are the gain, and one that does not is either
 // something else moving the aim (recoil) or a new gain on its way (a scope): the old one is kept for that one view, then none until two
 // agree again. Counts that move nothing: the game is not listening (a menu) - none, until one moves it as measured.
 class ExactGain {
@@ -38,7 +41,7 @@ private:
     bool listening_ = false;
 };
 
-// The pitch the aim has and the camera not yet: the camera shows the aim's pitch of the view before (nearly always), or this one's.
+// For an engine whose camera takes over the aim's pitch a view late: the pitch the aim has and the camera not yet. The camera shows the aim's pitch of the view before (nearly always), or this one's.
 // Whatever else holds them apart - sway, recoil - is left as it is. Degrees in, radians out.
 inline double pending_pitch(double camera, double aim, double aim_before) {
     const double change = wrapped_degrees(aim - aim_before);

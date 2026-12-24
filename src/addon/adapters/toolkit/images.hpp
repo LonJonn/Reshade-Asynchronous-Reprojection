@@ -1,5 +1,8 @@
 #pragma once
-// The engine's views against the images that show them, as plain values.
+// The engine's views against the images that show them, as plain values. An image's camera is what the game hands an upscaler (Streamline's
+// constants): it comes later than the view, on another thread, in the same order.
+//
+// The axes are compared as they are: both must be in the engine's world axes (Streamline's constants are the game's own).
 #include "addon/adapters/host_logic.hpp"
 #include "addon/adapters/toolkit/view.hpp"
 #include "shared/input_feed.hpp"

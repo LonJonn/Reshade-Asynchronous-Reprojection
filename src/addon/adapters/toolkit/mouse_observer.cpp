@@ -1,4 +1,4 @@
-// The X-Ray adapter's foreground mouse: see toolkit/mouse_observer.hpp.
+// The foreground mouse observer: see mouse_observer.hpp.
 #include <windows.h>
 #include "addon/game_cost.hpp"
 
@@ -11,7 +11,7 @@
 #include <mutex>
 #include <vector>
 
-namespace fw::adapters::xray_mouse {
+namespace fw::adapters::mouse_observer {
 namespace {
 
 using fgmouse::Channel;
@@ -33,7 +33,8 @@ std::atomic<bool> g_accept_sink{false};
 // E030: whether the engine holds the mouse (toolkit/mouse_capture.hpp), judged on the maintenance thread and published for the
 // presenter (shared/game_input.hpp). The state is made with the channel and, like it, never released while the process lives.
 gameinput::State* g_capture = nullptr;
-bool g_capture_enabled = true;        // ([FrameWarp] XRayInputCapture=0: off - read once, at install)
+const mouse_capture::Evidence* g_evidence = nullptr;  // (the adapter's, if it has any - set once, before the maintenance thread starts)
+bool g_capture_enabled = true;        // (its switch: read once, at install)
 const char* g_capture_hook = "not installed";  // (the engine's reads observed: nullptr, else why not)
 std::atomic<std::int64_t> g_raw_counts{0};     // the game's raw mouse movement observed (|dx| + |dy|), for the judge
 
@@ -158,33 +159,34 @@ struct CaptureLog {
 };
 
 void capture_log(const char* text, bool warning = false) {
-    const xray_capture::Binding* b = xray_capture::g_binding.load(std::memory_order_acquire);
-    if (b && b->log) b->log(warning, text);
+    if (g_evidence && g_evidence->log) g_evidence->log(warning, text);
 }
+const char* engine_name() { return g_evidence ? g_evidence->engine : ""; }
 
-void capture_pass(xray_capture::CaptureJudge& judge, CaptureLog& cl, bool registration, LONG reg_flags) {
+void capture_pass(mouse_capture::CaptureJudge& judge, CaptureLog& cl, bool registration, LONG reg_flags) {
     gameinput::State* s = g_capture;
     if (!s) return;
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
-    xray_capture::Pass p;
+    mouse_capture::Pass p;
     p.qpc = qpc();
     p.freq = f.QuadPart;
     p.enabled = g_capture_enabled;
-    p.hooked = xray_capture::g_engine.hooked.load(std::memory_order_relaxed);
+    static const mouse_capture::EngineReads none;
+    const mouse_capture::EngineReads& e = g_evidence && g_evidence->reads ? *g_evidence->reads : none;
+    p.hooked = e.hooked.load(std::memory_order_relaxed);
     const HWND fg = GetForegroundWindow();
     DWORD pid = 0;
     p.foreground = fg && GetWindowThreadProcessId(fg, &pid) && pid == GetCurrentProcessId();
     p.minimized = p.foreground && IsIconic(fg);
     p.registration = registration;
     p.raw_counts = g_raw_counts.load(std::memory_order_relaxed);
-    const auto& e = xray_capture::g_engine;
     p.reads = e.reads.load(std::memory_order_acquire);
     p.ok_qpc = e.ok_qpc.load(std::memory_order_relaxed);
     p.failures = e.failures.load(std::memory_order_acquire);
     p.fail_qpc = e.fail_qpc.load(std::memory_order_relaxed);
     p.counts = e.counts.load(std::memory_order_relaxed);
-    const xray_capture::CaptureJudge::Result r = judge.judge(p);
+    const mouse_capture::CaptureJudge::Result r = judge.judge(p);
 
     // (the evidence beside the verdict: the Windows cursor and its clip as the game's process sees them - what the engine's
     // activation sets: hidden, clipped to the window)
@@ -232,7 +234,7 @@ void capture_pass(xray_capture::CaptureJudge& judge, CaptureLog& cl, bool regist
     // change held back is logged at a later pass if it lasts)
     const bool claim_changed = (r.capture == gameinput::kCaptureEngine) != (cl.capture == gameinput::kCaptureEngine);
     if ((r.capture != cl.capture || r.why != cl.why) && (claim_changed || tick - cl.logged_at >= 500)) {
-        std::snprintf(text, sizeof text, "FrameWarp: X-Ray input capture - %s%s | %s",
+        std::snprintf(text, sizeof text, "FrameWarp: %s input capture - %s%s | %s", engine_name(),
                       r.capture == gameinput::kCaptureEngine ? "the engine holds the mouse: a visible Windows cursor does not close the "
                                                                "mouse gate"
                                                              : "not claimed, the Windows cursor decides: ",
@@ -245,9 +247,9 @@ void capture_pass(xray_capture::CaptureJudge& judge, CaptureLog& cl, bool regist
     // the engine's activation (hide, clip to the window) is in effect)
     const LONG showing = cursor < 0 ? -1 : (cursor & CURSOR_SHOWING) ? 1 : 0;
     if (p.foreground && showing != cl.cursor && tick - cl.cursor_at >= 1000) {
-        std::snprintf(text, sizeof text, "FrameWarp: X-Ray input capture - Windows cursor %s with the game in the foreground (clip %ld,%ld-%ld,%ld, "
+        std::snprintf(text, sizeof text, "FrameWarp: %s input capture - Windows cursor %s with the game in the foreground (clip %ld,%ld-%ld,%ld, "
                       "game client area %ld,%ld-%ld,%ld) | %s | %s",
-                      showing < 0 ? "unknown" : showing ? "SHOWING" : "hidden", clip.left, clip.top, clip.right, clip.bottom, client.left,
+                      engine_name(), showing < 0 ? "unknown" : showing ? "SHOWING" : "hidden", clip.left, clip.top, clip.right, clip.bottom, client.left,
                       client.top, client.right, client.bottom,
                       r.capture == gameinput::kCaptureEngine ? "the engine holds the mouse" : gameinput::why_text(r.why), evidence);
         capture_log(text);
@@ -258,7 +260,7 @@ void capture_pass(xray_capture::CaptureJudge& judge, CaptureLog& cl, bool regist
     }
     if (tick - cl.summary_at >= 30000) {
         if (cl.summary_at) {
-            std::snprintf(text, sizeof text, "FrameWarp: X-Ray input capture - %lld of %lld passes claimed in the last 30 s | %s",
+            std::snprintf(text, sizeof text, "FrameWarp: %s input capture - %lld of %lld passes claimed in the last 30 s | %s", engine_name(),
                           static_cast<long long>(cl.captured), static_cast<long long>(cl.passes), evidence);
             capture_log(text);
         }
@@ -269,7 +271,7 @@ void capture_pass(xray_capture::CaptureJudge& judge, CaptureLog& cl, bool regist
 
 DWORD WINAPI maintain(void*) {
     Hooked h;
-    xray_capture::CaptureJudge judge;
+    mouse_capture::CaptureJudge judge;
     CaptureLog capture_log_state;
     ULONGLONG retry_at = 0;  // (a refused hook is tried again after a while, not every pass)
     DWORD refused_tid = 0;
@@ -359,39 +361,36 @@ void make_capture_state() {
     g_capture = st;  // (the mapping's handle is kept open for the process's life)
 }
 
-// E030: the switch and the hook on the engine's mouse reads, from the add-on's ReShade side (xray_input.cpp) - once; absent (the
-// tests' builds), the reads are not observed and nothing is claimed.
-void bind_capture() {
+// E030: the adapter's switch and hook on the engine's mouse reads - once; without evidence the reads are not observed and nothing is claimed.
+void bind_capture(const mouse_capture::Evidence* b) {
     static bool bound = false;
     if (bound) return;
     bound = true;
-    const xray_capture::Binding* b = xray_capture::g_binding.load(std::memory_order_acquire);
+    g_evidence = b;
     g_capture_enabled = !b || !b->enabled || b->enabled();
     if (!b || !b->install_reads) g_capture_hook = "not available in this build";
     else if (g_capture_enabled) g_capture_hook = b->install_reads();
     else g_capture_hook = "switched off";
     char text[240];
     if (!g_capture_enabled)
-        std::snprintf(text, sizeof text, "FrameWarp: X-Ray input capture - switched off (XRayInputCapture=0): the Windows cursor alone "
-                      "decides the mouse gate");
+        std::snprintf(text, sizeof text, "FrameWarp: %s input capture - switched off (%s=0): the Windows cursor alone decides the mouse gate",
+                      engine_name(), b->switch_key);
     else if (g_capture_hook)
-        std::snprintf(text, sizeof text, "FrameWarp: X-Ray input capture - the engine's mouse reads not observed (%s): nothing claimed, "
-                      "the Windows cursor decides", g_capture_hook);
+        std::snprintf(text, sizeof text, "FrameWarp: %s input capture - the engine's mouse reads not observed (%s): nothing claimed, "
+                      "the Windows cursor decides", engine_name(), g_capture_hook);
     else
-        std::snprintf(text, sizeof text, "FrameWarp: X-Ray input capture - the engine's mouse reads observed (passed on unchanged), "
-                      "judged every %u ms with the foreground and the game's raw mouse", kMaintainMs);
+        std::snprintf(text, sizeof text, "FrameWarp: %s input capture - the engine's mouse reads observed (passed on unchanged), "
+                      "judged every %u ms with the foreground and the game's raw mouse", engine_name(), kMaintainMs);
     capture_log(text, g_capture_enabled && g_capture_hook != nullptr);
 }
 
-}  // namespace
-
-const char* install() {
+const char* start(const mouse_capture::Evidence* evidence) {
     std::lock_guard lock(g_mutex);
     if (g_thread && WaitForSingleObject(g_thread, 0) == WAIT_OBJECT_0) { CloseHandle(g_thread); g_thread = nullptr; }  // (a removal that timed out)
     if (g_thread) return g_result;
     if (const char* error = make_channel()) return g_result = error;
     make_capture_state();
-    bind_capture();
+    bind_capture(evidence);
     if (!g_stop) g_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!g_stop) return g_result = "no stop event";
     ResetEvent(g_stop);
@@ -400,6 +399,11 @@ const char* install() {
     SetThreadPriority(g_thread, THREAD_PRIORITY_BELOW_NORMAL);
     return g_result = nullptr;
 }
+
+}  // namespace
+
+const char* install() { return start(nullptr); }
+const char* install(const mouse_capture::Evidence& evidence) { return start(&evidence); }
 
 void remove() {
     std::lock_guard lock(g_mutex);
@@ -419,4 +423,4 @@ const gameinput::State* capture_state() { return g_capture; }
 
 void set_accept_background_for_tests(bool accept) { g_accept_sink.store(accept, std::memory_order_relaxed); }
 
-}  // namespace fw::adapters::xray_mouse
+}  // namespace fw::adapters::mouse_observer
