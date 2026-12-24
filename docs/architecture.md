@@ -47,7 +47,7 @@ With no usable scene depth, only camera rotation can be reprojected. Data source
 
 The display clock uses the active display mode and DXGI statistics. Automatic present lead adjusts when rendering starts to meet refreshes. Neither queue priority nor a fixed amount of GPU work guarantees a particular refresh rate under all game loads.
 
-The D3D11/D3D12 frame cap in [frame_cap.cpp](../src/addon/frame_cap.cpp) normally paces the game to reduce queueing. It stands aside for Reflex and frame generation. When GPU-bound, it instead limits queue depth by waiting for the preceding game frame's fence, with a bounded wait; `QueueLimit=0` disables that fallback. The add-on filters present callbacks to those associated with a ReShade game frame.
+The D3D11/D3D12 frame cap in [frame_cap.cpp](../src/addon/frame_cap.cpp) normally paces the game to reduce queueing. It stands aside for Reflex and frame generation. With DLSS frame generation the queue is not on the GPU but in the game: its presents wait for frame generation's pacing and frames start up to two early behind them, so [frame_hold.hpp](../src/addon/frame_hold.hpp) (same setting) holds the game's thread at `slReflexSleep`, before it reads its input, until the last frame's camera went to the upscaler - what the game does by itself without frame generation. When GPU-bound, it instead limits queue depth by waiting for the preceding game frame's fence, with a bounded wait; `QueueLimit=0` disables that fallback. The add-on filters present callbacks to those associated with a ReShade game frame.
 
 ## Warp and image handling
 

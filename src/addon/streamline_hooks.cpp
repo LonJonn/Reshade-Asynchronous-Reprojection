@@ -1,4 +1,5 @@
 #include "addon/streamline_hooks.hpp"
+#include "addon/frame_hold.hpp"
 #include "addon/frame_points.hpp"
 #include "addon/sl_read.hpp"
 #include "addon/ui_probe.hpp"
@@ -32,7 +33,8 @@ using MarkerFn = int (*)(std::uint32_t, const void*);
 using EvaluateFeatureFn = int (*)(std::uint32_t, const void*, const void**, std::uint32_t, void*);
 
 Producer* g_producer = nullptr;
-InlineHook g_constants_hook, g_tag_hook, g_tag_frame_hook, g_marker_hook, g_evaluate_hook;
+InlineHook g_constants_hook, g_tag_hook, g_tag_frame_hook, g_marker_hook, g_evaluate_hook, g_sleep_hook;
+FrameHold g_hold;  // (frame_hold.hpp)
 // The upscaler's output tagged for a frame: DLSS writes it during slEvaluateFeature, so it is copied
 // right after that call, not when tagged.
 struct PendingOutput { std::uint64_t frame = 0; ID3D12Resource* resource = nullptr; std::uint32_t state = 0, ext[4] = {}; };
@@ -98,6 +100,7 @@ int hk_set_constants(const void* values, const void* frame, const void* viewport
     if (g_producer && read_frame_token(frame, &id)) {
         g_current_frame = id;
         g_last_constants_qpc = qpc_now();
+        g_hold.reached(id);
         if (auto* s = stats()) ++s->constants_calls;
         Camera cam{};
         int base = g_constants_base;
@@ -366,13 +369,36 @@ int hk_evaluate(std::uint32_t feature, const void* frame, const void** inputs, s
     return result;
 }
 
+// (with frame generation's pictures taken in, and only where the user has "Prevent GPU queueing" on)
+bool hold_on() {
+    const auto* sh = g_producer ? g_producer->shared() : nullptr;
+    return sh && sh->settings.enabled && sh->settings.frame_cap && g_producer->generation_active();
+}
+
+// Result slReflexSleep(const FrameToken&): the game's thread, before a frame's clock and input
+int hk_reflex_sleep(const void* frame) {
+    g_hold.at_sleep(hold_on());
+    return reinterpret_cast<int (*)(const void*)>(g_sleep_hook.original())(frame);
+}
+
 int hk_marker(std::uint32_t marker, const void* frame) {
     std::uint32_t id = 0;
     if (g_producer && read_frame_token(frame, &id)) {
         if (auto* s = stats()) { ++s->marker_calls; if (marker < 16) ++s->marker_counts[marker]; }
         if (marker <= kPresentEnd) frame_points::at(static_cast<frame_points::Point>(marker), id);
-        if (marker == kSimulationStart) g_producer->on_sim_start(id, qpc_now());
-        else if (marker == kPresentStart) g_producer->on_present_marker(id);
+        if (marker == kSimulationStart) {
+            g_hold.at_start(id, hold_on());
+            if (g_hold.frames() >= 600 && g_producer->log_line) {
+                const FrameHold::Report r = g_hold.take_report();
+                char text[240];
+                std::snprintf(text, sizeof(text), "FrameWarp: frame generation's queue - %u of %u frames started later, once the one before was at the upscaler: %.1f ms on average, %u given up on (%s)",
+                              r.held, r.frames, r.held ? r.ms / r.held : 0.0, r.given_up, g_sleep_hook.installed() ? "at Reflex's sleep" : "at the frame's start");
+                g_producer->log_line(text);
+            }
+            g_producer->on_sim_start(id, qpc_now());
+        }
+        else if (marker <= kPresentEnd && marker != kPresentStart && g_producer->generation_active()) push_event(g_producer->shared(), kEvMarker, id, marker);
+        if (marker == kPresentStart) g_producer->on_present_marker(id);
         else if (marker == kRenderSubmitStart) g_producer->on_render_submit(id);
     }
     return reinterpret_cast<MarkerFn>(g_marker_hook.original())(marker, frame);
@@ -394,6 +420,8 @@ void try_hook_pcl() {
     }
     if (g_marker_hook.install(fn, reinterpret_cast<void*>(&hk_marker))) {
         if (auto* s = stats()) { s->pcl_hooked = 1; s->hooks_installed |= 8; }
+        void* sleep = nullptr;
+        if (get(3, "slReflexSleep", sleep) == 0 && sleep) g_sleep_hook.install(sleep, reinterpret_cast<void*>(&hk_reflex_sleep));  // (else held at the marker)
     } else if (g_producer) {
         g_producer->set_message(("PCL marker hook: " + g_marker_hook.error()).c_str());
     }
@@ -419,6 +447,7 @@ bool streamline_depth_recent() {
     const std::int64_t last = g_last_depth_qpc.load();
     return last && qpc_now() - last < f.QuadPart;
 }
+float streamline_frame_hold_ms() { return g_hold.active() ? g_hold.held_ms() : -1.0f; }
 std::uint64_t streamline_current_frame() { return g_current_frame.load(); }
 bool streamline_no_camera_recent() {
     LARGE_INTEGER f; QueryPerformanceFrequency(&f);

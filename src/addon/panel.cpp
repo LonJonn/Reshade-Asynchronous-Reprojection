@@ -350,12 +350,15 @@ void Panel::feel() {
     if (ImGui::Checkbox("Prevent GPU queueing", &cap)) s.frame_cap = cap;
     hint("Not a frame rate limit you set: FrameWarp finds by itself the rate the game's GPU sustains and holds the game just "
          "below it, so no frame waits in the GPU's queue and the game reads input later (what NVIDIA Reflex does). Stands "
-         "aside by itself while the game's Reflex is on; while the GPU is the limit it holds the game to one frame queued instead "
+         "aside by itself while the game's Reflex is on, but with the game's DLSS frame generation starts each frame only once the "
+         "one before is through the game's own queue; while the GPU is the limit it holds the game to one frame queued instead "
          "(holding it to a rate would only cost frames). Remembered per game.");
     if (cap) {
         const fw::FrameCapStatus st = fw::frame_cap_status();
         ImGui::Indent(ImGui::GetFrameHeight());
-        if (st.reflex)
+        if (const float held = fw::streamline_frame_hold_ms(); held >= 0.0f)
+            ImGui::TextDisabled("Frame generation: each frame starts %.1f ms later, so none waits in the game's queue", held);
+        else if (st.reflex)
             ImGui::TextDisabled("Off: the game's Reflex is on");
         else if (st.gpu_bound)
             ImGui::TextDisabled("The GPU is the limit: one frame queued at most | game %.1f fps, GPU done %.1f ms after present",

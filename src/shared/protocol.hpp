@@ -11,7 +11,7 @@ inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); re
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
 constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
-constexpr std::uint32_t kVersion = 120;  // 120: E070, Shared::drawn_over. 119: E070, Settings::show_generated. 118: E070, the pictures the game's frame generation makes (kGen0, SlotMeta::generated). 117: E065, Settings::hold_menus. 116: E064: PresenterStatus::fill_state, viewmodel_mask 2. 115: E062: Shared::game_play. 114: E049, Settings::fill_behind. 113: E056, CameraUpdate::aim_qpc. 112: E048, PredictFeed::ahead_ms. 111: E038, NVIDIA-only layout. 110 was used by E042/E043.
+constexpr std::uint32_t kVersion = 121;  // 121: E070, kEvMarker. 120: E070, Shared::drawn_over. 119: E070, Settings::show_generated. 118: E070, the pictures the game's frame generation makes (kGen0, SlotMeta::generated). 117: E065, Settings::hold_menus. 116: E064: PresenterStatus::fill_state, viewmodel_mask 2. 115: E062: Shared::game_play. 114: E049, Settings::fill_behind. 113: E056, CameraUpdate::aim_qpc. 112: E048, PredictFeed::ahead_ms. 111: E038, NVIDIA-only layout. 110 was used by E042/E043.
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -339,7 +339,8 @@ struct HookStats {
 // (frame: the effect runtime, extra: its back buffer), kEvSwapPresent per present ReShade sees (frame: the
 // swapchain, extra: its current back buffer).
 enum EventKind : std::uint32_t { kEvConstants = 1, kEvTag = 2, kEvSimStart = 3, kEvPresentMarker = 4, kEvPresent = 5, kEvPublished = 6,
-                                 kEvFrameGen = 7, kEvImage = 8, kEvSwapPresent = 9 };
+                                 kEvFrameGen = 7, kEvImage = 8, kEvSwapPresent = 9,
+                                 kEvMarker = 10 };  // (kEvMarker: the other Streamline markers - extra 1 simulation end, 2, 3 render submit start, end, 5 present end)
 struct TimelineEvent {
     std::int64_t qpc;
     std::uint32_t kind, tid;

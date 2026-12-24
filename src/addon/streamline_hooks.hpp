@@ -14,6 +14,7 @@ bool streamline_depth_recent();
 bool streamline_no_camera_recent();
 // The frame of the newest Streamline camera data.
 std::uint64_t streamline_current_frame();
+float streamline_frame_hold_ms();  // (frame_hold.hpp: how much later a frame starts, averaged; -1 not holding)
 // Asks Streamline which features are loaded (results go to HookStats). Call from the present thread.
 void probe_streamline_features();
 // Names for the UI.
