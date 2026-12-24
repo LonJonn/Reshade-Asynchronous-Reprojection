@@ -1703,8 +1703,9 @@ bool hh_sharpened(uint2 p) {
     }
     return m <= 0.5 * (brightest - darkest) + 1.0 / 255.0;
 }
-// Whether this game sharpens: most of what differs looks it. Else a HUD's odd pixel that looks it stays the HUD's.
-bool hh_sharpens() { return hh_counts_u.Load(12) * 2 > hh_counts_u.Load(8); }
+// Whether this game sharpens: an eighth of what differs looks it (S.T.A.L.K.E.R. 2: 36-74% sharpened, least with a quest on screen;
+// 0.2% with its sharpness at 0). Else a HUD's odd pixel that looks it stays the HUD's.
+bool hh_sharpens() { return hh_counts_u.Load(12) * 8 > hh_counts_u.Load(8); }
 bool hh_matches() { return (hh_counts_u.Load(8) - (hh_sharpens() ? hh_counts_u.Load(12) : 0)) * 2 < out_size.x * out_size.y; }
 [numthreads(1, 1, 1)] void cs_hudless_clear(uint3 id : SV_DispatchThreadID) { hh_counts_u.Store2(8, uint2(0, 0)); }
 [numthreads(8, 8, 1)] void cs_hudless_count(uint3 id : SV_DispatchThreadID) {

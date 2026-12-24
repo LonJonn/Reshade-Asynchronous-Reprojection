@@ -567,7 +567,8 @@ int main() {
         EXPECT(renderer.open_session(sh.producer_pid, sh.session, error), "open_session D: %s", error.c_str());
         renderer.set_ui_from_hudless(true);
         const auto letter = [](UINT x, UINT y) { return y >= 40 && y < 60 && x >= 100 && x < 180; };   // white, solid
-        const auto panel = [](UINT x, UINT y) { return y >= 80 && y < 120 && x >= 100 && x < 220; };   // black, half through
+        bool wide = false;  // (a HUD that outnumbers the sharpened pixels: a quest on screen did)
+        const auto panel = [&](UINT x, UINT y) { return (y >= 80 && y < 120 && x >= 100 && x < 220) || (wide && y >= 200); };   // black, half through
         const auto scenery = [](UINT x, UINT y, int c) { return 60 + int((x * 7 + y * 13) % 5) * 25 + c * 8; };  // (as grass: another value at each pixel)
         const auto sharpened = [&](UINT x, UINT y) { return (scenery(x, y, 0) - 110) / 5; };  // (at most 10 of 255; the same in every channel)
         const auto write = [&](ID3D12Resource* to, D3D12_RESOURCE_STATES state, auto value) {
@@ -601,9 +602,12 @@ int main() {
             gfence->SetEventOnCompletion(gval, gevent); WaitForSingleObject(gevent, 5000);
         };
         const int k = kColour == DXGI_FORMAT_R10G10B10A2_UNORM ? 4 : 1;
-        for (const bool sharp : {true, false}) {
+        for (const int kind : {0, 1, 2}) {
+            const bool sharp = kind != 1;
+            wide = kind == 2;
+            const char* name = wide ? "sharpened under a wide HUD" : sharp ? "sharpened" : "not sharpened";
             const auto value = [&](UINT x, UINT y, int c) {
-                const int s = scenery(x, y, c) + (sharp ? sharpened(x, y) : 0);
+                const int s = scenery(x, y, c) + (sharp && (!wide || y < 120) ? sharpened(x, y) : 0);
                 return k * (letter(x, y) ? 250 : panel(x, y) ? s / 2 : s);
             };
             write(hudless.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, [&](UINT x, UINT y, int c) { return k * scenery(x, y, c); });
@@ -617,20 +621,20 @@ int main() {
             std::vector<std::uint16_t> scene, layer;
             std::uint32_t w = 0, h = 0;
             EXPECT(renderer.read_back(19, scene, w, h) && renderer.read_back(26, layer, w, h) && w == W && h == H, "D: read back");
-            int specks = 0, letters = 0, faint = 0, soft = 0;
+            int specks = 0, letters = 0, faint = 0, soft = 0, panels = 0;
             for (UINT y = 2; y < H - 2; ++y) for (UINT x = 2; x < W - 2; ++x) {
                 const std::size_t i = (std::size_t(y) * W + x) * 4;
                 const float a = half_to_float(layer[i + 3]);
                 if (letter(x, y)) letters += a < 0.5f;
-                else if (panel(x, y)) faint += a < 0.3f;
+                else if (panel(x, y)) ++panels, faint += a < 0.3f;
                 else {
                     specks += a > 0;
                     soft += std::fabs(half_to_float(scene[i]) - float(value(x, y, 0)) / (k * 255.0f)) > 0.006f;
                 }
             }
             std::printf("D %s: %d scenery pixels in the HUD, %d of the letters and %d of the panel not in it, %d scenery pixels not as in the frame\n",
-                        sharp ? "sharpened" : "not sharpened", specks, letters, faint, soft);
-            EXPECT(!specks && !letters && faint * 50 < 40 * 120 && !soft, "D: the HUD and the scenery told apart (%s)", sharp ? "sharpened" : "not");
+                        name, specks, letters, faint, soft);
+            EXPECT(!specks && !letters && faint * 50 < panels && !soft, "D: the HUD and the scenery told apart (%s)", name);
         }
     }
 
