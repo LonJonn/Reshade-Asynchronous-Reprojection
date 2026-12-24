@@ -4,7 +4,7 @@
 #include "addon/adapters/host_logic.hpp"
 #include "addon/adapters/rtti.hpp"
 #include "addon/adapters/xray.hpp"
-#include "addon/adapters/stalker2_first_person.hpp"
+#include "addon/adapters/toolkit/first_person.hpp"
 #include "addon/adapters/xray_view_layout.hpp"
 #include "addon/input_feed.hpp"
 #include "addon/ui_layer_aside.hpp"

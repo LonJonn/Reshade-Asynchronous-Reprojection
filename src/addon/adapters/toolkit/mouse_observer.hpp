@@ -35,7 +35,7 @@ void remove();
 // The channel (nullptr before install): the observer's half and the presenter's decision, for the panel.
 const fgmouse::Channel* channel();
 
-// E030: whether the engine holds the mouse (xray_input_capture.hpp), judged on the maintenance thread at every pass and published
+// E030: whether the engine holds the mouse (toolkit/mouse_capture.hpp), judged on the maintenance thread at every pass and published
 // for the presenter's mouse gate (shared/game_input.hpp); nullptr before install. [FrameWarp] XRayInputCapture=0 switches the claim
 // off (the Windows cursor alone decides again, and the engine's reads are not hooked for it); the foreground, registration and
 // Windows cursor evidence is still published and logged.

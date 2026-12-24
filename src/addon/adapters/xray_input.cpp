@@ -6,7 +6,7 @@
 #include <dinput.h>
 
 #include "addon/adapters/xray_input.hpp"
-#include "addon/adapters/xray_input_capture.hpp"
+#include "addon/adapters/toolkit/mouse_capture.hpp"
 #include "addon/diag.hpp"
 #include "addon/input_feed.hpp"
 
@@ -97,7 +97,7 @@ HRESULT STDMETHODCALLTYPE get_device_data(void* self, DWORD cb, DIDEVICEOBJECTDA
     }
     long dx = 0, dy = 0;
     sum_read(cb, od, *inout, dx, dy);
-    xray_capture::note_engine_read(qpc(), hr, dx, dy);  // (E030: the engine received its mouse - xray_input_capture.hpp)
+    xray_capture::note_engine_read(qpc(), hr, dx, dy);  // (E030: the engine received its mouse - toolkit/mouse_capture.hpp)
     if (input_feed::observe_reads()) note_read(self, cb, dx, dy, hr == DI_BUFFEROVERFLOW);
     else { g_read_device.Reset(); g_reads = {}; }
     return hr;
@@ -151,7 +151,7 @@ void do_install() {
     if (g_result) g_result = g_table_count.load() == 0 ? "no DirectInput mouse device could be made" : "buffered mouse hook failed";
 }
 
-// E030: what the foreground mouse observer's judge of the engine's mouse (xray_input_capture.hpp, judged in xray_mouse.cpp, which
+// E030: what the foreground mouse observer's judge of the engine's mouse (toolkit/mouse_capture.hpp, judged in toolkit/mouse_observer.cpp, which
 // is built without ReShade for its own tests) takes from here: the switch, this hook on the engine's reads, and the log.
 bool capture_enabled() {
     char value[8] = {};

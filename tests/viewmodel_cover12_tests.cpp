@@ -7,7 +7,7 @@
 //     through the game's own mark, as they are and with walls, a post or a body put in as near as the weapon.
 //   viewmodel_cover12_tests [folder]: the probe files stay there, for tools/fp_probe_report.py.
 #include "addon/adapters/plane_source.hpp"
-#include "addon/adapters/stalker2_first_person.hpp"
+#include "addon/adapters/toolkit/first_person.hpp"
 #include "addon/fp_capture.hpp"
 #include <dxgi1_6.h>
 #include <d3d12sdklayers.h>

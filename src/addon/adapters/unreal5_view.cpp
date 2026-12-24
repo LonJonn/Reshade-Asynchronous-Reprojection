@@ -1,9 +1,9 @@
-// The S.T.A.L.K.E.R. 2 adapter's live side: see stalker2_view.hpp.
-#include "addon/adapters/stalker2_view.hpp"
+// The S.T.A.L.K.E.R. 2 adapter's live side: see unreal5_view.hpp.
+#include "addon/adapters/unreal5_view.hpp"
 #include "addon/adapters/rtti.hpp"
-#include "addon/adapters/stalker2_turn.hpp"
-#include "addon/adapters/xray_input_capture.hpp"
-#include "addon/adapters/xray_mouse.hpp"
+#include "addon/adapters/toolkit/turn.hpp"
+#include "addon/adapters/toolkit/mouse_capture.hpp"
+#include "addon/adapters/toolkit/mouse_observer.hpp"
 #include "addon/adapters/xray_view_math.hpp"
 #include "addon/diag.hpp"
 #include "addon/frame_points.hpp"

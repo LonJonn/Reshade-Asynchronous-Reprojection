@@ -1,9 +1,9 @@
-// The X-Ray adapter's foreground mouse: see xray_mouse.hpp.
+// The X-Ray adapter's foreground mouse: see toolkit/mouse_observer.hpp.
 #include <windows.h>
 #include "addon/game_cost.hpp"
 
-#include "addon/adapters/xray_mouse.hpp"
-#include "addon/adapters/xray_input_capture.hpp"
+#include "addon/adapters/toolkit/mouse_observer.hpp"
+#include "addon/adapters/toolkit/mouse_capture.hpp"
 
 #include <atomic>
 #include <cstdio>
@@ -30,7 +30,7 @@ std::atomic<DWORD> g_writer{0};       // the hooked thread: the only one whose r
 std::atomic<int> g_in_hook{0};        // hook calls writing now (a re-hook waits for them: one writer at a time)
 std::atomic<bool> g_accept_sink{false};
 
-// E030: whether the engine holds the mouse (xray_input_capture.hpp), judged on the maintenance thread and published for the
+// E030: whether the engine holds the mouse (toolkit/mouse_capture.hpp), judged on the maintenance thread and published for the
 // presenter (shared/game_input.hpp). The state is made with the channel and, like it, never released while the process lives.
 gameinput::State* g_capture = nullptr;
 bool g_capture_enabled = true;        // ([FrameWarp] XRayInputCapture=0: off - read once, at install)
@@ -147,7 +147,7 @@ void unhook(Hooked& h) {
     InterlockedExchange(&g_channel->thread_id, 0);
 }
 
-// E030: one judgement of who holds the mouse (xray_input_capture.hpp), published for the presenter, and the evidence logged when
+// E030: one judgement of who holds the mouse (toolkit/mouse_capture.hpp), published for the presenter, and the evidence logged when
 // the verdict changes, when the Windows cursor shows or hides while the game is in the foreground, and every 30 s.
 struct CaptureLog {
     LONG capture = -1, why = -1;   // last logged

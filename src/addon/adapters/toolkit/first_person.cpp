@@ -1,4 +1,4 @@
-#include "addon/adapters/stalker2_first_person.hpp"
+#include "addon/adapters/toolkit/first_person.hpp"
 #include "addon/adapters/host_logic.hpp"
 #include <algorithm>
 #include <cmath>

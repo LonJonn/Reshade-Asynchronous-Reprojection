@@ -8,7 +8,7 @@
 //   function `or byte [rcx+offset], mask` instead of the offset.
 // So offsets are looked up by name, not written down here. Seven functions are told by their first bytes, each required exactly once; the
 // function table is read from the constructor of UGSCLocalPlayer, and must hold the view's three in the slots expected. The other three
-// are how a mesh's place reaches the renderer (stalker2_turn.hpp): their bytes hold the few offsets no property names, and each must
+// are how a mesh's place reaches the renderer (toolkit/turn.hpp): their bytes hold the few offsets no property names, and each must
 // refer to the next.
 #include "addon/adapters/adapter.hpp"
 #include "addon/adapters/host_logic.hpp"

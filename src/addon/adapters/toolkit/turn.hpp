@@ -1,9 +1,9 @@
 #pragma once
 // The S.T.A.L.K.E.R. 2 view turn's rules, as plain values so the tests can run them (tests/stalker2_turn_tests.cpp); its live side is
-// stalker2_view.cpp.
+// unreal5_view.cpp.
 //
 // Unreal's axes: x forward, y right, z up, centimetres; yaw grows from x towards y, pitch from the horizon up.
-#include "addon/adapters/stalker2_engine.hpp"
+#include "addon/adapters/unreal5_engine.hpp"
 #include "shared/input_feed.hpp"
 #include <algorithm>
 #include <cmath>

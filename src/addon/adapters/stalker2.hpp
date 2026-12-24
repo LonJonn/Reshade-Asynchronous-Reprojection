@@ -3,11 +3,11 @@
 //
 // The game hands over its exact camera and HUD-less picture through Streamline: neither is offered again here (no kCapDirectCamera,
 // no kCapHud). What the adapter gives (docs/game-adapters.md "S.T.A.L.K.E.R. 2"):
-// - kCapForegroundMouse: the game's own raw mouse input, observed (stalker2_view.hpp).
-// - kCapInputFeed, kCapViewTurn: the predictive view, the hands and weapon turned with it (stalker2_view.hpp; off until switched on).
-// - kCapFirstPerson: the hands and weapon, told from the frame's planes and not from draws (stalker2_first_person.hpp).
+// - kCapForegroundMouse: the game's own raw mouse input, observed (unreal5_view.hpp).
+// - kCapInputFeed, kCapViewTurn: the predictive view, the hands and weapon turned with it (unreal5_view.hpp; off until switched on).
+// - kCapFirstPerson: the hands and weapon, told from the frame's planes and not from draws (toolkit/first_person.hpp).
 #include "addon/adapters/adapter.hpp"
-#include "addon/adapters/stalker2_first_person.hpp"
+#include "addon/adapters/toolkit/first_person.hpp"
 
 namespace fw::adapters {
 

@@ -1,4 +1,4 @@
-// The X-Ray adapter's foreground mouse observer (addon/adapters/xray_mouse.cpp, E022) on real Windows, in this process standing in
+// The X-Ray adapter's foreground mouse observer (addon/adapters/toolkit/mouse_observer.cpp, E022) on real Windows, in this process standing in
 // for the game: a "game" thread registers raw mouse input on a hidden window of its own and pumps its messages (peeking first, as
 // many games do); the observer must find that registration by itself, hook only that thread, and see exactly the reports the
 // window sees - no more (a peek is never counted), no fewer, with the same counts - while the window still reads every report
@@ -11,13 +11,13 @@
 // the foreground), so the observer is told to accept background reports here (set_accept_background_for_tests) - in the game only
 // RIM_INPUT is written.
 //
-// E030: the judge of whether the X-Ray engine holds the mouse (addon/adapters/xray_input_capture.hpp) on recorded passes, the
+// E030: the judge of whether the X-Ray engine holds the mouse (addon/adapters/toolkit/mouse_capture.hpp) on recorded passes, the
 // presenter's mouse gate built on it (shared/game_input.hpp), and the observer publishing its verdict - never claimed here: the test
 // process is not the foreground and its build observes no engine reads.
 #include <windows.h>
 
-#include "addon/adapters/xray_input_capture.hpp"
-#include "addon/adapters/xray_mouse.hpp"
+#include "addon/adapters/toolkit/mouse_capture.hpp"
+#include "addon/adapters/toolkit/mouse_observer.hpp"
 #include "shared/game_input.hpp"
 
 #include <atomic>

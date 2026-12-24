@@ -14,7 +14,7 @@
 #include "addon/depth_choice.hpp"
 #include "addon/ui_probe.hpp"
 #include "addon/fp_probe.hpp"
-#include "addon/adapters/stalker2_first_person.hpp"
+#include "addon/adapters/toolkit/first_person.hpp"
 #include "addon/mv_probe.hpp"
 #include "addon/ui_layer.hpp"
 #include "addon/shader_scan.hpp"

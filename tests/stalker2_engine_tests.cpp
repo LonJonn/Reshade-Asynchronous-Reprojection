@@ -1,10 +1,10 @@
-// The S.T.A.L.K.E.R. 2 adapter's finding of the engine (addon/adapters/stalker2_engine.hpp) on a made-up image, its check of the engine's
+// The S.T.A.L.K.E.R. 2 adapter's finding of the engine (addon/adapters/unreal5_engine.hpp) on a made-up image, its check of the engine's
 // view against Streamline's camera, and the adapter's own capabilities. With the game's exe as argument: the same finding on the real one
 // (mapped as an image, read only, nothing run), its results printed.
 #include <windows.h>
 
 #include "addon/adapters/stalker2.hpp"
-#include "addon/adapters/stalker2_engine.hpp"
+#include "addon/adapters/unreal5_engine.hpp"
 #include <cstdio>
 
 static int failures = 0;

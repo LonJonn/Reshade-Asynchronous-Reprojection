@@ -17,7 +17,7 @@
 //   cost <label>                                             GPU time per warp and per frame taken in since the last one
 //   warp <name> <yaw> <pitch> [<right> <ahead>] [discard]    one refresh of it: radians and units; discard: timed, not written
 #include "addon/adapters/plane_source.hpp"
-#include "addon/adapters/stalker2_first_person.hpp"
+#include "addon/adapters/toolkit/first_person.hpp"
 #include "addon/producer.hpp"
 #include "presenter/latewarp12.hpp"
 #include "presenter/nvidia_presenter.hpp"

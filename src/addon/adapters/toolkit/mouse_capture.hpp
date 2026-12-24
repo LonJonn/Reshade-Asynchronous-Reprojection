@@ -9,7 +9,7 @@
 // from xray-monolith's source (Xr_input.cpp, device.cpp); nothing here reads or writes the engine's memory.
 //
 // The evidence, all of it observed through Windows and DirectInput (no engine addresses), judged every pass of the foreground mouse
-// observer's maintenance thread (xray_mouse.cpp, ~100 ms):
+// observer's maintenance thread (toolkit/mouse_observer.cpp, ~100 ms):
 // - the game's own window is the foreground window and not minimized;
 // - the engine's mouse is acquired: a raw mouse registration in the game's process (DirectInput keeps one only while acquired) and
 //   the engine's own consuming reads of its relative mouse succeeding, the last one recent (xray_input.cpp counts them, unchanged);
