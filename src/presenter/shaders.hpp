@@ -1677,21 +1677,45 @@ RWTexture2D<float> lc_keep_u : register(u1);
 // the HUD (the fill, alpha 1 on HUD pixels).
 Texture2D<float4> hh_frame_t : register(t0);
 Texture2D<float4> hh_hudless_t : register(t1);
-RWByteAddressBuffer hh_counts_u : register(u1);  // [8] pixels that differ
+RWByteAddressBuffer hh_counts_u : register(u1);  // [8] pixels that differ, [12] of them as sharpened
 bool hh_differs(uint2 p) {
     const float3 a = hh_frame_t.Load(int3(p, 0)).rgb, b = hh_hudless_t.Load(int3(p, 0)).rgb;
     const float3 d = abs(a - b);
     return max(d.r, max(d.g, d.b)) > max(threshold, 0.02 * max(max(b.r, b.g), b.b));
 }
-[numthreads(1, 1, 1)] void cs_hudless_clear(uint3 id : SV_DispatchThreadID) { hh_counts_u.Store(8, 0); }
+// A game that sharpens its picture after it hands the HUD-less one on (S.T.A.L.K.E.R. 2's slider, on by default: E059) differs from it
+// along every fine bright edge, and that went into the HUD: specks of the foliage that stood still while the rest turned. Sharpening
+// adds the same amount to all three channels, and no more than the picture varies right there; a HUD does neither. (Channels at the
+// end of their range are cut off: those only no further than the rest. Captures of S.T.A.L.K.E.R. 2: 74-86% of what differs, and
+// 7 of 53021 pixels that differ by more than 0.12.)
+bool hh_sharpened(uint2 p) {
+    const float3 f = hh_frame_t.Load(int3(p, 0)).rgb, h = hh_hudless_t.Load(int3(p, 0)).rgb, d = f - h;
+    const bool3 free = f > 0.5 / 255.0 && f < 1.0 - 0.5 / 255.0;
+    if (!any(free)) return false;
+    const float3 low = free ? d : 9.0, high = free ? d : -9.0;
+    const float lo = min(low.r, min(low.g, low.b)), hi = max(high.r, max(high.g, high.b)), step = 2.6 / 255.0;
+    const float m = abs(lo + hi) * 0.5;
+    if (hi - lo > step || any(abs(d) > m + step)) return false;
+    float darkest = 1e9, brightest = -1e9;
+    [unroll] for (int k = 0; k < 9; ++k) {
+        const float l = dot(hh_hudless_t.Load(int3(clamp(int2(p) + int2(k % 3, k / 3) - 1, 0, int2(out_size) - 1), 0)).rgb, float3(0.2126, 0.7152, 0.0722));
+        darkest = min(darkest, l); brightest = max(brightest, l);
+    }
+    return m <= 0.5 * (brightest - darkest) + 1.0 / 255.0;
+}
+// Whether this game sharpens: most of what differs looks it. Else a HUD's odd pixel that looks it stays the HUD's.
+bool hh_sharpens() { return hh_counts_u.Load(12) * 2 > hh_counts_u.Load(8); }
+bool hh_matches() { return (hh_counts_u.Load(8) - (hh_sharpens() ? hh_counts_u.Load(12) : 0)) * 2 < out_size.x * out_size.y; }
+[numthreads(1, 1, 1)] void cs_hudless_clear(uint3 id : SV_DispatchThreadID) { hh_counts_u.Store2(8, uint2(0, 0)); }
 [numthreads(8, 8, 1)] void cs_hudless_count(uint3 id : SV_DispatchThreadID) {
     uint ignored;
-    if (all(id.xy < out_size) && hh_differs(id.xy)) hh_counts_u.InterlockedAdd(8, 1, ignored);
+    if (any(id.xy >= out_size) || !hh_differs(id.xy)) return;
+    hh_counts_u.InterlockedAdd(8, 1, ignored);
+    if (hh_sharpened(id.xy)) hh_counts_u.InterlockedAdd(12, 1, ignored);
 }
 [numthreads(8, 8, 1)] void cs_hudless_score(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= out_size)) return;
-    const bool matches = hh_counts_u.Load(8) * 2 < out_size.x * out_size.y;
-    hud_score_u[id.xy] = matches && hh_differs(id.xy) ? 1.0 : 0.0;
+    hud_score_u[id.xy] = hh_matches() && hh_differs(id.xy) && !(hh_sharpens() && hh_sharpened(id.xy)) ? 1.0 : 0.0;
 }
 // A HUD layer from the HUD-less picture, for a game that sends it without one (The Blood of Dawnwalker): the HUD the frame
 // shows over the HUD-less picture as a layer - its coverage the least that explains the frame per channel (a darker frame:
@@ -1711,7 +1735,7 @@ bool hh_differs(uint2 p) {
 RWTexture2D<float4> hu_ui_u : register(u0);
 [numthreads(8, 8, 1)] void cs_hudless_ui(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= out_size)) return;
-    const bool matches = hh_counts_u.Load(8) * 2 < out_size.x * out_size.y;
+    const bool matches = hh_matches();
     const float3 f = hh_frame_t.Load(int3(id.xy, 0)).rgb, h = hh_hudless_t.Load(int3(id.xy, 0)).rgb;
     const float3 d = f - h;
     // (flag 8: a HUD-less picture in R11G11B10_FLOAT holding the frame's values - Cyberpunk's HDR10 picture - keeps 6, 6, 5 bits
@@ -1721,7 +1745,7 @@ RWTexture2D<float4> hu_ui_u : register(u0);
     // every pixel at 0.25 or more the same, 211 pixels over 0.05 dropped)
     const float3 tol = (flags & 8) ? max(threshold, h * float3(1.0 / 64.0, 1.0 / 64.0, 1.0 / 32.0) + 0.5 / 1023.0) : threshold;
     float a = 0;
-    if (matches && any(abs(d) > tol)) {
+    if (matches && any(abs(d) > tol) && !(hh_sharpens() && hh_sharpened(id.xy))) {
         const float3 top = max(f, 1.0);
         const float3 need = d < 0 ? -d / max(h, 1e-4) : d / max(top - h, 1e-4);
         a = saturate(max(need.r, max(need.g, need.b)));
@@ -1740,8 +1764,11 @@ RWTexture2D<float4> hu_ui_u : register(u0);
     hu_ui_u[id.xy] = a > 0 ? float4(max(f - h * (1.0 - a), 0.0), a) : float4(0, 0, 0, 0);
 }
 RWTexture2D<float4> hk_hudless_u : register(u0);
+Texture2D<float4> hk_ui_t : register(t2);  // (the layer cs_hudless_ui just made)
 [numthreads(8, 8, 1)] void cs_hudless_keep(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= out_size) || hh_counts_u.Load(8) * 2 < out_size.x * out_size.y) return;
+    if (any(id.xy >= out_size)) return;
+    // (a game that sharpens: where there is no HUD the frame itself, so the sharpened picture is what turns)
+    if (hh_matches() && !(hh_sharpens() && hk_ui_t.Load(int3(id.xy, 0)).a == 0)) return;
     hk_hudless_u[id.xy] = hh_frame_t.Load(int3(id.xy, 0));
 }
 // The scenery under a HUD layer that has its colour (the add-on's layers; not a coverage alone): the frame with the layer

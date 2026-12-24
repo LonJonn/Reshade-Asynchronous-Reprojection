@@ -3030,6 +3030,7 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
         raw.Buffer.NumElements = 4; raw.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
         for (UINT i = 0; i < kXSrvCount; ++i) { set_x_srv(kXHudUiSrv + i, kPHudless); set_x_srv(kXHudKeepSrv + i, kPHudless); }
         set_x_srv(kXHudUiSrv + 0, kPBackbuffer); set_x_srv(kXHudKeepSrv + 0, kPBackbuffer);
+        set_x_srv(kXHudKeepSrv + 2, kPUi);
         set_x_uav(kXHudUiUav + 0, kPUi); set_x_uav(kXHudKeepUav + 0, kPHudless);
         device_->CreateUnorderedAccessView(hud_counts_.Get(), nullptr, &raw, cpu(kXHudUiUav + 1));
         device_->CreateUnorderedAccessView(hud_counts_.Get(), nullptr, &raw, cpu(kXHudKeepUav + 1));

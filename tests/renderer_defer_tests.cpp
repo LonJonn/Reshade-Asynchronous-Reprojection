@@ -558,6 +558,82 @@ int main() {
                     renderer.previous_colour_rotations(), renderer.previous_colour_copies());
     }
 
+    // === Case D: E059, a game that sharpens after its HUD-less picture. The sharpened scenery is scenery, the HUD the HUD; and a HUD over
+    // a picture that is not sharpened is taken as before ===
+    {
+        Renderer renderer;
+        std::string error;
+        EXPECT(renderer.init(sh.adapter, window, W, H, kColour, 0, error), "renderer init D: %s", error.c_str());
+        EXPECT(renderer.open_session(sh.producer_pid, sh.session, error), "open_session D: %s", error.c_str());
+        renderer.set_ui_from_hudless(true);
+        const auto letter = [](UINT x, UINT y) { return y >= 40 && y < 60 && x >= 100 && x < 180; };   // white, solid
+        const auto panel = [](UINT x, UINT y) { return y >= 80 && y < 120 && x >= 100 && x < 220; };   // black, half through
+        const auto scenery = [](UINT x, UINT y, int c) { return 60 + int((x * 7 + y * 13) % 5) * 25 + c * 8; };  // (as grass: another value at each pixel)
+        const auto sharpened = [&](UINT x, UINT y) { return (scenery(x, y, 0) - 110) / 5; };  // (at most 10 of 255; the same in every channel)
+        const auto write = [&](ID3D12Resource* to, D3D12_RESOURCE_STATES state, auto value) {
+            D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{}; UINT64 n = 0;
+            const auto desc = to->GetDesc();
+            game->GetCopyableFootprints(&desc, 0, 1, 0, &fp, nullptr, nullptr, &n);
+            D3D12_HEAP_PROPERTIES up{}; up.Type = D3D12_HEAP_TYPE_UPLOAD;
+            D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = n; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
+            bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            ComPtr<ID3D12Resource> buffer;
+            game->CreateCommittedResource(&up, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&buffer));
+            char* p = nullptr; buffer->Map(0, nullptr, reinterpret_cast<void**>(&p));
+            for (UINT y = 0; y < H; ++y) for (UINT x = 0; x < W; ++x) {
+                std::uint32_t v = 0;
+                for (int c = 0; c < 3; ++c) v |= std::uint32_t(value(x, y, c)) << (kColour == DXGI_FORMAT_R10G10B10A2_UNORM ? 10 * c : 8 * c);
+                reinterpret_cast<std::uint32_t*>(p + y * fp.Footprint.RowPitch)[x] = v;
+            }
+            buffer->Unmap(0, nullptr);
+            alloc->Reset(); list->Reset(alloc.Get(), nullptr);
+            D3D12_RESOURCE_BARRIER b{}; b.Transition = {to, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, state, D3D12_RESOURCE_STATE_COPY_DEST};
+            list->ResourceBarrier(1, &b);
+            D3D12_TEXTURE_COPY_LOCATION dst{to, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}}, src{buffer.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
+            src.PlacedFootprint = fp;
+            list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+            std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+            list->ResourceBarrier(1, &b);
+            list->Close();
+            ID3D12CommandList* lists[] = {list.Get()};
+            queue->ExecuteCommandLists(1, lists);
+            queue->Signal(gfence.Get(), ++gval);
+            gfence->SetEventOnCompletion(gval, gevent); WaitForSingleObject(gevent, 5000);
+        };
+        const int k = kColour == DXGI_FORMAT_R10G10B10A2_UNORM ? 4 : 1;
+        for (const bool sharp : {true, false}) {
+            const auto value = [&](UINT x, UINT y, int c) {
+                const int s = scenery(x, y, c) + (sharp ? sharpened(x, y) : 0);
+                return k * (letter(x, y) ? 250 : panel(x, y) ? s / 2 : s);
+            };
+            write(hudless.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, [&](UINT x, UINT y, int c) { return k * scenery(x, y, c); });
+            write(backbuffer.Get(), D3D12_RESOURCE_STATE_PRESENT, value);
+            const int slot = publish(true, false);
+            renderer.begin_frame();
+            const IngestedSource src = renderer.ingest(sh, slot);
+            EXPECT(src.valid && src.has_ui && src.ui_from_hudless, "D: the layer is made");
+            renderer.finish_frame(false, 0);
+            renderer.wait_idle();
+            std::vector<std::uint16_t> scene, layer;
+            std::uint32_t w = 0, h = 0;
+            EXPECT(renderer.read_back(19, scene, w, h) && renderer.read_back(26, layer, w, h) && w == W && h == H, "D: read back");
+            int specks = 0, letters = 0, faint = 0, soft = 0;
+            for (UINT y = 2; y < H - 2; ++y) for (UINT x = 2; x < W - 2; ++x) {
+                const std::size_t i = (std::size_t(y) * W + x) * 4;
+                const float a = half_to_float(layer[i + 3]);
+                if (letter(x, y)) letters += a < 0.5f;
+                else if (panel(x, y)) faint += a < 0.3f;
+                else {
+                    specks += a > 0;
+                    soft += std::fabs(half_to_float(scene[i]) - float(value(x, y, 0)) / (k * 255.0f)) > 0.006f;
+                }
+            }
+            std::printf("D %s: %d scenery pixels in the HUD, %d of the letters and %d of the panel not in it, %d scenery pixels not as in the frame\n",
+                        sharp ? "sharpened" : "not sharpened", specks, letters, faint, soft);
+            EXPECT(!specks && !letters && faint * 50 < 40 * 120 && !soft, "D: the HUD and the scenery told apart (%s)", sharp ? "sharpened" : "not");
+        }
+    }
+
     if (gevent) CloseHandle(gevent);
     DestroyWindow(window);
     std::printf("renderer_defer_tests: %d failures\n", g_failures);
