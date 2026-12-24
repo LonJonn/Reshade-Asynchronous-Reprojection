@@ -64,7 +64,7 @@ An adapter names one of three sources (`PlaneSignal`):
 - **Distance** (`kDepth`). Whatever lies nearer than an empty gap in the frame's distances is marked. This is **not exact**: it knows
   how far a thing is, not what it is. The edge follows the rendered resolution, so antialiased pixels do not get their true share.
 
-S.T.A.L.K.E.R. 2 marks its hands and weapon itself (E052, `adapters/stalker2_first_person.cpp`): bit 0x40 in the alpha of the base
+S.T.A.L.K.E.R. 2 marks its hands and weapon itself (E052, `adapters/stalker2.cpp`, judged by `adapters/toolkit/first_person.cpp`): bit 0x40 in the alpha of the base
 pass's third target. `host.cpp` copies that target as the base pass ends, when it becomes readable; later in the frame the engine
 writes it again and the mark is mostly gone. Only marks within 64 cm are covered, and each frame checks on the GPU that nearly all of
 its marks are that near. If the marks move with the scenery, or leave out more than they mark, for several frames, they are given up.
