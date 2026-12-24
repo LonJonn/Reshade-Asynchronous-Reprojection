@@ -991,11 +991,9 @@ void register_callbacks() {
     fw::ui_probe::init();
     // (what this game's adapter asks of the core, whether or not it is in use)
     const fw::adapters::GameTraits traits = fw::adapters::host::game_traits();
-    if (traits.first_person_probe) {  // (E048; only with [FrameWarp] HandsMarkProbe=1 - nothing is registered otherwise: it listens to
-        int probe = 0;                // every draw and writes 220 MB a capture)
-        reshade::get_config_value(nullptr, "FrameWarp", "HandsMarkProbe", probe);
-        fw::fp_probe::init(probe != 0, g_producer.get());
-    }
+    int probe = 0;  // (any Direct3D 12 game, only with [FrameWarp] HandsMarkProbe=1 - nothing is registered otherwise: it listens to every
+    reshade::get_config_value(nullptr, "FrameWarp", "HandsMarkProbe", probe);  // draw and writes up to 290 MB a capture)
+    fw::fp_probe::init(probe == 1, g_producer.get());
     if (traits.keeps_extra_devices) {
         int keep = 1;
         reshade::get_config_value(nullptr, "FrameWarp", "KeepExtraDevices", keep);

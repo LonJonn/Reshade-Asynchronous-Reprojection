@@ -1,7 +1,9 @@
 // The first-person probe (addon/fp_probe.cpp) under a real ReShade, without a game: a small Direct3D 12 app with a G-buffer pass (five
 // targets, depth with stencil, an ExecuteIndirect draw marking the "hands"), the game's own copy of its depth, and the producer's tags and
 // presents. Not a CTest: it needs ReShade's dxgi.dll (with add-on support) beside the exe. Run it from a scratch folder:
-//   fp_probe_harness.exe  ->  FrameWarp\captures\fp_probe_1.fwp (hands, turning), 2 (hands, turning), 3 (none), 4 (third person)
+//   fp_probe_harness.exe [plain]  ->  FrameWarp\captures\fp_probe_1.fwp (hands, turning), 2 (hands, turning), 3 (none), 4 (third person)
+// plain: a game without Streamline (its frames numbered as they are tagged, no camera), four targets, a depth buffer without a stencil.
+// Then: tools/hands_mark_search.py FrameWarp\captures\fp_probe_1.fwp ... 4.fwp  ->  stencil 0x20; plain: target2.a & 0x40, in two frames (its hands never move)
 #include "addon/diag.hpp"
 #include "addon/fp_probe.hpp"
 #include "addon/producer.hpp"
@@ -74,13 +76,15 @@ cbuffer C : register(b0) { float2 a, b, c; float d; float turn; float4 colour; }
 cbuffer Big : register(b1) { float4 tint; };
 float4 vs(uint i : SV_VertexID) : SV_Position { return float4(i == 0 ? a : i == 1 ? b : c, d, 1); }
 struct O { float4 t[3] : SV_Target0; float2 motion : SV_Target3; float4 last : SV_Target4; };
-O ps(float4 p : SV_Position) { O o; o.t[0] = colour * tint; o.t[1] = frac(p.xyxy * 0.37); o.t[2] = 0.5; o.motion = float2(turn, 0); o.last = float4(0, 0, 0, 1); return o; }
+O ps(float4 p : SV_Position) { O o; o.t[0] = colour * tint; o.t[1] = frac(p.xyxy * 0.37); o.t[2] = float4(0.5, 0.5, 0.5, colour.x < 0.2 ? 0x61 / 255.0 : 0x21 / 255.0); o.motion = float2(turn, 0); o.last = float4(0, 0, 0, 1); return o; }
 float4 ps_picture(float4 p : SV_Position) : SV_Target { return colour; }
 )";
 struct Constants { float p[6], d, turn, colour[4]; };
 }  // namespace
 
-int wmain() {
+int wmain(int argc, wchar_t** argv) {
+    const bool plain = argc > 1 && std::wstring(argv[1]) == L"plain";
+    const UINT bound = plain ? 4 : N;
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     CreateDirectoryW(L"FrameWarp", nullptr);
     WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"FwHarness";
@@ -132,10 +136,10 @@ int wmain() {
         device->CreateRenderTargetView(targets[i].Get(), nullptr, rtv(i));
     }
     for (UINT i = 0; i < 2; ++i) { chain->GetBuffer(i, IID_PPV_ARGS(&back[i])); device->CreateRenderTargetView(back[i].Get(), nullptr, rtv(N + i)); }
-    td.Format = DXGI_FORMAT_R32G8X24_TYPELESS; td.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+    td.Format = plain ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_R32G8X24_TYPELESS; td.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
     device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_DEPTH_WRITE, nullptr, IID_PPV_ARGS(&depth));
     device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&depth_copy));
-    D3D12_DEPTH_STENCIL_VIEW_DESC dv{}; dv.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT; dv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+    D3D12_DEPTH_STENCIL_VIEW_DESC dv{}; dv.Format = plain ? DXGI_FORMAT_D32_FLOAT : DXGI_FORMAT_D32_FLOAT_S8X24_UINT; dv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
     device->CreateDepthStencilView(depth.Get(), &dv, dsv);
     D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 65536; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
     heap.Type = D3D12_HEAP_TYPE_UPLOAD;
@@ -169,10 +173,10 @@ int wmain() {
     for (auto& t : pd.BlendState.RenderTarget) t.RenderTargetWriteMask = 15;
     pd.SampleMask = ~0u; pd.RasterizerState = {D3D12_FILL_MODE_SOLID, D3D12_CULL_MODE_NONE}; pd.RasterizerState.DepthClipEnable = TRUE;
     pd.DepthStencilState.DepthEnable = TRUE; pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL; pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER;
-    pd.DepthStencilState.StencilEnable = TRUE; pd.DepthStencilState.StencilReadMask = pd.DepthStencilState.StencilWriteMask = 0xFF;
+    pd.DepthStencilState.StencilEnable = !plain; pd.DepthStencilState.StencilReadMask = pd.DepthStencilState.StencilWriteMask = 0xFF;
     pd.DepthStencilState.FrontFace = pd.DepthStencilState.BackFace = {D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_REPLACE, D3D12_COMPARISON_FUNC_ALWAYS};
-    pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE; pd.NumRenderTargets = N; pd.DSVFormat = DXGI_FORMAT_D32_FLOAT_S8X24_UINT; pd.SampleDesc.Count = 1;
-    for (UINT i = 0; i < N; ++i) pd.RTVFormats[i] = kFormats[i];
+    pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE; pd.NumRenderTargets = bound; pd.DSVFormat = dv.Format; pd.SampleDesc.Count = 1;
+    for (UINT i = 0; i < bound; ++i) pd.RTVFormats[i] = kFormats[i];
     ComPtr<ID3D12PipelineState> gbuffer, picture;
     CHECK(SUCCEEDED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&gbuffer))));
     pd.PS = {pp->GetBufferPointer(), pp->GetBufferSize()}; pd.DepthStencilState = {}; pd.DSVFormat = DXGI_FORMAT_UNKNOWN; pd.NumRenderTargets = 1;
@@ -202,7 +206,7 @@ int wmain() {
     const float turn = 14.0f / W;  // (a frame's turn, in the picture's width)
     std::uint64_t id = 1000;
     for (int shot = 0; shot < 4; ++shot) {
-        g_mask.stencil = (shot & 1) != 0;
+        g_mask.stencil = !plain && (shot & 1) != 0;
         for (int f = 0; f < 24; ++f) {
             const std::uint64_t number = ++id;
             const float jx = (number % 2 ? 0.35f : -0.3f), jy = (number % 3 ? -0.25f : 0.4f);
@@ -218,10 +222,10 @@ int wmain() {
             list->CopyBufferRegion(args.Get(), 0, args_up.Get(), 0, 256);
             barrier(args.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
             const auto first = rtv(0);
-            list->OMSetRenderTargets(N, &first, TRUE, &dsv);
+            list->OMSetRenderTargets(bound, &first, TRUE, &dsv);
             const float black[4] = {};
             for (UINT i = 0; i < N; ++i) list->ClearRenderTargetView(rtv(i), black, 0, nullptr);
-            list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 0, 0, 0, nullptr);
+            list->ClearDepthStencilView(dsv, plain ? D3D12_CLEAR_FLAG_DEPTH : D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 0, 0, 0, nullptr);
             list->RSSetViewports(1, &vp); list->RSSetScissorRects(1, &all);
             list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             list->SetGraphicsRootSignature(root.Get());
@@ -242,11 +246,12 @@ int wmain() {
             list->CopyResource(depth_copy.Get(), depth.Get());
             barrier(depth.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
             // The camera, and with it the frame's number, only now: the pass above was recorded under the number before.
-            g_current = number;
+            if (!plain) g_current = number;
             Camera cam{};
             cam.view_to_clip[0] = 1; cam.view_to_clip[5] = 16.0f / 9; cam.view_to_clip[11] = -1; cam.view_to_clip[14] = 0.01f;
             for (int i = 0; i < 4; ++i) cam.clip_to_prev_clip[i * 5] = 1;
-            cam.clip_to_prev_clip[12] = 2 * turn;
+            if (!plain) cam.clip_to_prev_clip[12] = 2 * turn;
+            cam.estimated = plain;
             cam.mvec_scale[0] = cam.mvec_scale[1] = 1; cam.jitter[0] = -jx; cam.jitter[1] = -jy; cam.valid = 1; cam.depth_inverted = 1;
             producer.on_constants(number, cam);
             producer.on_tag(number, kDepth, depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, 0, 0, W, H, list.Get());
@@ -289,7 +294,7 @@ int wmain() {
     }
     std::printf("mask: %u coverages, hands seen in %u measurements by depth and %u by stencil, %u refused (%s)\n", g_mask.covered, g_mask.marked[0], g_mask.marked[1], g_mask.wrong,
                 viewmodel_cover12::stats().reason);
-    CHECK(g_mask.covered > 80 && g_mask.marked[0] && g_mask.marked[1] && g_mask.wrong < 4);
+    CHECK(g_mask.covered > 80 && g_mask.marked[0] && (plain || g_mask.marked[1]) && g_mask.wrong < 4);
     std::printf("debug layer %s\n", info ? "on" : "off");
     fp_probe::shutdown();
     reshade::unregister_event<reshade::addon_event::present>(on_present);

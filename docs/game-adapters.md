@@ -22,7 +22,6 @@ does differently for one game is in that adapter's **traits** (`GameTraits`), al
 | Trait | Effect | On for |
 |---|---|---|
 | `keeps_extra_devices` | graphics devices the game makes beside its own are kept alive (`KeepExtraDevices=0`: not) | S.T.A.L.K.E.R. 2 |
-| `first_person_probe` | `HandsMarkProbe=1` may switch the first-person probe on | S.T.A.L.K.E.R. 2 |
 
 Traits go by the game alone. `Adapter=off` does not take them away, and an adapter forced on another game does not bring them.
 
@@ -193,6 +192,29 @@ a weapon out, with the upscaler on and off, and in a menu. From them, find:
 - **HUD:** the first draw of the HUD, and on which target.
 - **Order:** whether a full-resolution weapon draw exists. The viewmodel mask only takes draws at the back buffer's
   size.
+
+**The hands' mark, Direct3D 12 (E067).** Many engines write some value only on the hands and weapon. FrameWarp does not look for it by
+itself: a wrong mask is worse than none, and one game's evidence is no rule. A tool proposes it from captures.
+
+1. In `[FrameWarp]` of `ReShade.ini` set `HandsMarkProbe=1`, turn on "Record detailed diagnostics" and restart the game. The probe works in any
+   Direct3D 12 game whose DLSS or FSR FrameWarp sees. It only reads, but it listens to every draw: set it back to 0 afterwards. It
+   has not been tried in a game with Direct3D 12's enhanced barriers; if the game crashes on the press, that is the first suspect.
+2. Press Ctrl+Shift+D once per shot, always **while turning**, and in at least one in a fast turn:
+   - each kind of weapon and tool, aimed and not, and a knife or bare hands (three shots at least);
+   - one with nothing in the hands and no hands in view;
+   - one with somebody walking in view, one beside a pickup or door, one looking down at your own legs.
+3. Run `python tools/hands_mark_search.py FrameWarp\captures\fp_probe_1.fwp FrameWarp\captures\fp_probe_2.fwp ...` (needs numpy). It is not told what
+   the shots show: it goes by which pixels stay put while the scenery moves.
+
+Reading the result:
+
+- **PROPOSED**: the value was on what the camera carries, and on nothing else, in every shot. `AdapterFirstPersonSignal=` is the signal as text;
+  put it into the adapter's `PlaneSignal` (or `[FrameWarp]`, if the adapter reads that setting). Without an adapter it does nothing.
+  What the shots do not rule out is listed below it. Judge it with `FirstPersonPlane`, which drops a mark that fails in play.
+- **no proposal**: with the reason. "Fits in two frames" asks for a faster turn. "Nothing the game writes ..." can mean that the game has no such
+  mark, that a cockpit or your legs turned along without it, or that the probe did not catch the plane.
+
+`tools/fp_probe_report.py` lists the draws of the same files and works out the jitter's sign, given what each shot shows.
 
 ### 2. Implement `GameAdapter`
 

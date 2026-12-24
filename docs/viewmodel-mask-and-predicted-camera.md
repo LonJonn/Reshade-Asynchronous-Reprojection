@@ -90,7 +90,8 @@ mask, and the frame goes the ordinary way, when:
 The choice is made from numbers two or three frames old, so each frame also checks itself on the GPU: something in the gap, or a third
 more marked than before, and that frame's coverage comes out empty.
 
-To look for such a mark again (another version of the game), start the game with detailed diagnostics on and press Ctrl+Shift+D once per shot. Then run
+To look for such a mark again (another version of the game, or another game), use the probe and `tools/hands_mark_search.py` as in
+[Game adapters](game-adapters.md#1-look-at-a-frame). For the jitter's sign, also run
 `tools/fp_probe_report.py --first-person-only <file>=hands|none ...` on the `FrameWarp\captures\fp_probe_<n>.fwp` files. It prints an
 `AdapterFirstPersonSignal` line for `[FrameWarp]`, or says what is missing. The same words go into `kSignal`, one line, to make it
 the default. The tool scores the last copy of each target in a file; an earlier one can hold a mark the last has lost.

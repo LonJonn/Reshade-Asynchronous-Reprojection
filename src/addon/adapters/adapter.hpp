@@ -166,7 +166,6 @@ public:
 // by the game alone (host_logic.hpp game_traits). All off for a game nobody has looked at.
 struct GameTraits {
     bool keeps_extra_devices = false;  // the graphics devices the game makes beside its own are kept alive ([FrameWarp] KeepExtraDevices=0: not)
-    bool first_person_probe = false;   // the first-person probe may be switched on ([FrameWarp] HandsMarkProbe=1)
 };
 
 struct AdapterDescriptor {

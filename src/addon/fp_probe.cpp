@@ -48,6 +48,8 @@ struct Depth { int taken[2] = {}; };
 
 std::atomic<int> g_state{kIdle};
 std::atomic<std::uint64_t> g_frame{0};
+std::atomic<std::uint64_t> g_tagged{0};   // the number of the last frame whose depth reached the producer
+std::atomic<bool> g_by_tags{false};       // ...by which this capture goes: no Streamline frames, or not the producer's numbers
 std::atomic<bool> g_pressed{false};
 bool g_on = false, g_key_down = false;
 Producer* g_producer = nullptr;
@@ -61,6 +63,7 @@ std::unordered_map<std::uint64_t, bool> g_used_pipelines, g_used_layouts;
 std::map<std::pair<std::uint64_t, std::uint64_t>, std::string> g_buffers;
 std::string g_draws, g_camera;
 std::size_t g_draw_count = 0;
+std::uint32_t g_widest = 0;  // (targets bound at once with a depth buffer, the most since the press)
 int g_argument_buffers = 0, g_presents = 0, g_after = 0, g_number = 0;
 bool g_depth_tagged = false, g_picture = false;
 FpCapture g_capture;
@@ -68,10 +71,11 @@ ComPtr<ID3D12Fence> g_fence;
 std::thread g_writer;
 
 bool armed() { return g_state.load(std::memory_order_relaxed) == kArmed; }
+std::uint64_t current_frame() { return g_by_tags.load(std::memory_order_relaxed) ? g_tagged.load(std::memory_order_relaxed) : streamline_current_frame(); }
 // The frame's number is known from the game's camera, which may come before its passes or after them (session 1 cannot tell): both the
 // number itself and the one before are recorded, each copy and draw with the number then - the report finds which it is. 1 / 0; -1: neither.
 int which() {
-    const std::uint64_t f = streamline_current_frame(), wanted = g_frame.load(std::memory_order_relaxed);
+    const std::uint64_t f = current_frame(), wanted = g_frame.load(std::memory_order_relaxed);
     return !armed() ? -1 : f == wanted ? 1 : f + 1 == wanted ? 0 : -1;
 }
 bool now() { return which() >= 0; }
@@ -208,8 +212,12 @@ void bind_targets(command_list* cmd, uint32_t n, const std::uint64_t* views, res
     b->depth = dsv.handle ? dev->get_resource_from_view(dsv).handle : 0;
     b->target0 = n && views[0] ? dev->get_resource_from_view(resource_view{views[0]}).handle : 0;
     b->stencil = b->depth && has_stencil(dev->get_resource_desc(resource{b->depth}).texture.format);
-    if (!this_frame || !b->stencil || n < 5) return;  // (fewer: decals, lighting)
-    g_depths.try_emplace(b->depth);
+    if (!b->depth) return;
+    g_widest = std::max(g_widest, n);
+    // The G-buffer passes: five targets or more - or, in a game that binds fewer, as many as its widest pass since the press (a whole
+    // frame goes by before the one recorded). Narrower ones are decals and lighting.
+    if (!this_frame || !n || n < std::min(g_widest, 5u)) return;
+    if (b->stencil) g_depths.try_emplace(b->depth);
     for (uint32_t i = 0; i < n; ++i) {
         if (!views[i]) continue;
         const std::uint64_t r = dev->get_resource_from_view(resource_view{views[i]}).handle;
@@ -261,7 +269,7 @@ void note_buffer(std::uint64_t handle, std::uint64_t offset) {  // (under the lo
 void note_draw(command_list* cmd, const char* kind, std::uint32_t vertices, std::uint32_t instances, std::uint64_t args, std::uint64_t args_offset, std::uint32_t count) {
     if (!armed() || !cmd) return;
     const bool this_frame = now();
-    const std::uint64_t frame = streamline_current_frame();
+    const std::uint64_t frame = current_frame();
     std::lock_guard lock(g_mutex);
     Bound* b = bound(cmd);
     if (!b) return;
@@ -361,6 +369,7 @@ bool on_copy_region(command_list* cmd, resource, uint32_t, const subresource_box
 // What the game hands to its upscaler, and the finished picture (the producer's frames, exactly paired).
 struct Tap final : FrameTap {
     void tagged(std::uint64_t frame, Tex kind, ID3D12Resource* source, D3D12_RESOURCE_STATES state, const TexInfo& a, ID3D12GraphicsCommandList* list) override {
+        if (kind == kDepth) g_tagged = frame;
         if (!armed() || frame != g_frame || (kind == kDepth && g_depth_tagged)) return;
         const std::string area = text(" %u %u %u %u", a.ext_x, a.ext_y, a.ext_w, a.ext_h);
         if (kind == kMotion) { g_capture.texture("motion" + area, source, 0, state, list, frame); return; }
@@ -453,11 +462,15 @@ void on_present(command_queue* queue, bool keys_on) {
         g_draws.clear(); g_camera.clear();
         g_draw_count = 0;
         g_argument_buffers = g_presents = g_after = 0;
+        g_widest = 0;
         g_depth_tagged = g_picture = false;
         ComPtr<ID3D12Device> device;
-        const std::uint64_t frame = streamline_current_frame();
+        // (a game without Streamline, or whose Streamline frames bring no camera: the producer numbers the frames as the upscaler runs)
+        const std::uint64_t given = streamline_current_frame(), tagged = g_tagged.load();
+        g_by_tags = !given || (tagged && (tagged > given + 8 || tagged + 8 < given));
+        const std::uint64_t frame = current_frame();
         if (!frame || FAILED(q->GetDevice(IID_PPV_ARGS(&device))) || !g_capture.begin(device.Get(), kBudget)) {
-            diag_log(reshade::log::level::warning, frame ? "FrameWarp: first-person probe - no memory for it" : "FrameWarp: first-person probe - the game sends no Streamline frames now");
+            diag_log(reshade::log::level::warning, frame ? "FrameWarp: first-person probe - no memory for it" : "FrameWarp: first-person probe - no frame's depth has reached FrameWarp yet (it comes with DLSS or FSR)");
             return;
         }
         g_frame = frame + 3;  // (every list of that frame begins after this present: its bound state is known from its Reset on)

@@ -1266,13 +1266,13 @@ void test_stalker2_first_person() {
 void test_traits() {
     std::vector<AdapterDescriptor> table = {{"xray", "X-Ray", xray_matches, xray_create}, {"stalker2", "S.T.A.L.K.E.R. 2", stalker2_matches, stalker2_create}, {"other", "Other", matches_other, create_fake}};
     table[1].traits = kStalker2Traits;
-    table[2].traits.first_person_probe = true;
+    table[2].traits.keeps_extra_devices = true;
     const auto of = [&](const wchar_t* exe) { return game_traits(table, GameInfo{exe}); };
-    const auto none = [](const GameTraits& t) { return !t.keeps_extra_devices && !t.first_person_probe; };
+    const auto none = [](const GameTraits& t) { return !t.keeps_extra_devices; };
     const GameTraits s2 = of(L"D:\\x\\Stalker2-Win64-Shipping.exe");
-    EXPECT(s2.keeps_extra_devices && s2.first_person_probe, "S.T.A.L.K.E.R. 2: extra devices kept, the probe allowed");
+    EXPECT(s2.keeps_extra_devices, "S.T.A.L.K.E.R. 2: extra devices kept");
     EXPECT(none(of(L"D:\\Anomaly\\bin\\AnomalyDX11AVX.exe")) && none(of(L"game.exe")) && none(of(L"")), "Anomaly and any other game: none");
-    EXPECT(!of(L"other.exe").keeps_extra_devices && of(L"other.exe").first_person_probe, "one at a time");
+    EXPECT(of(L"other.exe").keeps_extra_devices, "a trait goes with its own adapter's game");
     EXPECT(none(game_traits({}, GameInfo{L"Stalker2-Win64-Shipping.exe"})), "no adapters: none");
     // Adapter=off (or another one forced) takes the adapter away, not what the game needs of the core.
     CountingRegistrar reg;
