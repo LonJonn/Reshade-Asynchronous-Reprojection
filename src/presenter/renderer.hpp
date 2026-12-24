@@ -47,7 +47,7 @@ struct IngestedSource {
     // (E070: and taken in while take_generated is on: kPGen0 + i, the game's number gen_index[i])
     int generated = 0, per_frame = 0;
     int gen_index[kMaxGenerated] = {};
-    float generated_back() const { return per_frame > 0 && generated > 0 ? 1.0f - float(gen_index[0]) / float(per_frame + 1) : 0.0f; }  // (how far the first lies back to the frame before)
+    float generated_back(int k = 0) const { return per_frame > 0 && k < generated ? 1.0f - float(gen_index[k]) / float(per_frame + 1) : 0.0f; }  // (how far the k-th lies back to the frame before)
     // HUD learning (the add-on's hud_learn): where the final picture differs from a copy taken at a candidate point.
     bool has_probe = false;
     std::uint32_t hud_candidate = 0;
@@ -142,7 +142,8 @@ public:
     void skip_filled() { filled_ = false; fill_.forget(); }  // (this frame has none)
     // E070: the picture the game's frame generation made before this frame got ready for the warp (generated_picture.hpp), and the scenery
     // behind the hands filled in it too - before fill_behind_hands for the frame itself. false: not to be shown.
-    bool prepare_generated(const IngestedSource& src, const float clip_to_prev_clip[16], float scale_x, float scale_y, bool depth_inverted, bool fill, bool tight);
+    bool prepare_generated(const IngestedSource& src, const float clip_to_prev_clip[16], float scale_x, float scale_y, bool depth_inverted, bool fill, bool tight, int k = 0,
+                           bool after = false);  // (k: which of them, one at a time. after: the frame itself is remembered already - fill_behind_hands has run)
     ID3D12Resource* generated_cover() const { return generated_ready_ ? generated_.cover() : nullptr; }
     void use_generated(LatewarpInputs& in) const;         // in the frame's own place
     bool use_generated_filled(LatewarpInputs& in) const;  // ...and its fill, as use_filled
@@ -432,8 +433,8 @@ public:
     void stash_source(int set = 0, bool hudless = false);
     // The capture's copies released once it is written (8 textures at output and render size).
     void release_stash();
-    enum TakeGenerated { kTakeNone, kTakeOne, kTakeAll };
-    void take_generated(TakeGenerated what);  // (E070: the pictures of the game's frame generation taken in with each frame: the one nearest the middle, or all; none: their textures go)
+    enum TakeGenerated { kTakeNone, kTakeAll };
+    void take_generated(TakeGenerated what);  // (E070: the pictures of the game's frame generation taken in with each frame, or not: their textures go)
     // The presenter's textures, largest first (name WxH MB), and their total; for the log.
     std::string memory_report();
 private:
@@ -576,6 +577,7 @@ private:
     float last_present_call_ms_ = 0;
     std::int64_t last_submit_qpc_ = 0;
     TakeGenerated take_generated_ = kTakeNone;
+    int generated_k_ = 0;  // (the one prepared)
     ComPtr<ID3D12Resource> hud_counts_, hud_readback_, scene_fit_, scene_stamps_readback_, hud_gate_args_;
     std::uint32_t hud_count_scale_[kRing] = {};  // (the camera check's counts per pixel counted - see build_no_warp_mask)
     // The game's HUD layer checked (cs_layer_check): 0 not yet, 1 a HUD (trusted: a frame without it shows no HUD), 2 not

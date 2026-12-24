@@ -60,11 +60,35 @@ bool LoopState::may_show_generated(const IngestedSource& s, const Camera& cam, s
     return !*why;
 }
 
-void LoopState::show_generated_first(const CameraBasis& before) {
-    const double back = source.generated_back();
-    made_basis = camera_between(before, source_basis, back);
-    made_until = now_seconds() + back * std::min(g_app.model.frame_interval(), 0.1);
+void LoopState::show_generated_first(const CameraBasis& before, bool fill) {
+    made_before = before;
+    made_basis = camera_between(before, source_basis, source.generated_back());
+    made_since = now_seconds();
+    made_interval = std::min(g_app.model.frame_interval(), 0.1);
+    made_index = 0;
+    made_fill = fill;
     made_shown = true;
+}
+
+void LoopState::step_generated(double now, const Settings& settings) {
+    if (!made_shown) return;
+    // (each as long as it lies before the next: the first came in at made_since)
+    const double back = source.generated_back() - (made_interval > 0 ? (now - made_since) / made_interval : 1.0);  // (how far back is due now)
+    if (fg_live && back > 0) {
+        int due = made_index;
+        while (due + 1 < source.generated && source.generated_back(due + 1) >= back) ++due;
+        if (due == made_index) return;
+        made_index = due;
+        first_eval = true;
+        if (renderer.prepare_generated(source, source_camera.clip_to_prev_clip, float(mv_scale.scale(0, source.depth_rect.w)), float(mv_scale.scale(1, source.depth_rect.h)),
+                                       source_camera.depth_inverted != 0, made_fill, settings.viewmodel_mask == 2, made_index, true)) {
+            made_basis = camera_between(made_before, source_basis, source.generated_back(made_index));
+            return;
+        }
+        made_why = "the next one could not be made ready";
+    }
+    made_shown = false;  // (the frame itself, from here on)
+    first_eval = true;
 }
 
 int LoopState::handle_capture_keys(const Settings& settings) {

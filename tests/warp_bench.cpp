@@ -294,7 +294,7 @@ public:
         const bool with_made = !made_.empty();
         made_.clear();
         generation_ = generation_ || with_made;  // (from then on every frame comes as the game gives it with frame generation on)
-        renderer_.take_generated(with_made ? Renderer::kTakeOne : Renderer::kTakeNone);
+        renderer_.take_generated(with_made ? Renderer::kTakeAll : Renderer::kTakeNone);
         const auto common = D3D12_RESOURCE_STATE_COMMON;
         producer_.on_constants(id, cam);
         producer_.on_tag(id, kDepth, dt.Get(), common, 0, 0, dw_, dh_, l);
@@ -384,6 +384,13 @@ public:
         if (b) aim_ = {{(*b)[0], (*b)[1], (*b)[2]}, normalize(Vec3{(*b)[3], (*b)[4], (*b)[5]}), normalize(Vec3{(*b)[6], (*b)[7], (*b)[8]}), normalize(Vec3{(*b)[9], (*b)[10], (*b)[11]})};
     }
     void made(const std::string& file) { made_ = file; }
+    // The made picture made ready again, as 3x and 4x do it for all but the first: once the frame itself is remembered.
+    void again() {
+        renderer_.begin_frame();
+        made_ready_ = renderer_.prepare_generated(source_, camera_.clip_to_prev_clip, camera_.mvec_scale[0], camera_.mvec_scale[1], true, fill_, false, 0, true);
+        renderer_.submit_work();
+        need(renderer_.wait_idle() && made_ready_, "the made picture again");
+    }
     void show(bool made) { need(!made || made_ready_, "the made picture"); made_shown_ = made; first_ = true; }
     void crop(const Rect2& r) { need(r.x + r.w <= w_ && r.y + r.h <= h_, "the crop"); crop_ = r; }
     // A texture of the renderer's written out (read_back's numbers: 19 the HUD-less picture, 26 the UI layer).
@@ -497,6 +504,7 @@ int wmain(int argc, wchar_t** argv) {
             bench->aim(ok ? &b : nullptr); ok = true;
         }
         else if (what == "show") { s >> a; ok = a == "made" || a == "real"; if (ok) bench->show(a == "made"); }
+        else if (what == "made_again") { bench->again(); ok = true; }
         else if (what == "made_time") { int n = 0; ok = bool(s >> n) && n > 0; if (ok) bench->time_made(n); }
         else if (what == "fill_time") { int n = 0; ok = bool(s >> n); if (ok) bench->time_fill(n); }
         else if (what == "crop") { Rect2 r; ok = bool(s >> r.x >> r.y >> r.w >> r.h); if (ok) bench->crop(r); }

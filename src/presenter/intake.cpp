@@ -562,7 +562,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                                 float(mv_scale.scale(1, s.depth_rect.h)), mv_scale.valid, cam.depth_inverted != 0,
                                 settings.near_camera_rule != 0, settings.turn_rule != 0, m.frame_id, 0.0f,
                                 analyze_fit_only);
-        bool made_ready = false;
+        bool made_ready = false, made_filled = false;
         // The scenery behind the hands (Settings::fill_behind). A frame missed between leaves nothing to follow it by: it starts again.
         // E064: by itself, in any game whose frames bring what it takes (shared/fill_rule.hpp).
         {
@@ -581,6 +581,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             f.hands = renderer.viewmodel_cover_mask(s) != nullptr;
             const bool fill = fill_rule.step(f), cut = cam.reset != 0 || m.frame_id != fill_frame + 1;
             // E070: before the frame itself - what is remembered is still the frame before's.
+            made_filled = fill;
             made_ready = may_show_generated(s, cam, m.frame_id, mask, settings) &&
                          renderer.prepare_generated(s, cam.clip_to_prev_clip, float(mv_scale.scale(0, s.depth_rect.w)), float(mv_scale.scale(1, s.depth_rect.h)),
                                                     cam.depth_inverted != 0, fill && !cut, settings.viewmodel_mask == 2);
@@ -797,7 +798,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         first_eval = true;
         shown_frame = source_frame;
         made_shown = false;
-        if (made_ready) show_generated_first(before);
+        if (made_ready) show_generated_first(before, made_filled);
         if (fg_live) ++(made_ready ? made_used : made_left);
     }
     return s.valid;

@@ -35,7 +35,7 @@ games:
 
 **HDR** (HDR10 and scRGB) is supported, including switching HDR on or off in the game's menus.
 
-**Frame generation**: works together with the game's DLSS frame generation (2x) in Direct3D 12 games
+**Frame generation**: works together with the game's DLSS frame generation (2x to 4x) in Direct3D 12 games
 that give FrameWarp their own HUD layer: the generated frames are shown between the real ones, both turned
 to the newest mouse movement. While the ReShade menu or another tool's menu is open, the game's own
 picture shows. **Work with the game's frame generation** (Picture tab) turns it off. With

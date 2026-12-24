@@ -451,7 +451,7 @@ void Panel::picture() {
     {
         bool on = s.show_generated != 0;
         if (ImGui::Checkbox("Work with the game's frame generation", &on)) s.show_generated = on;
-        hint("With DLSS frame generation on in the game (2x): its generated frames are shown between the real ones, both turned to your "
+        hint("With DLSS frame generation on in the game (2x to 4x): its generated frames are shown between the real ones, both turned to your "
              "newest mouse movement. A generated frame that lacks something is left out. Off: FrameWarp pauses while frame generation is on. "
              "Remembered per game.");
         if (on && alive && p.frame_generation == 2) note("In use.");

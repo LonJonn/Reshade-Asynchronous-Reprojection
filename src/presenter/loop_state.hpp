@@ -372,7 +372,10 @@ struct LoopState {
     double fg_made_seen = -1e9;       // (when a frame last came with one)
     std::uint64_t fg_made_frame = 0;
     bool made_shown = false;
-    double made_until = 0;
+    int made_index = 0;               // (3x, 4x: which of them, each prepared as its turn comes)
+    double made_since = 0, made_interval = 0;
+    bool made_fill = false;
+    CameraBasis made_before{};        // (the camera of the frame before)
     CameraBasis made_basis{};         // (its camera: that share of the way between the two)
     std::uint32_t made_used = 0, made_left = 0;
     const char* made_why = "";
@@ -380,7 +383,8 @@ struct LoopState {
     bool stepped_aside() const { return frame_generation && !fg_live; }
     void poll_generated(const Settings& settings);
     bool may_show_generated(const IngestedSource& s, const Camera& cam, std::uint64_t frame, bool generic_mask, const Settings& settings);
-    void show_generated_first(const CameraBasis& before);
+    void show_generated_first(const CameraBasis& before, bool fill);
+    void step_generated(double now, const Settings& settings);  // (on the refresh's list: the next one, or the frame itself, when it is time)
     int fg_votes = 0;
     LONG fg_presents = 0, fg_frames = 0, fg_calls = 0;
     std::int64_t fg_window_start = 0;

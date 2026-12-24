@@ -539,7 +539,7 @@ void LoopState::run() {
         else fg_capture_from = fg_capture_until = 0;
         poll_generated(settings);
         const bool fg_capture = frame_generation && now_seconds() < fg_capture_until;
-        renderer.take_generated(fg_capture ? Renderer::kTakeAll : fg_live ? Renderer::kTakeOne : Renderer::kTakeNone);
+        renderer.take_generated(fg_capture || fg_live ? Renderer::kTakeAll : Renderer::kTakeNone);
         auto generation_aside = [&]() { return stepped_aside() && !fg_capture; };
         const bool paced = wait_for_refresh(settings, generation_aside(), latewarp_aside);
         if (!renderer.session_open(sh.session)) {
@@ -672,7 +672,7 @@ void LoopState::run() {
             logf("the game: %s (%s)", said ? "not in play - a menu, a loading screen, a cutscene: its picture shown as it is" : "in play",
                  sh.game_play == kPlayUnknown ? "judged by the camera and the mouse" : "told by its adapter");
         }
-        if (made_shown && (now >= made_until || !fg_live)) { made_shown = false; first_eval = true; }  // (the frame itself, from here on)
+        step_generated(now, settings);
         if (source.valid && settings.enabled && !settings.show_original && !sh.overlay_open && !(frame_generation && sh.drawn_over) && !not_in_play_now && source.has_depth) {
             applied = predict_target_camera(settings, now);
             result = evaluate_latewarp(list, settings, applied, now);

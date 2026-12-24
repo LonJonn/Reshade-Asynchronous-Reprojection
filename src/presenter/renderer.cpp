@@ -3112,11 +3112,9 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
     // The pictures the game's frame generation made before this frame, in order.
     out.per_frame = int(m.per_frame);
     generated_ready_ = generated_filled_ = false;
-    int middle = 0;
-    for (int i = 1; i < made; ++i)
-        if (std::abs(2 * int(m.gen_index[i]) - int(m.per_frame) - 1) < std::abs(2 * int(m.gen_index[middle]) - int(m.per_frame) - 1)) middle = i;
-    for (int k = 0; k < (take_generated_ == kTakeOne ? std::min(made, 1) : made); ++k) {
-        const int i = take_generated_ == kTakeOne ? middle : k;
+    for (int k = std::max<int>(int(m.per_frame), 1); m.per_frame && k < kMaxGenerated; ++k) retire(static_cast<PrivateId>(kPGen0 + k));  // (4x before, 2x now)
+    for (int k = 0; k < made; ++k) {
+        const int i = k;
         if (!sources[kGen0 + i]) break;
         const auto& g = m.tex[kGen0 + i];
         const auto id = static_cast<PrivateId>(kPGen0 + k);
@@ -3204,19 +3202,21 @@ bool Renderer::use_filled(const IngestedSource& src, LatewarpInputs& in) const {
     in.ui_premultiplied = true;
     return true;
 }
-bool Renderer::prepare_generated(const IngestedSource& src, const float clip_to_prev_clip[16], float scale_x, float scale_y, bool depth_inverted, bool fill, bool tight) {
+bool Renderer::prepare_generated(const IngestedSource& src, const float clip_to_prev_clip[16], float scale_x, float scale_y, bool depth_inverted, bool fill, bool tight, int k, bool after) {
     generated_ready_ = generated_filled_ = false;
-    if (!src.valid || !src.generated || src.per_frame < 1 || !src.has_hudless || !src.has_ui || !src.has_depth || !src.has_motion || !private_[kPGen0].texture) return false;
-    for (const PrivateId id : {kPGen0, kPHudless, kPUi, kPDepth, kPMotion}) transition(private_[id], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    generated_k_ = k;
+    const auto picture = static_cast<PrivateId>(kPGen0 + k);
+    if (!src.valid || k < 0 || k >= src.generated || src.per_frame < 1 || !src.has_hudless || !src.has_ui || !src.has_depth || !src.has_motion || !private_[picture].texture) return false;
+    for (const PrivateId id : {picture, kPHudless, kPUi, kPDepth, kPMotion}) transition(private_[id], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     if (viewmodel_cover_mask(src)) transition(private_[kPVmCover], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     GeneratedPicture::Frame f;
-    f.picture = private_[kPGen0].texture.Get(); f.hudless = private_[kPHudless].texture.Get(); f.ui = private_[kPUi].texture.Get();
+    f.picture = private_[picture].texture.Get(); f.hudless = private_[kPHudless].texture.Get(); f.ui = private_[kPUi].texture.Get();
     f.depth = private_[kPDepth].texture.Get(); f.motion = private_[kPMotion].texture.Get(); f.cover = viewmodel_cover_mask(src);
     const Rect2& r = src.depth_rect;
     const std::uint32_t rect[4] = {r.x, r.y, r.w, r.h};
     std::memcpy(f.depth_rect, rect, sizeof(rect));
     f.motion_scale[0] = scale_x; f.motion_scale[1] = scale_y;
-    f.back = src.generated_back();
+    f.back = src.generated_back(k);
     f.depth_inverted = depth_inverted;
     const auto go = [this](ComPtr<ID3D12Resource>& t) { retire_texture(t); };
     generated_ready_ = generated_.run(device_.Get(), list_.Get(), f, [](const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, GeneratedPicture::shaders()); }, go);
@@ -3228,7 +3228,7 @@ bool Renderer::prepare_generated(const IngestedSource& src, const float clip_to_
         float back[16];
         for (int i = 0; i < 4; ++i) {
             const auto row = mul(from_made[i], step);
-            for (int j = 0; j < 4; ++j) back[i * 4 + j] = float(row[j]);
+            for (int j = 0; j < 4; ++j) back[i * 4 + j] = float(after ? from_made[i][j] : row[j]);  // (what is remembered: the frame before - or this one already)
         }
         FillBehind::Frame b;
         b.hudless = generated_.hudless(); b.frame = f.picture; b.ui = f.ui;
@@ -3245,7 +3245,7 @@ bool Renderer::prepare_generated(const IngestedSource& src, const float clip_to_
     return generated_ready_;
 }
 void Renderer::use_generated(LatewarpInputs& in) const {
-    in.backbuffer = private_[kPGen0].texture.Get();
+    in.backbuffer = private_[kPGen0 + generated_k_].texture.Get();
     in.hudless = generated_.hudless();
     in.depth = generated_.depth();
 }
@@ -3423,9 +3423,7 @@ void Renderer::take_generated(TakeGenerated what) {
     if (take_generated_ == what) return;
     take_generated_ = what;
     if (what == kTakeAll) return;
-    retire(kPGen1); retire(kPGen2);
-    if (what == kTakeOne) return;
-    retire(kPGen0);
+    retire(kPGen0); retire(kPGen1); retire(kPGen2);
     generated_ready_ = generated_filled_ = false;
     const auto go = [this](ComPtr<ID3D12Resource>& t) { retire_texture(t); };
     generated_.release(go);

@@ -128,9 +128,10 @@ void rule() {
     EXPECT(n >= Rule::kRest - 1, "a failure is not tried again at once");
     EXPECT(std::fabs(Rule::megabytes(3440, 1440, 4, 4, 1995, 835) - 111.9) < 1, "about 112 MB at 3440x1440 in 8 bits");
 }
-// E070: the picture frame generation makes halfway between two frames. The wall goes two of its steps to the left a frame, the hands two
-// pixels; a see-through HUD stands still. The game's motion vectors have the wall's motion a little inside the hands.
-void generated(Gpu& g) {
+// E070: a picture frame generation makes between two frames, `q` parts of `parts` back from the later one (2x: 1 of 2; 4x: 3, 2, 1 of 4). The
+// wall goes `parts` of its steps to the left a frame, the hands as many pixels; a see-through HUD stands still. The game's motion vectors
+// have the wall's motion a little inside the hands. after: made ready once the frame itself is remembered (all but the first of 3x, 4x).
+void generated(Gpu& g, UINT parts, UINT q, bool after) {
     const auto compile_with = [](const char* source) {
         return [source](const char* entry, std::string& error) {
             ComPtr<ID3DBlob> code, errors;
@@ -154,8 +155,8 @@ void generated(Gpu& g) {
     fw::FillBehind with, without;
     const UINT last = 6;
     for (UINT n = 0; n <= last; ++n) {
-        const auto scene = [&](UINT x, UINT y) { return hands(x) ? kHandColour : wall(x, y, 2 * n); };
-        const auto between = [&](UINT x, UINT y) { return x >= 1 && hands(x - 1) ? kHandColour : wall(x, y, 2 * n - 1); };
+        const auto scene = [&](UINT x, UINT y) { return hands(x) ? kHandColour : wall(x, y, parts * n); };
+        const auto between = [&](UINT x, UINT y) { return x >= q && hands(x - q) ? kHandColour : wall(x, y, parts * n - q); };
         const auto real = g.texture<std::uint32_t>(DXGI_FORMAT_R8G8B8A8_UNORM, [&](UINT x, UINT y) { return over(scene(x, y), x, y); });
         const auto hudless = g.texture<std::uint32_t>(DXGI_FORMAT_R8G8B8A8_UNORM, scene);
         const auto half = g.texture<std::uint32_t>(DXGI_FORMAT_R8G8B8A8_UNORM, [&](UINT x, UINT y) { return over(between(x, y), x, y); });
@@ -163,19 +164,19 @@ void generated(Gpu& g) {
         const auto depth = g.texture<float>(DXGI_FORMAT_R32_FLOAT, [&](UINT x, UINT) { return hands(x) ? 0.5f : 0.001f; });
         const auto cover = g.texture<std::uint8_t>(DXGI_FORMAT_R8_UNORM, [&](UINT x, UINT) { return std::uint8_t(hands(x) ? 255 : 0); });
         struct Two { float x, y; };
-        const auto motion = g.texture<Two>(DXGI_FORMAT_R32G32_FLOAT, [&](UINT x, UINT) { return Two{x >= h0 + 5 && x < h1 - 5 ? 2.0f : 2.0f * kStep, 0}; });
+        const auto motion = g.texture<Two>(DXGI_FORMAT_R32G32_FLOAT, [&](UINT x, UINT) { return Two{x >= h0 + 5 && x < h1 - 5 ? float(parts) : float(parts) * kStep, 0}; });
         fw::GeneratedPicture::Frame f;
         f.picture = half.Get(); f.hudless = hudless.Get(); f.ui = ui.Get(); f.depth = depth.Get(); f.motion = motion.Get(); f.cover = cover.Get();
         f.depth_rect[2] = W; f.depth_rect[3] = H;
         f.motion_scale[0] = 1.0f / W; f.motion_scale[1] = 1.0f / H;
-        f.back = 0.5f;
+        f.back = float(q) / float(parts);
         fw::FillBehind::Frame b;
         b.ui = ui.Get(); b.depth_rect[2] = W; b.depth_rect[3] = H;
         for (int i = 0; i < 4; ++i) b.clip_to_prev[i * 5] = 1;
         const auto fill = [&](fw::FillBehind& into, bool aside) {
             b.hudless = aside ? made.hudless() : hudless.Get(); b.frame = aside ? half.Get() : real.Get();
             b.depth = aside ? made.depth() : depth.Get(); b.cover = aside ? made.cover() : cover.Get();
-            b.clip_to_prev[12] = (aside ? 2.0f : 4.0f) * kStep / W;
+            b.clip_to_prev[12] = 2.0f * (!aside ? float(parts) : after ? -float(q) : float(parts - q)) * kStep / W;
             b.cut = n == 0;
             const bool ok = into.run(g.device.Get(), g.list.Get(), b, compile_with(fw::FillBehind::shaders()), retire, aside);
             g.go();
@@ -186,11 +187,12 @@ void generated(Gpu& g) {
             if (!ok) std::printf("%s\n", made.note().c_str());
             NEED(ok);
             g.go();
-            NEED(fill(with, true));
+            if (!after) NEED(fill(with, true));
         } else {
             EXPECT(!with.run(g.device.Get(), g.list.Get(), b, compile_with(fw::FillBehind::shaders()), retire, true), "nothing remembered: nothing filled in the made one");
         }
         NEED(fill(with, false));
+        if (n && after) NEED(fill(with, true));
         NEED(fill(without, false));
         if (n != last) continue;
         const auto scenery = g.read<std::uint32_t>(made.hudless());
@@ -200,17 +202,17 @@ void generated(Gpu& g) {
         const auto shown = g.read<std::uint32_t>(with.hudless(true));
         const auto unseen = g.read<std::uint8_t>(with.unseen(true));
         const auto differ = [](std::uint32_t a, std::uint32_t c) { int d = 0; for (int k = 0; k < 24; k += 8) d = std::max(d, std::abs(int(a >> k & 255) - int(c >> k & 255))); return d; };
-        for (UINT y = 0; y < H; ++y) for (UINT x = 0; x < W - 2 * kStep; ++x) {
+        for (UINT y = 0; y < H; ++y) for (UINT x = 0; x < W - parts * kStep; ++x) {
             const UINT i = y * W + x;
-            const bool in = hands(x - 1);
+            const bool in = hands(x - q);
             off_outline += (outline[i] > 127) != in;
             off_depth += std::fabs(far_near[i] - (in ? 0.5f : 0.001f)) > 1e-4f;
             if (hud(x, y)) off_hud += differ(scenery[i], between(x, y)) > 2;
             else off_scene += differ(scenery[i], between(x, y)) > 0;
             if (in && unseen[i]) ++unknown;
-            else if (in) off_behind += differ(shown[i], wall(x, y, 2 * n - 1)) > 2;
+            else if (in) off_behind += differ(shown[i], wall(x, y, parts * n - q)) > 2;
         }
-        std::printf("generated picture: outline %d, depth %d, scenery %d, under the HUD %d pixels off; behind the hands %d not known, %d off\n", off_outline, off_depth, off_scene, off_hud, unknown, off_behind);
+        std::printf("generated picture, %u of %u back%s: outline %d, depth %d, scenery %d, under the HUD %d pixels off; behind the hands %d not known, %d off\n", q, parts, after ? ", after the frame" : "", off_outline, off_depth, off_scene, off_hud, unknown, off_behind);
         EXPECT(!off_outline && !off_depth, "the hands' outline and the depth where the made picture has them");
         EXPECT(!off_scene && !off_hud, "its scenery as made, the HUD out of it");
         EXPECT(unknown < int((h1 - h0) * H / 2) && !off_behind, "what is remembered fills it, half a step from the frame before");
@@ -439,7 +441,10 @@ int main() {
         std::printf("the hands' smear, %s: remembered scenery at most %.0f of 255 off, %d pixels not known, %d not as in the frame\n", tight ? "kept out" : "as it comes", worst[tight], unknown[tight], sum_off[tight]);
     }
     EXPECT(worst[1] <= 6 && worst[0] > 15 && !unknown[1] && !sum_off[1], "the hands' smear is not remembered as scenery");
-    generated(g);
+    generated(g, 2, 1, false);
+    generated(g, 4, 3, false);
+    generated(g, 4, 2, true);
+    generated(g, 4, 1, true);
     fw::FillBehind::Frame none;
     EXPECT(!fill.run(g.device.Get(), g.list.Get(), none, compile, retire) && !fill.note().empty(), "nothing without its inputs");
     std::printf(g_failed ? "%d FAILED\n" : "all passed\n", g_failed);

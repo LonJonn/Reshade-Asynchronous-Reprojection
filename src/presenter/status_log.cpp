@@ -61,7 +61,7 @@ void LoopState::write_output_csv(const Settings& settings, bool same_picture, bo
                      static_cast<unsigned long long>(sh.session), static_cast<unsigned long long>(shown_frame),
                      camera_mode_name(source_update.requested), camera_mode_name(source_update.active), source_update.reason,
                      source_update.applied[0], source_update.applied[1], warped ? int(settings.auto_prediction) : -1,
-                     engine_label, warped && made_shown ? 1 : 0);  // (E070: the picture frame generation made, not the frame itself)
+                     engine_label, warped && made_shown ? made_index + 1 : 0);  // (E070: which picture frame generation made, 0 the frame itself)
     }
 }
 
