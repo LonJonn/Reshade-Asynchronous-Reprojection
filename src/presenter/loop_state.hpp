@@ -274,6 +274,8 @@ struct LoopState {
     // E070: Ctrl+Shift+D while stepped aside for the game's frame generation: until then the frames are taken in as if not, the window
     // staying hidden, and the capture starts at fg_capture_from (the frames before it are from before the pause).
     double fg_capture_from = 0, fg_capture_until = 0;
+    int fg_series_left = 0;  // (one press asks for several, see poll_generation_capture)
+    double fg_series_next = 0;
     void poll_generation_capture(const Settings& settings);
     int dump_stage = 0;              // Ctrl+Shift+D: 1, 2 = frames kept so far; written on the game frame after dump_after
     std::uint64_t dump_after = 0;

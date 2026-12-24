@@ -6,10 +6,22 @@ namespace fw::presenter {
 void LoopState::poll_generation_capture(const Settings& settings) {
     const bool dump_down = settings.record_diagnostics != 0 && capture_key_down();
     const double now = now_seconds();
-    if (dump_down && !g_app.dump_was_down && now >= fg_capture_until) {
+    // (hands-free: one press, then six captures while playing. Moving and pressing a shortcut at once is hard on a small keyboard)
+    constexpr int kSeries = 6;
+    constexpr double kFirst = 3.0, kEvery = 4.5;
+    if (dump_down && !g_app.dump_was_down) {
+        fg_series_left = fg_series_left ? 0 : kSeries;
+        fg_series_next = now + kFirst;
+        MessageBeep(fg_series_left ? MB_OK : MB_ICONASTERISK);
+        logf("frame generation: a series of captures %s", fg_series_left ? "asked for" : "stopped");
+    }
+    if (fg_series_left && now > fg_series_next + 10.0) fg_series_left = 0;  // (frame generation was off meanwhile)
+    if (fg_series_left && now >= fg_series_next && now >= fg_capture_until) {
         fg_capture_from = now + 0.7;
         fg_capture_until = now + 4.0;
-        logf("frame generation: a capture asked for - its frames taken in for it, nothing shown");
+        fg_series_next = now + kEvery;
+        --fg_series_left;
+        logf("frame generation: a capture begins, its frames taken in for it, nothing shown (%d to come)", fg_series_left);
     }
     g_app.dump_was_down = dump_down;
 }
@@ -117,6 +129,7 @@ int LoopState::handle_capture_keys(const Settings& settings) {
         }
         logf("capture %d saved: game frames %llu (prev2_), %llu (prev_), %llu", n, static_cast<unsigned long long>(dump_frames[0].frame),
              static_cast<unsigned long long>(dump_frames[1].frame), static_cast<unsigned long long>(shown_frame));
+        if (fg_capture_until > 0 && !fg_series_left) MessageBeep(MB_ICONASTERISK);  // (the series is done)
         fg_capture_until = 0;
         renderer.release_stash();  // (its copies of the earlier frames: written, not kept in video memory)
     }
