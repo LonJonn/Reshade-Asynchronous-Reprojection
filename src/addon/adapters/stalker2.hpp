@@ -37,7 +37,7 @@ private:
 };
 
 // Extra graphics devices kept: against the black screen as it starts (E050). The remembered scenery: made and measured for this game (E049).
-constexpr GameTraits kStalker2Traits = {true, true, true};
+constexpr GameTraits kStalker2Traits = {true, true};
 
 bool stalker2_matches(const GameInfo& game);
 std::unique_ptr<GameAdapter> stalker2_create();
