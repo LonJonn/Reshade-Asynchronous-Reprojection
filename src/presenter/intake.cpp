@@ -512,8 +512,10 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         if (!cam.estimated || camera_followed_now || camera_agrees_now) game_camera_t = now_seconds();  // (the game's camera: see measured_orbit)
         camera_agrees_now = false;
         if (!cam.estimated) sh.presenter.estimate_unreliable_pct = 0;
-        g_app.model.add_source(m.frame_id, source_time, seconds(qpc_now()), aim_basis(basis, update, g_app.model.world_up()), cam.reset != 0, now_seconds(),
-                               cam.position_epoch);
+        const CameraBasis aim = aim_basis(basis, update, g_app.model.world_up());
+        g_app.model.add_source(m.frame_id, source_time, seconds(qpc_now()), aim, cam.reset != 0, now_seconds(), cam.position_epoch);
+        judge_play(aim, cam.reset != 0, cam.position_epoch, cam.estimated && !camera_followed_now,
+                   (!cam.estimated || estimate_trusted) && !overlay_frame, settings);
         if (rec(g_app.csv_sources)) {
             const auto& c = cam;
             wr(g_app.csv_sources,
@@ -793,6 +795,23 @@ void LoopState::take_engine_time(const CameraUpdate& update, const Settings& set
     }
     g_app.model.set_exact_gain(engine_clock.gain(0, update.turn_per_count[0], source_time), engine_clock.gain(1, update.turn_per_count[1], source_time),
                                update.turn_per_count[0] != 0 || update.turn_per_count[1] != 0);
+}
+
+// One image for the judgement of whether the player is in play, where the game's adapter does not say (PlayJudge).
+void LoopState::judge_play(const CameraBasis& aim, bool cut, std::uint32_t epoch, bool estimated, bool trusted, const Settings& settings) {
+    if (sh.game_play != kPlayUnknown || !settings.hold_menus) { play_judge.reset(); return; }
+    PlayJudge::Image i;
+    i.t = source_time;
+    const Vec3* const from[3] = {&aim.fwd, &aim.up, &aim.pos};
+    double* const to[3] = {i.fwd, i.up, i.pos};
+    for (int k = 0; k < 3; ++k) { to[k][0] = from[k]->x; to[k][1] = from[k]->y; to[k][2] = from[k]->z; }
+    i.cut = cut;
+    i.epoch = epoch;
+    i.estimated = estimated;
+    i.trusted = trusted;
+    i.counts = g_app.model.mouse.counts(0, play_judge.last(), source_time);
+    i.gain = g_app.model.gain(0);
+    play_judge.add(i);
 }
 
 // What the intake's motion fits teach (they come back a few frames later): the motion vectors' scale and whether the

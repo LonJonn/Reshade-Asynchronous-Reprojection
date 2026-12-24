@@ -1,5 +1,6 @@
 #pragma once
 #include "presenter/latewarp_session.hpp"
+#include "presenter/play_judge.hpp"
 #include "presenter/presenter_runtime.hpp"
 
 namespace fw::presenter {
@@ -218,6 +219,9 @@ struct LoopState {
     void resync_pacing();
     void update_latency_and_lead(const Settings& settings, bool same_picture, bool warped, const Prediction& applied, double now);
     void configure_pose(const Settings& settings);
+    void judge_play(const CameraBasis& aim, bool cut, std::uint32_t epoch, bool estimated, bool trusted, const Settings& settings);
+    // The player is not in play - an adapter's word, else the presenter's own judgement: the frame is shown as the game made it.
+    bool not_in_play() const { return sh.game_play == kPlayNot || (sh.game_play == kPlayUnknown && play_judge.held()); }
     Prediction predict_target_camera(const Settings& settings, double now);
     void update_viewmodel_status(const Settings& settings);
     void write_output_csv(const Settings& settings, bool same_picture, bool warped, const Prediction& applied,
@@ -251,6 +255,7 @@ struct LoopState {
     double source_presented = 0;  // (when it came, whatever its time - EngineClock moves that)
     FrameClock frame_clock;
     EngineClock engine_clock;
+    PlayJudge play_judge;
     std::uint64_t source_frame = 0;
     std::uint64_t fill_frame = 0;  // (the last frame renderer.fill_behind_hands took)
     bool first_eval = false;
