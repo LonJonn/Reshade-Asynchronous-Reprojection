@@ -7,6 +7,7 @@
 #include "shared/input_feed.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace fw::adapters::stalker2 {
 
@@ -323,5 +324,40 @@ inline std::uint32_t find_scene_matrix(const std::uint8_t* proxy, std::uint32_t 
     }
     return 0;
 }
+
+// Whether the player is in play (E062, Shared::game_play). The main menu and the first loading screen lie over a hidden world whose camera
+// follows the mouse, with a player that has no body; the next loading screen, the menus in play and cutscenes have one, and an aim that
+// stays where it is while the mouse moves. A controller's stick turns the aim without counts: in play once it has done so for a while. (9 recorded sessions: every menu told, no view that was turned taken for one)
+class PlayCheck {
+public:
+    // One view: whether the player has a body near the camera, its aim's yaw (degrees), the sideways counts the game took since the view before.
+    bool add(bool body, double yaw, long counts, std::int64_t now, std::int64_t freq) {
+        const bool turned = seen_ && std::fabs(wrapped_degrees(yaw - yaw_)) > 1e-4;
+        yaw_ = yaw;
+        seen_ = true;
+        if (!body) { play_ = false; ignored_ = 0; alone_ = 0; return play_; }
+        const long moved = std::labs(counts), lately = moved + before_[0] + before_[1];  // (the aim may follow a view or two later)
+        before_[1] = before_[0];
+        before_[0] = moved;
+        if (!ignored_) since_ = now;
+        ignored_ += moved;
+        if (turned) {
+            alone_ = lately ? 0 : alone_ + 1;
+            if (lately >= 3 || alone_ >= 12) play_ = true;
+            ignored_ = 0;
+            still_ = 0;
+        } else if (++still_ > 3) alone_ = 0;
+        if (!turned && ignored_ > 40 && double(now - since_) > 0.15 * double(freq)) play_ = false;
+        return play_;
+    }
+    void reset() { *this = PlayCheck(); }
+
+private:
+    bool play_ = false, seen_ = false;
+    double yaw_ = 0;
+    long ignored_ = 0, before_[2]{};  // counts the aim has not followed; those of the two views before
+    int alone_ = 0, still_ = 0;  // views it turned in without any; and stood still in
+    std::int64_t since_ = 0;
+};
 
 }  // namespace fw::adapters::stalker2

@@ -121,6 +121,8 @@ struct Probe {
     ExactGain gain[2];
     Ledger ledger;
     AimTime aim_time;
+    PlayCheck play;
+    std::int64_t watched_qpc = 0;  // (the mouse, last)
     SceneCheck arms, weapon;
     std::uint32_t scene_matrix = 0, scene_from = 0x40;
     int scene_other = 0;
@@ -408,10 +410,22 @@ void decide(Probe& p, Making& m) {
     u.reason = u.active == u.requested ? kFeedOn : kViewNoForecast;
 }
 
+void judge_play(Probe& p, const Making& m) {
+    const Row& r = m.row;
+    int bodies = 0;
+    for (int i = 0; i < p.node_count; ++i) bodies += p.nodes[i].skeletal;
+    if (!r.controller) p.play.reset();
+    if (bodies && !p.pose_offset) { p.play.reset(); input_feed::set_game_play(kPlayUnknown); return; }  // (where they are is not known yet)
+    if (r.mouse || !r.hand_count) p.watched_qpc = r.view.qpc;
+    else if (milliseconds(r.view.qpc - p.watched_qpc) > 1000) { p.play.reset(); input_feed::set_game_play(kPlayUnknown); return; }  // (nor whether the mouse moves)
+    input_feed::set_game_play(p.play.add(r.controller && r.hand_count > 0, r.control[1], m.counts[0], r.view.qpc, qpc_frequency()) ? kPlayOn : kPlayNot);
+}
+
 struct Prepare { Collect collect; bool live; };
 void prepare(void* arg) {
     auto& a = *static_cast<Prepare*>(arg);
     collect(&a.collect);
+    judge_play(*a.collect.p, *a.collect.making);
     if (!a.live) return;
     Probe& p = *a.collect.p;
     gather(p);
@@ -632,6 +646,7 @@ void* hook_calc(void* self, void* family, void* location, void* rotation, void* 
             std::lock_guard lock(p->mutex);
             p->pairing.skip(++p->seq);
         }
+        if (!tl_making) input_feed::set_game_play(kPlayUnknown);  // (no view is looked at)
         return p->calc(self, family, location, rotation, viewport, drawer, stereo);
     }
     tl_making = &m;
@@ -989,6 +1004,7 @@ void stop() {
         for (int i = 0; i < 6 && p->hands_turned; ++i) Sleep(10);  // (the next view sends them back)
         unhook(*p);
     }
+    input_feed::set_game_play(kPlayUnknown);
     // (never joined: this can run while the process ends, when the thread cannot)
     for (int i = 0; i < 50 && g_running; ++i) Sleep(10);
 }

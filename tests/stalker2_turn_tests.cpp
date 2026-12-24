@@ -421,10 +421,35 @@ void refuses(const char* what, void (*change)(Game&), LONG reason, bool for_good
     g.check_shown(from, what);
 }
 
+void test_play() {
+    constexpr std::int64_t kSecond = 1000000, kView = kSecond / 60;
+    PlayCheck c;
+    std::int64_t t = kSecond;
+    double yaw = 0;
+    const auto run = [&](int views, bool body, double turn, long counts) {
+        int on = 0;
+        for (int i = 0; i < views; ++i) on += c.add(body, yaw += turn, counts, t += kView, kSecond);
+        return on;
+    };
+    EXPECT(!run(200, false, 3, 30), "the main menu's hidden camera follows the mouse: not play");
+    EXPECT(!run(200, true, 0, 30), "a loading screen, the mouse moving: not play");
+    EXPECT(!run(5, true, 0, 0) && !run(1, true, 0.1, 0) && !run(60, true, 0, 0), "a cutscene sets the aim once: not play");
+    EXPECT(run(10, true, 0.5, 9) == 10, "the aim follows the mouse: play at once");
+    EXPECT(run(600, true, 0, 0) == 600, "standing still is play");
+    EXPECT(run(1, true, 0, 90) == 1 && run(5, true, 6, 90) == 5, "a flick from rest is play, the aim a view late");
+    EXPECT(run(8, true, 0, 30) == 8 && run(10, true, 0.5, 9) == 10, "a hitch in play is play");
+    run(12, true, 0, 30);
+    EXPECT(!run(100, true, 0, 30) && !run(100, true, 0, 0), "an inventory: not play until it closes");
+    EXPECT(run(5, true, -0.5, -9) == 5, "closed");
+    c.reset();
+    EXPECT(!run(11, true, 0.4, 0) && run(50, true, 0.4, 0) >= 48, "a controller's stick: play after a moment");
+}
+
 void test_game() {
     {
         Game g;
         const int n = g.warm();
+        EXPECT(g.shared->game_play == kPlayOn, "in play (%ld)", g.shared->game_play);
         EXPECT(n > 30 && n < 200, "nothing turned before all is proven, then turned (%d views)", n);
         EngineView before = g.rendered;
         int turned_views = 0;
@@ -457,6 +482,15 @@ void test_game() {
         g.check_shown(from, "switched off");
         g.shared->settings.predict_camera = kCameraPredict;
         EXPECT(g.warm() < 100 && g.turn_now() > 0, "and on again");
+        g.listens = false;
+        for (int i = 0; i < 30; ++i) { Sleep(8); g.step(9, 0); }
+        EXPECT(g.shared->game_play == kPlayNot && g.turn_now() == 0, "a menu told (%ld)", g.shared->game_play);
+        g.listens = true;
+        for (int i = 0; i < 3; ++i) g.step(9, 0);
+        EXPECT(g.shared->game_play == kPlayOn, "and closed (%ld)", g.shared->game_play);
+        Game::put(g.controller, 0x2f0, static_cast<std::uint8_t*>(nullptr));
+        g.step(9, 0);
+        EXPECT(g.shared->game_play == kPlayNot, "no body: not play (%ld)", g.shared->game_play);
     }
     refuses("a menu", [](Game& g) { g.listens = false; }, -1);
     refuses("a cutscene's camera", [](Game& g) { Game::put(g.manager, 0x340, g.root); }, kViewNotPlayer);
@@ -545,6 +579,7 @@ int main(int argc, char** argv) {
     test_aim_time();
     test_ledger();
     test_pairing();
+    test_play();
     test_game();
     if (argc > 1) failures += recorded(argv[1]);
     if (!failures) std::printf("stalker2_turn_tests: all passed\n");

@@ -503,7 +503,7 @@ void LoopState::run() {
             // (forecast only while the camera shown follows the mouse: the model's gate open, the camera following, a gain fitted)
             LONG reason = kFeedOn;
             if (!g_app.visible || !settings.enabled || settings.show_original || !g_app.has_frames || !source.has_depth) reason = kFeedNoPresenter;
-            else if (!settings.use_mouse || !g_app.model.camera_follows_mouse() || !g_app.model.mouse_gate() ||
+            else if (sh.game_play == kPlayNot || !settings.use_mouse || !g_app.model.camera_follows_mouse() || !g_app.model.mouse_gate() ||
                      (g_app.model.gain(0) == 0.0 && g_app.model.gain(1) == 0.0)) reason = kFeedNotFollowing;
             fd.horizon_ms = float(feed_horizon.horizon() * 1000.0);
             // (Balanced shows no camera ahead of the rendered ones, so what it shows says 0 and the view was never turned: a fixed one there,
@@ -660,7 +660,12 @@ void LoopState::run() {
         WarpResult result;
         const auto& [warped, hybrid_decision, hybrid_vm_used] = result;
         update_viewmodel_status(settings);
-        if (source.valid && settings.enabled && !settings.show_original && !sh.overlay_open && source.has_depth) {
+        const bool not_in_play = sh.game_play == kPlayNot;  // (E062)
+        if (static bool said = false; said != not_in_play) {
+            said = not_in_play;
+            logf(said ? "the game: not in play (a menu, a loading screen, a cutscene) - its picture shown as it is" : "the game: in play");
+        }
+        if (source.valid && settings.enabled && !settings.show_original && !sh.overlay_open && !not_in_play && source.has_depth) {
             applied = predict_target_camera(settings, now);
             result = evaluate_latewarp(list, settings, applied, now);
         }

@@ -11,7 +11,7 @@ inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); re
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
 constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
-constexpr std::uint32_t kVersion = 114;  // E049: Settings::fill_behind. 113: E056, CameraUpdate::aim_qpc. 112: E048, PredictFeed::ahead_ms. 111: E038, NVIDIA-only layout. 110 was used by E042/E043.
+constexpr std::uint32_t kVersion = 115;  // E062: Shared::game_play. 114: E049, Settings::fill_behind. 113: E056, CameraUpdate::aim_qpc. 112: E048, PredictFeed::ahead_ms. 111: E038, NVIDIA-only layout. 110 was used by E042/E043.
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -491,7 +491,11 @@ struct Shared {
     volatile LONG64 timeline_count;
     TimelineEvent timeline[kTimeline];
     DirectStatus direct;  // (E030: the direct camera - see DirectStatus)
+    // E062: whether the player's own view is on the screen, from a game adapter whose engine tells (GamePlay). Not: a main menu over a hidden
+    // world whose camera still follows the mouse, a loading screen, a menu, a cutscene - the frame is shown as it is, nothing turned.
+    volatile LONG game_play;
 };
+enum GamePlay : LONG { kPlayUnknown = 0, kPlayOn = 1, kPlayNot = 2 };
 
 inline void push_event(Shared* s, EventKind kind, std::uint64_t frame, std::uint64_t extra = 0) {
     if (!s) return;

@@ -99,6 +99,9 @@ void set_in_flight(bool on) {
 }
 bool views_in_flight() { return g_in_flight.load(std::memory_order_acquire); }
 const Shared* shared() { return g_shared.load(std::memory_order_acquire); }
+void set_game_play(LONG play) {
+    if (Shared* s = g_shared.load(std::memory_order_acquire); s && s->game_play != play) InterlockedExchange(&s->game_play, play);
+}
 CameraUpdate begin_in_flight() {
     CameraUpdate u{};
     const Shared* s = g_shared.load(std::memory_order_acquire);
