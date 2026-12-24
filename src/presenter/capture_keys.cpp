@@ -21,9 +21,50 @@ void LoopState::poll_generation_capture(const Settings& settings) {
         fg_capture_until = now + 4.0;
         fg_series_next = now + kEvery;
         --fg_series_left;
-        logf("frame generation: a capture begins, its frames taken in for it, nothing shown (%d to come)", fg_series_left);
+        logf("frame generation: a capture begins, its frames taken in for it%s (%d to come)", fg_live ? "" : ", nothing shown", fg_series_left);
     }
     g_app.dump_was_down = dump_down;
+}
+
+// Whether the frames come with the pictures frame generation makes, looked at in the slots: also while stepped aside, when none is taken in.
+void LoopState::poll_generated(const Settings& settings) {
+    const double now = now_seconds();
+    for (const auto& m : sh.slots)
+        if ((m.state == kReady || m.state == kReading) && m.generated > 0 && m.frame_id != fg_made_frame) { fg_made_frame = m.frame_id; fg_made_seen = now; }
+    const bool live = frame_generation && settings.show_generated && settings.enabled && now - fg_made_seen < 1.0;
+    if (live != fg_live) {
+        fg_live = live;
+        if (frame_generation)
+            logf(live ? "frame generation: its pictures come with the frames - both shown, warped to the newest input"
+                      : settings.show_generated ? "frame generation: none of its pictures for a second - stepping aside" : "frame generation: not to be shown (setting) - stepping aside");
+        made_used = made_left = 0; made_why = ""; made_told = now;
+    }
+    if (fg_live && now - made_told >= 10.0) {
+        if (made_used + made_left)
+            logf("frame generation: its picture shown before %u of the last %u frames%s%s", made_used, made_used + made_left, *made_why ? "; last left out: " : "", made_why);
+        made_used = made_left = 0; made_why = ""; made_told = now;
+    }
+}
+
+// What its picture takes to be shown before this frame. (The HUD is taken out of it and the hands' outline moved by the frame's own.)
+bool LoopState::may_show_generated(const IngestedSource& s, const Camera& cam, std::uint64_t frame, bool generic_mask, const Settings& settings) {
+    if (!fg_live) return false;
+    const char* why = s.generated <= 0 ? "the frame came without one"
+                    : !source.valid || frame != shown_frame + 1 ? "not the frame after the last"
+                    : cam.reset || cam.position_epoch != source_camera.position_epoch ? "a cut"
+                    : cam.estimated ? "the camera is estimated"
+                    : !s.has_hudless || !s.has_ui || !settings.use_ui_tags || generic_mask ? "the HUD is not known as a layer"
+                    : !s.has_depth || !s.has_motion || !mv_scale.valid ? "no depth or motion"
+                    : !(g_app.model.frame_interval() > 0) ? "the frame rate is not known yet" : "";
+    if (*why) made_why = why;
+    return !*why;
+}
+
+void LoopState::show_generated_first(const CameraBasis& before) {
+    const double back = source.generated_back();
+    made_basis = camera_between(before, source_basis, back);
+    made_until = now_seconds() + back * std::min(g_app.model.frame_interval(), 0.1);
+    made_shown = true;
 }
 
 int LoopState::handle_capture_keys(const Settings& settings) {

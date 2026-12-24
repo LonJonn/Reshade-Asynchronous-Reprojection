@@ -365,6 +365,22 @@ struct LoopState {
     double intake_ms = 4.0;  // how long taking in a new game frame takes (GPU span, smoothed)
     // Frame generation detection: presented images vs rendered frames per half-second window.
     bool frame_generation = false;
+    // E070: the pictures it makes come with the frames (Settings::show_generated): shown too, warped like the frames. Each new frame's own
+    // is shown first - it lies between the last frame and this one - and the frame itself from when it would have come, as a share of
+    // the time between frames; a frame without one, or that does not follow the last one shown, is shown at once.
+    bool fg_live = false;
+    double fg_made_seen = -1e9;       // (when a frame last came with one)
+    std::uint64_t fg_made_frame = 0;
+    bool made_shown = false;
+    double made_until = 0;
+    CameraBasis made_basis{};         // (its camera: that share of the way between the two)
+    std::uint32_t made_used = 0, made_left = 0;
+    const char* made_why = "";
+    double made_told = 0;
+    bool stepped_aside() const { return frame_generation && !fg_live; }
+    void poll_generated(const Settings& settings);
+    bool may_show_generated(const IngestedSource& s, const Camera& cam, std::uint64_t frame, bool generic_mask, const Settings& settings);
+    void show_generated_first(const CameraBasis& before);
     int fg_votes = 0;
     LONG fg_presents = 0, fg_frames = 0, fg_calls = 0;
     std::int64_t fg_window_start = 0;

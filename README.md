@@ -35,8 +35,10 @@ games:
 
 **HDR** (HDR10 and scRGB) is supported, including switching HDR on or off in the game's menus.
 
-**Frame generation**: while the game's own frame generation (DLSS, FSR or XeSS) is on, FrameWarp
-pauses and shows the game's own picture. Turn the game's frame generation off to use FrameWarp.
+**Frame generation**: works together with the game's DLSS frame generation (2x) in Direct3D 12 games
+that give FrameWarp their own HUD layer: the generated frames are shown between the real ones, both turned
+to the newest mouse movement. **Work with the game's frame generation** (Picture tab) turns it off. With
+FSR or XeSS frame generation FrameWarp pauses and shows the game's own picture.
 
 **Your ReShade preset stays on**: FrameWarp draws the game's ReShade effects on its own picture every
 refresh and switches the game's effects off meanwhile.
@@ -110,8 +112,7 @@ accepts `-Game`, `-GameDir`, `-Latewarp <dll-or-dir>`, `-EngineIni <path>`, `-No
 
 ## Use
 
-1. Run the game in **borderless** mode, with the game's frame generation turned off. For a game that
-   only runs in exclusive fullscreen, tick **Force borderless window** (Picture tab) and restart the game.
+1. Run the game in **borderless** mode. For a game that only runs in exclusive fullscreen, tick **Force borderless window** (Picture tab) and restart the game.
 2. Open the ReShade overlay (Home key) and go to **Add-ons > XPAR**. The presenter starts
    automatically with the game. If Latewarp is not ready, the header shows `Starting NVIDIA warp...`
    or an orange `NVIDIA warp unavailable, showing the game unwarped: <reason>` message.
@@ -196,7 +197,8 @@ Old `ReShade.ini` keys from removed XPAR-engine settings are ignored harmlessly.
 
 * Requires an NVIDIA RTX GPU and NVIDIA Latewarp **310.7**. Without them, no warp runs and the game
   is shown unwarped.
-* The game's own frame generation pauses FrameWarp; turn it off in the game to reproject.
+* FSR and XeSS frame generation pause FrameWarp, and so does DLSS's where its frames cannot be taken; turn
+  it off in the game to reproject.
 * Large frame-rate swings degrade prediction because the camera model assumes a steady cadence.
 * Overlays drawn into the game (such as the Steam overlay and its FPS counter) are covered while
   FrameWarp's overlay is active; use FrameWarp's **Frame counter** instead.
@@ -219,7 +221,7 @@ is rejected), a SHA-256 mismatch, an unsupported GPU, or a presenter-adjacent wr
 automatically (after 1, 2, 5, 10, then 30 seconds, or immediately on resize or toggling reprojection
 off and on).
 
-**Panel says frame generation is on and XPAR is paused**: turn off the game's frame generation in its
+**Panel says frame generation is on and FrameWarp is paused**: its frames do not reach FrameWarp. Turn off the game's frame generation in its
 graphics settings; FrameWarp resumes automatically.
 
 **Panel warns that video memory is nearly full**: lower the game's texture quality or resolution (for

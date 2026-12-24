@@ -11,7 +11,7 @@ inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); re
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
 constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
-constexpr std::uint32_t kVersion = 118;  // 118: E070, the pictures the game's frame generation makes (kGen0, SlotMeta::generated). 117: E065, Settings::hold_menus. 116: E064: PresenterStatus::fill_state, viewmodel_mask 2. 115: E062: Shared::game_play. 114: E049, Settings::fill_behind. 113: E056, CameraUpdate::aim_qpc. 112: E048, PredictFeed::ahead_ms. 111: E038, NVIDIA-only layout. 110 was used by E042/E043.
+constexpr std::uint32_t kVersion = 119;  // 119: E070, Settings::show_generated. 118: E070, the pictures the game's frame generation makes (kGen0, SlotMeta::generated). 117: E065, Settings::hold_menus. 116: E064: PresenterStatus::fill_state, viewmodel_mask 2. 115: E062: Shared::game_play. 114: E049, Settings::fill_behind. 113: E056, CameraUpdate::aim_qpc. 112: E048, PredictFeed::ahead_ms. 111: E038, NVIDIA-only layout. 110 was used by E042/E043.
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -203,6 +203,9 @@ struct Settings {
     std::uint32_t hold_menus;          // default on: where no adapter tells whether the player is in play (Shared::game_play), the presenter
                                        // judges it from the camera and the mouse (presenter/play_judge.hpp) and shows menus and loading
                                        // screens as the game made them (saved per game)
+    std::uint32_t show_generated;      // default on: the pictures the game's own frame generation makes shown between its frames, warped like
+                                       // them, where they come with the frames (SlotMeta::generated); off, or without them: FrameWarp
+                                       // steps aside while it is on (saved per game)
 };
 // (Settings::dev_features_off: each bit one category, by what it does in the final picture)
 enum DevFeature : std::uint32_t {
@@ -229,7 +232,7 @@ struct PresenterStatus {
     float gain_x, gain_y, delay_ms, fit_quality_x, fit_quality_y;
     std::uint32_t calibrated_x, calibrated_y;
     std::uint32_t frames_presented, frames_warped, sources_consumed;
-    std::uint32_t frame_generation;  // 1: the game presents more images than it renders (frame generation): stepped aside
+    std::uint32_t frame_generation;  // the game presents more images than it renders (frame generation) - 1: stepped aside, 2: its images shown too
     float tau_x_ms, tau_y_ms, latency_ms;
     float frame_interval_ms, effective_prediction_ms;
     float display_hz;  // measured refresh rate of the display the overlay is on (0 = not measured yet)

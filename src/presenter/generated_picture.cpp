@@ -146,11 +146,13 @@ bool hand_from(float2 uv, out float2 there) {
     // c = scene * (1 - a) + ui, solved for the scene where the HUD lets enough through; the real frame's from where that point is there
     // where it covers it - and where the made picture has something else near the HUD: a part of it that moves (a compass) is drawn in between.
     const float4 ui = ui_t.Load(int3(id.xy, 0));
-    const float3 under = hudless_t.SampleLevel(lin, q + offset_t.Load(int3(r, 0)), 0).rgb;
+    const float2 from = q + offset_t.Load(int3(r, 0));
+    const float3 under = hudless_t.SampleLevel(lin, from, 0).rgb;
     float3 scene = ui.a < 0.97 ? max((c.rgb - ui.rgb) / (1 - ui.a), 0) : under;
     scene = lerp(scene, under, saturate((ui.a - 0.1) / 0.3));
     const float3 off = abs(scene - under);
-    const bool seen = cover_t.SampleLevel(lin, q + offset_t.Load(int3(r, 0)), 0) <= 0 || !(flags & 2);  // (else the hands were before it there)
+    // (not seen in the real frame: the hands are before it there, or it has left the picture)
+    const bool seen = all(from >= 0) && all(from <= 1) && (!(flags & 2) || cover_t.SampleLevel(lin, from, 0) <= 0);
     if (!seen) scene = ui.a < 0.97 ? max((c.rgb - ui.rgb) / (1 - ui.a), 0) : c.rgb;
     else if (cover <= 0) scene = lerp(scene, under, saturate((max(off.r, max(off.g, off.b)) - 0.06) / 0.06));
     hudless_u[id.xy] = float4(scene, c.a);

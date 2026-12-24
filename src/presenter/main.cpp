@@ -94,7 +94,7 @@ void open_recordings() {
         }
         g_app.csv_outputs = open_csv(L"outputs.csv",
             "qpc,source_frame,warped,yaw,pitch,horizon_ms,gpu_ms,mark,t_submit,t_gpu_start,t_gpu_end,last_present,present_count,present_refresh,"
-            "sync_refresh,sync_qpc,stats_hr,t_wake,cam_x,cam_y,cam_z,cam_fx,cam_fy,cam_fz,orbit_used,orbit_learned,orbit_consistent,orbit_side,orbit_lift,vm,fed_yaw,fed_pitch,pred_h,run_id,shown_frame,requested,active,reason,turn_yaw,turn_pitch,auto_mode,engine,overscan_on");
+            "sync_refresh,sync_qpc,stats_hr,t_wake,cam_x,cam_y,cam_z,cam_fx,cam_fy,cam_fz,orbit_used,orbit_learned,orbit_consistent,orbit_side,orbit_lift,vm,fed_yaw,fed_pitch,pred_h,run_id,shown_frame,requested,active,reason,turn_yaw,turn_pitch,auto_mode,engine,generated");
     }
     g_recording.store(true, std::memory_order_release);
 }
@@ -537,9 +537,10 @@ void LoopState::run() {
         // (but for a capture of it: everything as usual, nothing shown - poll_generation_capture)
         if (frame_generation) poll_generation_capture(settings);
         else fg_capture_from = fg_capture_until = 0;
+        poll_generated(settings);
         const bool fg_capture = frame_generation && now_seconds() < fg_capture_until;
-        renderer.take_generated(fg_capture ? Renderer::kTakeAll : Renderer::kTakeNone);
-        auto generation_aside = [&]() { return frame_generation && !fg_capture; };
+        renderer.take_generated(fg_capture ? Renderer::kTakeAll : fg_live ? Renderer::kTakeOne : Renderer::kTakeNone);
+        auto generation_aside = [&]() { return stepped_aside() && !fg_capture; };
         const bool paced = wait_for_refresh(settings, generation_aside(), latewarp_aside);
         if (!renderer.session_open(sh.session)) {
             held.clear(); source = {}; source_frame = 0; intake.slot = -1;
@@ -580,8 +581,8 @@ void LoopState::run() {
 
         // Frame generation (DLSS, FSR, XeSS - any kind): two or more images presented per rendered frame, or the
         // game calling its DLSS / FSR frame generation (where ReShade sees only the rendered frames' presents).
-        // Without its images coming with the frames, the two cannot be combined (generated images would be
-        // warped as if they were rendered ones): step aside and say so, and come back when it is turned off.
+        // With its images coming with the frames both are shown (poll_generated). Without them the two cannot be combined (generated images
+        // would be warped as if they were rendered ones): step aside and say so, and come back when it is turned off.
         if (qpc_now() - fg_window_start >= g_qpc_frequency / 2) {
             const LONG presents = sh.presents_total, frames = sh.frames_total, calls = sh.generation_calls;
             const LONG dp = presents - fg_presents, df = frames - fg_frames, dc = calls - fg_calls;
@@ -600,7 +601,7 @@ void LoopState::run() {
                 if (!frame_generation && fg_votes >= 2) {
                     frame_generation = true;
                     logf("frame generation detected (%.1f presented images, %.1f frame generation calls per rendered frame)%s", ratio, called,
-                         ": stepping aside until it is off");
+                         fg_live ? ": its pictures come with the frames, shown too" : ": stepping aside until it is off, or its pictures come with the frames");
                 } else if (frame_generation && fg_votes <= -2) {
                     frame_generation = false;
                     logf("frame generation off");
@@ -671,6 +672,7 @@ void LoopState::run() {
             logf("the game: %s (%s)", said ? "not in play - a menu, a loading screen, a cutscene: its picture shown as it is" : "in play",
                  sh.game_play == kPlayUnknown ? "judged by the camera and the mouse" : "told by its adapter");
         }
+        if (made_shown && (now >= made_until || !fg_live)) { made_shown = false; first_eval = true; }  // (the frame itself, from here on)
         if (source.valid && settings.enabled && !settings.show_original && !sh.overlay_open && !not_in_play_now && source.has_depth) {
             applied = predict_target_camera(settings, now);
             result = evaluate_latewarp(list, settings, applied, now);
@@ -678,7 +680,7 @@ void LoopState::run() {
         // Menus and loading screens often skip the game's usual frame (no DLSS call, no tags): when several
         // presents in a row bring no frame, step aside and let the game's own picture show.
         // (Latewarp tried again after it failed: not before it has warped)
-        g_app.has_frames = source.valid && sh.presents_without_frame < 3 && session.latewarp_state.may_show(warped) && !fg_capture;
+        g_app.has_frames = source.valid && sh.presents_without_frame < 3 && session.latewarp_state.may_show(warped) && !(fg_capture && !fg_live);
         // The same picture as the one presented last - this frame shown as it is again (the camera has not
         // moved, or nothing is warped), nothing drawn on it that changes: nothing to draw or present. With a still
         // camera the GPU does nothing at all between game frames.

@@ -538,7 +538,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         game_has_hud_layers = s.has_hudless && s.has_ui && settings.use_ui_tags;
         // With trusted HUD layers the NVIDIA path routes the exact viewmodel mask directly to
         // Latewarp.NoWarpMask and HUD via HudlessColor/UIColorAlpha, avoiding redundant generic mask work.
-        const bool hybrid_skip_generic = !frame_generation && game_has_hud_layers;
+        const bool hybrid_skip_generic = !stepped_aside() && game_has_hud_layers;
         // Two independent parts of the no-warp mask: the HUD (only games without HUD layers) and
         // what moves with the camera (every game: third-person character, first-person weapon).
         const bool hud_mask = settings.no_warp_mask && !game_has_hud_layers && s.has_depth;
@@ -562,6 +562,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                                 float(mv_scale.scale(1, s.depth_rect.h)), mv_scale.valid, cam.depth_inverted != 0,
                                 settings.near_camera_rule != 0, settings.turn_rule != 0, m.frame_id, 0.0f,
                                 analyze_fit_only);
+        bool made_ready = false;
         // The scenery behind the hands (Settings::fill_behind). A frame missed between leaves nothing to follow it by: it starts again.
         // E064: by itself, in any game whose frames bring what it takes (shared/fill_rule.hpp).
         {
@@ -570,7 +571,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             f.outline = settings.viewmodel_mask != 0;
             f.memory_short = memory_guard.level > 0;
             f.room = renderer.fill_allocated() || vram.budget_mb <= 0 || vram.own_mb + renderer.fill_megabytes(s) < 0.9 * vram.budget_mb;
-            f.generated = frame_generation;
+            f.generated = stepped_aside();
             f.depth = s.has_depth;
             f.hudless = s.has_hudless && settings.use_ui_tags;
             f.layer = s.has_ui;
@@ -578,8 +579,14 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             f.own_camera = !source_was_estimated || direct_used;
             f.camera_proven = direct_used || camera_check.verdict == CameraCheck::kTrusted;
             f.hands = renderer.viewmodel_cover_mask(s) != nullptr;
-            if (fill_rule.step(f)) {
-                if (!renderer.fill_behind_hands(s, cam.clip_to_prev_clip, cam.depth_inverted != 0, cam.reset != 0 || m.frame_id != fill_frame + 1,
+            const bool fill = fill_rule.step(f), cut = cam.reset != 0 || m.frame_id != fill_frame + 1;
+            // E070: before the frame itself - what is remembered is still the frame before's.
+            made_ready = may_show_generated(s, cam, m.frame_id, mask, settings) &&
+                         renderer.prepare_generated(s, cam.clip_to_prev_clip, float(mv_scale.scale(0, s.depth_rect.w)), float(mv_scale.scale(1, s.depth_rect.h)),
+                                                    cam.depth_inverted != 0, fill && !cut, settings.viewmodel_mask == 2);
+            if (s.generated > 0 && !made_ready && !*made_why) made_why = "it could not be made ready";
+            if (fill) {
+                if (!renderer.fill_behind_hands(s, cam.clip_to_prev_clip, cam.depth_inverted != 0, cut,
                                                 settings.viewmodel_mask == 2)) fill_rule.failed();
                 fill_frame = m.frame_id;
             } else {
@@ -784,10 +791,14 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         source_update = update;
         sh.presenter.update = source_update;
         source_camera = cam;
+        const CameraBasis before = source_basis;
         source_basis = basis;
         source_masked = mask;
         first_eval = true;
         shown_frame = source_frame;
+        made_shown = false;
+        if (made_ready) show_generated_first(before);
+        if (fg_live) ++(made_ready ? made_used : made_left);
     }
     return s.valid;
 }

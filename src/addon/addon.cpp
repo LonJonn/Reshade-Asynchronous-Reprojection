@@ -306,6 +306,7 @@ constexpr Persisted kPersisted[] = {
     {"ExactFrameTime", &fw::Settings::exact_frame_time, nullptr, true},
     {"FillBehindWeapon", &fw::Settings::fill_behind, nullptr},
     {"HoldMenus", &fw::Settings::hold_menus, nullptr},
+    {"ShowGenerated", &fw::Settings::show_generated, nullptr},
 };
 constexpr std::size_t kPersistedCount = sizeof(kPersisted) / sizeof(kPersisted[0]);
 double g_persisted[kPersistedCount];  // the values as last written or read

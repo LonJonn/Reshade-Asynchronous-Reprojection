@@ -84,24 +84,26 @@ WarpResult LoopState::evaluate_latewarp(ID3D12GraphicsCommandList* list, const S
         inputs.no_warp_mask = renderer.no_warp_mask();
         inputs.mask_rect = source.color_rect;
     }
+    if (made_shown) renderer.use_generated(inputs);  // (E070: the picture made before this frame, in its place)
     const double z_sign = view_z_sign(source_camera.view_to_clip);
     const NvidiaFramePrepResult prep = prepare_nvidia_frame(
         inputs,
         NvidiaFramePrepInput{
-            frame_generation,
+            stepped_aside(),
             source.has_hudless && source.has_ui && settings.use_ui_tags != 0,
             settings.viewmodel_mask != 0,
             source_masked,
             source.ui_from_hudless,
             session.hybrid_ui_premul,
-            renderer.viewmodel_cover_mask(source),
+            made_shown ? renderer.generated_cover() : renderer.viewmodel_cover_mask(source),
             source_masked ? renderer.no_warp_mask() : nullptr,
             source.color_rect,
         },
         session.hybrid_log_state);
     hybrid_decision = prep.decision;
     hybrid_vm_used = prep.hybrid_vm_used;
-    if (hybrid_vm_used) renderer.use_filled(source, inputs);  // (Settings::fill_behind: this frame's, filled when it was taken in)
+    if (hybrid_vm_used && made_shown) renderer.use_generated_filled(inputs);
+    else if (hybrid_vm_used) renderer.use_filled(source, inputs);  // (Settings::fill_behind: this frame's, filled when it was taken in)
     if (prep.state_changed) {
         logf("E033 NVIDIA hybrid state: active=%d, mode=%s", int(hybrid_decision.active), hybrid_decision.reason);
     }
@@ -112,7 +114,7 @@ WarpResult LoopState::evaluate_latewarp(ID3D12GraphicsCommandList* list, const S
             &inputs,
             first_eval,
             view_matrix(p.camera, origin, z_sign),
-            view_matrix(source_basis, origin, z_sign),
+            view_matrix(made_shown ? made_basis : source_basis, origin, z_sign),
             projection,
             session.hybrid_module_logged,
             &session.hybrid_expect,

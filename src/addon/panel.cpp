@@ -201,8 +201,9 @@ void Panel::warnings() {
                            "Turn it on in Windows Settings > System > Display > Graphics, then restart the PC.");
     if (alive && p.frame_generation == 1)
         ImGui::TextColored(kWarn,
-                           "Frame generation is on in the game: FrameWarp is paused, the game is shown as it is.\n"
-                           "Turn the game's frame generation off to use FrameWarp.");
+                           s.show_generated ? "Frame generation is on in the game and its frames do not reach FrameWarp: FrameWarp is paused, the game is\n"
+                                              "shown as it is. Turn the game's frame generation off to use FrameWarp."
+                                            : "Frame generation is on in the game and \"Work with the game's frame generation\" is off: FrameWarp is paused.");
     if (alive && p.memory_guard >= 3)
         ImGui::TextColored(kWarn,
                            "Not enough video memory for FrameWarp next to the game: FrameWarp is paused, the game is shown as it is.\n"
@@ -444,6 +445,14 @@ void Panel::picture() {
     }
 
     ImGui::SeparatorText("Display");
+    {
+        bool on = s.show_generated != 0;
+        if (ImGui::Checkbox("Work with the game's frame generation", &on)) s.show_generated = on;
+        hint("With DLSS frame generation on in the game (2x): its generated frames are shown between the real ones, both turned to your "
+             "newest mouse movement. A generated frame that lacks something is left out. Off: FrameWarp pauses while frame generation is on. "
+             "Remembered per game.");
+        if (on && alive && p.frame_generation == 2) note("In use.");
+    }
     {
         bool on = s.reshade_on_output != 0;
         if (ImGui::Checkbox("ReShade effects on FrameWarp's picture", &on)) s.reshade_on_output = on;

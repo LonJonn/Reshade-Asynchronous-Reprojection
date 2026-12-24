@@ -17,6 +17,7 @@
 //   crop <x> <y> <w> <h>                                     only this part of the warped pictures is written (w 0: all)
 //   dump <name> <n>                                          Renderer::read_back's texture n written
 //   fill_time <n>                                            GPU time of the scenery fill (set fill 1), n in a row
+//   made_time <n>                                            the same for what a generated picture takes (after `made`)
 //   cost <label>                                             GPU time per warp and per frame taken in since the last one
 //   warp <name> <yaw> <pitch> [<right> <ahead>] [discard]    one refresh of it: radians and units; discard: timed, not written
 #include "addon/adapters/plane_source.hpp"
@@ -408,6 +409,21 @@ public:
         lap(n);  // (the clocks up)
         std::printf("GPU fill: %.4f ms each\n", lap(n));
     }
+    void time_made(int n) {  // (the generated picture's part of a frame: its depth, outline and HUD, and the fill if set)
+        const auto& cam = camera_;
+        auto lap = [&](int count) {
+            LARGE_INTEGER a, b, f; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a);
+            for (int i = 0; i < count; i += 4) {
+                renderer_.begin_frame();
+                for (int k = 0; k < 4; ++k) need(renderer_.prepare_generated(source_, cam.clip_to_prev_clip, cam.mvec_scale[0], cam.mvec_scale[1], true, fill_, false), "the made picture");
+                renderer_.submit_work();
+            }
+            need(renderer_.wait_idle(), "the GPU"); QueryPerformanceCounter(&b);
+            return double(b.QuadPart - a.QuadPart) * 1000 / double(f.QuadPart) / count;
+        };
+        lap(n);
+        std::printf("GPU made picture%s: %.4f ms each\n", fill_ ? " and its fill" : "", lap(n));
+    }
     void cost(const char* what) {
         renderer_.begin_frame(); renderer_.submit_work(); renderer_.wait_idle();  // (the last one's stamps are read by the next)
         const auto u = renderer_.take_gpu_usage();
@@ -481,6 +497,7 @@ int wmain(int argc, wchar_t** argv) {
             bench->aim(ok ? &b : nullptr); ok = true;
         }
         else if (what == "show") { s >> a; ok = a == "made" || a == "real"; if (ok) bench->show(a == "made"); }
+        else if (what == "made_time") { int n = 0; ok = bool(s >> n) && n > 0; if (ok) bench->time_made(n); }
         else if (what == "fill_time") { int n = 0; ok = bool(s >> n); if (ok) bench->time_fill(n); }
         else if (what == "crop") { Rect2 r; ok = bool(s >> r.x >> r.y >> r.w >> r.h); if (ok) bench->crop(r); }
         else if (what == "cost") { s >> a; bench->cost(a.c_str()); }
