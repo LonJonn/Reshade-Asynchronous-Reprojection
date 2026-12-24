@@ -1,4 +1,4 @@
-// The S.T.A.L.K.E.R. 2 view turn (addon/adapters/toolkit/turn.hpp, unreal5_view.cpp): its rules alone, then its real hooks on a made-up
+// The S.T.A.L.K.E.R. 2 view turn (addon/adapters/toolkit, unreal5_view.cpp): its rules alone, then its real hooks on a made-up
 // game - a player, a camera, hands and a weapon in memory laid out as the engine's, a renderer that takes places over late, and
 // Streamline's cameras two views behind. With a recorded session's stalker2_view.csv as argument: the gain and the pending pitch on it.
 #include "addon/adapters/unreal5_view.cpp"

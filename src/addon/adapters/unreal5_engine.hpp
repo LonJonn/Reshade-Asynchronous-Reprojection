@@ -8,10 +8,10 @@
 //   function `or byte [rcx+offset], mask` instead of the offset.
 // So offsets are looked up by name, not written down here. Seven functions are told by their first bytes, each required exactly once; the
 // function table is read from the constructor of UGSCLocalPlayer, and must hold the view's three in the slots expected. The other three
-// are how a mesh's place reaches the renderer (toolkit/turn.hpp): their bytes hold the few offsets no property names, and each must
+// are how a mesh's place reaches the renderer (unreal5_view.cpp): their bytes hold the few offsets no property names, and each must
 // refer to the next.
-#include "addon/adapters/adapter.hpp"
-#include "addon/adapters/host_logic.hpp"
+#include "addon/adapters/toolkit/scene_check.hpp"
+#include "addon/adapters/toolkit/view.hpp"
 #include "shared/protocol.hpp"
 #include <algorithm>
 #include <array>
@@ -22,6 +22,7 @@
 #include <vector>
 
 namespace fw::adapters::stalker2 {
+using namespace toolkit;
 
 struct Image {
     const std::uint8_t* base = nullptr;  // as mapped
@@ -287,14 +288,6 @@ inline std::string find_engine(const Image& m, Layout& out) {
     return {};
 }
 
-// The view the engine made on its game thread, in the world's axes (x forward, y right, z up; centimetres).
-struct EngineView {
-    std::uint64_t seq = 0;  // 1, 2, ...; 0: none
-    std::int64_t qpc = 0;
-    double origin[3]{}, right[3]{}, up[3]{}, forward[3]{};
-    double p00 = 0, p11 = 0;  // the projection's scale
-};
-
 // FSceneViewProjectionData as filled: false when it is not a perspective view.
 inline bool read_view(const std::uint8_t* data, EngineView& v) {
     double r[4][4], p[4][4];
@@ -319,79 +312,6 @@ inline void forward_of(const double rotation[3], double out[3]) {
     out[2] = std::sin(p);
 }
 
-template <class A, class B> double angle_between(const A* a, const B* b) {
-    double c[3] = {a[1] * double(b[2]) - a[2] * double(b[1]), a[2] * double(b[0]) - a[0] * double(b[2]), a[0] * double(b[1]) - a[1] * double(b[0])};
-    return std::atan2(std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]), a[0] * double(b[0]) + a[1] * double(b[1]) + a[2] * double(b[2]));
-}
-
-// The engine's views against Streamline's cameras, which come later, on another thread, in the same order: the host's own trust
-// (Health). A frame says something only while the camera turns - a still one would agree with any view.
-class ViewCheck {
-public:
-    static constexpr int kKept = 16;
-    static constexpr double kAgree = 2e-4;  // rad: Streamline's axes are floats
-    static constexpr double kTurning = 1e-3;
-    struct Match { std::uint64_t seq = 0; int behind = 0; double off = 0; std::int64_t made = 0; Verdict verdict = Verdict::kNotSeen; };
-
-    void add(const EngineView& v) { views_[v.seq % kKept] = v; newest_ = v.seq; }
-    // The view the camera shows: the oldest, not older than the last one matched, that agrees; else seq 0 and the nearest one's angle.
-    Match camera(const Camera& c) {
-        Match m;
-        if (!newest_) return m;
-        double nearest = 10;
-        const std::uint64_t oldest = newest_ >= kKept ? newest_ - kKept + 1 : 1;
-        for (std::uint64_t s = std::max(oldest, last_); s <= newest_; ++s) {
-            const EngineView& v = views_[s % kKept];
-            const double off = std::max(angle_between(v.forward, c.fwd), angle_between(v.up, c.up));
-            nearest = std::min(nearest, off);
-            if (off > kAgree) continue;
-            m.seq = s; m.behind = static_cast<int>(newest_ - s); m.off = off; m.made = v.qpc;
-            break;
-        }
-        bool turning = false;
-        if (have_camera_) turning = angle_between(last_forward_, c.fwd) > kTurning;
-        std::copy(c.fwd, c.fwd + 3, last_forward_);
-        have_camera_ = true;
-        if (m.seq) last_ = m.seq;
-        else { m.off = nearest; last_ = 0; }
-        m.verdict = !turning ? Verdict::kNotSeen : m.seq ? Verdict::kConfirmed : Verdict::kContradicted;
-        if (turning) (m.seq ? agreed_ : disagreed_)++;
-        health_.add(m.verdict);
-        return m;
-    }
-    Health::State state() const { return health_.state(); }
-    std::uint64_t agreed() const { return agreed_; }
-    std::uint64_t disagreed() const { return disagreed_; }
-
-private:
-    std::array<EngineView, kKept> views_{};
-    std::uint64_t newest_ = 0, last_ = 0, agreed_ = 0, disagreed_ = 0;
-    float last_forward_[3]{};
-    bool have_camera_ = false;
-    Health health_;
-};
-
-// A component's place in the world (FTransform: a quaternion, a move, a scale, 32 bytes each), as the camera sees it.
-struct Pose { double q[4], t[3], pad0, s[3], pad1; };
-static_assert(sizeof(Pose) == 96);
-inline bool plausible(const Pose& p) {
-    const double n = p.q[0] * p.q[0] + p.q[1] * p.q[1] + p.q[2] * p.q[2] + p.q[3] * p.q[3];
-    if (!(std::fabs(n - 1) < 1e-4)) return false;
-    for (int i = 0; i < 3; ++i) if (!(std::fabs(p.t[i]) < 1e8) || !(std::fabs(p.s[i]) > 1e-3 && std::fabs(p.s[i]) < 1e3)) return false;
-    return true;
-}
-struct Seen { double at[3], x[3], z[3]; };  // position, and the component's x and z axes: right, up, forward of the camera
-inline Seen seen_from(const EngineView& v, const Pose& p) {
-    const double x = p.q[0], y = p.q[1], z = p.q[2], w = p.q[3];
-    const double ax[3] = {1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)};
-    const double az[3] = {2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)};
-    const double d[3] = {p.t[0] - v.origin[0], p.t[1] - v.origin[1], p.t[2] - v.origin[2]};
-    Seen s{};
-    const double* axes[3] = {v.right, v.up, v.forward};
-    for (int i = 0; i < 3; ++i)
-        for (int k = 0; k < 3; ++k) { s.at[i] += d[k] * axes[i][k]; s.x[i] += ax[k] * axes[i][k]; s.z[i] += az[k] * axes[i][k]; }
-    return s;
-}
 // Where the root component keeps its place: it hangs on nothing, so its move there is its relative location, exactly.
 // component: `size` readable bytes. 0: not found, or not only once.
 inline std::uint32_t find_pose_offset(const std::uint8_t* component, std::uint32_t size, std::uint32_t relative_location) {
@@ -406,6 +326,23 @@ inline std::uint32_t find_pose_offset(const std::uint8_t* component, std::uint32
         found = o;
     }
     return found;
+}
+
+// The same into FSceneViewProjectionData's rotation (its columns are the view's axes; nothing else of it changes).
+inline void write_view(std::uint8_t* data, const EngineView& v) {
+    double r[4][4];
+    std::memcpy(r, data + kDataRotation, sizeof r);
+    for (int i = 0; i < 3; ++i) { r[i][0] = v.right[i]; r[i][1] = v.up[i]; r[i][2] = v.forward[i]; }
+    std::memcpy(data + kDataRotation, r, sizeof r);
+}
+// Where a scene proxy keeps that matrix (0: not in there now).
+inline std::uint32_t find_scene_matrix(const std::uint8_t* proxy, std::uint32_t from, std::uint32_t size, const Pose& p) {
+    for (std::uint32_t o = from; o + 128 <= size; o += 8) {
+        double m[4][4];
+        std::memcpy(m, proxy + o, sizeof m);
+        if (SceneCheck::holds(m, p)) return o;
+    }
+    return 0;
 }
 
 }  // namespace fw::adapters::stalker2

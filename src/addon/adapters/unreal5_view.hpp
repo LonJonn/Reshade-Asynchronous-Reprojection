@@ -8,7 +8,7 @@
 // two functions go into UGSCLocalPlayer's function table - CalcSceneView, called on the game's thread once for each image, after gameplay
 // has moved the camera, and GetProjectionData inside it, whose result is the view rendered.
 //
-// The predictive view (install_view_turn; E048; rules in toolkit/turn.hpp; off until switched on in the panel). Inside CalcSceneView only,
+// The predictive view (install_view_turn; E048; rules in toolkit/; off until switched on in the panel). Inside CalcSceneView only,
 // GetProjectionData's rotation is turned by the counts the game has not taken yet, the pitch its camera has not taken over from the aim
 // yet, and the usual forecast (input_feed.hpp). CalcSceneView's own location and rotation, which the caller gets, come from elsewhere and
 // stay as they are, as do the aim, the camera and what gameplay asks GetProjectionData. The hands and weapon hang on the camera, so they

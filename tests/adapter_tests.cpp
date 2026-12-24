@@ -5,6 +5,7 @@
 #include "addon/adapters/rtti.hpp"
 #include "addon/adapters/xray.hpp"
 #include "addon/adapters/toolkit/first_person.hpp"
+#include "addon/adapters/toolkit/aim.hpp"
 #include "addon/adapters/xray_view_layout.hpp"
 #include "addon/input_feed.hpp"
 #include "addon/ui_layer_aside.hpp"
@@ -491,12 +492,12 @@ static void test_view_math() {
     EXPECT(std::fabs(g.gain() - 0.0007) < 1e-9 && g.following(), "the zoom's sensitivity taken up: %f", g.gain());
 }
 
-// The forecast a turn reports (xray_view's axis_turn after view_target): only what it adds beyond the measured counts that passed
+// The forecast a turn reports (toolkit/aim.hpp axis_turn after view_target): only what it adds beyond the measured counts that passed
 // view_target's gates. Steep pitch (pitch_ok 0) with unread pitch and measured yaw only is a late turn, not a forecast (the 14 rows
 // of the second E007 trial reported -unread pitch as forecast and were labelled predictive).
 static void test_forecast_report() {
     using namespace fw;
-    namespace x = fw::adapters::xray_view;
+    namespace x = fw::adapters::toolkit;
     static PredictFeed f{};
     const std::int64_t freq = 10000000, ms = freq / 1000, now = 50 * freq;
     for (int i = 0; i < 40; ++i) f.raw[i] = {now - 14 * ms - (39 - i) * ms, 4, 6};  // (newest 14 ms old: past the forecast's cutoff)

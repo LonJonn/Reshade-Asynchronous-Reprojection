@@ -1,10 +1,13 @@
 // The S.T.A.L.K.E.R. 2 adapter's live side: see unreal5_view.hpp.
 #include "addon/adapters/unreal5_view.hpp"
 #include "addon/adapters/rtti.hpp"
-#include "addon/adapters/toolkit/turn.hpp"
+#include "addon/adapters/toolkit/aim.hpp"
+#include "addon/adapters/toolkit/images.hpp"
 #include "addon/adapters/toolkit/mouse_capture.hpp"
 #include "addon/adapters/toolkit/mouse_observer.hpp"
-#include "addon/adapters/xray_view_math.hpp"
+#include "addon/adapters/toolkit/play_check.hpp"
+#include "addon/adapters/toolkit/scene_check.hpp"
+#include "addon/adapters/unreal5_engine.hpp"
 #include "addon/diag.hpp"
 #include "addon/frame_points.hpp"
 #include "addon/input_feed.hpp"
@@ -391,7 +394,7 @@ void decide(Probe& p, Making& m) {
     bool predicted = false;
     for (int a = 0; a < 2; ++a) {
         if (gain[a] == 0.0) { u.forecast[a] = 0; continue; }
-        const xray_view::AxisTurn t = xray_view::axis_turn(target[a], u.forecast[a], gain[a]);
+        const AxisTurn t = axis_turn(target[a], u.forecast[a], gain[a]);
         if (a && std::fabs(pitch + t.angle) > 89 * kDegree) { u.forecast[a] = 0; continue; }
         u.applied[a] = float(t.angle);
         u.forecast[a] = t.forecast;

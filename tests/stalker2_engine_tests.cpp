@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include "addon/adapters/stalker2.hpp"
+#include "addon/adapters/toolkit/images.hpp"
 #include "addon/adapters/unreal5_engine.hpp"
 #include <cstdio>
 
