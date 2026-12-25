@@ -124,7 +124,7 @@ void rule() {
     int n = 0;
     while (!r.step(good) && n < 5000) ++n;
     EXPECT(n >= Rule::kRest - 1, "a failure is not tried again at once");
-    EXPECT(std::fabs(Rule::megabytes(3440, 1440, 4, 4, 1995, 835) - 111.9) < 1, "about 112 MB at 3440x1440 in 8 bits");
+    EXPECT(std::fabs(Rule::megabytes(3440, 1440, 4, 4, 1995, 835) - 130.8) < 1, "about 131 MB at 3440x1440 in 8 bits");
 }
 }  // namespace
 
@@ -250,7 +250,7 @@ int main() {
         EXPECT(!off, "unturned, layer and picture add up to the frame");
     }
     // E064: the game's own HUD layer, its colour straight (not premultiplied) or its coverage alone: a bar half through over scenery and hands.
-    for (const int kind : {0, 1, 2}) {  // (2: the layer from the two pictures, only told: the HUD there still counts as light - E064's report)
+    for (const int kind : {0, 1, 2}) {  // (2: the layer from the two pictures)
         const bool coverage = kind == 1;
         fw::FillBehind with;
         const auto bar = [](UINT x, UINT y) { return y >= 40 && y < 70 && x >= 60 && x < 200; };
@@ -296,7 +296,7 @@ int main() {
             }
         }
         std::printf("the HUD over the hands, %s: %d not as in the frame, %d wrong behind (at most %d of 255), %d not known, %d stray, %d not half through\n", kind == 2 ? "layer from the two pictures" : coverage ? "own layer, coverage" : "own layer, straight colour", off, scenery, most, unknown, stray, through);
-        EXPECT(kind == 2 || !off && !scenery && !unknown && !stray && !through, "the HUD from the game's own layer over the remembered scenery");
+        EXPECT(!off && !scenery && !unknown && !stray && !through, "the HUD over the remembered scenery");
     }
     // E064: a coverage that ends at the hands' own soft edge, and an upscaler's smear of their colour two pixels past it (Anomaly's captures).
     // The wall goes left, so all that is remembered came in over the hands' right edge, smear and all.

@@ -2,9 +2,11 @@
 // into shared slots, launches FrameWarpPresenter, and exposes settings/status in the ReShade overlay.
 #define ImTextureID ImU64
 #include <imgui.h>
+#include "addon/event_list.hpp"
 #include "addon/game_cost.hpp"
 #include <reshade.hpp>
 #include "addon/camera_search.hpp"
+#include "addon/capture_timer.hpp"
 #include "addon/producer.hpp"
 #include "addon/fault_log.hpp"
 #include "addon/game_probe.hpp"
@@ -190,7 +192,7 @@ void launch_presenter() {
         if (reshade::get_config_value(nullptr, "FrameWarp", key.ini, value, &size)) {
             c = fw::dev_key_value(key, value[0]);
         } else {
-            // Preserve an existing single-digit process env var (e.g. FW_NVIDIA_HYBRID=1 set by a launcher)
+            // Preserve an existing single-digit process env var (e.g. FW_CAMERA_USE=0 set by a launcher)
             // when the corresponding [FrameWarp] INI key is absent; validated via dev_key_value (no arbitrary strings).
             wchar_t existing[4] = {};
             if (GetEnvironmentVariableW(key.wenv, existing, 4) == 1 && existing[0] < 128)
@@ -208,11 +210,6 @@ void launch_presenter() {
         if (GetEnvironmentVariableW(key.wenv, v, 2) == 1) env_args += L" --env " + std::wstring(key.wenv) + L"=" + v;
     }
     if (g_producer && g_producer->shared() && g_producer->shared()->settings.record_diagnostics) env_args += L" --env FW_DIAG=1";
-    {  // (development, FW_DEV_OFF=<bits>: the Feature test's categories off from the start - the presenter's apply_feature_test)
-        wchar_t v[16] = {};
-        const DWORD n = GetEnvironmentVariableW(L"FW_DEV_OFF", v, 16);
-        if (n > 0 && n < 16) env_args += L" --env FW_DEV_OFF=" + std::wstring(v);
-    }
     DWORD error = ERROR_FILE_NOT_FOUND;
     for (const auto& path : candidates) {
         if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
@@ -259,7 +256,7 @@ bool presenter_running() {
 
 // More settings remembered per game (ReShade.ini, [FrameWarp]), as they are set in the panel: written when they
 // change, read when the game starts, back to the defaults after an update (as the options above). Not
-// remembered: Enable reprojection and the comparison/debug switches (Show original, Debug strip, Invert warp,
+// remembered: Enabled and the comparison/debug switches (Show original, Debug strip, Invert warp,
 // Show the mask) - those never stick.
 // keep: also kept over an update (how big the panel and the counter are drawn - a reader who needs them bigger needs them so
 // after every update too; and the predictive view with its strength and horizon, chosen by the player for this game: E020 kept
@@ -306,6 +303,11 @@ constexpr Persisted kPersisted[] = {
     {"ExactFrameTime", &fw::Settings::exact_frame_time, nullptr, true},
     {"FillBehindWeapon", &fw::Settings::fill_behind, nullptr},
     {"HoldMenus", &fw::Settings::hold_menus, nullptr},
+    {"LearnedFrameTime", &fw::Settings::learned_frame_time, nullptr},
+    {"SteadyBalanced", &fw::Settings::steady_balanced, nullptr},
+    {"BlackBars", &fw::Settings::black_bars, nullptr},
+    {"CarryMovingThings", &fw::Settings::carry_objects, nullptr},
+    {"HandsByMotion", &fw::Settings::hands_by_motion, nullptr},
 };
 constexpr std::size_t kPersistedCount = sizeof(kPersisted) / sizeof(kPersisted[0]);
 double g_persisted[kPersistedCount];  // the values as last written or read
@@ -348,7 +350,7 @@ void load_persisted(fw::Settings& s, bool reset) {
     }
 }
 // The panel's "Reset all settings": every setting, the remembered ones in ReShade.ini too (written on
-// the next panel frame, as any change). Enable reprojection, the learned camera model and what was found out about
+// the next panel frame, as any change). Enabled, the learned camera model and what was found out about
 // the game stay.
 void reset_all_settings(fw::Settings& s) {
     fw::Settings d;
@@ -790,6 +792,7 @@ void present_vulkan(effect_runtime* runtime, command_queue* queue) {
     const resource bb = runtime->get_current_back_buffer();
     const auto desc = queue->get_device()->get_resource_desc(bb);
     command_list* cl = queue->get_immediate_command_list();
+    cl->barrier(bb, resource_usage::present, resource_usage::present);  // (E084: or ReShade may not submit the list - see on_reshade_present)
     const auto token = g_producer->begin_present_vk(bb.handle, static_cast<DXGI_FORMAT>(desc.texture.format), desc.texture.width,
                                                     desc.texture.height, reinterpret_cast<void*>(cl->get_native()));
     if (g_finish_present_seen) {
@@ -825,16 +828,35 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
         fw::diag_log(reshade::log::level::info, "XPAR: the newer swap chain presents: followed from now on");
         attach_swapchain(chain);
     }
+    // (and one that took over and then presents no more, or is gone - a splash screen: the game goes back to the one that does.
+    // Not to a smaller one: the game stalls and a helper's window goes on presenting)
+    static std::atomic<int> others{0};
+    if (chain == g_attached_chain.load()) others = 0;
+    else if (chain && g_producer && g_producer->shared() && g_producer->shared()->game_hwnd && ++others >= 30) {
+        others = 0;
+        const auto size = chain->get_device()->get_resource_desc(chain->get_current_back_buffer()).texture;
+        const fw::Shared& followed = *g_producer->shared();
+        if (std::uint64_t(size.width) * size.height >= std::uint64_t(followed.backbuffer_width) * followed.backbuffer_height) {
+            fw::diag_log(reshade::log::level::info, "XPAR: the swap chain followed presents no more: another one that does is followed");
+            attach_swapchain(chain);
+        }
+    }
     // (the game's colour space, see read_color_space: the presenter's output follows it)
-    if (g_producer && g_producer->shared() && chain &&
-        reinterpret_cast<std::uint64_t>(chain->get_hwnd()) == g_producer->shared()->game_hwnd) {
+    if (chain && g_producer && fw::game_window(g_producer->shared(), chain->get_hwnd())) {
         fw::game_cost::mark_present();  // (E028, FW_GAME_COST only: the game's frames and Present's wall time)
         // (diagnostics: the draws of one game frame, on Ctrl+Shift+D - see ui_probe.hpp)
         command_list* immediate = queue && queue->get_device()->get_api() == device_api::d3d11 ? queue->get_immediate_command_list() : nullptr;
         {
             fw::game_cost::Scope cost(fw::game_cost::kDiagProbePresent);
-            fw::ui_probe::on_present(chain, g_producer->shared()->settings.record_diagnostics != 0, immediate ? immediate->get_native() : 0);
-            fw::fp_probe::on_present(queue, g_producer->shared()->settings.record_diagnostics != 0);
+            auto& settings = g_producer->shared()->settings;
+            if (!settings.record_diagnostics) fw::g_capture_timer.stop();
+            if (fw::g_capture_timer.due(double(GetTickCount64()) / 1000.0)) {
+                ++settings.capture_presses;  // (the presenter's part)
+                fw::ui_probe::press();
+                fw::fp_probe::press();
+            }
+            fw::ui_probe::on_present(chain, settings.record_diagnostics != 0, immediate ? immediate->get_native() : 0);
+            fw::fp_probe::on_present(queue, settings.record_diagnostics != 0);
         }
         fw::input_feed::set_shared(g_producer->shared());  // (the predicted camera - input_feed.hpp)
         // (the exact weapon/hands outline: automatic, wherever the game adapter can tell the first-person draws - E020)
@@ -843,8 +865,10 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
         {  // (E028: the HUD's work at the present)
         fw::game_cost::Scope hud_cost(fw::game_cost::kHudPresent);
         // (E030: what a trusted game adapter's HUD makes redundant - adapters/host.hpp hud_aside)
-        const auto aside = fw::adapters::host::hud_aside();
-        fw::ui_layer::on_present(chain, aside.discovery);
+        const bool aside = fw::adapters::host::hud_aside();
+        const auto& now = *g_producer->shared();
+        const bool bars = fw::between_bars(now);
+        fw::ui_layer::on_present(chain, aside, bars ? now.presenter.picture_w : 0, bars ? now.presenter.picture_h : 0);
         {
             const auto& sh = *g_producer->shared();
             // (paused too while the ReShade menu is open: it is drawn on the picture the comparison reads, and taken for HUD - EDF6's saved
@@ -861,7 +885,7 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
             }
             // (and while a trusted game adapter gives the HUD that is used - the HUD layers on: nothing learned would be)
             fw::hud_learn::on_present(chain, fw::hud_learn_on(sh.settings), g_producer->game_gives_hud() || sh.overlay_open != 0 ||
-                                          (aside.learning && fw::hud_layers_on(sh.settings)),
+                                          (aside && fw::hud_layers_on(sh.settings)),
                                       sh.presenter.hud_learn_pick,
                                       sh.presenter.hud_learn_fail, sh.settings.hud_relearn + sh.presenter.bench_relearn,
                                       sh.presents_without_frame < 3);  // (3: as the presenter's "has frames")
@@ -879,8 +903,6 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
             fw::diag_log(reshade::log::level::info, text);
         }
     }
-    if (g_producer && g_producer->ready() && chain)
-        fw::push_event(g_producer->shared(), fw::kEvSwapPresent, reinterpret_cast<std::uintptr_t>(chain), chain->get_current_back_buffer_index());
 }
 
 // (a frame ReShade presented with its effects - set by on_reshade_present, taken by the frame cap in on_finish_present: Metro 2033
@@ -889,8 +911,7 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
 std::atomic<bool> g_frame_presented{false};
 
 void on_finish_present(command_queue* queue, swapchain* chain) {
-    const bool game_chain = chain && (!g_producer || !g_producer->shared() || !g_producer->shared()->game_hwnd ||
-                                      reinterpret_cast<std::uint64_t>(chain->get_hwnd()) == g_producer->shared()->game_hwnd);
+    const bool game_chain = chain && fw::game_window(g_producer ? g_producer->shared() : nullptr, chain->get_hwnd(), true);
     if (game_chain) fw::game_cost::mark_finish_present();  // (E028, FW_GAME_COST only)
     if (game_chain) {
         fw::game_cost::Scope cost(fw::game_cost::kPacingCeiling);
@@ -898,11 +919,12 @@ void on_finish_present(command_queue* queue, swapchain* chain) {
     }
     // (the cap too only on the game's own window: Metro 2033 Redux presents another swap chain through the same device, 121-130
     // presents a second against its 47-50 frames - the cap took them all for frames, and its one frame queued for half a frame)
-    const bool frame_presented = g_frame_presented.exchange(false, std::memory_order_acq_rel);
+    const bool frame_presented = game_chain && g_frame_presented.exchange(false, std::memory_order_acq_rel);
     if (queue && game_chain && frame_presented && g_producer && g_producer->shared()) {
         auto* sh = g_producer->shared();
         fw::game_cost::Scope cost(fw::game_cost::kPacingCap);
-        fw::frame_cap_after_present(queue, sh->settings.frame_cap != 0 && sh->settings.enabled != 0);
+        // (not with frame generation: its presents are not the game's frames)
+        fw::frame_cap_after_present(queue, sh->settings.frame_cap != 0 && sh->settings.enabled != 0 && sh->presenter.frame_generation != 1);
         const fw::FrameCapStatus cap = fw::frame_cap_status();
         sh->hooks.cap_active = cap.active; sh->hooks.cap_reflex = cap.reflex; sh->hooks.cap_gpu_bound = cap.gpu_bound;
         sh->hooks.cap_fps = cap.cap_fps; sh->hooks.cap_game_fps = cap.game_fps;
@@ -920,6 +942,8 @@ void on_finish_present(command_queue* queue, swapchain* chain) {
 // reshade_present runs after ReShade has drawn its effects and menu, so the captured frame (which
 // the presenter shows on top of the game) still contains the ReShade UI.
 void on_reshade_present(effect_runtime* runtime) {
+    // (another window's frame is not one of the game's: taken for one, it went to the presenter with the camera of the game's next)
+    if (!fw::game_window(g_producer ? g_producer->shared() : nullptr, runtime->get_hwnd(), true)) return;
     g_frame_presented.store(true, std::memory_order_release);
     command_queue* queue = runtime->get_command_queue();
     if (!g_producer || !g_producer->ready() || !queue) return;
@@ -951,7 +975,6 @@ void on_reshade_present(effect_runtime* runtime) {
         return;
     }
     if (queue->get_device()->get_api() != device_api::d3d12) return;
-    fw::push_event(g_producer->shared(), fw::kEvImage, reinterpret_cast<std::uintptr_t>(runtime), runtime->get_current_back_buffer().handle);
     fw::install_streamline_hooks(g_producer.get());  // no-op once everything is hooked
     fw::install_ngx_hooks(g_producer.get());
     fw::install_ffx_hooks(g_producer.get());
@@ -967,7 +990,12 @@ void on_reshade_present(effect_runtime* runtime) {
     remembered_check = check;
     auto* bb = reinterpret_cast<ID3D12Resource*>(runtime->get_current_back_buffer().handle);
     command_list* cl = queue->get_immediate_command_list();
-    const auto token = g_producer->begin_present(bb, reinterpret_cast<ID3D12GraphicsCommandList*>(cl->get_native()));
+    // (E084: the copy's transitions through ReShade. Its flush submits the list only if ReShade itself recorded something in it: on a
+    // frame with no effect and no menu drawn, a copy recorded past ReShade never ran, and the presenter went on with an old picture)
+    const resource picture = runtime->get_current_back_buffer();
+    cl->barrier(picture, resource_usage::present, resource_usage::copy_source);
+    const auto token = g_producer->begin_present(bb, reinterpret_cast<ID3D12GraphicsCommandList*>(cl->get_native()), D3D12_RESOURCE_STATE_COPY_SOURCE);
+    cl->barrier(picture, resource_usage::copy_source, resource_usage::present);
     queue->flush_immediate_command_list();
     g_producer->finish_present(reinterpret_cast<ID3D12CommandQueue*>(queue->get_native()), token);
     if (token && g_producer->shared()->settings.enabled && !presenter_running()) launch_presenter();
@@ -980,12 +1008,18 @@ void draw_overlay(effect_runtime*) {
     save_persisted(g_producer->shared()->settings);  // (what was changed in it is remembered)
 }
 
+using RuntimeEvents = fw::EventList<FW_ON(init_swapchain, kOther, on_init_swapchain), FW_ON(destroy_swapchain, kOther, on_destroy_swapchain),
+    FW_ON(reshade_present, kReshadePresent, on_reshade_present),
+    FW_ON(reshade_finish_effects, kFeedEffects, fw::on_reshade_finish_effects),
+    FW_ON(reshade_reloaded_effects, kOther, fw::on_reshade_reloaded_effects)>;
+using GameEvents = fw::EventList<FW_ON(finish_present, kFinishPresent, on_finish_present), FW_ON(present, kPresentAddon, on_present),
+    FW_ON(execute_command_list, kTagEvents, on_execute_command_list), FW_ON(barrier, kTagEvents, on_tag_barrier),
+    FW_ON(copy_texture_region, kTagEvents, on_tag_copy_region), FW_ON(copy_resource, kTagEvents, on_tag_copy),
+    FW_ON(create_resource, kResourceEvents, on_create_resource), FW_ON(init_device, kOther, on_init_device),
+    FW_ON(destroy_device, kOther, on_destroy_device), FW_ON(reshade_open_overlay, kOther, on_open_overlay),
+    FW_ON(create_swapchain, kOther, on_create_swapchain), FW_ON(set_fullscreen_state, kOther, on_set_fullscreen_state)>;
 void register_callbacks() {
-    reshade::register_event<reshade::addon_event::init_swapchain>(FW_TIMED(kOther, on_init_swapchain));
-    reshade::register_event<reshade::addon_event::destroy_swapchain>(FW_TIMED(kOther, on_destroy_swapchain));
-    reshade::register_event<reshade::addon_event::reshade_present>(FW_TIMED(kReshadePresent, on_reshade_present));
-    reshade::register_event<reshade::addon_event::reshade_finish_effects>(FW_TIMED(kFeedEffects, fw::on_reshade_finish_effects));
-    reshade::register_event<reshade::addon_event::reshade_reloaded_effects>(FW_TIMED(kOther, fw::on_reshade_reloaded_effects));
+    RuntimeEvents::add();
     fw::output_effects::register_events();
     fw::register_depth_choice_events();
     fw::ui_probe::init();
@@ -1044,19 +1078,8 @@ void register_callbacks() {
             if (g_producer && g_producer->shared() && fw::hud_layers_on(g_producer->shared()->settings))
                 g_producer->on_hudless_vk(image, static_cast<DXGI_FORMAT>(format), width, height, layout, reinterpret_cast<void*>(cb));
         });
-    reshade::register_event<reshade::addon_event::finish_present>(FW_TIMED(kFinishPresent, on_finish_present));
-    reshade::register_event<reshade::addon_event::present>(FW_TIMED(kPresentAddon, on_present));
-    reshade::register_event<reshade::addon_event::execute_command_list>(FW_TIMED(kTagEvents, on_execute_command_list));
-    reshade::register_event<reshade::addon_event::barrier>(FW_TIMED(kTagEvents, on_tag_barrier));
-    reshade::register_event<reshade::addon_event::copy_texture_region>(FW_TIMED(kTagEvents, on_tag_copy_region));
-    reshade::register_event<reshade::addon_event::copy_resource>(FW_TIMED(kTagEvents, on_tag_copy));
-    reshade::register_event<reshade::addon_event::create_resource>(FW_TIMED(kResourceEvents, on_create_resource));
     g_d3d12_devices = 0;  // (ReShade loads the add-on with the first device, before its init event)
-    reshade::register_event<reshade::addon_event::init_device>(FW_TIMED(kOther, on_init_device));
-    reshade::register_event<reshade::addon_event::destroy_device>(FW_TIMED(kOther, on_destroy_device));
-    reshade::register_event<reshade::addon_event::reshade_open_overlay>(FW_TIMED(kOther, on_open_overlay));
-    reshade::register_event<reshade::addon_event::create_swapchain>(FW_TIMED(kOther, on_create_swapchain));
-    reshade::register_event<reshade::addon_event::set_fullscreen_state>(FW_TIMED(kOther, on_set_fullscreen_state));
+    GameEvents::add();
     reshade::register_overlay("XPAR", FW_TIMED(kOverlay, draw_overlay));
     // (last: registers nothing unless the game has an adapter - adapters/host.cpp; its present event then runs after the
     // add-on's own. What it says about the HUD goes where ui_layer's Direct3D 11 copies go, under the same setting)
@@ -1083,18 +1106,7 @@ void unregister_callbacks() {
     if (g_producer) g_producer->set_frame_tap(0, nullptr);
     fw::adapters::host::shutdown();
     reshade::unregister_overlay("XPAR", FW_TIMED(kOverlay, draw_overlay));
-    reshade::unregister_event<reshade::addon_event::set_fullscreen_state>(FW_TIMED(kOther, on_set_fullscreen_state));
-    reshade::unregister_event<reshade::addon_event::create_swapchain>(FW_TIMED(kOther, on_create_swapchain));
-    reshade::unregister_event<reshade::addon_event::reshade_open_overlay>(FW_TIMED(kOther, on_open_overlay));
-    reshade::unregister_event<reshade::addon_event::destroy_device>(FW_TIMED(kOther, on_destroy_device));
-    reshade::unregister_event<reshade::addon_event::init_device>(FW_TIMED(kOther, on_init_device));
-    reshade::unregister_event<reshade::addon_event::create_resource>(FW_TIMED(kResourceEvents, on_create_resource));
-    reshade::unregister_event<reshade::addon_event::present>(FW_TIMED(kPresentAddon, on_present));
-    reshade::unregister_event<reshade::addon_event::execute_command_list>(FW_TIMED(kTagEvents, on_execute_command_list));
-    reshade::unregister_event<reshade::addon_event::barrier>(FW_TIMED(kTagEvents, on_tag_barrier));
-    reshade::unregister_event<reshade::addon_event::copy_texture_region>(FW_TIMED(kTagEvents, on_tag_copy_region));
-    reshade::unregister_event<reshade::addon_event::copy_resource>(FW_TIMED(kTagEvents, on_tag_copy));
-    reshade::unregister_event<reshade::addon_event::finish_present>(FW_TIMED(kFinishPresent, on_finish_present));
+    GameEvents::remove();
     fw::frame_cap_shutdown();
     fw::unregister_depth_choice_events();
     fw::camera_search::shutdown();
@@ -1105,11 +1117,7 @@ void unregister_callbacks() {
     fw::shader_scan::shutdown();
     fw::hud_learn::shutdown();
     fw::output_effects::unregister_events();
-    reshade::unregister_event<reshade::addon_event::reshade_reloaded_effects>(FW_TIMED(kOther, fw::on_reshade_reloaded_effects));
-    reshade::unregister_event<reshade::addon_event::reshade_finish_effects>(FW_TIMED(kFeedEffects, fw::on_reshade_finish_effects));
-    reshade::unregister_event<reshade::addon_event::reshade_present>(FW_TIMED(kReshadePresent, on_reshade_present));
-    reshade::unregister_event<reshade::addon_event::destroy_swapchain>(FW_TIMED(kOther, on_destroy_swapchain));
-    reshade::unregister_event<reshade::addon_event::init_swapchain>(FW_TIMED(kOther, on_init_swapchain));
+    RuntimeEvents::remove();
 }
 }  // namespace
 
@@ -1172,7 +1180,7 @@ __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE reshade_modul
     fw::install_streamline_hooks(g_producer.get());
     fw::install_ngx_hooks(g_producer.get());
     fw::install_ffx_hooks(g_producer.get());
-    fw::install_game_probes(g_producer->shared() ? &g_producer->shared()->hooks : nullptr);
+    fw::force_streamline_tags();
     dock_panel_by_default();
     register_callbacks();
     return true;

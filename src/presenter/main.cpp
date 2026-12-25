@@ -84,14 +84,7 @@ void open_recordings() {
             "frame,qpc_sim,qpc_constants,qpc_present,qpc_ingest,px,py,pz,fx,fy,fz,ux,uy,uz,rx,ry,rz,fov,aspect,reset,mouse_gate,has_depth,has_hudless,"
             "p00,p01,p02,p03,p10,p11,p12,p13,p20,p21,p22,p23,p30,p31,p32,p33,"
             "c00,c01,c02,c03,c10,c11,c12,c13,c20,c21,c22,c23,c30,c31,c32,c33,fed_x,fed_y,"
-            "run_id,requested,active,reason,read_qpc,render_qpc,report_qpc,unread_x,unread_y,forecast_x,forecast_y,turn_yaw,turn_pitch,report_times,overscan_shown,aim_qpc,frame_time");
-        {
-            std::string header = "frame,mode,near_spots,measured,turn2,motion_dot_turn,w_turn2,w_motion_dot_turn,w_sum_x1000,share_sum_x250,"
-                                 "motion_len_x10,turn_len_x10,info_sum,motion_over_2turn";
-            for (int b = 12; b < 24; ++b) header += ",band_a" + std::to_string(b);
-            for (int b = 12; b < 24; ++b) header += ",band_b" + std::to_string(b);
-            g_app.csv_share = open_csv(L"share.csv", header.c_str());
-        }
+            "run_id,requested,active,reason,read_qpc,render_qpc,report_qpc,unread_x,unread_y,forecast_x,forecast_y,turn_yaw,turn_pitch,report_times,overscan_shown,aim_qpc,frame_time,told_yaw,told_pitch");
         g_app.csv_outputs = open_csv(L"outputs.csv",
             "qpc,source_frame,warped,yaw,pitch,horizon_ms,gpu_ms,mark,t_submit,t_gpu_start,t_gpu_end,last_present,present_count,present_refresh,"
             "sync_refresh,sync_qpc,stats_hr,t_wake,cam_x,cam_y,cam_z,cam_fx,cam_fy,cam_fz,orbit_used,orbit_learned,orbit_consistent,orbit_side,orbit_lift,vm,fed_yaw,fed_pitch,pred_h,run_id,shown_frame,requested,active,reason,turn_yaw,turn_pitch,auto_mode,engine,overscan_on");
@@ -219,29 +212,16 @@ std::uint32_t g_features_before = 0;
 bool g_feature_flush = false;      // (a change: the GPU lines now, for the time before it)
 std::string feature_names(std::uint32_t off) {
     static const std::pair<std::uint32_t, const char*> names[] = {
-        {kDevCarried, "weapon/character carried"}, {kDevHud, "HUD kept still"}, {kDevLimits, "passes limited to where they matter"},
-        {kDevProgressive, "progressive work (2026-11-20)"}};
+        {kDevCarried, "weapon/character carried"}, {kDevHud, "HUD kept still"}};
     std::string out;
     for (const auto& [bit, name] : names)
         if (off & bit) { out += out.empty() ? "off: " : ", "; out += name; }
     return out.empty() ? "everything on, as shipped" : out;
 }
-constexpr std::uint32_t kTestedFeatures = kDevCarried | kDevHud | kDevLimits | kDevProgressive;
 void apply_feature_test(Settings& s, Renderer& renderer) {
-    // (development, FW_DEV_OFF=<DevFeature bits>: categories off from the start without the panel - the test game's batches)
-    static const std::uint32_t env_off = [] {
-        wchar_t b[32]{};
-        const std::uint32_t v = GetEnvironmentVariableW(L"FW_DEV_OFF", b, 32) ? std::uint32_t(_wtoi(b)) : 0u;
-        if (v) logf("Feature test from FW_DEV_OFF: categories %u off (development)", v);
-        return v;
-    }();
-    s.dev_features_off |= env_off;
-    const std::uint32_t off = s.dev_features_off & kTestedFeatures;
+    const std::uint32_t off = s.dev_features_off & (kDevCarried | kDevHud);
     if (off & kDevCarried) { s.keep_attached = 0; s.follow_share = 0; s.hold_characters = 0; s.hold_reticles = 0; }
     if (off & kDevHud) { s.no_warp_mask = 0; s.use_ui_tags = 0; s.game_hud_layers = 0; s.hud_learn = 0; }
-    renderer.set_pass_limits(!(off & kDevLimits));
-    renderer.set_hud_sparse(!(off & kDevProgressive));
-    renderer.set_progressive_exact(!(off & kDevProgressive));
     if (off == g_features_off) return;
     const std::uint32_t now_off = off & ~g_features_off;
     if (now_off & kDevCarried) renderer.release_reticle_layers();  // (made again once they are used again)
@@ -439,7 +419,6 @@ void LoopState::run() {
                 logf("an 8-bit UI layer from the game's tags on an HDR picture: laid as stored, as before (development: UiTagHdr=0)");
             }
         }
-        if (env_on(L"FW_LAYER_MOTION")) { renderer.set_layer_check_motion(true); logf("the game's HUD layer checked by the scenery's motion where there is no upscaler output (development: LayerCheckMotion)"); }
         {   // (CameraScenery, on unless =0 - FW_CAMERA_SCENERY)
             wchar_t v[4]{};
             const bool off = GetEnvironmentVariableW(L"FW_CAMERA_SCENERY", v, 4) && v[0] == L'0';
@@ -451,7 +430,7 @@ void LoopState::run() {
     vram.init(sh.adapter);
     vram.poll(now_seconds(), "start");
     memory_guard.log = logf;
-    {   // (VramRetryOnToggle, on by default - dev/PLAN_vram_retry.md: reprojection off and on again retries at once; =0 off)
+    {   // (VramRetryOnToggle, on by default: reprojection off and on again retries at once; =0 off)
         wchar_t v[4]{};
         memory_guard.retry_on_toggle = !(GetEnvironmentVariableW(L"FW_VRAM_RETRY", v, 4) && v[0] == L'0');
         if (!memory_guard.retry_on_toggle) logf("video memory guard: reprojection off and on again does not retry - the guard's own timer only (development: VramRetryOnToggle=0)");
@@ -464,7 +443,6 @@ void LoopState::run() {
     InterlockedExchange(&g_app.shared->direct.verdict, kDirectChecking);  // (a presenter starting again proves it again)
     // (on by default since 2.2: off only when CameraUse=0 passes "0")
     camera_use = [] { wchar_t v[4] = {}; return !(GetEnvironmentVariableW(L"FW_CAMERA_USE", v, 4) && v[0] == L'0'); }();
-    camera_dump = GetEnvironmentVariableW(L"FW_CAMERA_DUMP", nullptr, 0) != 0;
     log_since = now_seconds();
 
     while (g_app.running) {
@@ -508,7 +486,8 @@ void LoopState::run() {
             fd.horizon_ms = float(feed_horizon.horizon() * 1000.0);
             // (Balanced shows no camera ahead of the rendered ones, so what it shows says 0 and the view was never turned: a fixed one there,
             // which moves the rendered cameras, and with them what it may show - E053: 69 to 62 ms behind the hand in simulation)
-            fd.ahead_ms = settings.auto_prediction == 6 ? kBalancedAheadMs : float(feed_ahead.horizon() * 1000.0);
+            fd.ahead_ms = steady_balanced(settings) ? float(feed_ahead.horizon() * 1000.0) + kSteadyLeadMs
+                        : settings.auto_prediction == 6 ? kBalancedAheadMs : float(feed_ahead.horizon() * 1000.0);
             InterlockedExchange(&fd.pitch_ok, std::fabs(g_app.model.source_pitch()) < kFeedPitchLimit ? 1 : 0);
             InterlockedExchange(&fd.reason, reason);
             InterlockedExchange(&fd.ok, reason == kFeedOn ? 1 : 0);
@@ -603,6 +582,8 @@ void LoopState::run() {
             }
         }
         const bool aside = generation_aside();
+        // (E089: the overlay comes back with the first new frame, not with the picture from before the menu, loading screen or other window)
+        if (g_app.overlay_hid.exchange(false)) source.valid = false;
         // (no message while reprojection is off - the add-on takes frame generation's images only while it is
         // on - or for 2 s after it is turned back on, while they start coming again)
         if (settings.enabled && !was_enabled) enabled_since = now_seconds();
@@ -650,9 +631,10 @@ void LoopState::run() {
         // Without pacing, the frame is taken in right here, in the refresh (paced loops take frames in
         // between refreshes, above).
         auto* list = renderer.begin_frame();
+        bool recorded = false;  // (anything on this refresh's list yet)
         if (!paced) {
             const int newest = find_newest();
-            if (newest >= 0) take_in(newest, settings);
+            if (newest >= 0) { take_in(newest, settings); recorded = true; }
         }
 
         const double now = now_seconds();
@@ -669,11 +651,12 @@ void LoopState::run() {
         if (source.valid && settings.enabled && !settings.show_original && !sh.overlay_open && !not_in_play_now && source.has_depth) {
             applied = predict_target_camera(settings, now);
             result = evaluate_latewarp(list, settings, applied, now);
+            recorded = true;
         }
         // Menus and loading screens often skip the game's usual frame (no DLSS call, no tags): when several
         // presents in a row bring no frame, step aside and let the game's own picture show.
         // (Latewarp tried again after it failed: not before it has warped)
-        g_app.has_frames = source.valid && sh.presents_without_frame < 3 && session.latewarp_state.may_show(warped);
+        const bool has_frames = source.valid && sh.presents_without_frame < 3 && session.latewarp_state.may_show(warped);
         // The same picture as the one presented last - this frame shown as it is again (the camera has not
         // moved, or nothing is warped), nothing drawn on it that changes: nothing to draw or present. With a still
         // camera the GPU does nothing at all between game frames.
@@ -693,21 +676,24 @@ void LoopState::run() {
             const bool gen_on = frame_generation || now_seconds() - fg_per_frame_t < 1.0;
             renderer.set_generated_row(gen_on, gen_on && fg_gen_known, game_fps + float(fg_gen_per_s));
         }
-        const bool as_is = !warped && !settings.overlay_debug && !settings.show_mask && g_app.has_frames && !g_rec.busy &&
+        const bool as_is = !warped && !settings.overlay_debug && !settings.show_mask && has_frames && !g_rec.busy &&
                            !renderer.fps_counter_dirty();
         const bool same_picture = as_is && shown_frame && as_is_frame == shown_frame && as_is_w == renderer.width() && as_is_h == renderer.height();
         // (development, TestBench: this refresh's picture copied for the test game's scorer - BenchDoor)
         const int bench_slot = g_bench.on && !same_picture ? g_bench.arm(g_app.pid, renderer) : -1;
         const std::int64_t bench_call = qpc_now();
-        if (same_picture) renderer.skip_frame();
+        if (same_picture) renderer.skip_frame(recorded);
         // (the recording's dot: red while it records, amber while it is written out - see the blit shader)
         else renderer.finish_frame(warped, (settings.overlay_debug ? (warped ? 1 : 2) : 0) | (g_rec.active ? 4 : g_rec.busy ? 8 : 0), paced_last);
+        // (once it is presented, and then at once: the timer alone is up to 100 ms late)
+        const bool show = has_frames && !g_app.overlay_hid;
+        if (!g_app.has_frames.exchange(show) && show) PostMessageW(g_app.overlay, WM_TIMER, 1, 0);
         if (g_bench.on && g_bench.h) {
             bench::Refresh e{};
             e.fence_value = bench_slot >= 0 ? g_bench.value : 0;
             e.slot = bench_slot;
             e.flags = (warped ? bench::kWarped : 0u) | (same_picture ? bench::kRepeat : 0u) |
-                      (!g_app.visible || !g_app.has_frames ? bench::kNotShown : 0u) | (source_camera.estimated ? bench::kEstimated : 0u) |
+                      (!g_app.visible || !has_frames ? bench::kNotShown : 0u) | (source_camera.estimated ? bench::kEstimated : 0u) |
                       (!same_picture && bench_slot < 0 ? bench::kNoCopy : 0u);
             e.qpc_present_call = bench_call;
             e.qpc_target_vblank = frame_vblank;
@@ -822,8 +808,10 @@ void follow_game_window() {
         const int w = rc.right - rc.left, h = rc.bottom - rc.top;
         SetWindowPos(g_app.overlay, HWND_TOPMOST, origin.x, origin.y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         g_app.client_w = static_cast<std::uint32_t>(w); g_app.client_h = static_cast<std::uint32_t>(h);
-    } else if (IsWindowVisible(g_app.overlay)) {
+    } else if (IsWindowVisible(g_app.overlay) || g_app.has_frames) {  // (or about to be shown)
         ShowWindow(g_app.overlay, SW_HIDE);
+        g_app.overlay_hid = true;  // (first: the render thread may be about to say it has frames, or wait 100 ms for the swap chain)
+        g_app.has_frames = false;
     }
 }
 
@@ -1195,7 +1183,7 @@ static int presenter_main(HINSTANCE instance, DWORD pid, const std::filesystem::
     if (g_app.shared) g_app.shared->presenter.pid = 0;
     logf("exit");
     g_files.stop();
-    for (FILE* csv : {g_app.csv_events, g_app.csv_mouse, g_app.csv_sources, g_app.csv_outputs, g_app.csv_motion, g_app.csv_stick, g_app.csv_hooks, g_app.csv_upscaler, g_app.csv_share, g_app.csv_probe}) if (csv) std::fclose(csv);
+    for (FILE* csv : {g_app.csv_events, g_app.csv_mouse, g_app.csv_sources, g_app.csv_outputs, g_app.csv_motion, g_app.csv_stick, g_app.csv_hooks, g_app.csv_upscaler, g_app.csv_probe}) if (csv) std::fclose(csv);
     if (g_app.log) std::fclose(g_app.log);
     if (single) CloseHandle(single);
     return g_app.start_failed ? 2 : 0;

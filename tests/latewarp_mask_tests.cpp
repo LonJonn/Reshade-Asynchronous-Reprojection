@@ -10,7 +10,7 @@
 //   6. Trusted HUD (HudlessColor + UIColorAlpha): opaque retention, zero displaced HUD ghosts, HUD-once verification, and
 //      UsePremultiplyUIAlpha=0 vs 1 discrimination on 50% translucent HUD (straight vs premultiplied).
 //   7. Fixed-pose reuse stability (fresh registration + 3 reuses) and clean NoWarpMask -> null transition.
-//   8. End-to-end Producer -> Renderer::ingest (kViewmodel + kHudless -> cs_hudless_ui) -> Latewarp12 hybrid roundtrip.
+//   8. End-to-end Producer -> Renderer::ingest (kViewmodel + kHudless -> cs_hudless_split) -> Latewarp12 hybrid roundtrip.
 #include "addon/producer.hpp"
 #include "presenter/latewarp12.hpp"
 #include "presenter/nvidia_hybrid.hpp"
@@ -814,7 +814,7 @@ int main(int argc, char** argv) {
                         bool ui_premul, bool rendered, double yaw_deg, double pitch_deg, double side,
                         std::vector<std::uint16_t>& out_px) {
         auto* l = renderer.begin_frame();
-        LatewarpInputs in = renderer.latewarp_inputs(base_src, false, true);
+        LatewarpInputs in = renderer.latewarp_inputs(base_src, false);
         in.backbuffer = bb;
         in.hudless = hudless;
         in.ui = ui;
@@ -1085,7 +1085,7 @@ int main(int argc, char** argv) {
     EXPECT(std::fabs(pm_holster.world_bar_shift_px - exp_yaw5) < 4.0 && pm_holster.weapon_ghost_px > 5000,
            "mask->null holster transition clears NoWarpMask cleanly");
 
-    // === PHASE 8: Real Producer -> Renderer::ingest (kViewmodel + kHudless -> cs_hudless_ui) -> Latewarp12 ===
+    // === PHASE 8: Real Producer -> Renderer::ingest (kViewmodel + kHudless -> cs_hudless_split) -> Latewarp12 ===
     std::printf("\n=== PHASE 8: Producer -> Renderer::ingest (Anomaly exact kViewmodel + kHudless) -> Latewarp12 ===\n");
     {
         auto* l = renderer.begin_frame();
@@ -1097,7 +1097,7 @@ int main(int argc, char** argv) {
                int(src.valid), int(src.has_depth), int(src.has_hudless), int(src.has_ui), int(src.ui_from_hudless), int(src.has_viewmodel));
         ID3D12Resource* vm_mask = renderer.viewmodel_cover_mask(src);
         EXPECT(vm_mask != nullptr, "renderer.viewmodel_cover_mask(src) returned non-null same-source R8 mask");
-        LatewarpInputs in = renderer.latewarp_inputs(src, true, true);
+        LatewarpInputs in = renderer.latewarp_inputs(src, true);
         in.depth_inverted = true;
         in.no_warp_mask = vm_mask;
         in.mask_rect = src.color_rect;

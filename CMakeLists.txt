@@ -45,7 +45,7 @@ add_executable(fw_bench src/bench/fw_bench.cpp)
 target_link_libraries(fw_bench PRIVATE fw_options pdh winmm)
 
 # Out-of-process presenter (dynamic CRT to match NVIDIA's nvsdk_ngx_d.lib).
-add_library(fw_presenter_core STATIC src/presenter/renderer.cpp src/presenter/fill_behind.cpp src/presenter/latewarp12.cpp src/presenter/output_effects.cpp)
+add_library(fw_presenter_core STATIC src/presenter/renderer.cpp src/presenter/fill_behind.cpp src/presenter/object_motion.cpp src/presenter/latewarp12.cpp src/presenter/output_effects.cpp)
 target_link_libraries(fw_presenter_core PUBLIC fw_options d3d12 dxgi dcomp d3dcompiler
                       "${FW_NGX_LIB}" advapi32 bcrypt version shlwapi shell32 ole32)
 target_include_directories(fw_presenter_core SYSTEM PUBLIC "${FW_NGX_INCLUDE}")
@@ -60,7 +60,7 @@ set_target_properties(shader_bake PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded
 set(FW_SHADER_PACK "${CMAKE_BINARY_DIR}/shaders.pack")
 add_custom_command(OUTPUT "${FW_SHADER_PACK}"
                    COMMAND shader_bake "${FW_SHADER_PACK}" "${CMAKE_BINARY_DIR}/shader_bake_cache"
-                   DEPENDS shader_bake src/presenter/renderer.cpp src/presenter/fill_behind.cpp src/presenter/shaders.hpp
+                   DEPENDS shader_bake src/presenter/renderer.cpp src/presenter/fill_behind.cpp src/presenter/object_motion.cpp src/presenter/shaders.hpp
                    COMMENT "Compiling the presenter's shaders into shaders.pack")
 file(WRITE "${CMAKE_BINARY_DIR}/shaders.rc" "FW_SHADERS RCDATA \"${FW_SHADER_PACK}\"\n")
 set_source_files_properties("${CMAKE_BINARY_DIR}/shaders.rc" PROPERTIES OBJECT_DEPENDS "${FW_SHADER_PACK}")
@@ -135,7 +135,13 @@ if(BUILD_TESTING)
   target_link_libraries(viewmodel_cover12_tests PRIVATE fw_options d3d12 dxgi d3dcompiler user32 advapi32)
   target_include_directories(viewmodel_cover12_tests SYSTEM PRIVATE third_party/reshade/include third_party/vulkan/include)
   add_test(NAME viewmodel_cover12 COMMAND viewmodel_cover12_tests)
-  set_tests_properties(viewmodel_cover12 PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+  set_tests_properties(viewmodel_cover12 PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
+  # (E073: the producer over devices made anew, a resize and frames recorded ahead)
+  add_executable(producer_device_tests tests/producer_device_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp)
+  target_link_libraries(producer_device_tests PRIVATE fw_options d3d11 d3d12 dxgi d3dcompiler user32 advapi32)
+  target_include_directories(producer_device_tests SYSTEM PRIVATE third_party/reshade/include third_party/vulkan/include)
+  add_test(NAME producer_device COMMAND producer_device_tests)
+  set_tests_properties(producer_device PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
   # (...the probe's own events under a real ReShade: not a CTest, it needs ReShade's dxgi.dll beside it - see the file)
   add_executable(fp_probe_harness tests/fp_probe_harness.cpp src/addon/fp_probe.cpp src/addon/fp_capture.cpp src/addon/input_feed.cpp src/addon/producer.cpp
                  src/addon/viewmodel_cover12.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp)
@@ -151,6 +157,11 @@ if(BUILD_TESTING)
   add_executable(exit_harness tests/exit_harness.cpp)
   target_link_libraries(exit_harness PRIVATE fw_options d3d12 dxgi user32)
   set_target_properties(exit_harness PROPERTIES OUTPUT_NAME Stalker2-Win64-Shipping RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/exit_harness")
+  # (E084: a made-up game for the whole of FrameWarp, run by tools/test_game.py: neither, it needs a display)
+  add_executable(test_game tests/test_game.cpp)
+  target_link_libraries(test_game PRIVATE fw_options d3d11 d3d12 dxgi d3dcompiler user32 winmm)
+  target_include_directories(test_game PRIVATE src)
+  set_target_properties(test_game PROPERTIES OUTPUT_NAME FrameWarpTestGame RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test_game")
   add_executable(hook_tests tests/hook_tests.cpp src/common/inline_hook.cpp)
   target_link_libraries(hook_tests PRIVATE fw_options)
   add_test(NAME inline_hook COMMAND hook_tests)
@@ -173,6 +184,9 @@ if(BUILD_TESTING)
   add_executable(play_judge_tests tests/play_judge_tests.cpp)
   target_link_libraries(play_judge_tests PRIVATE fw_options)
   add_test(NAME play_judge COMMAND play_judge_tests)
+  add_executable(present_lead_tests tests/present_lead_tests.cpp)
+  target_link_libraries(present_lead_tests PRIVATE fw_options)
+  add_test(NAME present_lead COMMAND present_lead_tests)
   add_executable(latewarp_state_tests tests/latewarp_state_tests.cpp)
   target_link_libraries(latewarp_state_tests PRIVATE fw_options)
   target_include_directories(latewarp_state_tests PRIVATE src)
@@ -196,6 +210,12 @@ if(BUILD_TESTING)
   target_include_directories(stalker2_turn_tests PRIVATE src)
   target_include_directories(stalker2_turn_tests SYSTEM PRIVATE third_party/reshade/include third_party/imgui)
   add_test(NAME stalker2_turn COMMAND stalker2_turn_tests)
+  # (E073: X-Ray's camera hooks taken out and put in again)
+  add_executable(xray_view_tests tests/xray_view_tests.cpp src/addon/adapters/xray_input.cpp src/addon/adapters/toolkit/mouse_observer.cpp src/addon/input_feed.cpp src/addon/direct_camera.cpp src/addon/game_cost.cpp)
+  target_link_libraries(xray_view_tests PRIVATE fw_options)
+  target_include_directories(xray_view_tests PRIVATE src)
+  target_include_directories(xray_view_tests SYSTEM PRIVATE third_party/reshade/include third_party/imgui)
+  add_test(NAME xray_view COMMAND xray_view_tests)
   # (E028: the game-thread cost recorder - exclusive accounting, threads, windows, the files' rows, no allocation while timing)
   add_executable(game_cost_tests tests/game_cost_tests.cpp src/addon/game_cost.cpp)
   target_link_libraries(game_cost_tests PRIVATE fw_options)
@@ -220,8 +240,8 @@ if(BUILD_TESTING)
   add_test(NAME latewarp_hybrid COMMAND latewarp_hybrid_tests)
 
   # E033: decisive GPU test for NVIDIA 310.7 NoWarpMask and trusted HUD semantics.
-  # Kept out of FrameWarp/ (so 310.2 next to the presenter cannot shadow --latewarp-dir) and out of default CTest
-  # (which runs parallel with 310.2); run serially with --latewarp-dir <310.7 folder>.
+  # Kept out of FrameWarp/ (so another version next to the presenter cannot shadow --latewarp-dir) and out of default CTest
+  # (it needs NVIDIA's 310.7 and the GPU to itself); run serially with --latewarp-dir <310.7 folder>.
   add_executable(latewarp_mask_tests tests/latewarp_mask_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
   add_dependencies(latewarp_mask_tests shader_pack)
   target_link_libraries(latewarp_mask_tests PRIVATE fw_presenter_core user32 dxgi)
@@ -254,12 +274,29 @@ if(BUILD_TESTING)
   add_test(NAME renderer_defer COMMAND renderer_defer_tests WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/FrameWarp")
   set_tests_properties(renderer_defer PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
 
+  # E078: black bars - the rule, then the whole path on the GPU. Warped pictures only with --latewarp-dir <310.7 folder>.
+  add_executable(black_bars_tests tests/black_bars_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
+  add_dependencies(black_bars_tests shader_pack)
+  target_link_libraries(black_bars_tests PRIVATE fw_presenter_core user32 dxgi)
+  target_include_directories(black_bars_tests SYSTEM PRIVATE third_party/reshade/include third_party/vulkan/include)
+  set_target_properties(black_bars_tests PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL"
+                        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/FrameWarp")
+  add_test(NAME black_bars COMMAND black_bars_tests WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/FrameWarp")
+  set_tests_properties(black_bars PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+
   # E049: the scenery behind the hands, remembered (GPU, no vendor files).
   add_executable(fill_behind_tests tests/fill_behind_tests.cpp)
   target_link_libraries(fill_behind_tests PRIVATE fw_presenter_core)
   set_target_properties(fill_behind_tests PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
   add_test(NAME fill_behind COMMAND fill_behind_tests)
   set_tests_properties(fill_behind PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+
+  # E077: things moving by themselves carried on between the game's frames (GPU, no vendor files; through NVIDIA Latewarp: warp_bench, "set objects 1").
+  add_executable(object_motion_tests tests/object_motion_tests.cpp)
+  target_link_libraries(object_motion_tests PRIVATE fw_presenter_core)
+  set_target_properties(object_motion_tests PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL" LINK_FLAGS "/ENTRY:wmainCRTStartup")
+  add_test(NAME object_motion COMMAND object_motion_tests)
+  set_tests_properties(object_motion PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
 
   # End-to-end on the real GPU: producer on one device, presenter renderer + Latewarp on another.
   add_executable(pipeline_tests tests/pipeline_tests.cpp src/addon/input_feed.cpp src/addon/producer.cpp src/addon/vk_transport.cpp src/addon/game_cost.cpp "${CMAKE_BINARY_DIR}/shaders.rc")

@@ -29,7 +29,6 @@ enum Cat : std::uint8_t {
     kPresentAddon,
     kPresentAdapter,
     kPresentDepthChoice,
-    kPresentMotionProbe,
     kFinishPresent,
     kReshadePresent,
     kPresenterCheck,
@@ -98,7 +97,6 @@ inline constexpr CatInfo kInfo[kCount] = {
     {"present_addon", "present", Kind::kCompute, Hook::kPresent, true},
     {"present_adapter", "present", Kind::kCompute, Hook::kPresent, true},
     {"present_depth_choice", "present", Kind::kCompute, Hook::kPresent, false},
-    {"present_motion_probe", "present", Kind::kCompute, Hook::kPresent, false},
     {"finish_present", "present", Kind::kCompute, Hook::kPresent, true},
     {"reshade_present", "present", Kind::kCompute, Hook::kPresent, true},
     {"presenter_check", "present", Kind::kCompute, Hook::kInner, false},
@@ -247,10 +245,14 @@ private:
 
 // A ReShade callback (or any free function) wrapped in a Scope of its category: FW_TIMED(kHudLearnEvents, on_draw) - the same
 // expression in register_event and unregister_event names the same function.
+// (Not once the process ends: the add-on's own objects go then one by one, a texture of the game's device let go there makes ReShade say it
+// is destroyed, and the callback read a map already gone - a fault at the exit, E088.)
+inline std::atomic<bool> g_process_ending{false};
 template <Cat C, auto Fn> struct Timed;
 template <Cat C, typename R, typename... A, R (*Fn)(A...)>
 struct Timed<C, Fn> {
     static R call(A... a) {
+        if (g_process_ending.load(std::memory_order_relaxed)) return R();
         Scope s(C);
         return Fn(a...);
     }

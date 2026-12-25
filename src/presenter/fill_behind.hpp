@@ -44,7 +44,7 @@ public:
     // Records the fill for this frame. false: not done (note() says why), result() is not of this frame.
     bool run(ID3D12Device* device, ID3D12GraphicsCommandList* list, const Frame& f, const Compile& compile, const Retire& retire);
     // For Latewarp in the frame's own textures' place, in NON_PIXEL_SHADER_RESOURCE.
-    ID3D12Resource* hudless() const { return shown_.Get(); }
+    ID3D12Resource* hudless() const { return shown_[now_].Get(); }
     ID3D12Resource* ui() const { return ui_.Get(); }
     ID3D12Resource* depth() const { return depth_[now_].Get(); }
     ID3D12Resource* unseen() const { return unseen_[now_].Get(); }  // the no-warp mask that is left (R8, the picture's size)
@@ -59,11 +59,11 @@ private:
     bool pipelines(ID3D12Device* device, const Compile& compile);
     bool textures(ID3D12Device* device, const Frame& f, const Retire& retire);
 
-    static constexpr unsigned kPasses = 7, kTables = 4, kViews = 18;
+    static constexpr unsigned kPasses = 6, kTables = 4, kViews = 19;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_[kPasses];
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap_;
-    Texture colour_[2], unseen_[2], hidden_[2], depth_[2], ui_, shown_, light_, gain_, grown_;
+    Texture colour_[2], unseen_[2], hidden_[2], depth_[2], shown_[2], ui_, light_, gain_, grown_;
     unsigned now_ = 0, table_ = 0;
     bool have_ = false, failed_ = false;
     std::string note_;

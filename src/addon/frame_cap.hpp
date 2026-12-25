@@ -1,8 +1,8 @@
 #pragma once
-// Prevent GPU queueing ("Latency-aware frame cap" internally; on by default): holds the game back right after its present,
-// a little below the rate its GPU sustains, so no frame waits in the GPU's queue and the next frame reads its
-// input as late as possible (the idea of NVIDIA Reflex, for games without it). FrameWarp keeps the output at the
-// display's rate, so a slightly lower game rate costs little.
+// Prevent GPU queueing ("Latency-aware frame cap" internally; on by default): while the GPU is the limit, holds the game back right
+// after its present until the GPU is done with the frame before, and then as long as the next frame would only wait for the GPU
+// (QueueTrim), so it reads its input as late as possible (the idea of NVIDIA Reflex, for games without it) at the same frame rate.
+// [FrameWarp] QueueTrim=0: the way before E087, a rate a little below the GPU's (FrameCapController), which cost 3 to 8 % of it.
 
 #include <reshade.hpp>
 #include <cstdint>
@@ -12,8 +12,8 @@ namespace fw {
 struct FrameCapStatus {
     bool active = false;      // capping now (on, frames measured, no Reflex)
     bool reflex = false;      // the game's NVIDIA Reflex low-latency mode is on (the cap stands aside)
-    bool gpu_bound = false;   // the cap stands aside: frames queued although it held the game back (the GPU is the limit)
-    float cap_fps = 0;        // the cap
+    bool gpu_bound = false;   // the GPU is the limit: one frame queued at most
+    float cap_fps = 0;        // the rate held (0: none, always so unless QueueTrim=0)
     float game_fps = 0;       // the game's presents per second
     float present_to_done_ms = 0;  // the GPU finishes a frame this long after its present (median)
     float start_to_done_ms = 0;    // ...and this long after the frame started (released by the cap)

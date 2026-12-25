@@ -52,17 +52,19 @@ constexpr UINT kXProbeTilesSrv = kXTilesUav + 2, kXProbeTilesUav = kXProbeTilesS
 constexpr UINT kXCoverSrv = kXProbeScoreUav + 2, kXCoverUav = kXCoverSrv + 6;
 // Sequence recording (record_frame): a table per slot in flight (6 + 2 each).
 constexpr UINT kXRec = kXCoverUav + 2;
-// The HUD layer from the HUD-less picture (cs_hudless_count, _ui, _keep at ingestion; 6 + 2 each).
-constexpr UINT kXHudUiSrv = kXRec + Renderer::kRecSlots * 8, kXHudUiUav = kXHudUiSrv + 6, kXHudKeepSrv = kXHudUiUav + 2, kXHudKeepUav = kXHudKeepSrv + 6;
+// The HUD layer from the HUD-less picture (cs_hudless_take, _split at ingestion; 6 + 2 each).
+constexpr UINT kXHudTakeSrv = kXRec + Renderer::kRecSlots * 8, kXHudTakeUav = kXHudTakeSrv + 6, kXHudSplitSrv = kXHudTakeUav + 2, kXHudSplitUav = kXHudSplitSrv + 6;
 // The scenery under a colour HUD layer (cs_layer_unblend; 6 + 2).
-constexpr UINT kXUnblendSrv = kXHudKeepUav + 2, kXUnblendUav = kXUnblendSrv + 6;
+constexpr UINT kXUnblendSrv = kXHudSplitUav + 2, kXUnblendUav = kXUnblendSrv + 6;
 // The scenery's motion from the camera found (cs_camera_fill; 6 + 2).
 constexpr UINT kXCamFillSrv = kXUnblendUav + 2, kXCamFillUav = kXCamFillSrv + 6;
 // The camera check (cs_hud_apply: 6 + 2; cs_hud_gate: its args at u0, 2).
 constexpr UINT kXHudApplySrv = kXCamFillUav + 2, kXHudApplyUav = kXHudApplySrv + 6, kXHudGateUav = kXHudApplyUav + 2;
 // The viewmodel mask as the character source (cs_vm_character; 6 + 2).
 constexpr UINT kXVmCharSrv = kXHudGateUav + 2, kXVmCharUav = kXVmCharSrv + 6;
-constexpr UINT kW = kXVmCharUav + 2;
+// Black bars looked for (cs_bars; 6 + 2).
+constexpr UINT kXBarsSrv = kXVmCharUav + 2, kXBarsUav = kXBarsSrv + 6;
+constexpr UINT kW = kXBarsUav + 2;
 enum WTable : UINT {
                      kWStill, kWHoldInit, kWHoldAB, kWHoldBA, kWHoldFinal, kWHoldFill, kWHoldFillFinal, kWGrowInit, kWGrowAB, kWGrowBA,
                      kWGrowFinal, kWShareMeasure, kWShareH, kWShareV, kWShareBins, kWShareUp, kWAttHist,
@@ -313,13 +315,7 @@ struct DispatchProfile {
     }
     void name(ID3D12PipelineState* p, const char* entry) {
         if (on) names.emplace_back(p, entry);
-        // (development, FW_SKIP="cs_a,cs_b": those shaders' dispatches left out - the picture goes wrong, the time they take
-        // is what a bench without them saves)
-        static const std::string skip = std::getenv("FW_SKIP") ? "," + std::string(std::getenv("FW_SKIP")) + "," : "";
-        if (!skip.empty() && skip.find("," + std::string(entry) + ",") != std::string::npos) skipped.push_back(p);
     }
-    std::vector<ID3D12PipelineState*> skipped;
-    bool skips(ID3D12PipelineState* p) const { return !skipped.empty() && std::find(skipped.begin(), skipped.end(), p) != skipped.end(); }
     void before(ID3D12Device* d, ID3D12GraphicsCommandList* list) {
         if (!ready(d) || n) return;
         list->EndQuery(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
@@ -405,7 +401,8 @@ std::vector<ShaderJob> shader_jobs() {
     std::vector<ShaderJob> jobs = {{kShaders, "cs_color", "cs_5_0"}, {kShaders, "cs_depth", "cs_5_0"}, {kShaders, "vs", "vs_5_0"},
                                    {kShaders, "ps", "ps_5_0"}};
     for (const auto& k : kernels_of(kShadersX)) jobs.push_back({kShadersX, k, "cs_5_0"});
-    for (const auto& k : kernels_of(FillBehind::shaders())) jobs.push_back({FillBehind::shaders(), k, "cs_5_1"});
+    for (const char* s : {FillBehind::shaders(), ObjectMotion::shaders()})
+        for (const auto& k : kernels_of(s)) jobs.push_back({s, k, "cs_5_1"});
     return jobs;
 }
 bool Renderer::bake_shaders(const std::wstring& file, std::string& report) {
@@ -470,27 +467,19 @@ bool Renderer::init(const LUID& adapter_luid, HWND window, std::uint32_t width, 
 
     D3D12_QUERY_HEAP_DESC qh{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2 * kRing, 0};
     device_->CreateQueryHeap(&qh, IID_PPV_ARGS(&timestamps_));
-    D3D12_HEAP_PROPERTIES rb{}; rb.Type = D3D12_HEAP_TYPE_READBACK;
-    D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 2 * kRing * 8; bd.Height = 1;
-    bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    device_->CreateCommittedResource(&rb, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readback_));
+    make_buffer(readback_, 2 * kRing * 8, true);
     queue_->GetTimestampFrequency(&timestamp_frequency_);
     queue_->GetClockCalibration(&calib_gpu_, &calib_cpu_);
     D3D12_QUERY_HEAP_DESC stq{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 3 * kRing, 0};
     device_->CreateQueryHeap(&stq, IID_PPV_ARGS(&stage_stamps_));
     D3D12_QUERY_HEAP_DESC ptq{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, kPassStamps * kRing, 0};
     device_->CreateQueryHeap(&ptq, IID_PPV_ARGS(&pass_stamps_));
-    {
-        D3D12_RESOURCE_DESC pd = bd; pd.Width = kPassStamps * kRing * 8;
-        device_->CreateCommittedResource(&rb, D3D12_HEAP_FLAG_NONE, &pd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&pass_readback_));
-    }
-    bd.Width = 3 * kRing * 8;
-    device_->CreateCommittedResource(&rb, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&stage_readback_));
+    make_buffer(pass_readback_, kPassStamps * kRing * 8, true);
+    make_buffer(stage_readback_, 3 * kRing * 8, true);
     // GPU time of each scene-HUD pass (one set per frame in flight), for the log.
     D3D12_QUERY_HEAP_DESC sq{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, kRing * kSceneStamps, 0};
     device_->CreateQueryHeap(&sq, IID_PPV_ARGS(&scene_stamps_));
-    bd.Width = kRing * kSceneStamps * 8;
-    device_->CreateCommittedResource(&rb, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&scene_stamps_readback_));
+    make_buffer(scene_stamps_readback_, kRing * kSceneStamps * 8, true);
 
     // Composition swapchain: DWM composites it over the game without taking focus or input.
     width_ = width; height_ = height;
@@ -549,18 +538,7 @@ bool Renderer::set_output(DXGI_FORMAT game_format, std::uint32_t color_space) {
             return false;
         }
         swap_format_ = format;
-        D3D12_GRAPHICS_PIPELINE_STATE_DESC gd{};
-        gd.pRootSignature = root_.Get();
-        gd.VS = {blit_vs_->GetBufferPointer(), blit_vs_->GetBufferSize()};
-        gd.PS = {blit_ps_->GetBufferPointer(), blit_ps_->GetBufferSize()};
-        gd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-        gd.SampleMask = UINT_MAX;
-        gd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID; gd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-        gd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-        gd.NumRenderTargets = 1; gd.RTVFormats[0] = swap_format_;
-        gd.SampleDesc.Count = 1;
-        ComPtr<ID3D12PipelineState> blit;
-        if (SUCCEEDED(device_->CreateGraphicsPipelineState(&gd, IID_PPV_ARGS(&blit)))) blit_ = blit;
+        make_blit();
         create_swapchain_views();
     }
     apply_color_space(color_space);
@@ -594,7 +572,42 @@ bool Renderer::set_output_effects(OutputEffects* fx) {
     return !fx_ || fx_->attach(device_.Get(), queue_.Get(), swapchain_.Get(), color_space_);
 }
 
+// The final pass, for the swap chain's format.
+bool Renderer::make_blit() {
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC gd{};
+    gd.pRootSignature = root_.Get();
+    gd.VS = {blit_vs_->GetBufferPointer(), blit_vs_->GetBufferSize()};
+    gd.PS = {blit_ps_->GetBufferPointer(), blit_ps_->GetBufferSize()};
+    gd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    gd.SampleMask = UINT_MAX;
+    gd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID; gd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    gd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    gd.NumRenderTargets = 1; gd.RTVFormats[0] = swap_format_;
+    gd.SampleDesc.Count = 1;
+    ComPtr<ID3D12PipelineState> blit;
+    if (FAILED(device_->CreateGraphicsPipelineState(&gd, IID_PPV_ARGS(&blit)))) return false;
+    blit_ = blit;
+    return true;
+}
+
 bool Renderer::create_pipelines(std::string& error) {
+    const auto root_signature = [&](const D3D12_ROOT_SIGNATURE_DESC& d, ComPtr<ID3D12RootSignature>& out, const char* what) {
+        ComPtr<ID3DBlob> blob, err;
+        if (SUCCEEDED(D3D12SerializeRootSignature(&d, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) &&
+            SUCCEEDED(device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&out)))) return true;
+        error = what;
+        return false;
+    };
+    const auto pipeline = [&](const char* entry, ComPtr<ID3D12PipelineState>& out, const ComPtr<ID3D12RootSignature>& root, const char* source) {
+        const auto code = compile(entry, "cs_5_0", error, source);
+        if (!code) return false;
+        D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
+        d.pRootSignature = root.Get();
+        d.CS = {code->GetBufferPointer(), code->GetBufferSize()};
+        if (FAILED(device_->CreateComputePipelineState(&d, IID_PPV_ARGS(out.ReleaseAndGetAddressOf())))) { error = std::string(entry) + " pso"; return false; }
+        g_profile.name(out.Get(), entry);
+        return true;
+    };
     D3D12_DESCRIPTOR_RANGE srv{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
     D3D12_DESCRIPTOR_RANGE uav{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0};
     D3D12_ROOT_PARAMETER params[3]{};
@@ -605,38 +618,16 @@ bool Renderer::create_pipelines(std::string& error) {
     params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     params[2].DescriptorTable = {1, &uav};
     D3D12_ROOT_SIGNATURE_DESC rs{3, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
-    ComPtr<ID3DBlob> blob, err;
-    if (FAILED(D3D12SerializeRootSignature(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) ||
-        FAILED(device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_)))) {
-        error = "root signature"; return false;
-    }
+    if (!root_signature(rs, root_, "root signature")) return false;
     {
         // (every shader at once - see precompile; then each pipeline takes its own)
         std::vector<ShaderJob> jobs = shader_jobs();
         shader_report_ = precompile(jobs);
     }
-    auto color = compile("cs_color", "cs_5_0", error), depth = compile("cs_depth", "cs_5_0", error);
-    auto vs = compile("vs", "vs_5_0", error), ps = compile("ps", "ps_5_0", error);
-    if (!color || !depth || !vs || !ps) return false;
-    D3D12_COMPUTE_PIPELINE_STATE_DESC cd{};
-    cd.pRootSignature = root_.Get();
-    cd.CS = {color->GetBufferPointer(), color->GetBufferSize()};
-    if (FAILED(device_->CreateComputePipelineState(&cd, IID_PPV_ARGS(&cs_color_)))) { error = "cs_color pso"; return false; }
-    cd.CS = {depth->GetBufferPointer(), depth->GetBufferSize()};
-    if (FAILED(device_->CreateComputePipelineState(&cd, IID_PPV_ARGS(&cs_depth_)))) { error = "cs_depth pso"; return false; }
-    g_profile.name(cs_color_.Get(), "cs_color"); g_profile.name(cs_depth_.Get(), "cs_depth");
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC gd{};
-    gd.pRootSignature = root_.Get();
-    gd.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
-    gd.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
-    gd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-    gd.SampleMask = UINT_MAX;
-    gd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID; gd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-    gd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    gd.NumRenderTargets = 1; gd.RTVFormats[0] = swap_format_;
-    gd.SampleDesc.Count = 1;
-    if (FAILED(device_->CreateGraphicsPipelineState(&gd, IID_PPV_ARGS(&blit_)))) { error = "blit pso"; return false; }
-    blit_vs_ = vs; blit_ps_ = ps;
+    if (!pipeline("cs_color", cs_color_, root_, kShaders) || !pipeline("cs_depth", cs_depth_, root_, kShaders)) return false;
+    blit_vs_ = compile("vs", "vs_5_0", error); blit_ps_ = compile("ps", "ps_5_0", error);
+    if (!blit_vs_ || !blit_ps_) return false;
+    if (!make_blit()) { error = "blit pso"; return false; }
 
     // Extrapolation passes: 32 constants, 4 SRVs, 2 UAVs.
     D3D12_DESCRIPTOR_RANGE xsrv{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kXSrvCount, 0, 0, 0};
@@ -652,33 +643,21 @@ bool Renderer::create_pipelines(std::string& error) {
     linear.ShaderRegister = 0;
     linear.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     D3D12_ROOT_SIGNATURE_DESC xrs{3, xp, 1, &linear, D3D12_ROOT_SIGNATURE_FLAG_NONE};
-    blob.Reset(); err.Reset();
-    if (FAILED(D3D12SerializeRootSignature(&xrs, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) ||
-        FAILED(device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_x_)))) {
-        error = "extrapolation root signature"; return false;
-    }
+    if (!root_signature(xrs, root_x_, "extrapolation root signature")) return false;
     struct { const char* entry; ComPtr<ID3D12PipelineState>* pso; } xs[] = {
         {"cs_analyze", &cs_analyze_}, {"cs_reduce", &cs_reduce_},
         {"cs_hud", &cs_hud_}, {"cs_mask", &cs_mask_}, {"cs_clear_score", &cs_clear_score_}, {"cs_hudless_clear", &cs_hudless_clear_}, {"cs_hudless_trust", &cs_hudless_trust_}, {"cs_hudless_count", &cs_hudless_count_},
-        {"cs_hudless_score", &cs_hudless_score_}, {"cs_layer_hud", &cs_layer_hud_}, {"cs_layer_check_clear", &cs_layer_check_clear_}, {"cs_layer_check", &cs_layer_check_}, {"cs_layer_keep", &cs_layer_keep_},
+        {"cs_hudless_score", &cs_hudless_score_}, {"cs_layer_hud", &cs_layer_hud_}, {"cs_layer_check_clear", &cs_layer_check_clear_}, {"cs_layer_check", &cs_layer_check_},
         {"cs_hud_count", &cs_hud_count_}, {"cs_clear_counts", &cs_clear_counts_}, {"cs_hud_apply", &cs_hud_apply_}, {"cs_hud_gate", &cs_hud_gate_}, {"cs_sample", &cs_sample_}, {"cs_camera_fill", &cs_camera_fill_}, {"cs_tint", &cs_tint_}, {"cs_rec_down", &cs_rec_down_}, {"cs_hud_tiles", &cs_hud_tiles_}, {"cs_hud_spread", &cs_hud_spread_},
         {"cs_scene_clear", &cs_scene_clear_}, {"cs_scene_accum", &cs_scene_accum_}, {"cs_scene_finish", &cs_scene_finish_},
         {"cs_scene_tiles", &cs_scene_tiles_}, {"cs_scene_hud", &cs_scene_hud_}, {"cs_scene_grey", &cs_scene_grey_},
         {"cs_scene_grey_finish", &cs_scene_grey_finish_}, {"cs_scene_wash", &cs_scene_wash_}, {"cs_scene_wash_finish", &cs_scene_wash_finish_},
-        {"cs_attached", &cs_attached_}, {"cs_probe_tiles", &cs_probe_tiles_}, {"cs_probe_clear", &cs_probe_clear_}, {"cs_probe_score", &cs_probe_score_}, {"cs_vm_character", &cs_vm_character_}, {"cs_hudless_ui", &cs_hudless_ui_}, {"cs_hudless_keep", &cs_hudless_keep_}, {"cs_layer_unblend", &cs_layer_unblend_}, {"cs_layer_seam_clear", &cs_layer_seam_clear_},
+        {"cs_attached", &cs_attached_}, {"cs_probe_tiles", &cs_probe_tiles_}, {"cs_probe_clear", &cs_probe_clear_}, {"cs_probe_score", &cs_probe_score_}, {"cs_vm_character", &cs_vm_character_}, {"cs_bars", &cs_bars_}, {"cs_hudless_take", &cs_hudless_take_}, {"cs_hudless_split", &cs_hudless_split_}, {"cs_layer_unblend", &cs_layer_unblend_}, {"cs_layer_seam_clear", &cs_layer_seam_clear_},
         {"cs_flow_luma", &cs_flow_luma_}, {"cs_flow_feat", &cs_flow_feat_}, {"cs_flow_search", &cs_flow_search_}, {"cs_flow_search_par", &cs_flow_search_par_},{"cs_flow_lk", &cs_flow_lk_},
         {"cs_flow_median", &cs_flow_median_}, {"cs_flow_motion", &cs_flow_motion_}, {"cs_flow_fill", &cs_flow_fill_},
         {"cs_ret_cells", &cs_ret_cells_}, {"cs_ret_cells_flat", &cs_ret_cells_flat_}, {"cs_ret_enclose", &cs_ret_enclose_},
         {"cs_ret_args", &cs_ret_args_}, {"cs_ret_connect", &cs_ret_connect_}};
-    for (auto& x : xs) {
-        auto code = compile(x.entry, "cs_5_0", error, kShadersX);
-        if (!code) return false;
-        D3D12_COMPUTE_PIPELINE_STATE_DESC xd{};
-        xd.pRootSignature = root_x_.Get();
-        xd.CS = {code->GetBufferPointer(), code->GetBufferSize()};
-        if (FAILED(device_->CreateComputePipelineState(&xd, IID_PPV_ARGS(x.pso->ReleaseAndGetAddressOf())))) { error = std::string(x.entry) + " pso"; return false; }
-        g_profile.name(x.pso->Get(), x.entry);
-    }
+    for (auto& x : xs) if (!pipeline(x.entry, *x.pso, root_x_, kShadersX)) return false;
     // The XPAR warp and the moving objects: the same 32 constants (b0), 20 more (b1), 14 SRVs, 2 UAVs.
     D3D12_DESCRIPTOR_RANGE wsrv{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kWSrvCount, 0, 0, 0};
     D3D12_ROOT_PARAMETER wp[4]{};
@@ -687,116 +666,71 @@ bool Renderer::create_pipelines(std::string& error) {
     wp[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; wp[2].DescriptorTable = {1, &wsrv};
     wp[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; wp[3].DescriptorTable = {1, &xuav};
     D3D12_ROOT_SIGNATURE_DESC wrs{4, wp, 1, &linear, D3D12_ROOT_SIGNATURE_FLAG_NONE};
-    blob.Reset(); err.Reset();
-    if (FAILED(D3D12SerializeRootSignature(&wrs, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) ||
-        FAILED(device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_w_)))) {
-        error = "warp root signature"; return false;
-    }
+    if (!root_signature(wrs, root_w_, "warp root signature")) return false;
     struct { const char* entry; ComPtr<ID3D12PipelineState>* pso; } ws[] = {
         {"cs_obj_join_init", &cs_obj_join_init_}, {"cs_obj_join", &cs_obj_join_}, {"cs_obj_join_final", &cs_obj_join_final_}, {"cs_still", &cs_still_}, {"cs_hold_fill", &cs_hold_fill_}, {"cs_grow_init", &cs_grow_init_}, {"cs_grow_clear", &cs_grow_clear_}, {"cs_grow", &cs_grow_}, {"cs_grow_final", &cs_grow_final_}, {"cs_share_measure", &cs_share_measure_}, {"cs_share_blur", &cs_share_blur_}, {"cs_share_bins", &cs_share_bins_}, {"cs_share_final", &cs_share_final_}, {"cs_share_up", &cs_share_up_}, {"cs_att_hist", &cs_att_hist_},
     };
-    for (auto& x : ws) {
-        auto code = compile(x.entry, "cs_5_0", error, kShadersX);
-        if (!code) return false;
-        D3D12_COMPUTE_PIPELINE_STATE_DESC xd{};
-        xd.pRootSignature = root_w_.Get();
-        xd.CS = {code->GetBufferPointer(), code->GetBufferSize()};
-        if (FAILED(device_->CreateComputePipelineState(&xd, IID_PPV_ARGS(x.pso->ReleaseAndGetAddressOf())))) { error = std::string(x.entry) + " pso"; return false; }
-        g_profile.name(x.pso->Get(), x.entry);
-    }
-    D3D12_HEAP_PROPERTIES def{}; def.Type = D3D12_HEAP_TYPE_DEFAULT;
-    D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 2 * 16; bd.Height = 1;
-    bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    bd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-    if (FAILED(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&sums_)))) {
-        error = "motion fit buffer"; return false;
-    }
-    bd.Width = 16 + 3 * kHudTileHalf;  // (the counts, the sparse detection's tile marks and levels - see cs_hud_count)
-    if (FAILED(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&hud_counts_)))) {
-        error = "HUD counter buffer"; return false;
-    }
-    bd.Width = 16;  // the held area's size (cs_grow_init)
-    if (FAILED(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&grow_counts_)))) {
-        error = "held area buffer"; return false;
-    }
-    bd.Width = 32;  // the blend space's seam sums, the layer's colour against the frame (cs_layer_unblend)
-    if (FAILED(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&seam_counts_)))) {
-        error = "HUD layer seam buffer"; return false;
-    }
-    bd.Width = 48;  // the HUD layer from the HUD-less picture: what differs, what the game marks, its proof kept (cs_hudless_trust)
-    if (FAILED(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&marking_counts_)))) {
-        error = "HUD marking buffer"; return false;
-    }
-    bd.Width = 16;  // the HUD layer's check (cs_layer_check)
-    if (FAILED(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&layer_counts_)))) {
-        error = "HUD layer check buffer"; return false;
-    }
-    bd.Width = 16;  // sight reticles: the window cells counted (cs_ret_enclose)
-    if (FAILED(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&ret_buf_)))) {
-        error = "sight window count buffer"; return false;
-    }
-    bd.Width = 300 * 4;  // the follow share's depth bands (cs_share_bins), and its diagnostics
-    if (FAILED(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&share_bins_)))) {
-        error = "follow share bands buffer"; return false;
-    }
-    bd.Width = 32;  // the sight windows' count, to be read back (cs_ret_args)
-    if (FAILED(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&ret_args_)))) {
-        error = "sight window count copy"; return false;
-    }
-    if (!dispatch_sig_) {
-        D3D12_INDIRECT_ARGUMENT_DESC arg{}; arg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
-        D3D12_COMMAND_SIGNATURE_DESC sd{}; sd.ByteStride = sizeof(D3D12_DISPATCH_ARGUMENTS); sd.NumArgumentDescs = 1; sd.pArgumentDescs = &arg;
-        if (FAILED(device_->CreateCommandSignature(&sd, nullptr, IID_PPV_ARGS(&dispatch_sig_)))) { error = "dispatch signature"; return false; }
-    }
-    bd.Width = kSceneFitBytes;
-    if (FAILED(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&scene_fit_)))) {
-        error = "scene HUD buffer"; return false;
-    }
-    D3D12_HEAP_PROPERTIES rbh{}; rbh.Type = D3D12_HEAP_TYPE_READBACK;
-    bd.Width = kRing * 2 * 16; bd.Flags = D3D12_RESOURCE_FLAG_NONE;
-    if (FAILED(device_->CreateCommittedResource(&rbh, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&fit_readback_)))) {
-        error = "motion fit readback"; return false;
-    }
-    bd.Width = kRing * 4;
-    if (FAILED(device_->CreateCommittedResource(&rbh, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&grow_readback_)))) {
-        error = "held area readback"; return false;
-    }
-    bd.Width = kRing * 64;
-    if (FAILED(device_->CreateCommittedResource(&rbh, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&probe_readback_)))) {
-        error = "HUD learning readback"; return false;
-    }
-    {
-        D3D12_RESOURCE_DESC pb = bd;
-        pb.Width = 64; pb.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        if (FAILED(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &pb, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&probe_sums_)))) {
-            error = "HUD learning buffer"; return false;
-        }
-    }
-    bd.Width = kRing * 16;
-    if (FAILED(device_->CreateCommittedResource(&rbh, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&layer_readback_)))) {
-        error = "HUD layer check readback"; return false;
-    }
-    bd.Width = kRing * 32;
-    if (FAILED(device_->CreateCommittedResource(&rbh, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&seam_readback_)))) {
-        error = "HUD layer seam readback"; return false;
-    }
-    bd.Width = kRing * 16;
-    if (FAILED(device_->CreateCommittedResource(&rbh, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&marking_readback_)))) {
-        error = "HUD marking readback"; return false;
-    }
-    bd.Width = kRing * 16;
-    if (FAILED(device_->CreateCommittedResource(&rbh, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&hud_readback_)))) {
-        error = "HUD counter readback"; return false;
-    }
-    bd.Width = kRing * 32;
-    if (FAILED(device_->CreateCommittedResource(&rbh, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&ret_args_readback_)))) {
-        error = "sight window count readback"; return false;
-    }
-    bd.Width = kRing * kShareDiagBytes;
-    if (FAILED(device_->CreateCommittedResource(&rbh, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&share_readback_)))) {
-        error = "follow share diagnostics readback"; return false;
-    }
+    for (auto& x : ws) if (!pipeline(x.entry, *x.pso, root_w_, kShadersX)) return false;
+    const struct { ComPtr<ID3D12Resource>& buffer; UINT64 bytes; bool readback; const char* what; } buffers[] = {
+        {sums_, 2 * 16, false, "motion fit buffer"},
+        {hud_counts_, 16 + 3 * kHudTileHalf, false, "HUD counter buffer"},  // (the counts, the sparse detection's tile marks and levels - see cs_hud_count)
+        {hud_gate_args_, 24, false, "HUD gate buffer"},                     // (cs_hud_gate: two dispatches' args)
+        {grow_counts_, 16, false, "held area buffer"},                      // (cs_grow_init)
+        {seam_counts_, 32, false, "HUD layer seam buffer"},                 // (the blend space's seam sums, the layer's colour against the frame: cs_layer_unblend)
+        {marking_counts_, 48, false, "HUD marking buffer"},                 // (what differs, what the game marks, its proof kept: cs_hudless_trust)
+        {layer_counts_, 16, false, "HUD layer check buffer"},               // (cs_layer_check)
+        {ret_buf_, 16, false, "sight window count buffer"},                 // (the window cells counted: cs_ret_enclose)
+        {ret_args_, 32, false, "sight window count copy"},                  // (...to be read back: cs_ret_args)
+        {share_bins_, 288 * 4, false, "follow share bands buffer"},         // (cs_share_bins)
+        {scene_fit_, kSceneFitBytes, false, "scene HUD buffer"},
+        {probe_sums_, 64, false, "HUD learning buffer"},
+        {fit_readback_, kRing * 32, true, "motion fit readback"}, {grow_readback_, kRing * 4, true, "held area readback"},
+        {probe_readback_, kRing * 64, true, "HUD learning readback"}, {layer_readback_, kRing * 16, true, "HUD layer check readback"},
+        {seam_readback_, kRing * 32, true, "HUD layer seam readback"}, {marking_readback_, kRing * 16, true, "HUD marking readback"},
+        {hud_readback_, kRing * 16, true, "HUD counter readback"}, {ret_args_readback_, kRing * 32, true, "sight window count readback"},
+    };
+    for (const auto& b : buffers) if (!make_buffer(b.buffer, b.bytes, b.readback)) { error = b.what; return false; }
+    D3D12_INDIRECT_ARGUMENT_DESC arg{}; arg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
+    D3D12_COMMAND_SIGNATURE_DESC sd{}; sd.ByteStride = sizeof(D3D12_DISPATCH_ARGUMENTS); sd.NumArgumentDescs = 1; sd.pArgumentDescs = &arg;
+    if (FAILED(device_->CreateCommandSignature(&sd, nullptr, IID_PPV_ARGS(&dispatch_sig_)))) { error = "dispatch signature"; return false; }
     return true;
+}
+
+// A buffer the shaders write, or one the CPU reads.
+bool Renderer::make_buffer(ComPtr<ID3D12Resource>& buffer, UINT64 bytes, bool readback) {
+    D3D12_HEAP_PROPERTIES heap{}; heap.Type = readback ? D3D12_HEAP_TYPE_READBACK : D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC d{}; d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; d.Width = bytes; d.Height = 1;
+    d.DepthOrArraySize = 1; d.MipLevels = 1; d.SampleDesc.Count = 1; d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    d.Flags = readback ? D3D12_RESOURCE_FLAG_NONE : D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    return SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, readback ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_COMMON,
+                                                      nullptr, IID_PPV_ARGS(buffer.ReleaseAndGetAddressOf())));
+}
+void Renderer::raw_uav(UINT index, ID3D12Resource* buffer, UINT values) {
+    D3D12_UNORDERED_ACCESS_VIEW_DESC d{};
+    d.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; d.Format = DXGI_FORMAT_R32_TYPELESS;
+    d.Buffer.NumElements = values; d.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+    device_->CreateUnorderedAccessView(buffer, nullptr, &d, cpu(index));
+}
+void Renderer::uav_barrier(ID3D12Resource* written) {
+    D3D12_RESOURCE_BARRIER b{}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; b.UAV.pResource = written;
+    list_->ResourceBarrier(1, &b);
+}
+// Values a shader wrote, copied into this frame slot's part of a readback buffer (slot_bytes each) - read by begin_frame once the slot
+// comes round again (read_slot).
+void Renderer::read_later(ID3D12Resource* readback, UINT64 slot_bytes, ID3D12Resource* counts, UINT64 from, UINT64 bytes, UINT64 at) {
+    auto b = transition_barrier(counts, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list_->ResourceBarrier(1, &b);
+    list_->CopyBufferRegion(readback, frame_index_ * slot_bytes + at, counts, from, bytes);
+    std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+    list_->ResourceBarrier(1, &b);
+}
+template <class T, class Use> void Renderer::read_slot(ID3D12Resource* readback, UINT values, Use use) {
+    const SIZE_T bytes = SIZE_T(values) * sizeof(T);
+    const D3D12_RANGE range{frame_index_ * bytes, (frame_index_ + 1) * bytes}, none{0, 0};
+    T* v = nullptr;
+    if (!readback || FAILED(readback->Map(0, &range, reinterpret_cast<void**>(&v)))) return;
+    use(static_cast<const T*>(v) + frame_index_ * values);
+    readback->Unmap(0, &none);
 }
 
 void Renderer::set_x_srv(UINT index, PrivateId id) {
@@ -811,6 +745,14 @@ void Renderer::set_x_srv(UINT index, PrivateId id) {
             D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0, D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0,
             D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0, D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_0);
     device_->CreateShaderResourceView(p.texture.Get(), &d, cpu(index));
+}
+
+void Renderer::set_x_srv(UINT index, ID3D12Resource* picture, DXGI_FORMAT format) {
+    D3D12_SHADER_RESOURCE_VIEW_DESC d{};
+    d.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    d.Texture2D.MipLevels = 1;
+    d.Format = srv_format(format);
+    device_->CreateShaderResourceView(picture, &d, cpu(index));
 }
 
 void Renderer::set_x_uav(UINT index, PrivateId id) {
@@ -830,27 +772,9 @@ void Renderer::w_dispatch(ID3D12PipelineState* pso, const void* constants, const
     list_->SetComputeRoot32BitConstants(1, kWConstants, w, 0);
     list_->SetComputeRootDescriptorTable(2, this->table(kWSrv(table), kWSrvCount));
     list_->SetComputeRootDescriptorTable(3, this->table(kWUav(table), 2));
-    if (g_profile.skips(pso)) return;  // (development, FW_SKIP)
     g_profile.before(device_.Get(), list_.Get());
     list_->Dispatch(groups_x, groups_y, 1);
     g_profile.after(list_.Get(), pso);
-}
-
-// The camera check's gate (cs_hud_gate): two dispatches' args.
-bool Renderer::ensure_hud_gate() {
-    if (hud_gate_args_ && dispatch_sig_) return true;
-    D3D12_HEAP_PROPERTIES def{}; def.Type = D3D12_HEAP_TYPE_DEFAULT;
-    D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 24; bd.Height = 1;
-    bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    bd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-    if (!hud_gate_args_ && FAILED(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr,
-                                                                  IID_PPV_ARGS(&hud_gate_args_)))) return false;
-    if (!dispatch_sig_) {
-        D3D12_INDIRECT_ARGUMENT_DESC arg{}; arg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
-        D3D12_COMMAND_SIGNATURE_DESC sd{}; sd.ByteStride = sizeof(D3D12_DISPATCH_ARGUMENTS); sd.NumArgumentDescs = 1; sd.pArgumentDescs = &arg;
-        if (FAILED(device_->CreateCommandSignature(&sd, nullptr, IID_PPV_ARGS(&dispatch_sig_)))) return false;
-    }
-    return true;
 }
 
 void Renderer::x_dispatch(ID3D12PipelineState* pso, const void* constants, UINT srv_table, UINT uav_table, UINT groups_x, UINT groups_y,
@@ -881,14 +805,24 @@ struct XConstants {
 };
 static_assert(sizeof(XConstants) == 32 * 4, "root constants");
 
+// What every pass on the render grid starts from: the camera's motion, the depth's valid region and size.
+XConstants Renderer::depth_constants(const IngestedSource& src, const float clip_to_prev_clip[16]) const {
+    XConstants c{};
+    std::memcpy(c.clip_to_prev, clip_to_prev_clip, sizeof(c.clip_to_prev));
+    const UINT w = private_[kPDepth].width, h = private_[kPDepth].height;
+    const Rect2 r = src.depth_rect.w ? src.depth_rect : Rect2{0, 0, w, h};
+    c.rect[0] = r.x; c.rect[1] = r.y; c.rect[2] = std::min(r.w, w - r.x); c.rect[3] = std::min(r.h, h - r.y);
+    c.grid[0] = w; c.grid[1] = h;
+    return c;
+}
+
 void Renderer::fill_from_camera(const float clip_to_prev_clip[16], float scale_x, float scale_y) {
     const bool own = camera_scenery_ && own_motion_ && !partial_motion_;  // (development: see set_camera_scenery)
     if ((!partial_motion_ && !own) || (!own && !private_[kPMotionGame].texture) || !private_[kPMotion].texture || !private_[kPDepth].texture || scale_x == 0 || scale_y == 0) return;
     const UINT w = private_[kPMotion].width, h = private_[kPMotion].height;
     XConstants c{};
     c.flags = own ? 1u : 0u;
-    if (own) c.threshold = camera_scenery_gate_ * camera_scenery_gate_;  // (the gate - see cs_camera_fill flag 1)
-    if (own && camera_scenery_conf_ && private_[kPFlowB].texture) { c.flags |= 2u; c.out_size[0] = std::max(1u, w / 2); c.out_size[1] = std::max(1u, h / 2); }
+    if (own) c.threshold = 2.0f * 2.0f;  // (the gate: 2 render px - see cs_camera_fill flag 1)
     std::memcpy(c.clip_to_prev, clip_to_prev_clip, sizeof(c.clip_to_prev));
     const Rect2 r = last_depth_rect_.w ? last_depth_rect_ : Rect2{0, 0, w, h};
     c.rect[0] = r.x; c.rect[1] = r.y; c.rect[2] = std::min(r.w, w - r.x); c.rect[3] = std::min(r.h, h - r.y);
@@ -898,7 +832,6 @@ void Renderer::fill_from_camera(const float clip_to_prev_clip[16], float scale_x
     if (!own) { c.alpha = partial_clear_[0]; c.threshold = partial_clear_[1]; }
     for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXCamFillSrv + i, kPDepth);
     if (!own) set_x_srv(kXCamFillSrv + 1, kPMotionGame);
-    if (own && camera_scenery_conf_ && private_[kPFlowB].texture) set_x_srv(kXCamFillSrv + 2, kPFlowB);
     set_x_uav(kXCamFillUav + 0, kPMotion);
     set_x_uav(kXCamFillUav + 1, kPMotion);
     transition(private_[kPMotion], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -920,12 +853,7 @@ void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_pre
     if (!skip_object && !ensure_private(kPObject, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT)) return;
     if (partial_groups_ < gx * gy) {
         wait_idle();
-        partials_.Reset();
-        D3D12_HEAP_PROPERTIES def{}; def.Type = D3D12_HEAP_TYPE_DEFAULT;
-        D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = UINT64(gx) * gy * 2 * 16; bd.Height = 1;
-        bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        bd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        if (FAILED(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&partials_)))) return;
+        if (!make_buffer(partials_, UINT64(gx) * gy * 2 * 16, false)) return;
         partial_groups_ = gx * gy;
     }
     // Descriptors are rewritten each time; the resources behind them only change after wait_idle.
@@ -951,11 +879,7 @@ void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_pre
     buffer_uav(kXReduceUav + 0, partials_.Get(), partial_groups_ * 2);
     buffer_uav(kXReduceUav + 1, sums_.Get(), 2);
 
-    XConstants c{};
-    std::memcpy(c.clip_to_prev, clip_to_prev_clip, sizeof(c.clip_to_prev));
-    const Rect2 r = src.depth_rect.w ? src.depth_rect : Rect2{0, 0, w, h};
-    c.rect[0] = r.x; c.rect[1] = r.y; c.rect[2] = std::min(r.w, w - r.x); c.rect[3] = std::min(r.h, h - r.y);
-    c.grid[0] = w; c.grid[1] = h;
+    XConstants c = depth_constants(src, clip_to_prev_clip);
     c.mv_size[0] = private_[kPMotion].width; c.mv_size[1] = private_[kPMotion].height;
     c.mv_scale[0] = scale_x; c.mv_scale[1] = scale_y;
     analyzed_mv_scale_[0] = scale_x; analyzed_mv_scale_[1] = scale_y;
@@ -968,15 +892,10 @@ void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_pre
     if (own_motion_) { c.flags |= 2u; c.out_size[0] = std::max(1u, w / 2); c.out_size[1] = std::max(1u, h / 2); }  // (level 0 of the displacements)
     if (!skip_object) transition(private_[kPObject], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     x_dispatch(cs_analyze_.Get(), &c, kXAnalyzeSrv, kXAnalyzeUav, gx, gy);
-    D3D12_RESOURCE_BARRIER uav{}; uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; uav.UAV.pResource = partials_.Get();
-    list_->ResourceBarrier(1, &uav);
+    uav_barrier(partials_.Get());
     c.groups_x = gx * gy;
     x_dispatch(cs_reduce_.Get(), &c, kXAnalyzeSrv, kXReduceUav, 1, 1);
-    auto to_copy = transition_barrier(sums_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    list_->ResourceBarrier(1, &to_copy);
-    list_->CopyBufferRegion(fit_readback_.Get(), UINT64(frame_index_) * 32, sums_.Get(), 0, 32);
-    std::swap(to_copy.Transition.StateBefore, to_copy.Transition.StateAfter);
-    list_->ResourceBarrier(1, &to_copy);
+    read_later(fit_readback_.Get(), 32, sums_.Get(), 0, 32);
     if (!skip_object) {
         object_valid_ = true;
         // (the viewmodel mask as the character source - before anything reads the analysis: see viewmodel_character)
@@ -1010,11 +929,7 @@ void Renderer::hold_characters(const IngestedSource& src, const float clip_to_pr
     float wc[kWConstants] = {};
     projection_terms(view_to_clip, wc + 16);
     // How much each spot has stayed in place lately (cs_still).
-    XConstants c{};
-    std::memcpy(c.clip_to_prev, clip_to_prev_clip, sizeof(c.clip_to_prev));
-    const Rect2 r = src.depth_rect.w ? src.depth_rect : Rect2{0, 0, w, h};
-    c.rect[0] = r.x; c.rect[1] = r.y; c.rect[2] = std::min(r.w, w - r.x); c.rect[3] = std::min(r.h, h - r.y);
-    c.grid[0] = w; c.grid[1] = h;
+    XConstants c = depth_constants(src, clip_to_prev_clip);
     c.flags = (scale_valid ? 1u : 0u) | (depth_inverted ? 16u : 0u) | (fresh || still_reset_ ? 8u : 0u);
     if (own_motion_ && private_[kPFlowB].texture) { c.flags |= 2u; c.out_size[0] = std::max(1u, w / 2); c.out_size[1] = std::max(1u, h / 2); }
     still_reset_ = false;
@@ -1039,8 +954,7 @@ void Renderer::hold_characters(const IngestedSource& src, const float clip_to_pr
         set_x_uav(kWUav(t) + 0, out); set_x_uav(kWUav(t) + 1, out);
     };
     auto barrier = [&](PrivateId id) {
-        D3D12_RESOURCE_BARRIER b{}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; b.UAV.pResource = private_[id].texture.Get();
-        list_->ResourceBarrier(1, &b);
+        uav_barrier(private_[id].texture.Get());
     };
     table(kWHoldInit, kPObjKindB, kPObjKindA);
     table(kWHoldAB, kPObjKindA, kPObjKindB);
@@ -1097,23 +1011,15 @@ void Renderer::hold_characters(const IngestedSource& src, const float clip_to_pr
         set_x_srv(kWSrv(t) + 5, half_in);
         set_x_uav(kWUav(t) + 0, out);
     };
-    D3D12_UNORDERED_ACCESS_VIEW_DESC raw{};
-    raw.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; raw.Format = DXGI_FORMAT_R32_TYPELESS;
-    raw.Buffer.NumElements = 4; raw.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
     gtable(kWGrowInit, kPGrowB, kPGrowA);
     XConstants gi = g;
     if (private_[kPMask].texture) { set_x_srv(kWSrv(kWGrowInit) + 1, kPMask); gi.flags |= 32u; }  // (not from the HUD)
-    device_->CreateUnorderedAccessView(grow_counts_.Get(), nullptr, &raw, cpu(kWUav(kWGrowInit) + 1));
-    D3D12_RESOURCE_BARRIER counts{}; counts.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; counts.UAV.pResource = grow_counts_.Get();
+    raw_uav(kWUav(kWGrowInit) + 1, grow_counts_.Get(), 4);
     transition(private_[kPGrowA], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     w_dispatch(cs_grow_clear_.Get(), &g, wc, kWGrowInit, 1, 1);
-    list_->ResourceBarrier(1, &counts);
+    uav_barrier(grow_counts_.Get());
     w_dispatch(cs_grow_init_.Get(), &gi, wc, kWGrowInit, (hw + 7) / 8, (hh + 7) / 8);
-    auto to_copy = transition_barrier(grow_counts_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    list_->ResourceBarrier(1, &to_copy);
-    list_->CopyBufferRegion(grow_readback_.Get(), UINT64(frame_index_) * 4, grow_counts_.Get(), 0, 4);
-    std::swap(to_copy.Transition.StateBefore, to_copy.Transition.StateAfter);
-    list_->ResourceBarrier(1, &to_copy);
+    read_later(grow_readback_.Get(), 4, grow_counts_.Get(), 0, 4);
     grow_pending_[frame_index_] = true;
     gtable(kWGrowAB, kPGrowA, kPGrowB);
     gtable(kWGrowBA, kPGrowB, kPGrowA);
@@ -1144,28 +1050,21 @@ void Renderer::follow_share(const IngestedSource& src, const float clip_to_prev_
     const UINT w = depth.width, h = depth.height;
     if (private_[kPObject].width != w || private_[kPObject].height != h) return;
     float wc[kWConstants] = {};
-    XConstants c{};
-    std::memcpy(c.clip_to_prev, clip_to_prev_clip, sizeof(c.clip_to_prev));
-    const Rect2 r = src.depth_rect.w ? src.depth_rect : Rect2{0, 0, w, h};
-    c.rect[0] = r.x; c.rect[1] = r.y; c.rect[2] = std::min(r.w, w - r.x); c.rect[3] = std::min(r.h, h - r.y);
+    XConstants c = depth_constants(src, clip_to_prev_clip);
     // (the cells: one per 2x2 block of the rect's render pixels - see share_cells)
     const UINT cw = (c.rect[2] + 1) / 2, ch = (c.rect[3] + 1) / 2;
     const bool fresh = !private_[kPShareA].texture || private_[kPShareA].width != cw || private_[kPShareA].height != ch;
     if (!ensure_private(kPShareA, cw, ch, DXGI_FORMAT_R32G32B32A32_UINT) || !ensure_private(kPShareB, cw, ch, DXGI_FORMAT_R32G32B32A32_UINT) ||
-        !ensure_private(kPShareT, cw, ch, DXGI_FORMAT_R16G16B16A16_FLOAT) || !ensure_private(kPShareT2, cw, ch, DXGI_FORMAT_R16G16B16A16_FLOAT) ||
+        !ensure_private(kPShareT, cw, ch, DXGI_FORMAT_R16G16B16A16_FLOAT) || !ensure_private(kPShareT2, cw, ch, DXGI_FORMAT_R16G16_FLOAT) ||
         !ensure_private(kPShareHalf, cw, ch, DXGI_FORMAT_R16G16B16A16_FLOAT) || !ensure_private(kPShare, w, h, DXGI_FORMAT_R16G16B16A16_UNORM))
         return;
-    c.grid[0] = w; c.grid[1] = h;
     // (the game's vectors, for what moves on its own - game_px)
     c.mv_size[0] = private_[kPMotion].width; c.mv_size[1] = private_[kPMotion].height;
     c.mv_scale[0] = analyzed_mv_scale_[0]; c.mv_scale[1] = analyzed_mv_scale_[1];
-    // (the game's own camera - set_share_whole: measured against its whole motion, see share_measure_at's flag 256)
-    const bool auto_whole = share_whole_ && !whole_motion;
     c.flags = (scale_valid ? 1u : 0u) | (whole_motion ? 4u : 0u) | (depth_inverted ? 16u : 0u) | (fresh || share_reset_ ? 8u : 0u) |
-              (auto_whole ? 256u : 0u) | (projection_changed_ ? 1024u : 0u);
+              (projection_changed_ ? 1024u : 0u);
     if (own_motion_ && private_[kPFlowB].texture) { c.flags |= 2u; c.out_size[0] = std::max(1u, w / 2); c.out_size[1] = std::max(1u, h / 2); }
     if (share_mode) c.flags |= 32u | (share_mode == 1 ? 64u : 0u);
-    if (share_diag_ && share_readback_) c.flags |= 128u;
     share_reset_ = false;
     // (the sums ping-pong between A and B: last frame's read, this frame's written)
     const PrivateId from = share_flip_ ? kPShareB : kPShareA, to = share_flip_ ? kPShareA : kPShareB;
@@ -1174,41 +1073,25 @@ void Renderer::follow_share(const IngestedSource& src, const float clip_to_prev_
     set_x_srv(kWSrv(kWShareMeasure) + 0, kPObject);
     if (c.flags & 2u) set_x_srv(kWSrv(kWShareMeasure) + 2, kPFlowB);
     set_x_srv(kWSrv(kWShareMeasure) + 3, from);
-    D3D12_UNORDERED_ACCESS_VIEW_DESC raw{};
-    raw.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; raw.Format = DXGI_FORMAT_R32_TYPELESS;
-    raw.Buffer.NumElements = 300; raw.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
     set_x_uav(kWUav(kWShareMeasure) + 0, to);
-    device_->CreateUnorderedAccessView(share_bins_.Get(), nullptr, &raw, cpu(kWUav(kWShareMeasure) + 1));
+    raw_uav(kWUav(kWShareMeasure) + 1, share_bins_.Get(), 288);
     transition(private_[from], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     transition(private_[to], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     w_dispatch(cs_share_measure_.Get(), &c, wc, kWShareMeasure, (cw + 7) / 8, (ch + 7) / 8);
     transition(private_[to], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     share_measured_ = true;  // (this frame's nearness per cell is in `to`: analyze_motion's check of the next frame's gun vectors)
     // The bands (cs_share_bins).
-    D3D12_RESOURCE_BARRIER bins{}; bins.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; bins.UAV.pResource = share_bins_.Get();
-    list_->ResourceBarrier(1, &bins);
-    // (diagnostics: the bands' shares so far and this frame's near-camera sums, read back a few frames later - share.csv)
-    if (c.flags & 128u) {
-        auto to_copy = transition_barrier(share_bins_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        list_->ResourceBarrier(1, &to_copy);
-        list_->CopyBufferRegion(share_readback_.Get(), UINT64(frame_index_) * kShareDiagBytes, share_bins_.Get(), 240 * 4, kShareDiagBytes);
-        std::swap(to_copy.Transition.StateBefore, to_copy.Transition.StateAfter);
-        list_->ResourceBarrier(1, &to_copy);
-        share_diag_pending_[frame_index_] = true;
-        share_diag_meta_[frame_index_].frame = share_diag_frame_;
-        share_diag_meta_[frame_index_].mode = share_mode;
-    }
+    uav_barrier(share_bins_.Get());
     for (UINT i = 0; i < kWSrvCount; ++i) set_x_srv(kWSrv(kWShareBins) + i, kPDepth);
-    device_->CreateUnorderedAccessView(share_bins_.Get(), nullptr, &raw, cpu(kWUav(kWShareBins) + 0));
-    device_->CreateUnorderedAccessView(share_bins_.Get(), nullptr, &raw, cpu(kWUav(kWShareBins) + 1));
+    raw_uav(kWUav(kWShareBins) + 0, share_bins_.Get(), 288);
+    raw_uav(kWUav(kWShareBins) + 1, share_bins_.Get(), 288);
     w_dispatch(cs_share_bins_.Get(), &c, wc, kWShareBins, 1, 1);
-    list_->ResourceBarrier(1, &bins);
+    uav_barrier(share_bins_.Get());
     // Spread over the cells: across into T, then down into the cells' verdicts (taps 1/270 of the render height apart: +-3%
     // of it); then back to render resolution (cs_share_up).
     XConstants b = c;
-    b.groups_x = std::max(1u, static_cast<UINT>(std::lround(double(c.rect[3]) / (share_spread_ >= 3 ? 135.0 : 270.0))));
-    const UINT spread_flags = (share_spread_ >= 1 ? 2048u : 0u) | (share_spread_ >= 2 ? 4096u : 0u);
-    b.flags = spread_flags;
+    b.groups_x = std::max(1u, static_cast<UINT>(std::lround(double(c.rect[3]) / 270.0)));
+    b.flags = 0;
     for (UINT i = 0; i < kWSrvCount; ++i) {
         set_x_srv(kWSrv(kWShareH) + i, kPDepth); set_x_srv(kWSrv(kWShareV) + i, kPDepth); set_x_srv(kWSrv(kWShareUp) + i, kPDepth);
     }
@@ -1216,14 +1099,14 @@ void Renderer::follow_share(const IngestedSource& src, const float clip_to_prev_
     set_x_uav(kWUav(kWShareH) + 0, kPShareT); set_x_uav(kWUav(kWShareH) + 1, kPShareT2);
     set_x_srv(kWSrv(kWShareV) + 0, kPShareT);
     set_x_srv(kWSrv(kWShareV) + 2, kPShareT2);
-    device_->CreateUnorderedAccessView(share_bins_.Get(), nullptr, &raw, cpu(kWUav(kWShareV) + 0));
+    raw_uav(kWUav(kWShareV) + 0, share_bins_.Get(), 288);
     set_x_uav(kWUav(kWShareV) + 1, kPShareHalf);
     set_x_srv(kWSrv(kWShareUp) + 0, kPShareHalf);
-    device_->CreateUnorderedAccessView(share_bins_.Get(), nullptr, &raw, cpu(kWUav(kWShareUp) + 0));
+    raw_uav(kWUav(kWShareUp) + 0, share_bins_.Get(), 288);
     set_x_uav(kWUav(kWShareUp) + 1, kPShare);
     set_x_srv(kWSrv(kWShareUp) + 3, kPObject);  // (the pixels' kind, see cs_share_up)
     // (the attached rule averaged over frames - see cs_att_hist)
-    const bool att_hist = attached_carried_ && game_vectors_ && ensure_private(kPAttHist, w, h, DXGI_FORMAT_R32_FLOAT);
+    const bool att_hist = game_vectors_ && ensure_private(kPAttHist, w, h, DXGI_FORMAT_R32_FLOAT);
     if (att_hist) {
         for (UINT i = 0; i < kWSrvCount; ++i) set_x_srv(kWSrv(kWAttHist) + i, kPDepth);
         set_x_srv(kWSrv(kWAttHist) + 3, kPObject);
@@ -1236,8 +1119,7 @@ void Renderer::follow_share(const IngestedSource& src, const float clip_to_prev_
     transition(private_[kPShareT], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     transition(private_[kPShareT2], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     transition(private_[kPShareHalf], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    b.flags = (whole_motion || auto_whole ? 4u : 0u) | (depth_inverted ? 16u : 0u) | (share_mode ? 32u : 0u) |
-              (attached_carried_ && game_vectors_ ? 1024u : 0u) | spread_flags;
+    b.flags = (depth_inverted ? 16u : 0u) | (share_mode ? 32u : 0u);
     w_dispatch(cs_share_final_.Get(), &b, wc, kWShareV, (cw + 7) / 8, (ch + 7) / 8);
     transition(private_[kPShareHalf], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     if (att_hist) {
@@ -1251,20 +1133,15 @@ void Renderer::follow_share(const IngestedSource& src, const float clip_to_prev_
         }
         b.flags |= 8192u;
     }
-    if (share_scenery_ && game_vectors_) b.flags |= 262144u;  // (not on XPAR's own estimate: it does not find the gun, synthetic attached +57-89%)
-    share_orbit_ = whole_motion && attached_carried_ && game_vectors_;  // (the warp's claims too - see ow_beside_carried)
-    if (share_orbit_) b.flags |= 64u;  // (see cs_share_up)
+    if (game_vectors_) b.flags |= 1024u;  // (not on XPAR's own estimate: it does not find the gun, synthetic attached +57-89%)
+    if (whole_motion && game_vectors_) b.flags |= 64u;  // (see cs_share_up)
     att_hist_valid_ = att_hist;
     transition(private_[kPShare], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     w_dispatch(cs_share_up_.Get(), &b, wc, kWShareUp, (c.rect[2] + 7) / 8, (c.rect[3] + 7) / 8);
     transition(private_[kPShare], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     share_built_ = true;
-    if (share_stamps_) pass_stamp(kPassShareOnly);
-
 }
 
-// (development, FW_HUD_EDGES_FIRST: hud_classify with both edges read before anything is decided, as before 2026-11-11)
-static bool hud_edges_first() { static const bool on = std::getenv("FW_HUD_EDGES_FIRST") != nullptr; return on; }
 ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const float clip_to_prev_clip[16], bool hud, bool attached,
                                              bool keep_attached, bool depth_inverted, bool combined, bool reticles,
                                              bool share) {
@@ -1272,12 +1149,8 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
     const UINT ow = private_[kPBackbuffer].width, oh = private_[kPBackbuffer].height;
     const bool new_score = !private_[kPHudScore].texture || private_[kPHudScore].width != ow || private_[kPHudScore].height != oh;
     if (!ensure_private(kPHudScore, ow, oh, DXGI_FORMAT_R32_FLOAT) || !ensure_private(kPMask, ow, oh, DXGI_FORMAT_R8_UNORM)) return nullptr;
-    XConstants c{};
-    std::memcpy(c.clip_to_prev, clip_to_prev_clip, sizeof(c.clip_to_prev));
+    XConstants c = depth_constants(src, clip_to_prev_clip);
     const UINT w = private_[kPObject].width, h = private_[kPObject].height;
-    const Rect2 r = src.depth_rect.w ? src.depth_rect : Rect2{0, 0, w, h};
-    c.rect[0] = r.x; c.rect[1] = r.y; c.rect[2] = std::min(r.w, w - r.x); c.rect[3] = std::min(r.h, h - r.y);
-    c.grid[0] = w; c.grid[1] = h;
     c.out_size[0] = ow; c.out_size[1] = oh;
     const bool previous = previous_valid_ && !previous_from_hudless_ && private_[kPPrevious].texture &&
                           private_[kPPrevious].width == ow && private_[kPPrevious].height == oh;
@@ -1322,42 +1195,21 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
                         (layer_trust_ == 1 || (layer_trust_ == 0 && layer_taken_ && !scene_here));
     // Checking the layer (see cs_layer_check): with the upscaler's output, not on a frame that starts the score over.
     const bool check = from_layer && layer_trust_ == 0 && !reset && scene_here;
-    if (!cover_only) layer_prev_ok_ = false;  // (development, set_layer_check_motion: the frame before's layer only from the frame before)
-    if (cover_only && !layer_pending_[frame_index_]) {
-        for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXCoverSrv + i, kPUi);
-        const bool motion = layer_check_motion_ && layer_trust_ == 0 && !reset &&
-                            ensure_private(kPLayerPrev, std::max(1u, ow / 2), std::max(1u, oh / 2), DXGI_FORMAT_R8_UNORM);
-        const bool compare = motion && layer_prev_ok_;
-        if (compare) {
-            transition(private_[kPLayerPrev], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            set_x_srv(kXCoverSrv + 1, kPLayerPrev); set_x_srv(kXCoverSrv + 2, kPDepth);
-        }
-        XConstants k = c; k.flags = compare ? 1u : 0u;
-        D3D12_UNORDERED_ACCESS_VIEW_DESC raw{};
-        raw.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; raw.Format = DXGI_FORMAT_R32_TYPELESS;
-        raw.Buffer.NumElements = 4; raw.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-        device_->CreateUnorderedAccessView(layer_counts_.Get(), nullptr, &raw, cpu(kXCoverUav + 0));
-        device_->CreateUnorderedAccessView(layer_counts_.Get(), nullptr, &raw, cpu(kXCoverUav + 1));
-        D3D12_RESOURCE_BARRIER counts{}; counts.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; counts.UAV.pResource = layer_counts_.Get();
-        x_dispatch(cs_layer_check_clear_.Get(), &k, kXCoverSrv, kXCoverUav, 1, 1);
-        list_->ResourceBarrier(1, &counts);
-        x_dispatch(cs_layer_check_.Get(), &k, kXCoverSrv, kXCoverUav, (ow / 2 + 7) / 8, (oh / 2 + 7) / 8);
-        if (motion) {  // (this frame's layer for the next one's check)
-            transition(private_[kPLayerPrev], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            set_x_uav(kXCoverUav + 1, kPLayerPrev);
-            x_dispatch(cs_layer_keep_.Get(), &k, kXCoverSrv, kXCoverUav, (std::max(1u, ow / 2) + 7) / 8, (std::max(1u, oh / 2) + 7) / 8);
-            transition(private_[kPLayerPrev], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            layer_prev_ok_ = true;
-        } else layer_prev_ok_ = false;
-        layer_motion_[frame_index_] = compare;
-        auto to_copy = transition_barrier(layer_counts_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        list_->ResourceBarrier(1, &to_copy);
-        list_->CopyBufferRegion(layer_readback_.Get(), UINT64(frame_index_) * 16, layer_counts_.Get(), 0, 16);
-        std::swap(to_copy.Transition.StateBefore, to_copy.Transition.StateAfter);
-        list_->ResourceBarrier(1, &to_copy);
+    const auto check_layer = [&](const XConstants& k, UINT srv, UINT uav, PrivateId against) {
+        for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(srv + i, i == 0 ? kPUi : against);
+        raw_uav(uav + 0, layer_counts_.Get(), 4);
+        raw_uav(uav + 1, layer_counts_.Get(), 4);
+        x_dispatch(cs_layer_check_clear_.Get(), &k, srv, uav, 1, 1);
+        uav_barrier(layer_counts_.Get());
+        x_dispatch(cs_layer_check_.Get(), &k, srv, uav, (ow / 2 + 7) / 8, (oh / 2 + 7) / 8);
+        read_later(layer_readback_.Get(), 16, layer_counts_.Get(), 0, 16);
         layer_pending_[frame_index_] = true;
-        layer_cover_only_[frame_index_] = true;
+        layer_cover_only_[frame_index_] = against == kPUi;
         layer_frame_samples_ = double(ow / 2) * double(oh / 2);
+    };
+    if (cover_only && !layer_pending_[frame_index_]) {
+        XConstants k = c; k.flags = 0;
+        check_layer(k, kXCoverSrv, kXCoverUav, kPUi);
     }
     if (!layer_here) layer_full_ = false;
     const bool from_scene = hud && !from_hudless && !from_layer && !hidden && src.has_scene && private_[kPScene].texture &&
@@ -1365,9 +1217,8 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
     // The detections' own textures: only while the HUD is detected. Where the game hands its HUD over (its HUD-less
     // picture, its HUD layer) they are released after 300 game frames without (not at once: a game that alternates
     // would have them made again and again, each time waiting for the GPU).
-    // (the camera check's maps at half the size - see the combined detection below; FW_HUD_CHECK_FULL=1: full size, as before 2026-11-07)
-    static const bool check_full = GetEnvironmentVariableW(L"FW_HUD_CHECK_FULL", nullptr, 0) != 0;
-    const UINT check_step = from_scene && combined && previous && !check_full ? 2u : 1u;
+    // (the camera check's maps at half the size - see the combined detection below)
+    const UINT check_step = from_scene && combined && previous ? 2u : 1u;
     const UINT cw = (ow + check_step - 1) / check_step, ch = (oh + check_step - 1) / check_step;
     if (hud && !from_hudless && !from_layer && !hidden) {
         detection_idle_ = 0;
@@ -1381,21 +1232,18 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
     if (from_hudless) {
         hud_from_scene_ = true;  // (the learned map starts over when this stops)
         XConstants h = c;
+        for (auto& v : h.rect) v = 0;  // (hh_frame, hh_hudless: these two start at their corner)
         h.threshold = 3.0f / 255.0f;
         set_x_srv(kXHudlessSrv + 0, kPBackbuffer);
         set_x_srv(kXHudlessSrv + 1, kPHudless);
         for (UINT i = 2; i < kXSrvCount; ++i) set_x_srv(kXHudlessSrv + i, kPHudless);
         set_x_uav(kXHudlessUav + 0, kPHudScore);
-        D3D12_UNORDERED_ACCESS_VIEW_DESC raw{};
-        raw.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; raw.Format = DXGI_FORMAT_R32_TYPELESS;
-        raw.Buffer.NumElements = 4; raw.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-        device_->CreateUnorderedAccessView(hud_counts_.Get(), nullptr, &raw, cpu(kXHudlessUav + 1));
+        raw_uav(kXHudlessUav + 1, hud_counts_.Get(), 4);
         transition(private_[kPHudScore], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        D3D12_RESOURCE_BARRIER counts{}; counts.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; counts.UAV.pResource = hud_counts_.Get();
         x_dispatch(cs_hudless_clear_.Get(), &h, kXHudlessSrv, kXHudlessUav, 1, 1);
-        list_->ResourceBarrier(1, &counts);
+        uav_barrier(hud_counts_.Get());
         x_dispatch(cs_hudless_count_.Get(), &h, kXHudlessSrv, kXHudlessUav, (ow + 7) / 8, (oh + 7) / 8);
-        list_->ResourceBarrier(1, &counts);
+        uav_barrier(hud_counts_.Get());
         x_dispatch(cs_hudless_score_.Get(), &h, kXHudlessSrv, kXHudlessUav, (ow + 7) / 8, (oh + 7) / 8);
         transition(private_[kPHudScore], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     } else if (from_layer) {
@@ -1415,24 +1263,7 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
         if (checking) {
             // (its own tables: the learned detection's, which never runs on a frame with the layer)
             transition(private_[kPWorld], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXHudSrv + i, i == 0 ? kPUi : kPWorld);
-            D3D12_UNORDERED_ACCESS_VIEW_DESC raw{};
-            raw.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; raw.Format = DXGI_FORMAT_R32_TYPELESS;
-            raw.Buffer.NumElements = 4; raw.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-            device_->CreateUnorderedAccessView(layer_counts_.Get(), nullptr, &raw, cpu(kXHudUav + 0));
-            device_->CreateUnorderedAccessView(layer_counts_.Get(), nullptr, &raw, cpu(kXHudUav + 1));
-            D3D12_RESOURCE_BARRIER counts{}; counts.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; counts.UAV.pResource = layer_counts_.Get();
-            x_dispatch(cs_layer_check_clear_.Get(), &c, kXHudSrv, kXHudUav, 1, 1);
-            list_->ResourceBarrier(1, &counts);
-            x_dispatch(cs_layer_check_.Get(), &c, kXHudSrv, kXHudUav, (ow / 2 + 7) / 8, (oh / 2 + 7) / 8);
-            auto to_copy = transition_barrier(layer_counts_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-            list_->ResourceBarrier(1, &to_copy);
-            list_->CopyBufferRegion(layer_readback_.Get(), UINT64(frame_index_) * 16, layer_counts_.Get(), 0, 16);
-            std::swap(to_copy.Transition.StateBefore, to_copy.Transition.StateAfter);
-            list_->ResourceBarrier(1, &to_copy);
-            layer_pending_[frame_index_] = true;
-            layer_cover_only_[frame_index_] = false;
-            layer_frame_samples_ = double(ow / 2) * double(oh / 2);
+            check_layer(c, kXHudSrv, kXHudUav, kPWorld);
         }
     } else if (hidden) {
         // (the checked layer is not there: the game shows no HUD now)
@@ -1451,7 +1282,7 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
         hud_from_scene_ = false;
         reset_hud_ = true;
     }
-    // Combined detection: where the pixels follow the world (world evidence, cs_hud_world), from the
+    // Combined detection: where the pixels follow the world (world evidence, cs_hud_apply), from the
     // previous colour. Its own UAV table: the score's may already be in use for this frame's clear.
     bool world = false, world_half = false, confirmed_tiles = false;
     if (from_scene && combined && previous) {
@@ -1464,7 +1295,7 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
         const bool new_learned = !private_[kPHudLearned].texture || private_[kPHudLearned].width != cw || private_[kPHudLearned].height != ch;
         const UINT tw = (ow + 7) / 8, th = (oh + 7) / 8;
         if (ensure_private(kPWorld, cw, ch, DXGI_FORMAT_R32_FLOAT) && ensure_private(kPHudLearned, cw, ch, DXGI_FORMAT_R32_FLOAT) &&
-            ensure_private(kPHudTiles, tw, th, DXGI_FORMAT_R8_UNORM) && ensure_hud_gate()) {
+            ensure_private(kPHudTiles, tw, th, DXGI_FORMAT_R8_UNORM)) {
             world = true;
             hud_ref_ = 1;
             world_half = check_step == 2;
@@ -1487,46 +1318,35 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
             set_x_uav(kXHudApplyUav + 0, kPWorld); set_x_uav(kXHudApplyUav + 1, kPHudLearned);
             transition(private_[kPHudScore], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             set_x_uav(kXWorldUav + 0, kPWorld);
-            D3D12_UNORDERED_ACCESS_VIEW_DESC raw{};
-            raw.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; raw.Format = DXGI_FORMAT_R32_TYPELESS;
-            raw.Buffer.NumElements = 4; raw.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-            device_->CreateUnorderedAccessView(hud_counts_.Get(), nullptr, &raw, cpu(kXWorldUav + 1));
-            D3D12_UNORDERED_ACCESS_VIEW_DESC args_view = raw; args_view.Buffer.NumElements = 6;
-            device_->CreateUnorderedAccessView(hud_gate_args_.Get(), nullptr, &args_view, cpu(kXHudGateUav + 0));
-            device_->CreateUnorderedAccessView(hud_gate_args_.Get(), nullptr, &args_view, cpu(kXHudGateUav + 1));
+            raw_uav(kXWorldUav + 1, hud_counts_.Get(), 4);
+            raw_uav(kXHudGateUav + 0, hud_gate_args_.Get(), 6);
+            raw_uav(kXHudGateUav + 1, hud_gate_args_.Get(), 6);
             transition(private_[kPWorld], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             transition(private_[kPHudLearned], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             XConstants z = c; z.flags = 0; z.out_size[0] = cw; z.out_size[1] = ch;
             if (new_world || reset) {
                 x_dispatch(cs_clear_score_.Get(), &z, kXHudSrv, kXWorldUav, (cw + 7) / 8, (ch + 7) / 8);
-                D3D12_RESOURCE_BARRIER uav{}; uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; uav.UAV.pResource = private_[kPWorld].texture.Get();
-                list_->ResourceBarrier(1, &uav);
+                uav_barrier(private_[kPWorld].texture.Get());
             }
             if (new_learned || reset) {
                 hud_rules_.reference_reset();
                 set_x_uav(kXLearnedUav + 0, kPHudLearned);
-                device_->CreateUnorderedAccessView(hud_counts_.Get(), nullptr, &raw, cpu(kXLearnedUav + 1));
+                raw_uav(kXLearnedUav + 1, hud_counts_.Get(), 4);
                 x_dispatch(cs_clear_score_.Get(), &z, kXHudSrv, kXLearnedUav, (cw + 7) / 8, (ch + 7) / 8);
-                D3D12_RESOURCE_BARRIER lu{}; lu.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; lu.UAV.pResource = private_[kPHudLearned].texture.Get();
-                list_->ResourceBarrier(1, &lu);
+                uav_barrier(private_[kPHudLearned].texture.Get());
             }
-            c.flags = 2u | (depth_inverted ? 16u : 0u) | (attached ? 32u : 0u) | (check_step == 2 ? 256u : 0u) | (hud_edges_first() ? 4194304u : 0u);
+            c.flags = 2u | (depth_inverted ? 16u : 0u) | (attached ? 32u : 0u) | (check_step == 2 ? 256u : 0u);
             // The gate: the two dispatches below with their groups, or none.
-            static const bool no_gate = GetEnvironmentVariableW(L"FW_HUD_CHECK_EVERY", nullptr, 0) != 0;  // (every frame, as before)
             XConstants g = c; g.mv_size[0] = (cw + 7) / 8; g.mv_size[1] = (ch + 7) / 8;
-            if (!no_gate) {
-                x_dispatch(cs_hud_gate_.Get(), &g, kXHudSrv, kXHudGateUav, 1, 1);
-                auto to_args = transition_barrier(hud_gate_args_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
-                list_->ResourceBarrier(1, &to_args);
-            }
-            ID3D12Resource* const gated = no_gate ? nullptr : hud_gate_args_.Get();
-            D3D12_RESOURCE_BARRIER counts{}; counts.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; counts.UAV.pResource = hud_counts_.Get();
+            x_dispatch(cs_hud_gate_.Get(), &g, kXHudSrv, kXHudGateUav, 1, 1);
+            auto to_args = transition_barrier(hud_gate_args_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+            list_->ResourceBarrier(1, &to_args);
             x_dispatch(cs_clear_counts_.Get(), &c, kXHudSrv, kXWorldUav, 1, 1);
-            list_->ResourceBarrier(1, &counts);
+            uav_barrier(hud_counts_.Get());
             set_x_uav(kXKindUav + 0, kPHudKind);
-            device_->CreateUnorderedAccessView(hud_counts_.Get(), nullptr, &raw, cpu(kXKindUav + 1));
+            raw_uav(kXKindUav + 1, hud_counts_.Get(), 4);
             transition(private_[kPHudKind], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            x_dispatch(cs_hud_count_.Get(), &c, kXHudSrv, kXKindUav, g.mv_size[0], g.mv_size[1], gated, 0);
+            x_dispatch(cs_hud_count_.Get(), &c, kXHudSrv, kXKindUav, g.mv_size[0], g.mv_size[1], hud_gate_args_.Get(), 0);
             transition(private_[kPHudKind], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             // (the counts to the log, and to cs_hud_apply)
             {
@@ -1539,15 +1359,13 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
                 hud_pending_seq_[frame_index_] = intake_seq_;
                 hud_count_scale_[frame_index_] = check_step * check_step;
             }
-            x_dispatch(cs_hud_apply_.Get(), &c, kXHudApplySrv, kXHudApplyUav, g.mv_size[0], g.mv_size[1], gated, 12);
+            x_dispatch(cs_hud_apply_.Get(), &c, kXHudApplySrv, kXHudApplyUav, g.mv_size[0], g.mv_size[1], hud_gate_args_.Get(), 12);
             {
                 auto back = transition_barrier(hud_counts_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                 list_->ResourceBarrier(1, &back);
             }
-            if (!no_gate) {
-                auto to_uav = transition_barrier(hud_gate_args_.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-                list_->ResourceBarrier(1, &to_uav);
-            }
+            std::swap(to_args.Transition.StateBefore, to_args.Transition.StateAfter);
+            list_->ResourceBarrier(1, &to_args);
             transition(private_[kPWorld], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             transition(private_[kPHudLearned], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             // The tiles: what the upscaler-output detector finds is HUD only where it joins HUD it confirms (see cs_hud_tiles,
@@ -1557,9 +1375,8 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
             transition(private_[kPHudTiles], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             x_dispatch(cs_hud_tiles_.Get(), &c, kXTilesSrv, kXTilesUav, (tw + 7) / 8, (th + 7) / 8);
             // (six passes, blocks shifted by half a block every other one: a panel up to ~5 blocks of 128 px across)
-            D3D12_RESOURCE_BARRIER tu{}; tu.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; tu.UAV.pResource = private_[kPHudTiles].texture.Get();
             for (int pass = 0; pass < 6; ++pass) {
-                list_->ResourceBarrier(1, &tu);
+                uav_barrier(private_[kPHudTiles].texture.Get());
                 XConstants sp = c;
                 const UINT off = (pass & 1) ? 8u : 0u;
                 sp.rect[0] = sp.rect[1] = off;
@@ -1588,55 +1405,45 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
         for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXHudAfterSrv + i, i == 0 ? kPBackbuffer : i == 1 ? kPPrevious : i == 2 ? kPDepth :
                                                                             i == 3 ? kPObject : i == 4 ? kPDepth : kPHudKind);
         set_x_uav(kXHudUav + 0, kPHudScore);
-        D3D12_UNORDERED_ACCESS_VIEW_DESC raw{};
-        raw.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; raw.Format = DXGI_FORMAT_R32_TYPELESS;
-        raw.Buffer.NumElements = 4; raw.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-        device_->CreateUnorderedAccessView(hud_counts_.Get(), nullptr, &raw, cpu(kXHudUav + 1));
-        c.flags = 2u | (depth_inverted ? 16u : 0u) | (attached ? 32u : 0u) | (hud_edges_first() ? 4194304u : 0u);
-        // (set_hud_sparse: where nothing is learned yet, one pixel of each 2x2 a frame, turning - see cs_hud_count; the score read
+        c.flags = 2u | (depth_inverted ? 16u : 0u) | (attached ? 32u : 0u);
+        // (where nothing is learned yet, one pixel of each 2x2 a frame, turning - see cs_hud_count; the score read
         // at t4 as the frame before left it. The counts come out as estimates of the whole frame's: the log's scale stays 1)
         const float alpha_before = c.alpha;
         // (every pixel for the first 16 frames of a detection - a fresh one, or after reset_hud_detection: sparse from the start, a
         // HUD element was found only once a sample had landed on it and its tile filled in - a crosshair over a near wall not
         // found in 7 frames, pipeline test I. Then sparse, its marks built afresh from the score - flag 4096)
-        const bool hud_sparse = hud_sparse_ && hud_full_left_ <= 0;
+        const bool hud_sparse = hud_full_left_ <= 0;
         if (hud_full_left_ > 0) { --hud_full_left_; hud_marks_valid_ = false; }
         if (hud_sparse) {
-            static const bool all_sparse = std::getenv("FW_HUD_SPARSE_ALL") != nullptr;
-            c.flags |= 1024u | (all_sparse ? 2048u : 0u) | (hud_marks_valid_ ? 0u : 4096u);
+            c.flags |= 1024u | (hud_marks_valid_ ? 0u : 4096u);
             hud_marks_valid_ = true;
             c.alpha = float(hud_sparse_turn_++ & 15u);
         }
-        D3D12_UNORDERED_ACCESS_VIEW_DESC marks = raw;  // (the counts and the tiles' marks and levels after them)
-        marks.Buffer.NumElements = (16 + 3 * kHudTileHalf) / 4;
-        if (hud_sparse) device_->CreateUnorderedAccessView(hud_counts_.Get(), nullptr, &marks, cpu(kXHudUav + 1));  // (cs_hud too)
+        // (the counts, and - sparse - the tiles' marks and levels after them, for cs_hud too)
+        const UINT count_values = hud_sparse ? (16 + 3 * kHudTileHalf) / 4 : 4;
+        raw_uav(kXHudUav + 1, hud_counts_.Get(), count_values);
         transition(private_[kPHudScore], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        D3D12_RESOURCE_BARRIER counts{}; counts.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; counts.UAV.pResource = hud_counts_.Get();
         x_dispatch(cs_clear_counts_.Get(), &c, kXHudSrv, kXHudUav, 1, 1);
-        list_->ResourceBarrier(1, &counts);
+        uav_barrier(hud_counts_.Get());
         set_x_uav(kXKindUav + 0, kPHudKind);
-        device_->CreateUnorderedAccessView(hud_counts_.Get(), nullptr, hud_sparse ? &marks : &raw, cpu(kXKindUav + 1));
+        raw_uav(kXKindUav + 1, hud_counts_.Get(), count_values);
         transition(private_[kPHudKind], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         const UINT hgx = hud_sparse ? (ow + 31) / 32 : (ow + 7) / 8, hgy = hud_sparse ? (oh + 31) / 32 : (oh + 7) / 8;  // (see cs_hud_count)
         x_dispatch(cs_hud_count_.Get(), &c, kXHudSrv, kXKindUav, hgx, hgy);
         hud_count_scale_[frame_index_] = 1;
-        list_->ResourceBarrier(1, &counts);
+        uav_barrier(hud_counts_.Get());
         transition(private_[kPHudKind], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         transition(private_[kPHudScore], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         x_dispatch(cs_hud_.Get(), &c, kXHudAfterSrv, kXHudUav, hgx, hgy);
         c.alpha = alpha_before;
         // The counters go to the log (how often the whole-frame guard holds learning back).
-        auto to_copy = transition_barrier(hud_counts_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        list_->ResourceBarrier(1, &to_copy);
-        list_->CopyBufferRegion(hud_readback_.Get(), UINT64(frame_index_) * 16, hud_counts_.Get(), 0, 8);
-        std::swap(to_copy.Transition.StateBefore, to_copy.Transition.StateAfter);
-        list_->ResourceBarrier(1, &to_copy);
+        read_later(hud_readback_.Get(), 16, hud_counts_.Get(), 0, 8);
         hud_pending_[frame_index_] = true;
         hud_pending_seq_[frame_index_] = intake_seq_;
     }
     transition(private_[kPHudScore], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     pass_stamp(kPassHud);
-    // The share of the turn followed (follow_share, this frame's), in place of the attached pixels and the stretch.
+    // The share of the turn followed (follow_share, this frame's), in place of the attached pixels.
     const bool shared = share && attached && keep_attached && share_built_ && private_[kPShare].width == w && private_[kPShare].height == h;
     // Camera-attached pixels, widened once at render resolution (the mask reads one value per pixel; with the share only
     // for the sight reticles).
@@ -1646,7 +1453,7 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
         set_x_uav(kXAttUav + 0, kPAttached); set_x_uav(kXAttUav + 1, kPAttached);
         transition(private_[kPAttached], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         XConstants ac = c;
-        ac.flags = progressive_exact_ ? 1u : 0u;  // (the neighbours from the group's memory - see cs_attached; it reads no other flag)
+        ac.flags = 1u;  // (the neighbours from the group's memory - see cs_attached; it reads no other flag)
         x_dispatch(cs_attached_.Get(), &ac, kXAttSrv, kXAttUav, (c.rect[2] + 7) / 8, (c.rect[3] + 7) / 8);
         transition(private_[kPAttached], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
@@ -1670,43 +1477,31 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
             k.groups_x = cell;
             // reach: 25% of the screen height, in cells (sight windows of any size; the gun is needed in all 8 directions)
             k.threshold = std::ceil(0.25f * float(c.rect[3]) / float(cell));
-            k.flags = (depth_inverted ? 16u : 0u) | (progressive_exact_ ? 1048576u : 0u);  // (16: cs_ret_cells' nearness; 1048576: see ret_out_of_reach)
+            k.flags = depth_inverted ? 16u : 0u;  // (cs_ret_cells' nearness)
             for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXRetCellsSrv + i, i == 1 ? kPDepth : kPObject);
             set_x_uav(kXRetCellsUav + 0, kPRetCells); set_x_uav(kXRetCellsUav + 1, kPRetCells);
             transition(private_[kPRetCells], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            // (cells of up to 8 px without the loop - see cs_ret_cells_flat; FW_RET_CELLS_OLD / set_ret_cells_old, development: the loop)
-            static const bool cells_old_env = std::getenv("FW_RET_CELLS_OLD") != nullptr;
-            x_dispatch((cell <= 8 && !cells_old_env && !ret_cells_old_ ? cs_ret_cells_flat_ : cs_ret_cells_).Get(), &k, kXRetCellsSrv, kXRetCellsUav, (cw + 7) / 8, (ch + 7) / 8);
+            // (cells of up to 8 px without the loop - see cs_ret_cells_flat)
+            x_dispatch((cell <= 8 ? cs_ret_cells_flat_ : cs_ret_cells_).Get(), &k, kXRetCellsSrv, kXRetCellsUav, (cw + 7) / 8, (ch + 7) / 8);
             transition(private_[kPRetCells], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            D3D12_UNORDERED_ACCESS_VIEW_DESC raw{};
-            raw.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; raw.Format = DXGI_FORMAT_R32_TYPELESS;
-            raw.Buffer.NumElements = 4; raw.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-            D3D12_RESOURCE_BARRIER buf{}; buf.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; buf.UAV.pResource = ret_buf_.Get();
             for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXRetEnclSrv + i, kPRetCells);
             set_x_uav(kXRetEnclUav + 0, kPRetEncl);
-            device_->CreateUnorderedAccessView(ret_buf_.Get(), nullptr, &raw, cpu(kXRetEnclUav + 1));
+            raw_uav(kXRetEnclUav + 1, ret_buf_.Get(), 4);
             transition(private_[kPRetEncl], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             x_dispatch(cs_ret_enclose_.Get(), &k, kXRetEnclSrv, kXRetEnclUav, (cw + 7) / 8, (ch + 7) / 8);
-            list_->ResourceBarrier(1, &buf);
-            raw.Buffer.NumElements = 8;
-            device_->CreateUnorderedAccessView(ret_args_.Get(), nullptr, &raw, cpu(kXRetArgsUav + 0));
-            raw.Buffer.NumElements = 4;
-            device_->CreateUnorderedAccessView(ret_buf_.Get(), nullptr, &raw, cpu(kXRetArgsUav + 1));
+            uav_barrier(ret_buf_.Get());
+            raw_uav(kXRetArgsUav + 0, ret_args_.Get(), 8);
+            raw_uav(kXRetArgsUav + 1, ret_buf_.Get(), 4);
             x_dispatch(cs_ret_args_.Get(), &k, kXRetEnclSrv, kXRetArgsUav, 1, 1);
-            list_->ResourceBarrier(1, &buf);
+            uav_barrier(ret_buf_.Get());
             // (whether a sight's window shows, read back - see ret_seen_bits_)
             {
-                auto to_copy = transition_barrier(ret_args_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-                list_->ResourceBarrier(1, &to_copy);
-                list_->CopyBufferRegion(ret_args_readback_.Get(), UINT64(frame_index_) * 32, ret_args_.Get(), 0, 32);
-                std::swap(to_copy.Transition.StateBefore, to_copy.Transition.StateAfter);
-                list_->ResourceBarrier(1, &to_copy);
+                read_later(ret_args_readback_.Get(), 32, ret_args_.Get(), 0, 32);
                 ret_args_pending_[frame_index_] = true;
             }
             // Once windows were seen steadily, and while one still is: only the cells joined to the screen's centre (cs_ret_connect).
             if (ret_window_seen_ && window_lately) {
-                D3D12_RESOURCE_BARRIER encl{}; encl.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; encl.UAV.pResource = private_[kPRetEncl].texture.Get();
-                list_->ResourceBarrier(1, &encl);  // (the enclosure written above, read and rewritten here)
+                uav_barrier(private_[kPRetEncl].texture.Get());  // (the enclosure written above, read and rewritten here)
                 set_x_uav(kXRetConnectUav + 0, kPRetEncl); set_x_uav(kXRetConnectUav + 1, kPRetEncl);
                 x_dispatch(cs_ret_connect_.Get(), &k, kXRetEnclSrv, kXRetConnectUav, (cw + 7) / 8, (ch + 7) / 8);
             }
@@ -1723,10 +1518,9 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
     if (shared) set_x_srv(kXMaskSrv + 5, kPShare);  // (t5: the two shares, see cs_mask)
     set_x_uav(kXMaskUav + 0, kPMask); set_x_uav(kXMaskUav + 1, kPMask);
     c.flags = (hud ? 4u : 0u) | (keep_att ? 8u : 0u) | (world ? 64u : 0u) | (world && world_half ? 65536u : 0u) | (confirmed_tiles ? 256u : 0u) |
-              (shared ? 512u : 0u) | (shared && sight_cell ? 2048u : 0u) | 8192u | (outline_wide_ ? 16384u : 0u);
+              (shared ? 512u : 0u) | (shared && sight_cell ? 2048u : 0u) | 8192u |
+              268435456u | 536870912u;  // (groups with nothing carried around them: the HUD alone; each test's reads only where the one before passed - see cs_mask)
     c.groups_x = sight_cell;
-    if (pass_limits_) c.flags |= 268435456u;  // (groups with nothing carried around them: the HUD alone - see cs_mask)
-    if (progressive_exact_) c.flags |= 536870912u;  // (each test's reads only where the one before passed - see cs_mask)
     if (shared && sight_cell) transition(private_[kPRetEncl], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     transition(private_[kPMask], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     x_dispatch(cs_mask_.Get(), &c, kXMaskSrv, kXMaskUav, (ow + 7) / 8, (oh + 7) / 8);
@@ -1745,16 +1539,12 @@ bool Renderer::detect_hud_from_scene(const XConstants& base, PrivateId out) {
     set_x_srv(kXSceneSrv + 1, kPScene);
     for (UINT i = 2; i < kXSrvCount; ++i) set_x_srv(kXSceneSrv + i, kPScene);
     set_x_uav(kXSceneUav + 0, out);
-    D3D12_UNORDERED_ACCESS_VIEW_DESC raw{};
-    raw.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; raw.Format = DXGI_FORMAT_R32_TYPELESS;
-    raw.Buffer.NumElements = kSceneFitBytes / 4; raw.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-    device_->CreateUnorderedAccessView(scene_fit_.Get(), nullptr, &raw, cpu(kXSceneUav + 1));
+    raw_uav(kXSceneUav + 1, scene_fit_.Get(), kSceneFitBytes / 4);
     transition(private_[out], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    D3D12_RESOURCE_BARRIER fit{}; fit.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; fit.UAV.pResource = scene_fit_.Get();
     auto run_pass = [&](ID3D12PipelineState* pso, UINT read, UINT write, UINT rule, UINT gx, UINT gy) {
         c.rect[0] = read; c.rect[1] = write; c.rect[2] = rule; c.rect[3] = 0;
         x_dispatch(pso, &c, kXSceneSrv, kXSceneUav, gx, gy);
-        list_->ResourceBarrier(1, &fit);
+        uav_barrier(scene_fit_.Get());
     };
     UINT stamp = 0;
     auto mark = [&]() { if (scene_stamps_ && log_stamps_) list_->EndQuery(scene_stamps_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, frame_index_ * kSceneStamps + stamp++); };
@@ -1784,11 +1574,7 @@ bool Renderer::detect_hud_from_scene(const XConstants& base, PrivateId out) {
     run(cs_scene_hud_.Get(), 2, 1, 0, (ow + 15) / 16, (oh + 15) / 16);  // (2x2 pixels a thread - see cs_scene_hud)
     // The HUD pixel count and the passes' times go to the log - only while it is written (set_log_stamps).
     if (log_stamps_) {
-        auto to_copy = transition_barrier(scene_fit_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        list_->ResourceBarrier(1, &to_copy);
-        list_->CopyBufferRegion(hud_readback_.Get(), UINT64(frame_index_) * 16 + 8, scene_fit_.Get(), kSceneHudCount, 4);
-        std::swap(to_copy.Transition.StateBefore, to_copy.Transition.StateAfter);
-        list_->ResourceBarrier(1, &to_copy);
+        read_later(hud_readback_.Get(), 16, scene_fit_.Get(), kSceneHudCount, 4, 8);
         if (scene_stamps_)
             list_->ResolveQueryData(scene_stamps_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, frame_index_ * kSceneStamps, kSceneStamps,
                                     scene_stamps_readback_.Get(), UINT64(frame_index_) * kSceneStamps * 8);
@@ -1810,8 +1596,7 @@ void Renderer::tint_mask() {
     for (UINT i = 2; i < kXSrvCount; ++i) set_x_srv(kXTintSrv + i, kPMask);
     set_x_uav(kXTintUav + 0, kPOutput); set_x_uav(kXTintUav + 1, kPOutput);
     transition(private_[kPOutput], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    D3D12_RESOURCE_BARRIER written{}; written.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; written.UAV.pResource = private_[kPOutput].texture.Get();
-    list_->ResourceBarrier(1, &written);  // after Latewarp's writes
+    uav_barrier(private_[kPOutput].texture.Get());  // after Latewarp's writes
     x_dispatch(cs_tint_.Get(), &c, kXTintSrv, kXTintUav, (ow + 7) / 8, (oh + 7) / 8);
 }
 
@@ -1862,17 +1647,7 @@ bool Renderer::record_motion_samples(const IngestedSource& src, std::uint32_t gr
     const UINT count = grid_w * grid_h * 2, bytes = count * 16;  // (the second half: the motion search's candidate)
     if (!samples_ || samples_count_ < count) {
         wait_idle();
-        samples_.Reset(); samples_readback_.Reset();
-        D3D12_HEAP_PROPERTIES def{}; def.Type = D3D12_HEAP_TYPE_DEFAULT;
-        D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = bytes; bd.Height = 1;
-        bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        bd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        if (FAILED(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&samples_))))
-            return false;
-        D3D12_HEAP_PROPERTIES rb{}; rb.Type = D3D12_HEAP_TYPE_READBACK;
-        bd.Flags = D3D12_RESOURCE_FLAG_NONE;
-        if (FAILED(device_->CreateCommittedResource(&rb, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
-                                                    IID_PPV_ARGS(&samples_readback_)))) return false;
+        if (!make_buffer(samples_, bytes, false) || !make_buffer(samples_readback_, bytes, true)) return false;
         samples_count_ = count;
     }
     set_x_srv(kXSampleSrv + 0, kPDepth);
@@ -1899,7 +1674,6 @@ bool Renderer::record_motion_samples(const IngestedSource& src, std::uint32_t gr
     const UINT read = probe ? bytes : bytes / 2;
     list_->CopyBufferRegion(samples_readback_.Get(), 0, samples_.Get(), 0, read);
     samples_pending_bytes_ = read;
-    last_flush_ms_ = 0;
     return true;
 }
 
@@ -1914,21 +1688,6 @@ bool Renderer::read_motion_samples(std::vector<float>& out) {
     D3D12_RANGE none{0, 0};
     samples_readback_->Unmap(0, &none);
     return true;
-}
-
-bool Renderer::sample_motion(const IngestedSource& src, std::uint32_t grid_w, std::uint32_t grid_h, std::vector<float>& out) {
-    if (!record_motion_samples(src, grid_w, grid_h)) return false;
-    LARGE_INTEGER a, b, f; QueryPerformanceCounter(&a);
-    flush_and_wait();
-    QueryPerformanceCounter(&b); QueryPerformanceFrequency(&f);
-    last_flush_ms_ = float(double(b.QuadPart - a.QuadPart) * 1000.0 / double(f.QuadPart));
-    return read_motion_samples(out);
-}
-
-void Renderer::wait_for(std::uint64_t value) {
-    if (completed(value)) return;
-    fence_->SetEventOnCompletion(value, fence_event_);
-    WaitForSingleObject(fence_event_, 1000);
 }
 
 int Renderer::print_debug_messages() {
@@ -2020,7 +1779,7 @@ bool Renderer::rotate_previous_colour(PrivateId from) {
     return true;
 }
 
-static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "ObjKindA", "ObjKindB", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "HudLearned", "HudTiles", "Still", "GrowA", "GrowB", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "ShareT2", "ShareHalf", "RecColour", "RecUi", "AttHist", "MotionProbe", "MotionGame", "ProbeFoot", "LayerPrev", "VmCover"};
+static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "ObjKindA", "ObjKindB", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "HudLearned", "HudTiles", "Still", "GrowA", "GrowB", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "ShareT2", "ShareHalf", "RecColour", "RecUi", "AttHist", "MotionProbe", "MotionGame", "ProbeFoot", "VmCover", "Whole"};
 
 void Renderer::transition(Private& p, D3D12_RESOURCE_STATES to) {
     if (p.state == to) return;
@@ -2173,224 +1932,150 @@ ID3D12GraphicsCommandList* Renderer::begin_frame() {
             readback_->Unmap(0, &none);
         }
     }
-    // (this frame held back by the HUD detection's guard / learned from by it - see the probe scores below)
-    bool repeated_picture = false, detection_learned = false, detection_telling = false;
     // Motion-vector fit sums recorded by analyze_motion in that frame.
-    if (fit_pending_[frame_index_] && fit_readback_) {
-        fit_pending_[frame_index_] = false;
-        float* f = nullptr;
-        D3D12_RANGE range{frame_index_ * 32, frame_index_ * 32 + 32};
-        if (SUCCEEDED(fit_readback_->Map(0, &range, reinterpret_cast<void**>(&f)))) {
-            const float* v = f + frame_index_ * 8;
+    if (std::exchange(fit_pending_[frame_index_], false)) {
+        read_slot<float>(fit_readback_.Get(), 8, [&](const float* v) {
             fit_latest_.gc[0] = v[0]; fit_latest_.gg[0] = v[1]; fit_latest_.cc[0] = v[2]; fit_latest_.samples = v[3];
             fit_latest_.gc[1] = v[4]; fit_latest_.gg[1] = v[5]; fit_latest_.cc[1] = v[6]; fit_latest_.moving = v[7];
             fit_latest_.frame = fit_frame_[frame_index_];
             fit_ready_ = true;
-            D3D12_RANGE none{0, 0};
-            fit_readback_->Unmap(0, &none);
-        }
+        });
     }
-    if (hud_scene_pending_[frame_index_] && hud_readback_) {
-        hud_scene_pending_[frame_index_] = false;
-        std::uint32_t* v = nullptr;
-        D3D12_RANGE range{frame_index_ * 16 + 8, frame_index_ * 16 + 12};
-        if (SUCCEEDED(hud_readback_->Map(0, &range, reinterpret_cast<void**>(&v)))) {
+    if (std::exchange(hud_scene_pending_[frame_index_], false)) {
+        read_slot<std::uint32_t>(hud_readback_.Get(), 4, [&](const std::uint32_t* v) {
             ++hud_stats_.scene_frames;
-            hud_stats_.scene_share_sum += double(v[frame_index_ * 4 + 2]) / std::max(1.0, hud_scene_pixels_);
-            D3D12_RANGE none{0, 0};
-            hud_readback_->Unmap(0, &none);
-        }
-        std::uint64_t* ts = nullptr;
-        D3D12_RANGE tr{frame_index_ * kSceneStamps * 8, (frame_index_ + 1) * kSceneStamps * 8};
-        if (scene_stamps_readback_ && SUCCEEDED(scene_stamps_readback_->Map(0, &tr, reinterpret_cast<void**>(&ts)))) {
-            const std::uint64_t* t = ts + frame_index_ * kSceneStamps;
+            hud_stats_.scene_share_sum += double(v[2]) / std::max(1.0, hud_scene_pixels_);
+        });
+        read_slot<std::uint64_t>(scene_stamps_readback_.Get(), kSceneStamps, [&](const std::uint64_t* t) {
             for (UINT i = 0; i + 1 < kSceneStamps; ++i)
                 if (t[i + 1] >= t[i]) hud_stats_.scene_pass_ms[i] += double(t[i + 1] - t[i]) * 1000.0 / double(timestamp_frequency_);
-            D3D12_RANGE none{0, 0};
-            scene_stamps_readback_->Unmap(0, &none);
-        }
+        });
     }
-    if (grow_pending_[frame_index_] && grow_readback_) {
-        grow_pending_[frame_index_] = false;
-        std::uint32_t* v = nullptr;
-        D3D12_RANGE range{frame_index_ * 4, frame_index_ * 4 + 4};
-        if (SUCCEEDED(grow_readback_->Map(0, &range, reinterpret_cast<void**>(&v)))) {
-            grow_cells_ = v[frame_index_];
-            D3D12_RANGE none{0, 0};
-            grow_readback_->Unmap(0, &none);
-        }
+    if (std::exchange(grow_pending_[frame_index_], false)) {
+        read_slot<std::uint32_t>(grow_readback_.Get(), 1, [&](const std::uint32_t* v) {
+            grow_cells_ = v[0];
+        });
     }
     // (the blend space: each way's misfit along the layer's faint edges, summed over the frames with a decay - see
     // cs_layer_unblend; the better fit taken, nothing to tune)
-    if (seam_pending_[frame_index_] && seam_readback_) {
-        seam_pending_[frame_index_] = false;
-        std::uint32_t* v = nullptr;
-        D3D12_RANGE range{frame_index_ * 32, frame_index_ * 32 + 32};
-        if (SUCCEEDED(seam_readback_->Map(0, &range, reinterpret_cast<void**>(&v)))) {
-            const std::uint32_t* s = v + frame_index_ * 8;
-            if (s[2]) {
-                seam_stored_ = seam_stored_ * 0.98 + double(s[0]) / 1024.0;
-                seam_linear_ = seam_linear_ * 0.98 + double(s[1]) / 1024.0;
+    if (std::exchange(seam_pending_[frame_index_], false)) {
+        read_slot<std::uint32_t>(seam_readback_.Get(), 8, [&](const std::uint32_t* v) {
+            if (v[2]) {
+                seam_stored_ = seam_stored_ * 0.98 + double(v[0]) / 1024.0;
+                seam_linear_ = seam_linear_ * 0.98 + double(v[1]) / 1024.0;
                 blend_linear_ = seam_linear_ < seam_stored_;
             }
-            if (s[5]) {
-                layer_raw_ = layer_raw_ * 0.98 + double(s[3]) / 1024.0;
-                layer_enc_ = layer_enc_ * 0.98 + double(s[4]) / 1024.0;
-                layer_opaque_ = layer_opaque_ * 0.98 + double(s[5]);
+            if (v[5]) {
+                layer_raw_ = layer_raw_ * 0.98 + double(v[3]) / 1024.0;
+                layer_enc_ = layer_enc_ * 0.98 + double(v[4]) / 1024.0;
+                layer_opaque_ = layer_opaque_ * 0.98 + double(v[5]);
                 layer_linear_ = layer_enc_ < layer_raw_;
                 // (the colour path only where the layer's colour is what the game lays: where opaque, the frame within an
                 // 8-bit step a channel of the layer, one way or the other - see layer_fits_. Each frame votes and most frames
                 // decide, counted over the session: from the faded misfit, a few frames that did not fit - a menu, a
                 // screen effect - turned Armored Core VI's colour path off for seconds at a time, its crosshair sliding
                 // and snapping back until it came on again)
-                const bool frame_fits = std::min(double(s[3]), double(s[4])) / 1024.0 <= double(s[5]) * 3.0 / 255.0;
+                const bool frame_fits = std::min(double(v[3]), double(v[4])) / 1024.0 <= double(v[5]) * 3.0 / 255.0;
                 (frame_fits ? layer_fit_frames_ : layer_misfit_frames_) += 1;
                 layer_fits_ = layer_fit_frames_ > layer_misfit_frames_;
             }
-            D3D12_RANGE none{0, 0};
-            seam_readback_->Unmap(0, &none);
-        }
+        });
     }
-    if (marking_pending_[frame_index_] && marking_readback_) {
-        marking_pending_[frame_index_] = false;
-        std::uint32_t* v = nullptr;
-        D3D12_RANGE range{frame_index_ * 16, frame_index_ * 16 + 16};
-        if (SUCCEEDED(marking_readback_->Map(0, &range, reinterpret_cast<void**>(&v)))) {
-            hud_marking_ = v[frame_index_ * 4] >= 30;  // ([28] and [36])
-            menu_held_ = v[frame_index_ * 4 + 2] != 0;
-            D3D12_RANGE none{0, 0};
-            marking_readback_->Unmap(0, &none);
-        }
+    if (std::exchange(bars_pending_[frame_index_], false)) {
+        read_slot<std::uint32_t>(bars_readback_.Get(), 8, [&](const std::uint32_t* v) {
+            std::uint32_t n[BlackBars::kCounts];  // (the shader only adds: this frame's are what came on top)
+            for (int i = 0; i < BlackBars::kCounts; ++i) { n[i] = v[i] - bars_seen_[i]; bars_seen_[i] += n[i]; }
+            bars_.feed(n, bars_id_[frame_index_], bars_strip_, bars_deep_);
+        });
     }
-    if (layer_pending_[frame_index_] && layer_readback_) {
-        layer_pending_[frame_index_] = false;
-        std::uint32_t* v = nullptr;
-        D3D12_RANGE range{frame_index_ * 16, frame_index_ * 16 + 16};
-        if (SUCCEEDED(layer_readback_->Map(0, &range, reinterpret_cast<void**>(&v)))) {
+    if (std::exchange(marking_pending_[frame_index_], false)) {
+        read_slot<std::uint32_t>(marking_readback_.Get(), 4, [&](const std::uint32_t* v) {
+            hud_marking_ = v[0] >= 30;  // ([28] and [36])
+            menu_held_ = v[2] != 0;
+        });
+    }
+    if (std::exchange(layer_pending_[frame_index_], false)) {
+        read_slot<std::uint32_t>(layer_readback_.Get(), 4, [&](const std::uint32_t* v) {
             const double frame = std::max(1.0, layer_frame_samples_);
-            const UINT q = frame_index_ * 4;  // ([0] covered, [1] drawn over / stays, [2] decided by the motion - see cs_layer_check)
-            // Trusted: at least 30 frames with some of it, as much of it seen as a tenth of a frame, and most of it drawn
-            // over the picture. Not a HUD: 60 frames, a quarter of a frame's worth seen, little of it drawn over (a
-            // texture of the 3D picture). In between: more frames.
-            auto judge = [&](std::uint32_t seen, std::uint32_t over) {
-                layer_covered_ += seen; layer_drawn_over_ += over;
-                ++layer_frames_;
-                if (layer_frames_ >= 30 && double(layer_covered_) >= 0.1 * frame && layer_drawn_over_ >= 0.6 * double(layer_covered_))
-                    layer_trust_ = 1;
-                else if (layer_frames_ >= 60 && double(layer_covered_) >= 0.25 * frame && layer_drawn_over_ < 0.25 * double(layer_covered_))
-                    layer_trust_ = 2;
-            };
+            // ([0] covered, [1] drawn over - see cs_layer_check)
             // (a frame where the layer covers most of the screen - a menu, a full-screen overlay - leaves no 3D picture to
             // compare it with: it counts neither way. Requiem's pause menu: a darkened copy of the scene, which the
             // upscaler-output model predicts - taken for "not drawn over", the layer was rejected from menu frames alone)
             if (layer_cover_only_[frame_index_]) {
                 // (coverage alone - a layer that can not be checked: see build_no_warp_mask)
-                layer_full_ = double(v[q]) >= 0.9 * frame;
-                if (v[q] && !layer_full_) layer_taken_ = true;
-                // (development, set_layer_check_motion: checked by the scenery's motion instead - what it decided, stays counted as
-                // drawn over: the same rule)
-                if (layer_motion_[frame_index_] && layer_trust_ == 0 && v[q + 2] && double(v[q]) < 0.5 * frame) judge(v[q + 2], v[q + 1]);
+                layer_full_ = double(v[0]) >= 0.9 * frame;
+                if (v[0] && !layer_full_) layer_taken_ = true;
                 layer_cover_only_[frame_index_] = false;
-                layer_motion_[frame_index_] = false;
-            } else if (layer_trust_ == 0 && v[q] && double(v[q]) < 0.5 * frame) {
-                judge(v[q], v[q + 1]);
+            } else if (layer_trust_ == 0 && v[0] && double(v[0]) < 0.5 * frame) {
+                // Trusted: at least 30 frames with some of it, as much of it seen as a tenth of a frame, and most of it drawn
+                // over the picture. Not a HUD: 60 frames, a quarter of a frame's worth seen, little of it drawn over (a
+                // texture of the 3D picture). In between: more frames.
+                layer_covered_ += v[0]; layer_drawn_over_ += v[1];
+                ++layer_frames_;
+                if (layer_frames_ >= 30 && double(layer_covered_) >= 0.1 * frame && layer_drawn_over_ >= 0.6 * double(layer_covered_))
+                    layer_trust_ = 1;
+                else if (layer_frames_ >= 60 && double(layer_covered_) >= 0.25 * frame && layer_drawn_over_ < 0.25 * double(layer_covered_))
+                    layer_trust_ = 2;
             }
-            D3D12_RANGE none{0, 0};
-            layer_readback_->Unmap(0, &none);
-        }
+        });
     }
-    if (hud_pending_[frame_index_] && hud_readback_) {
-        hud_pending_[frame_index_] = false;
-        std::uint32_t* v = nullptr;
-        D3D12_RANGE range{frame_index_ * 16, frame_index_ * 16 + 8};
-        if (SUCCEEDED(hud_readback_->Map(0, &range, reinterpret_cast<void**>(&v)))) {
+    if (std::exchange(hud_pending_[frame_index_], false)) {
+        read_slot<std::uint32_t>(hud_readback_.Get(), 4, [&](const std::uint32_t* v) {
             // (the camera check at half the size counts a quarter of the pixels: scaled, as cs_hud_apply does)
             const std::uint32_t scale = std::max<std::uint32_t>(1, hud_count_scale_[frame_index_]);
-            const std::uint32_t evidence = v[frame_index_ * 4] * scale, changed = v[frame_index_ * 4 + 1] * scale;
+            const std::uint32_t evidence = v[0] * scale, changed = v[1] * scale;
             ++hud_stats_.frames;
             hud_stats_.evidence_sum += evidence; hud_stats_.changed_sum += changed;
-            // Same rule as cs_hud.
-            detection_telling = evidence + changed >= 256;
-            if (evidence + changed < 256) ++hud_stats_.too_little;
-            else if (evidence > kHudRepeatShareCpu * (evidence + changed)) { ++hud_stats_.guarded; repeated_picture = true; }
-            else { ++hud_stats_.learned; hud_stats_.share_sum += double(evidence) / double(evidence + changed); detection_learned = true; }
+            // Same rule as cs_hud: held back by the guard, or learned from.
+            const bool telling = evidence + changed >= 256, repeated = telling && evidence > kHudRepeatShareCpu * (evidence + changed), learned = telling && !repeated;
+            if (!telling) ++hud_stats_.too_little;
+            else if (repeated) ++hud_stats_.guarded;
+            else { ++hud_stats_.learned; hud_stats_.share_sum += double(evidence) / double(evidence + changed); }
             // (is it learning here: at least a tenth of every 300 frames learned from)
             ++learn_frames_;
-            if (evidence + changed >= 256 && evidence <= kHudRepeatShareCpu * (evidence + changed)) ++learn_learned_;
+            if (learned) ++learn_learned_;
             if (learn_frames_ >= 300) {
                 learning_stalled_ = learn_learned_ < 30;
                 learn_frames_ = learn_learned_ = 0;
             }
             // (kept by its game frame, for that frame's probe - see drain_probes)
-            const std::uint64_t seq = hud_pending_seq_[frame_index_];
-            probe_pairing_.verdict(seq, detection_learned, detection_telling, repeated_picture);
-            D3D12_RANGE none{0, 0};
-            hud_readback_->Unmap(0, &none);
-        }
+            probe_pairing_.verdict(hud_pending_seq_[frame_index_], learned, telling, repeated);
+        });
     }
     // (probed frames wait for the HUD detection's verdict on the same game frame - see drain_probes)
-    if (probe_pending_[frame_index_] && probe_readback_) {
-        probe_pending_[frame_index_] = false;
-        std::uint32_t* v = nullptr;
-        D3D12_RANGE range{frame_index_ * 64, frame_index_ * 64 + 64};
-        if (SUCCEEDED(probe_readback_->Map(0, &range, reinterpret_cast<void**>(&v)))) {
-            const std::uint32_t* u = v + frame_index_ * 16;
+    if (std::exchange(probe_pending_[frame_index_], false)) {
+        read_slot<std::uint32_t>(probe_readback_.Get(), 16, [&](const std::uint32_t* v) {
             fw::hudlearn::Pairing::Wait w;
             w.seq = probe_pending_seq_[frame_index_];
             fw::hudlearn::ProbeFrame& f = w.f;
             f.cand = probe_pending_cand_[frame_index_];
             f.locked = probe_pending_locked_[frame_index_];
-            f.area = double(u[0]) / 256.0 / std::max(1u, probe_pending_tiles_[frame_index_]);
-            f.same_min = u[1] / 256.0; f.same_max = u[2] / 256.0; f.world_min = u[3] / 256.0; f.world_max = u[4] / 256.0;
+            f.area = double(v[0]) / 256.0 / std::max(1u, probe_pending_tiles_[frame_index_]);
+            f.same_min = v[1] / 256.0; f.same_max = v[2] / 256.0; f.world_min = v[3] / 256.0; f.world_max = v[4] / 256.0;
             f.ref_possible = probe_pending_ref_[frame_index_];
-            f.hud_tiles = u[5]; f.covered = u[6]; f.beyond = u[7];
-            if (f.locked && u[8] > 0) f.kept = double(u[9]) / double(u[8]);
+            f.hud_tiles = v[5]; f.covered = v[6]; f.beyond = v[7];
+            if (f.locked && v[8] > 0) f.kept = double(v[9]) / double(v[8]);
             f.cut = probe_pending_cut_[frame_index_];
             f.tiles = double(std::max(1u, probe_pending_tiles_[frame_index_]));
-            for (int k = 0; k < 10; ++k) w.raw[k] = u[k];
+            for (int k = 0; k < 10; ++k) w.raw[k] = v[k];
             LARGE_INTEGER now{}; QueryPerformanceCounter(&now);
             w.qpc = now.QuadPart;
             probe_pairing_.probe(w);
-            D3D12_RANGE none{0, 0};
-            probe_readback_->Unmap(0, &none);
-        }
+        });
     }
     drain_probes();
-    if (ret_args_pending_[frame_index_] && ret_args_readback_) {
-        ret_args_pending_[frame_index_] = false;
-        std::uint32_t* v = nullptr;
-        D3D12_RANGE range{SIZE_T(frame_index_) * 32, SIZE_T(frame_index_ + 1) * 32};
-        if (SUCCEEDED(ret_args_readback_->Map(0, &range, reinterpret_cast<void**>(&v)))) {
-            const std::uint32_t* a = v + frame_index_ * 8;
+    if (std::exchange(ret_args_pending_[frame_index_], false)) {
+        read_slot<std::uint32_t>(ret_args_readback_.Get(), 8, [&](const std::uint32_t* v) {
             // (a sight's window this frame - 4 cells or more, nothing smaller than a speck left out: see ret_seen_bits_)
-            ret_seen_bits_ = (ret_seen_bits_ << 1) | (a[7] >= 4 ? 1u : 0u);
+            ret_seen_bits_ = (ret_seen_bits_ << 1) | (v[7] >= 4 ? 1u : 0u);
             int steady = 0;
             for (std::uint64_t b = ret_seen_bits_ & 0xFFFFull; b; b &= b - 1) ++steady;
             if (steady >= 12) ret_window_seen_ = true;
-            D3D12_RANGE none{0, 0};
-            ret_args_readback_->Unmap(0, &none);
-        }
-    }
-    if (share_diag_pending_[frame_index_] && share_readback_) {
-        share_diag_pending_[frame_index_] = false;
-        std::uint32_t* v = nullptr;
-        D3D12_RANGE range{SIZE_T(frame_index_) * kShareDiagBytes, SIZE_T(frame_index_ + 1) * kShareDiagBytes};
-        if (SUCCEEDED(share_readback_->Map(0, &range, reinterpret_cast<void**>(&v)))) {
-            const std::uint32_t* p = v + frame_index_ * (kShareDiagBytes / 4);
-            ShareDiag d = share_diag_meta_[frame_index_];
-            for (int b = 0; b < 12; ++b) { std::memcpy(&d.band_a[b], &p[12 + b], 4); std::memcpy(&d.band_b[b], &p[36 + b], 4); }
-            for (int k = 0; k < 12; ++k) d.v[k] = static_cast<std::int32_t>(p[48 + k]);
-            if (share_diags_.size() < 600) share_diags_.push_back(d);
-            D3D12_RANGE none{0, 0};
-            share_readback_->Unmap(0, &none);
-        }
+        });
     }
     // The game frame's passes recorded in this slot last time (see pass_stamp).
-    if (pass_count_[frame_index_] > 1 && pass_readback_ && frame_values_[frame_index_]) {
-        std::uint64_t* t = nullptr;
-        D3D12_RANGE pr{SIZE_T(frame_index_) * kPassStamps * 8, SIZE_T(frame_index_ + 1) * kPassStamps * 8};
-        if (SUCCEEDED(pass_readback_->Map(0, &pr, reinterpret_cast<void**>(&t)))) {
-            const std::uint64_t* s = t + frame_index_ * kPassStamps;
+    if (pass_count_[frame_index_] > 1 && frame_values_[frame_index_])
+        read_slot<std::uint64_t>(pass_readback_.Get(), kPassStamps, [&](const std::uint64_t* s) {
             bool ordered = true;
             for (int k = 1; k < pass_count_[frame_index_]; ++k) ordered = ordered && s[k] >= s[k - 1];
             if (ordered) {
@@ -2400,10 +2085,7 @@ ID3D12GraphicsCommandList* Renderer::begin_frame() {
                     pass_times_.frames += pass_ids_[frame_index_][k] == kPassStart;
                 }
             }
-            D3D12_RANGE none{0, 0};
-            pass_readback_->Unmap(0, &none);
-        }
-    }
+        });
     pass_count_[frame_index_] = 0;
     reset_allocator(frame_values_[frame_index_]);
     list_->Reset(allocators_[frame_index_].Get(), nullptr);
@@ -2440,8 +2122,7 @@ void Renderer::viewmodel_character(const XConstants& analysis) {
     c.threshold = vm_range_[1];
     for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXVmCharSrv + i, kPDepth);
     set_x_uav(kXVmCharUav + 0, kPObject); set_x_uav(kXVmCharUav + 1, kPObject);
-    D3D12_RESOURCE_BARRIER b{}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; b.UAV.pResource = private_[kPObject].texture.Get();
-    list_->ResourceBarrier(1, &b);  // (cs_analyze's writes done)
+    uav_barrier(private_[kPObject].texture.Get());  // (cs_analyze's writes done)
     x_dispatch(cs_vm_character_.Get(), &c, kXVmCharSrv, kXVmCharUav, (c.rect[2] + 7) / 8, (c.rect[3] + 7) / 8);
     vm_character_ = true;
 }
@@ -2482,8 +2163,9 @@ void Renderer::convert(ID3D12Resource* source, DXGI_FORMAT source_format, int sl
     list_->SetPipelineState(target == kPDepth ? cs_depth_.Get() : cs_color_.Get());
     list_->SetComputeRootSignature(root_.Get());
     const bool resample = target != kPDepth && source_w && source_h && (source_w != w || source_h != h);
-    const std::uint32_t constants[4] = {w, h, resample ? source_w : 0u, resample ? source_h : 0u};
-    list_->SetComputeRoot32BitConstants(0, 4, constants, 0);
+    const bool crop = target != kPWhole && (cropped_ >> kind & 1u);  // (the picture between black bars: read from where it starts)
+    const std::uint32_t constants[6] = {w, h, resample ? source_w : 0u, resample ? source_h : 0u, crop ? bars_.area().x : 0u, crop ? bars_.area().y : 0u};
+    list_->SetComputeRoot32BitConstants(0, 6, constants, 0);
     list_->SetComputeRootDescriptorTable(1, table(index, 1));
     list_->SetComputeRootDescriptorTable(2, table(kPrivUav + target, 1));
     g_profile.before(device_.Get(), list_.Get());
@@ -2492,7 +2174,7 @@ void Renderer::convert(ID3D12Resource* source, DXGI_FORMAT source_format, int sl
     transition(p, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 }
 
-int Renderer::estimate_motion(DXGI_FORMAT colour, bool write_motion, const PartialMotion* game, PrivateId from) {
+int Renderer::estimate_motion(DXGI_FORMAT colour, const PartialMotion* game, PrivateId from) {
     const UINT W = private_[kPDepth].width, H = private_[kPDepth].height;
     const UINT w0 = std::max(1u, W / 2), h0 = std::max(1u, H / 2);  // level 0: half the render grid
     constexpr UINT kLevels = 5;
@@ -2529,7 +2211,6 @@ int Renderer::estimate_motion(DXGI_FORMAT colour, bool write_motion, const Parti
     };
     // This frame's brightness pyramid and gradients.
     c.flags = tone;
-    if (flow_stamps_) pass_stamp(kPassFlowStart);
     {  // (one 16x16 group per pixel of level 4, see cs_flow_luma)
         const UINT base = table(kFlowLuma, from, from, from, now);
         transition(private_[now], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -2538,7 +2219,6 @@ int Renderer::estimate_motion(DXGI_FORMAT colour, bool write_motion, const Parti
     }
     c.flags = 0;
     run(cs_flow_feat_.Get(), table(kFlowFeat, now, now, now, kPFeat), kPFeat, aw, ah);
-    if (flow_stamps_) pass_stamp(kPassFlowPyramid);
     const UINT motion = table(kFlowMotion, kPFeat, before, kPFlowA, kPMotion);  // (the filled displacements end in A)
     if (flow_previous_) {
         const UINT lk_ab = table(kFlowLkAB, kPFeat, before, kPFlowA, kPFlowB), lk_ba = table(kFlowLkBA, kPFeat, before, kPFlowB, kPFlowA);
@@ -2558,26 +2238,9 @@ int Renderer::estimate_motion(DXGI_FORMAT colour, bool write_motion, const Parti
         }
         step(cs_flow_median_.Get(), kLevels - 1);
         static constexpr int kRefinements[kLevels] = {1, 2, 3, 3, 4};
-        // (development: FW_FLOW_REFINE=a,b,c,d,e - the refinements per level, finest first)
-        static const std::array<int, kLevels> refine = [] {
-            std::array<int, kLevels> r{};
-            for (UINT i = 0; i < kLevels; ++i) r[i] = kRefinements[i];
-            if (const char* e = std::getenv("FW_FLOW_REFINE")) {
-                UINT i = 0;
-                for (const char* q = e; *q && i < kLevels; ++i) { r[i] = std::atoi(q); while (*q && *q != ',') ++q; if (*q) ++q; }
-            }
-            return r;
-        }();
         for (int k = kLevels - 1; k >= 0; --k) {
             c.rect[0] = static_cast<std::uint32_t>(k);
-            if (k < flow_stop_) {  // (development, set_flow_stop: taken up from the coarser level, not refined)
-                c.rect[1] = 1u; c.flags = 32u;
-                step(cs_flow_lk_.Get(), static_cast<UINT>(k));
-                c.rect[1] = 0; c.flags = 0;
-                continue;
-            }
-            const int count = refine[k];
-            for (int i = 0; i < count; ++i) {
+            for (int i = 0; i < kRefinements[k]; ++i) {
                 c.rect[1] = (i == 0 && k != int(kLevels) - 1) ? 1u : 0u;  // from the coarser level
                 step(cs_flow_lk_.Get(), static_cast<UINT>(k));
             }
@@ -2593,19 +2256,8 @@ int Renderer::estimate_motion(DXGI_FORMAT colour, bool write_motion, const Parti
             c.flags |= 4u | (private_[kPUi].format == DXGI_FORMAT_R8_UNORM ? 8u : 0u);
             set_x_srv(lk_ab + 3, kPUi); set_x_srv(lk_ba + 3, kPUi);
         }
-        // (other refinement counts - FW_FLOW_REFINE: an even number of them leaves the displacements in A; this step and the
-        // fills after it expect them in B - copied over. The default's 13 never needs it)
-        if (in_a) {
-            transition(private_[kPFlowA], D3D12_RESOURCE_STATE_COPY_SOURCE);
-            transition(private_[kPFlowB], D3D12_RESOURCE_STATE_COPY_DEST);
-            list_->CopyResource(private_[kPFlowB].texture.Get(), private_[kPFlowA].texture.Get());
-            transition(private_[kPFlowA], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            transition(private_[kPFlowB], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            in_a = false;
-        }
         step(cs_flow_lk_.Get(), 0);
         c.flags = 0;
-        if (flow_stamps_) pass_stamp(kPassFlowSolve);
         // Filling in what is not known (see cs_flow_fill). A level's own displacements are in one texture
         // for even levels and in the other for odd ones; the filled level j is written into the texture
         // level j is not in, where the filled level j + 1 it needs also went. So every pass reads one
@@ -2625,7 +2277,6 @@ int Renderer::estimate_motion(DXGI_FORMAT colour, bool write_motion, const Parti
         for (UINT j = 1; j <= kTop; ++j) fill(j, 0, (j - 1) % 2 == 1);
         fill(kTop, 1, false);
         for (int j = int(kTop) - 1; j >= 0; --j) fill(static_cast<UINT>(j), 2, j % 2 == 1);
-        if (flow_stamps_) pass_stamp(kPassFlowFill);
         c.rect[0] = 0; c.rect[1] = 0;
     } else {
         // No previous frame: no motion, nothing known (a search that reaches nowhere writes zeros).
@@ -2634,7 +2285,7 @@ int Renderer::estimate_motion(DXGI_FORMAT colour, bool write_motion, const Parti
         run(cs_flow_search_.Get(), table(kFlowFillAB, kPFeat, before, kPFeat, kPFlowB), kPFlowB, w0, h0);
         c.flags = 4;
     }
-    if (write_motion && game) {
+    if (game) {
         // (the game's vectors where it drew them, this where it did not - see cs_flow_motion's flag 16)
         c.flags |= 16;
         c.clip_to_prev[0] = game->clear[0]; c.clip_to_prev[1] = game->clear[1];
@@ -2644,8 +2295,7 @@ int Renderer::estimate_motion(DXGI_FORMAT colour, bool write_motion, const Parti
         transition(private_[kPFlowB], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         run(cs_flow_motion_.Get(), motion, kPMotion, W, H);
         transition(private_[kPFlowB], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    } else if (write_motion) run(cs_flow_motion_.Get(), motion, kPMotion, W, H);
-    if (flow_stamps_) pass_stamp(kPassFlowOut);
+    } else run(cs_flow_motion_.Get(), motion, kPMotion, W, H);
     flow_luma_ ^= 1;
     flow_previous_ = true;
     return had_previous ? 1 : 0;
@@ -2661,12 +2311,7 @@ void Renderer::score_hud_probe(const IngestedSource& src, const float clip_to_pr
         return;
     }
     const PrivateId now = probe_flip_ ? kPProbeTilesA : kPProbeTilesB, prev = probe_flip_ ? kPProbeTilesB : kPProbeTilesA;
-    XConstants c{};
-    std::memcpy(c.clip_to_prev, clip_to_prev_clip, sizeof(c.clip_to_prev));
-    const UINT w = depth.width, h = depth.height;
-    const Rect2 r = src.depth_rect.w ? src.depth_rect : Rect2{0, 0, w, h};
-    c.rect[0] = r.x; c.rect[1] = r.y; c.rect[2] = std::min(r.w, w - r.x); c.rect[3] = std::min(r.h, h - r.y);
-    c.grid[0] = w; c.grid[1] = h;
+    XConstants c = depth_constants(src, clip_to_prev_clip);
     c.mv_size[0] = tw; c.mv_size[1] = th;
     c.out_size[0] = ow; c.out_size[1] = oh;
     for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXProbeTilesSrv + i, kPProbe);
@@ -2703,25 +2348,17 @@ void Renderer::score_hud_probe(const IngestedSource& src, const float clip_to_pr
             set_x_uav(kXProbeScoreUav + 0, kPProbeFoot);
             transition(private_[kPProbeFoot], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         }
-        D3D12_UNORDERED_ACCESS_VIEW_DESC raw{};
-        raw.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; raw.Format = DXGI_FORMAT_R32_TYPELESS;
-        raw.Buffer.NumElements = 16; raw.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
         if (!foot) {  // (u0 is a texture in the shader: a null one when no point is in use)
             D3D12_UNORDERED_ACCESS_VIEW_DESC none{};
             none.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D; none.Format = DXGI_FORMAT_R32_FLOAT;
             device_->CreateUnorderedAccessView(nullptr, nullptr, &none, cpu(kXProbeScoreUav + 0));
         }
-        device_->CreateUnorderedAccessView(probe_sums_.Get(), nullptr, &raw, cpu(kXProbeScoreUav + 1));
-        D3D12_RESOURCE_BARRIER sums{}; sums.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; sums.UAV.pResource = probe_sums_.Get();
+        raw_uav(kXProbeScoreUav + 1, probe_sums_.Get(), 16);
         x_dispatch(cs_probe_clear_.Get(), &c, kXProbeScoreSrv, kXProbeScoreUav, 1, 1);
-        list_->ResourceBarrier(1, &sums);
+        uav_barrier(probe_sums_.Get());
         x_dispatch(cs_probe_score_.Get(), &c, kXProbeScoreSrv, kXProbeScoreUav, (tw + 7) / 8, (th + 7) / 8);
-        auto to_copy = transition_barrier(probe_sums_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        list_->ResourceBarrier(1, &to_copy);
-        list_->CopyBufferRegion(probe_readback_.Get(), UINT64(frame_index_) * 64, probe_sums_.Get(), 0, 64);
+        read_later(probe_readback_.Get(), 64, probe_sums_.Get(), 0, 64);
         if (foot) transition(private_[kPProbeFoot], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        std::swap(to_copy.Transition.StateBefore, to_copy.Transition.StateAfter);
-        list_->ResourceBarrier(1, &to_copy);
         probe_pending_[frame_index_] = true;
         probe_pending_cand_[frame_index_] = cand;
         probe_pending_locked_[frame_index_] = locked;
@@ -2801,17 +2438,70 @@ std::string Renderer::hud_learn_report() const {
     return out;
 }
 
-bool Renderer::picture_motion() {
-    if (!private_[kPDepth].texture || !private_[kPBackbuffer].texture) return false;
-    return estimate_motion(private_[kPBackbuffer].format, false) > 0;
+// Black bars (black_bars.hpp): the slot as the passes are to see it. Without bars the slot itself; with them a copy of it whose
+// pictures have the size of the one between them, those of the back buffer's size marked to be cropped to it (convert).
+const SlotMeta& Renderer::between_bars(const Shared& shared, const SlotMeta& m, SlotMeta& inner) {
+    const auto& bb = m.tex[kBackbuffer];
+    const auto& d = m.tex[kDepth];
+    const auto near_to = [](double a, double b) { return std::fabs(a / b - 1.0) < 0.02; };
+    double aspect = 0;
+    if (!shared.settings.black_bars) aspect = double(bb.width) / bb.height;
+    else if (d.valid && d.ext_w && d.ext_h) {
+        const double depth = double(d.ext_w) / d.ext_h, dlss = shared.ngx.out_h ? double(shared.ngx.out_w) / shared.ngx.out_h : 0;
+        const double camera = std::fabs(double(m.camera.view_to_clip[5]) / m.camera.view_to_clip[0]);
+        // (the exact shape: the game's camera's, else DLSS's output's. A camera of another shape than its depth: not ours to say)
+        aspect = !m.camera.estimated ? (near_to(camera, depth) ? camera : double(bb.width) / bb.height) : near_to(dlss, depth) ? dlss : depth;
+    }
+    const PictureArea before = bars_.area(), p = bars_.update(bb.width, bb.height, aspect);
+    cropped_ = 0;
+    if (!(p == before) && (bars_.has_bars() || private_[kPWhole].texture)) {
+        // (every picture changes size: nothing kept of the frames before)
+        wait_idle();
+        ingested_ = previous_valid_ = ui_synth_last_ = false;
+        reset_hud_detection(); reset_share(); reset_still(); reset_layer_trust();
+        if (!bars_.has_bars()) retire(kPWhole);
+        char note[160];
+        std::snprintf(note, sizeof(note), "black bars: the game's picture is %ux%u at %u,%u of its %ux%u back buffer", p.w, p.h, p.x, p.y, bb.width, bb.height);
+        notes_.push_back(note);
+    }
+    if (!bars_.has_bars()) return m;
+    inner = m;
+    for (int k : {kBackbuffer, kHudless, kUi, kScene, kHudProbe, kViewmodel})
+        if (m.tex[k].width == bb.width && m.tex[k].height == bb.height) { inner.tex[k].width = p.w; inner.tex[k].height = p.h; cropped_ |= 1u << k; }
+    return inner;
+}
+
+// Whether there are bars at all (cs_bars), on the back buffer just taken in. Only where the shapes say there could be.
+void Renderer::look_for_bars(std::uint32_t w, std::uint32_t h) {
+    const PrivateId whole = bars_.has_bars() ? kPWhole : kPBackbuffer;
+    if (!bars_.due() || bars_pending_[frame_index_] || !private_[whole].texture) return;
+    if (!bars_readback_ && !(make_buffer(bars_counts_, 32, false) && make_buffer(bars_readback_, kRing * 32, true))) return;
+    const PictureArea p = bars_.place();
+    const bool rows = p.h < h;  // (above and below)
+    XConstants k{};
+    k.rect[0] = rows ? p.y : p.x; k.rect[1] = rows ? p.y + p.h : p.x + p.w; k.rect[2] = rows;
+    k.out_size[0] = w; k.out_size[1] = h;
+    // (black: up to a step and a half of 8 bits, 4 of 10 bits - PQ or not -, 0.04 nits in scRGB)
+    const DXGI_FORMAT f = private_[whole].format;
+    k.threshold = f == DXGI_FORMAT_R16G16B16A16_FLOAT ? 0.0005f : f == DXGI_FORMAT_R10G10B10A2_UNORM ? 4.5f / 1023.0f : 1.5f / 255.0f;
+    for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXBarsSrv + i, whole);
+    raw_uav(kXBarsUav + 0, bars_counts_.Get(), 8);
+    raw_uav(kXBarsUav + 1, bars_counts_.Get(), 8);
+    const std::uint32_t across = (rows ? w : h) / 4, deep = ((rows ? h : w) - (k.rect[1] - k.rect[0])) / 8;
+    x_dispatch(cs_bars_.Get(), &k, kXBarsSrv, kXBarsUav, (32 + deep + 7) / 8, (across + 7) / 8);
+    read_later(bars_readback_.Get(), 32, bars_counts_.Get(), 0, 32);
+    bars_pending_[frame_index_] = true; bars_id_[frame_index_] = bars_.id();
+    bars_strip_ = across * 8.0; bars_deep_ = double(across) * deep;
 }
 
 IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::function<void(const IngestedSource&)>& after_depth) {
     ++intake_seq_;  // (a game frame: its probe and its HUD detection paired by this - see drain_probes)
     IngestedSource out;
-    const auto& m = shared.slots[slot];
+    const auto& taken = shared.slots[slot];
+    if (!taken.tex[kBackbuffer].valid || !fence_game_) return out;
+    SlotMeta inner;
+    const auto& m = between_bars(shared, taken, inner);
     const auto& bb = m.tex[kBackbuffer];
-    if (!bb.valid || !fence_game_) return out;
     ID3D12Resource* sources[kTexCount]{};
     for (int k : {kBackbuffer, kHudless, kUi, kDepth, kMotion, kScene, kHudProbe, kMotionProbe, kViewmodel})
         if (m.tex[k].valid) sources[k] = shared_texture(slot, k, m.tex[k].generation);
@@ -2821,6 +2511,7 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
         const DXGI_FORMAT c0 = colour_format(static_cast<DXGI_FORMAT>(bb.format));
         const auto& d0 = m.tex[kDepth];
         if (!ensure_private(kPBackbuffer, bb.width, bb.height, c0) || !ensure_private(kPOutput, bb.width, bb.height, c0) ||
+            (bars_.has_bars() && !ensure_private(kPWhole, taken.tex[kBackbuffer].width, taken.tex[kBackbuffer].height, c0)) ||
             (sources[kDepth] && (!ensure_private(kPDepth, d0.width, d0.height, DXGI_FORMAT_R32_FLOAT) ||
                                  !ensure_private(kPMotion, d0.width, d0.height, DXGI_FORMAT_R16G16_FLOAT)))) {
             ++intakes_unallocated_;
@@ -2841,19 +2532,19 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
     // The HUD-less picture, once a frame: taken before the motion estimate where there is one, which then reads it - with no HUD in it
     // a still subtitle or crosshair does not vote for no motion over the scenery moving behind it
     bool hudless_taken = false, hudless_tried = false;
-    auto take_hudless = [&]() {
+    auto take_hudless = [&](bool written_later = false) {
         if (hudless_tried) return hudless_taken;
         hudless_tried = true;
         const auto& h = m.tex[kHudless];
         if (sources[kHudless] && h.width == bb.width && h.height == bb.height &&
             ensure_private(kPHudless, bb.width, bb.height, colour_format(static_cast<DXGI_FORMAT>(h.format)))) {
-            convert(sources[kHudless], static_cast<DXGI_FORMAT>(h.format), slot, kHudless, kPHudless, bb.width, bb.height);
+            if (!written_later) convert(sources[kHudless], static_cast<DXGI_FORMAT>(h.format), slot, kHudless, kPHudless, bb.width, bb.height);
             hudless_taken = true;
         }
         return hudless_taken;
     };
     bool colour_taken = false;  // (once: the estimate takes it first, and may then fail - see estimate_motion's -1)
-    auto take_colour = [&]() {
+    auto take_colour = [&](bool written_later = false) {
     if (colour_taken) return;
     colour_taken = true;
     ensure_private(kPBackbuffer, bb.width, bb.height, colour);
@@ -2886,7 +2577,9 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
             previous_from_hudless_ = last_had_hudless_;
         }
     }
-    convert(sources[kBackbuffer], static_cast<DXGI_FORMAT>(bb.format), slot, kBackbuffer, kPBackbuffer, bb.width, bb.height);
+    if (!written_later) convert(sources[kBackbuffer], static_cast<DXGI_FORMAT>(bb.format), slot, kBackbuffer, kPBackbuffer, bb.width, bb.height);
+    const auto& whole = taken.tex[kBackbuffer];
+    if (bars_.has_bars()) convert(sources[kBackbuffer], static_cast<DXGI_FORMAT>(bb.format), slot, kBackbuffer, kPWhole, whole.width, whole.height);
     };
 
     const auto& dp = m.tex[kDepth];
@@ -2904,7 +2597,7 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
                                   : ui_source == DXGI_FORMAT_R8G8B8A8_UNORM ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R16G16B16A16_FLOAT;
     // (set_ui_tag_hdr_skip, on by default since 2026-11-29: an 8-bit UI layer on an HDR picture - RE Requiem with DLSS frame generation in HDR tags
     // its UI in SDR values (white 0.72 stored) while it lays it at 0.54 in PQ: laid as stored, the menu came out far too bright,
-    // capture 5. With a HUD-less picture beside it the layer is taken from that one and the frame instead - cs_hudless_ui,
+    // capture 5. With a HUD-less picture beside it the layer is taken from that one and the frame instead - cs_hudless_split,
     // exact in the frame's own encoding)
     const DXGI_FORMAT bb_srv = srv_format(static_cast<DXGI_FORMAT>(bb.format)), ui_srv = srv_format(ui_source);
     const bool hdr_picture = bb_srv == DXGI_FORMAT_R10G10B10A2_UNORM || bb_srv == DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -2930,7 +2623,7 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
             take_colour();
             const PartialMotion game{{shared.motion_clear_x, shared.motion_clear_y}, {shared.motion_scale_x, shared.motion_scale_y}};
             const bool clean = take_hudless();
-            if (estimate_motion(clean ? private_[kPHudless].format : colour, true, &game, clean ? kPHudless : kPBackbuffer) >= 0) {
+            if (estimate_motion(clean ? private_[kPHudless].format : colour, &game, clean ? kPHudless : kPBackbuffer) >= 0) {
                 out.has_motion = true;
                 own_motion_ = true;  // (its confidence: what XPAR's own is trusted on, and what the game drew)
                 partial_motion_ = true;
@@ -2956,7 +2649,7 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
             take_colour();
             // (-1: its textures could not be made, nothing written - the frame without motion, not with what was there before)
             const bool clean = take_hudless();
-            if (estimate_motion(clean ? private_[kPHudless].format : colour, true, nullptr, clean ? kPHudless : kPBackbuffer) >= 0) {
+            if (estimate_motion(clean ? private_[kPHudless].format : colour, nullptr, clean ? kPHudless : kPBackbuffer) >= 0) {
                 out.has_motion = true;
                 out.motion_estimated = true;
                 own_motion_ = true;
@@ -2980,13 +2673,26 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
 
     out.color_w = bb.width; out.color_h = bb.height;
     out.color_rect = {0, 0, bb.width, bb.height};
-    take_colour();
+    // (its coverage kept from the frame before - cs_hudless_split's flag 1 - only when that one made it, at this size)
+    // (in 8 bits when the picture is kept in 8 bits - SDR: its colour, premultiplied, is at most the frame's own value, and
+    // laid back over the HUD-less picture it is the frame again within a step of it - half the memory and the warp's reads.
+    // HDR - 10-bit PQ, scRGB - in half floats)
+    const DXGI_FORMAT synth_format = colour == DXGI_FORMAT_R8G8B8A8_UNORM ? DXGI_FORMAT_R8G8B8A8_UNORM
+                                                                                                             : DXGI_FORMAT_R16G16B16A16_FLOAT;
+    const Private& ui_prev = private_[kPUi];
+    const bool ui_before = ui_synth_last_ && ui_prev.texture && ui_prev.width == bb.width && ui_prev.height == bb.height &&
+                           ui_prev.format == synth_format;
+    ui_synth_last_ = false;
+    // (E072: made straight from the game's two shared pictures, which are written into the presenter's own on the way - not copied first)
+    const bool split = hudless_beside && !out.has_ui && ui_from_hudless_ && ensure_private(kPUi, bb.width, bb.height, synth_format);
+    take_colour(split);
 
     // The HUD-less picture in its own format where that holds its values exactly (colour_format: 8-bit, 10-bit HDR10, R11G11B10
-    // as they are; half-float - scRGB - as it is): only its colour is read (cs_hudless_*, the warp, cs_gen_unui, the
+    // as they are; half-float - scRGB - as it is): only its colour is read (cs_hudless_*, the warp, the
     // history). Half-float for every game before 2026-10-20: 64 MB at 4K for an 8-bit picture.
-    if (take_hudless()) out.has_hudless = true;
-    // A HUD-less picture without a UI layer: the layer taken from the two (see cs_hudless_ui) - split as a game that sends both
+    if (take_hudless(split)) out.has_hudless = true;
+    else if (split) convert(sources[kBackbuffer], static_cast<DXGI_FORMAT>(bb.format), slot, kBackbuffer, kPBackbuffer, bb.width, bb.height);  // (its texture could not be made)
+    // A HUD-less picture without a UI layer: the layer taken from the two (see cs_hudless_split) - split as a game that sends both
     // A UI layer with its colour and no HUD-less picture: the scenery under it taken out of the frame (cs_layer_unblend), into
     // the HUD-less picture's texture - not reported as one (the HUD stays the layer's, held where it lets too little through)
     // (in the picture's own format where that is 8 or 10 bits: the scenery comes out within range there - cs_layer_unblend's
@@ -2999,87 +2705,74 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
         ensure_private(kPHudless, bb.width, bb.height, scene_format)) {
         XConstants u{};
         u.out_size[0] = bb.width; u.out_size[1] = bb.height;
-        u.flags = (blend_linear_ ? 1u : 0u) | (layer_linear_ ? 2u : 0u) | (unblend_exact_ ? 4u : 0u);
+        u.flags = (blend_linear_ ? 1u : 0u) | (layer_linear_ ? 2u : 0u);
         for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXUnblendSrv + i, kPUi);
         set_x_srv(kXUnblendSrv + 0, kPBackbuffer);
         set_x_uav(kXUnblendUav + 0, kPHudless);
-        D3D12_UNORDERED_ACCESS_VIEW_DESC raw{};
-        raw.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; raw.Format = DXGI_FORMAT_R32_TYPELESS;
-        raw.Buffer.NumElements = 8; raw.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-        device_->CreateUnorderedAccessView(seam_counts_.Get(), nullptr, &raw, cpu(kXUnblendUav + 1));
-        D3D12_RESOURCE_BARRIER counts{}; counts.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; counts.UAV.pResource = seam_counts_.Get();
+        raw_uav(kXUnblendUav + 1, seam_counts_.Get(), 8);
         const bool sum = !seam_pending_[frame_index_];
         if (sum) {
             x_dispatch(cs_layer_seam_clear_.Get(), &u, kXUnblendSrv, kXUnblendUav, 1, 1);
-            list_->ResourceBarrier(1, &counts);
+            uav_barrier(seam_counts_.Get());
         }
         transition(private_[kPHudless], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         x_dispatch(cs_layer_unblend_.Get(), &u, kXUnblendSrv, kXUnblendUav, (bb.width + 7) / 8, (bb.height + 7) / 8);
         transition(private_[kPHudless], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         if (sum) {
-            auto to_copy = transition_barrier(seam_counts_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-            list_->ResourceBarrier(1, &to_copy);
-            list_->CopyBufferRegion(seam_readback_.Get(), UINT64(frame_index_) * 32, seam_counts_.Get(), 0, 32);
-            std::swap(to_copy.Transition.StateBefore, to_copy.Transition.StateAfter);
-            list_->ResourceBarrier(1, &to_copy);
+            read_later(seam_readback_.Get(), 32, seam_counts_.Get(), 0, 32);
             seam_pending_[frame_index_] = true;
         }
         out.scene_derived = layer_fits_;  // (measured above in any case - see layer_fits_)
     }
-    // (its coverage kept from the frame before - cs_hudless_ui's flag 1 - only when that one made it, at this size)
-    // (in 8 bits when the picture is kept in 8 bits - SDR: its colour, premultiplied, is at most the frame's own value, and
-    // laid back over the HUD-less picture it is the frame again within a step of it - half the memory and the warp's reads.
-    // HDR - 10-bit PQ, scRGB - in half floats)
-    const DXGI_FORMAT synth_format = private_[kPBackbuffer].format == DXGI_FORMAT_R8G8B8A8_UNORM ? DXGI_FORMAT_R8G8B8A8_UNORM
-                                                                                                             : DXGI_FORMAT_R16G16B16A16_FLOAT;
-    const Private& ui_prev = private_[kPUi];
-    const bool ui_before = ui_synth_last_ && ui_prev.texture && ui_prev.width == bb.width && ui_prev.height == bb.height &&
-                           ui_prev.format == synth_format;
-    ui_synth_last_ = false;
-    if (out.has_hudless && !out.has_ui && ui_from_hudless_ && private_[kPBackbuffer].texture &&
-        ensure_private(kPUi, bb.width, bb.height, synth_format)) {
+    if (split && out.has_hudless) {
         XConstants h{};
         h.out_size[0] = bb.width; h.out_size[1] = bb.height;
-        // (flag 8: the HUD-less picture in R11G11B10_FLOAT - Cyberpunk in HDR, dev/PLAN_hdr_hudless.md: differences within its
-        // rounding are none - see cs_hudless_ui)
+        // (flag 8: the HUD-less picture in R11G11B10_FLOAT - Cyberpunk in HDR: differences within its
+        // rounding are none - see cs_hudless_split)
         const bool hudless_float = static_cast<DXGI_FORMAT>(m.tex[kHudless].format) == DXGI_FORMAT_R11G11B10_FLOAT;
-        h.flags = (ui_before ? 1u : 0u) | (hud_keep_check_ ? 2u : 0u) | (hudless_float ? 8u : 0u);
-        D3D12_UNORDERED_ACCESS_VIEW_DESC raw{};
-        raw.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; raw.Format = DXGI_FORMAT_R32_TYPELESS;
-        raw.Buffer.NumElements = 12; raw.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-        for (UINT i = 0; i < kXSrvCount; ++i) { set_x_srv(kXHudUiSrv + i, kPHudless); set_x_srv(kXHudKeepSrv + i, kPHudless); }
-        set_x_srv(kXHudUiSrv + 0, kPBackbuffer); set_x_srv(kXHudKeepSrv + 0, kPBackbuffer);
-        set_x_srv(kXHudKeepSrv + 2, kPUi);
-        set_x_uav(kXHudUiUav + 0, kPUi); set_x_uav(kXHudKeepUav + 0, kPHudless);
-        device_->CreateUnorderedAccessView(marking_counts_.Get(), nullptr, &raw, cpu(kXHudUiUav + 1));
-        device_->CreateUnorderedAccessView(marking_counts_.Get(), nullptr, &raw, cpu(kXHudKeepUav + 1));
-        D3D12_RESOURCE_BARRIER counts{}; counts.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; counts.UAV.pResource = marking_counts_.Get();
+        h.flags = (ui_before ? 1u : 0u) | (hudless_float ? 8u : 0u);
+        D3D12_SHADER_RESOURCE_VIEW_DESC counted{};
+        counted.ViewDimension = D3D12_SRV_DIMENSION_BUFFER; counted.Format = DXGI_FORMAT_R32_TYPELESS;
+        counted.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        counted.Buffer.NumElements = 12; counted.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+        for (const UINT t : {kXHudTakeSrv, kXHudSplitSrv})
+            for (UINT i = 0; i < kXSrvCount; ++i) {
+                const int k = i ? kHudless : kBackbuffer;
+                set_x_srv(t + i, sources[k], static_cast<DXGI_FORMAT>(m.tex[k].format));
+            }
+        device_->CreateShaderResourceView(marking_counts_.Get(), &counted, cpu(kXHudSplitSrv + 3));
+        set_x_uav(kXHudTakeUav + 0, kPBackbuffer);
+        raw_uav(kXHudTakeUav + 1, marking_counts_.Get(), 12);
+        set_x_uav(kXHudSplitUav + 0, kPUi); set_x_uav(kXHudSplitUav + 1, kPHudless);
+        for (int i = 0; i < 2; ++i)  // (where the picture starts between black bars, in each: read from the game's own, uncropped)
+            if (cropped_ >> (i ? kHudless : kBackbuffer) & 1u) { h.rect[i * 2] = bars_.area().x; h.rect[i * 2 + 1] = bars_.area().y; }
         h.threshold = 3.0f / 255.0f;  // (the count: as cs_hudless_score's)
-        x_dispatch(cs_hudless_clear_.Get(), &h, kXHudUiSrv, kXHudUiUav, 1, 1);
-        list_->ResourceBarrier(1, &counts);
-        x_dispatch(cs_hudless_count_.Get(), &h, kXHudUiSrv, kXHudUiUav, (bb.width + 7) / 8, (bb.height + 7) / 8);
-        list_->ResourceBarrier(1, &counts);
-        x_dispatch(cs_hudless_trust_.Get(), &h, kXHudUiSrv, kXHudUiUav, 1, 1);
-        list_->ResourceBarrier(1, &counts);
+        x_dispatch(cs_hudless_clear_.Get(), &h, kXHudTakeSrv, kXHudTakeUav, 1, 1);
+        uav_barrier(marking_counts_.Get());
+        transition(private_[kPBackbuffer], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        x_dispatch(cs_hudless_take_.Get(), &h, kXHudTakeSrv, kXHudTakeUav, (bb.width + 7) / 8, (bb.height + 7) / 8);
+        transition(private_[kPBackbuffer], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        uav_barrier(marking_counts_.Get());
+        x_dispatch(cs_hudless_trust_.Get(), &h, kXHudTakeSrv, kXHudTakeUav, 1, 1);
+        auto counted_now = transition_barrier(marking_counts_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        list_->ResourceBarrier(1, &counted_now);
         h.threshold = 1.5f / 255.0f;
         transition(private_[kPUi], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        x_dispatch(cs_hudless_ui_.Get(), &h, kXHudUiSrv, kXHudUiUav, (bb.width + 7) / 8, (bb.height + 7) / 8);
-        transition(private_[kPUi], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         transition(private_[kPHudless], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        x_dispatch(cs_hudless_keep_.Get(), &h, kXHudKeepSrv, kXHudKeepUav, (bb.width + 7) / 8, (bb.height + 7) / 8);
+        x_dispatch(cs_hudless_split_.Get(), &h, kXHudSplitSrv, kXHudSplitUav, (bb.width + 7) / 8, (bb.height + 7) / 8);
+        transition(private_[kPUi], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         transition(private_[kPHudless], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        std::swap(counted_now.Transition.StateBefore, counted_now.Transition.StateAfter);
+        list_->ResourceBarrier(1, &counted_now);
         out.has_ui = true;
         out.ui_from_hudless = true;
         if (!marking_pending_[frame_index_]) {  // (only to tell: the log)
-            auto to_copy = transition_barrier(marking_counts_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-            list_->ResourceBarrier(1, &to_copy);
-            list_->CopyBufferRegion(marking_readback_.Get(), UINT64(frame_index_) * 16, marking_counts_.Get(), 28, 16);
-            std::swap(to_copy.Transition.StateBefore, to_copy.Transition.StateAfter);
-            list_->ResourceBarrier(1, &to_copy);
+            read_later(marking_readback_.Get(), 16, marking_counts_.Get(), 28, 16);
             marking_pending_[frame_index_] = true;
         }
         ui_synth_last_ = true;
     }
+    look_for_bars(taken.tex[kBackbuffer].width, taken.tex[kBackbuffer].height);  // (once the frame is the presenter's own, whichever pass took it)
     const auto& pb = m.tex[kHudProbe];
     if (sources[kHudProbe] && m.hud_candidate && pb.width == bb.width && pb.height == bb.height &&
         ensure_private(kPProbe, bb.width, bb.height, DXGI_FORMAT_R8_UNORM)) {
@@ -3115,33 +2808,28 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
     return out;
 }
 
-LatewarpInputs Renderer::latewarp_inputs(const IngestedSource& src, bool use_ui_tags, bool for_latewarp) {
+LatewarpInputs Renderer::latewarp_inputs(const IngestedSource& src, bool use_ui_tags) {
     LatewarpInputs in;
     const bool split = use_ui_tags && src.has_hudless && src.has_ui;
     in.backbuffer = private_[kPBackbuffer].texture.Get();
     in.hudless = split ? private_[kPHudless].texture.Get() : in.backbuffer;
-    // Latewarp always takes a UI layer: an empty one (zero-initialised, 8-bit, screen size) for games without - only
-    // while Latewarp is the engine (32 MB at 4K).
-    if (for_latewarp && !split && private_[kPBackbuffer].texture)
+    // Latewarp always takes a UI layer: an empty one (zero-initialised, 8-bit, screen size) for games without
+    // (32 MB at 4K).
+    if (!split && private_[kPBackbuffer].texture)
         ensure_private(kPZeroUi, private_[kPBackbuffer].width, private_[kPBackbuffer].height, DXGI_FORMAT_R8G8B8A8_UNORM);
-    else if (!for_latewarp && private_[kPZeroUi].texture) {
-        retire(kPZeroUi);
-    }
     in.ui = split ? private_[kPUi].texture.Get() : private_[kPZeroUi].texture.Get();
     in.depth = private_[kPDepth].texture.Get();
     in.motion = private_[kPMotion].texture.Get();
     in.output = private_[kPOutput].texture.Get();
     in.color_rect = src.color_rect;
     in.depth_rect = src.depth_rect;
-    if (for_latewarp) {
-        if (in.backbuffer) transition(private_[kPBackbuffer], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        if (split && private_[kPHudless].texture) transition(private_[kPHudless], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        if (split && private_[kPUi].texture) transition(private_[kPUi], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        else if (!split && private_[kPZeroUi].texture) transition(private_[kPZeroUi], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        if (in.depth) transition(private_[kPDepth], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        if (in.motion) transition(private_[kPMotion], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        if (src.has_viewmodel && private_[kPVmCover].texture) transition(private_[kPVmCover], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    }
+    if (in.backbuffer) transition(private_[kPBackbuffer], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    if (split && private_[kPHudless].texture) transition(private_[kPHudless], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    if (split && private_[kPUi].texture) transition(private_[kPUi], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    else if (!split && private_[kPZeroUi].texture) transition(private_[kPZeroUi], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    if (in.depth) transition(private_[kPDepth], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    if (in.motion) transition(private_[kPMotion], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    if (src.has_viewmodel && private_[kPVmCover].texture) transition(private_[kPVmCover], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     if (in.output) transition(private_[kPOutput], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     return in;
 }
@@ -3188,6 +2876,44 @@ void Renderer::release_filled() {
     if (fill_.allocated()) fill_.release([this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
 }
 
+bool Renderer::find_objects(const IngestedSource& src, const float clip_to_prev_clip[16], double mv_x, double mv_y, double interval_ratio, bool depth_inverted, bool cut) {
+    if (!src.valid || !src.has_viewmodel || !src.has_hudless || !src.has_ui || !src.has_depth || !src.has_motion || !viewmodel_cover_mask(src)) { forget_objects(); return false; }
+    for (const PrivateId id : {kPHudless, kPBackbuffer, kPDepth, kPMotion, kPVmCover}) transition(private_[id], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    ObjectMotion::Frame f;
+    f.hudless = filled_ ? fill_.hudless() : private_[kPHudless].texture.Get();
+    f.depth = filled_ ? fill_.depth() : private_[kPDepth].texture.Get();
+    f.frame = private_[kPBackbuffer].texture.Get();
+    f.motion = private_[kPMotion].texture.Get(); f.cover = private_[kPVmCover].texture.Get();
+    const Rect2& r = src.depth_rect;
+    const std::uint32_t rect[4] = {r.x, r.y, r.w, r.h};
+    std::memcpy(f.depth_rect, rect, sizeof(rect));
+    std::memcpy(f.clip_to_prev, clip_to_prev_clip, sizeof(f.clip_to_prev));
+    f.mv_scale[0] = float(mv_x); f.mv_scale[1] = float(mv_y); f.interval_ratio = float(interval_ratio);
+    f.depth_inverted = depth_inverted;
+    f.cut = cut;
+    const bool ok = objects_.find(device_.Get(), list_.Get(), f, [](const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, ObjectMotion::shaders()); },
+                                  [this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
+    ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
+    list_->SetDescriptorHeaps(1, heaps);  // (it has its own)
+    if (!ok) { forget_objects(); return false; }
+    objects_in_[0] = f.hudless; objects_in_[1] = f.depth; objects_in_[2] = f.frame; objects_in_[3] = f.cover;
+    return ok;
+}
+bool Renderer::carry_objects(LatewarpInputs& in, double t) {
+    // (only in place of the very textures it was found in)
+    if (in.hudless != (filled_ ? fill_.hudless() : private_[kPHudless].texture.Get()) || in.depth != (filled_ ? fill_.depth() : private_[kPDepth].texture.Get()) ||
+        in.backbuffer != private_[kPBackbuffer].texture.Get() || in.hudless != objects_in_[0].Get() || in.depth != objects_in_[1].Get() || in.backbuffer != objects_in_[2].Get() ||
+        private_[kPVmCover].texture != objects_in_[3] || !objects_.carry(list_.Get(), float(t))) return false;
+    in.hudless = objects_.hudless(); in.backbuffer = objects_.frame(); in.depth = objects_.depth();
+    ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
+    list_->SetDescriptorHeaps(1, heaps);
+    return true;
+}
+void Renderer::release_objects() {
+    for (auto& t : objects_in_) t.Reset();
+    if (objects_.allocated()) objects_.release([this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
+}
+
 void Renderer::submit_work(bool continuation) {
     if (timestamps_) {
         list_->EndQuery(timestamps_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, frame_index_ * 2 + 1);
@@ -3203,9 +2929,10 @@ void Renderer::submit_work(bool continuation) {
     continuation_slot_[frame_index_] = continuation;
 }
 
-void Renderer::skip_frame() {
+void Renderer::skip_frame(bool recorded) {
     intake_slot_[frame_index_] = false;
     skipped_slot_[frame_index_] = true;
+    if (!recorded) { list_->Close(); return; }  // (the slot keeps the fence value it had: long complete)
     execute();
     signal();
 }
@@ -3218,7 +2945,16 @@ void Renderer::finish_frame(bool warped, int marker, bool newest) {
     const auto to_rt = transition_barrier(back.Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
     list_->ResourceBarrier(1, &to_rt);
     auto rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart(); rtv.ptr += SIZE_T(index) * rtv_size_;
-    const PrivateId source = warped ? kPOutput : kPBackbuffer;
+    PrivateId source = warped ? kPOutput : kPBackbuffer;
+    if (bars_.has_bars() && private_[kPWhole].texture && private_[source].texture) {  // (laid back into the frame as the game made it, bars and all)
+        transition(private_[source], D3D12_RESOURCE_STATE_COPY_SOURCE);
+        transition(private_[kPWhole], D3D12_RESOURCE_STATE_COPY_DEST);
+        const D3D12_TEXTURE_COPY_LOCATION to{private_[kPWhole].texture.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}},
+                                          from{private_[source].texture.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
+        list_->CopyTextureRegion(&to, bars_.area().x, bars_.area().y, 0, &from, nullptr);
+        transition(private_[source], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        source = kPWhole;
+    }
     if (private_[source].texture) {
         transition(private_[source], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
@@ -3353,6 +3089,7 @@ void Renderer::release_stash() {
 }
 
 std::string Renderer::memory_report() {
+    static_assert(std::size(kPrivNames) == kPCount, "a name for every PrivateId");
     const char* const* kNames = kPrivNames;
     struct Item { std::string name; double mb; };
     std::vector<Item> items;
@@ -3393,7 +3130,7 @@ std::string Renderer::memory_report() {
 
 const Renderer::PrivateId Renderer::kCapture[] = {kPBackbuffer, kPOutput, kPScene, kPDepth, kPMotion, kPObject, kPMask, kPHudScore, kPWorld, kPCount,
                                        kPStashColor, kPStashDepth, kPStashMotion, kPFlowB, kPStashHudless, kPStash2Color, kPStash2Hudless,
-                                       kPStash2Depth, kPStash2Motion, kPHudless, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPUi, kPCount, kPCount, kPCount, kPCount, kPCount, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPRetCells, kPCount, kPCount, kPCount, kPCount, kPPrevious};
+                                       kPStash2Depth, kPStash2Motion, kPHudless, kPCount, kPCount, kPCount, kPVmCover, kPCount, kPCount, kPUi, kPCount, kPCount, kPCount, kPCount, kPCount, kPHudLearned, kPHudTiles, kPHudKind, kPShare, kPRetEncl, kPAttached, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPCount, kPRetCells, kPCount, kPCount, kPCount, kPCount, kPPrevious};
 
 bool Renderer::read_back(int which, std::vector<std::uint16_t>& pixels, std::uint32_t& w, std::uint32_t& h) {
     // (kPCount: a number no longer in use - the others keep theirs)
@@ -3509,64 +3246,6 @@ bool Renderer::read_back(int which, std::vector<std::uint16_t>& pixels, std::uin
 
 bool Renderer::read_back_previous(std::vector<std::uint16_t>& pixels, std::uint32_t& w, std::uint32_t& h) {
     return read_back(52, pixels, w, h);
-}
-
-bool Renderer::write_back(int which, const std::vector<std::uint16_t>& pixels, std::uint32_t w, std::uint32_t h) {
-    if (which < 0 || which >= int(std::size(kCapture)) || kCapture[which] == kPCount || pixels.size() < std::size_t(w) * h * 4) return false;
-    auto& p = private_[kCapture[which]];
-    if (!p.texture) return false;
-    const auto desc = p.texture->GetDesc();
-    if (desc.Width != w || desc.Height != h) return false;
-    auto from_half = [](std::uint16_t v) {
-        const std::uint32_t sign = (v & 0x8000u) << 16, e = (v >> 10) & 0x1F, m = v & 0x3FF;
-        float f;
-        if (e == 0) f = std::ldexp(float(m), -24);
-        else if (e == 31) f = 65504.0f;
-        else f = std::ldexp(1.0f + float(m) / 1024.0f, int(e) - 15);
-        return sign ? -f : f;
-    };
-    auto unorm = [](float f, float scale) { return std::uint32_t(std::clamp(f, 0.0f, 1.0f) * scale + 0.5f); };
-    UINT bpp = 0;
-    switch (desc.Format) {
-        case DXGI_FORMAT_R8_UNORM: bpp = 1; break;
-        case DXGI_FORMAT_R16_UNORM: bpp = 2; break;
-        case DXGI_FORMAT_R16G16B16A16_UNORM: case DXGI_FORMAT_R16G16B16A16_FLOAT: bpp = 8; break;
-        default: return false;
-    }
-    // (recorded on the frame's list, between begin_frame and finish_frame - the upload buffer kept to the end, development only)
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
-    UINT64 total = 0;
-    device_->GetCopyableFootprints(&desc, 0, 1, 0, &fp, nullptr, nullptr, &total);
-    D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_UPLOAD;
-    D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = total; bd.Height = 1;
-    bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    ComPtr<ID3D12Resource> buffer;
-    if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&buffer)))) return false;
-    std::uint8_t* mapped = nullptr;
-    if (FAILED(buffer->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) return false;
-    for (std::uint32_t y = 0; y < h; ++y) {
-        std::uint8_t* row = mapped + fp.Offset + std::size_t(y) * fp.Footprint.RowPitch;
-        const std::uint16_t* in = &pixels[std::size_t(y) * w * 4];
-        for (std::uint32_t x = 0; x < w; ++x) {
-            const std::uint16_t* px = in + std::size_t(x) * 4;
-            if (desc.Format == DXGI_FORMAT_R8_UNORM) row[x] = std::uint8_t(unorm(from_half(px[0]), 255.0f));
-            else if (desc.Format == DXGI_FORMAT_R16_UNORM) { const std::uint16_t v = std::uint16_t(unorm(from_half(px[0]), 65535.0f)); std::memcpy(row + std::size_t(x) * 2, &v, 2); }
-            else if (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) std::memcpy(row + std::size_t(x) * 8, px, 8);
-            else for (int k = 0; k < 4; ++k) { const std::uint16_t v = std::uint16_t(unorm(from_half(px[k]), 65535.0f)); std::memcpy(row + std::size_t(x) * 8 + k * 2, &v, 2); }
-        }
-    }
-    buffer->Unmap(0, nullptr);
-    const auto before = p.state;
-    transition(p, D3D12_RESOURCE_STATE_COPY_DEST);
-    D3D12_TEXTURE_COPY_LOCATION src{buffer.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
-    src.PlacedFootprint = fp;
-    D3D12_TEXTURE_COPY_LOCATION dst{p.texture.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
-    list_->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-    transition(p, before);
-    if (kCapture[which] == kPObject) object_valid_ = true;
-    static std::vector<ComPtr<ID3D12Resource>> kept;
-    kept.push_back(buffer);
-    return true;
 }
 
 // Sequence recording (development): the frame just taken in - its picture shrunk to about 1080 lines (R11G11B10), its depth

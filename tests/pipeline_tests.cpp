@@ -304,7 +304,9 @@ int main(int argc, char** argv) {
                 // frame keeps recording after the mid-frame flush.
                 std::vector<float> grid;
                 const int kGW = int(DW / 4), kGH = 36;  // every 4th render column: samples land on the 12 px bar
-                EXPECT(renderer.sample_motion(src, kGW, kGH, grid) && grid.size() == std::size_t(kGW) * kGH * 4, "motion samples read back");
+                const bool recorded = renderer.record_motion_samples(src, kGW, kGH);
+                renderer.flush_and_wait();
+                EXPECT(recorded && renderer.read_motion_samples(grid) && grid.size() == std::size_t(kGW) * kGH * 4, "motion samples read back");
                 double on_bar = 0, elsewhere = 0; int nb = 0, ne = 0;
                 for (int gy = 0; gy < kGH; ++gy)
                     for (int gx = 0; gx < kGW; ++gx) {
@@ -358,6 +360,14 @@ int main(int argc, char** argv) {
             const Renderer::GpuUsage u = renderer.take_gpu_usage();
             std::printf("refreshes with nothing new: %u skipped, %u drawn\n", u.skipped, u.warps);
             EXPECT(u.skipped == 3, "skipped refreshes are counted, not timed as drawn ones (%u)", u.skipped);
+            // (with nothing recorded, nothing is submitted at all: more of them than there are frame slots, then drawn ones)
+            renderer.take_submissions();
+            for (int i = 0; i < 12; ++i) { renderer.begin_frame(); renderer.skip_frame(false); }
+            EXPECT(renderer.take_submissions() == 0, "a refresh with nothing recorded is not submitted");
+            for (int i = 0; i < 12; ++i) { renderer.begin_frame(); renderer.finish_frame(false, 0); }
+            renderer.wait_idle();
+            const Renderer::GpuUsage v = renderer.take_gpu_usage();
+            EXPECT(v.skipped == 12 && v.warps >= 3, "refreshes not submitted are counted, and drawing goes on after them (%u, %u)", v.skipped, v.warps);
             EXPECT(renderer.device()->GetDeviceRemovedReason() == S_OK, "the device is fine after skipped refreshes");
         }
 
@@ -1137,6 +1147,20 @@ int main(int argc, char** argv) {
             EXPECT(hp_x0 > 0 && std::fabs(hp_x1 - hp_x0) < 2.0, "HUD taken from the HUD-less copy in one frame (%.1f -> %.1f)", hp_x0, hp_x1);
             EXPECT(std::fabs(hb_x1 - hb_x0) > 20.0, "the scene next to it warps (%.0f -> %.0f)", hb_x0, hb_x1);
             EXPECT(both_src.has_ui && !both_src.has_hudless, "with a HUD layer the HUD-less copy is dropped");
+        }
+        // (Q2) E072: a game that hands over its own HUD-less picture with every frame: the add-on's copy is not made after a while - and is
+        // again from the second frame without the game's on.
+        {
+            const auto valid = [&](int s) { const bool v = s >= 0 && sh.slots[s].tex[kHudless].valid; if (s >= 0) producer.shared()->slots[s].state = kFree; return v; };
+            hudless_copy = true;
+            with_hudless = true;
+            bool all = true;
+            for (int f = 0; f < 61; ++f) all = valid(publish(988 + f, 0.1f, 0, false, true)) && all;
+            with_hudless = false;
+            const bool first = valid(publish(1049, 0.1f, 0, false, true)), second = valid(publish(1050, 0.1f, 0, false, true));
+            hudless_copy = false;
+            EXPECT(all, "the game's own HUD-less picture is handed over");
+            EXPECT(!first && second, "the add-on's copy: left out while the game's came (%d), back after it (%d)", int(first), int(second));
         }
         // (R) The game's HUD layer checked against the upscaler's output: drawn over the finished picture, it is the HUD -
         // trusted, and a frame without it (the game hides its HUD) shows none: the patch there (a light that stays put)

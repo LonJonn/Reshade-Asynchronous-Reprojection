@@ -92,7 +92,6 @@ void LoopState::poll_renderer_notes_and_fit(double now) {
     vram.poll(now, notes.empty() ? nullptr : "texture change");
     sh.presenter.vram_pressure = vram.pressure_until >= now ? 1u : 0u;
     sh.presenter.vram_adapter_mb = float(vram.total_mb); sh.presenter.vram_adapter_size_mb = float(vram.size_mb);
-    sh.presenter.vram_own_mb = float(vram.own_mb); sh.presenter.vram_budget_mb = float(vram.budget_mb);
 }
 
 void LoopState::publish_periodic_status(const Settings& settings, bool warped, const HybridDecision& hybrid_decision, double now) {
@@ -135,8 +134,6 @@ void LoopState::publish_periodic_status(const Settings& settings, bool warped, c
         st.frame_interval_ms = float(g_app.model.frame_interval() * 1000.0);
         st.effective_prediction_ms = float(g_app.model.effective_prediction() * 1000.0);
         st.mv_scale_x = mv_scale.valid ? float(mv_scale.scale(0, source.depth_rect.w)) : 0.0f;
-        st.mv_scale_y = mv_scale.valid ? float(mv_scale.scale(1, source.depth_rect.h)) : 0.0f;
-        st.mv_fit_quality = float(mv_scale.quality);
         st.moving_fraction = float(mv_scale.moving_fraction);
         // What the presenter costs the GPU (shared with the game), every 10 s.
         // (the feature test changed: the lines now, for the time before the change - each block of lines one state alone)
@@ -206,7 +203,6 @@ void LoopState::publish_periodic_status(const Settings& settings, bool warped, c
         st.stick_gain_x = float(px.stick_gain); st.stick_gain_y = float(py.stick_gain);
         st.stick_power_x = float(px.stick_power); st.stick_power_y = float(py.stick_power);
         st.calibrated_x = px.fitted; st.calibrated_y = py.fitted;
-        st.frames_presented += stat_frames; st.sources_consumed += stat_sources;
         st.heartbeat_qpc = qpc_now();
         if (!session.latewarp_state.ready()) {}  // (said at the top of the loop)
         else if (!source.valid) set_status("Waiting for frames (need Streamline tags + camera constants)");
@@ -253,8 +249,11 @@ void LoopState::publish_periodic_status(const Settings& settings, bool warped, c
                     const auto& hk = sh.hooks;
                     if (sh.settings.frame_cap && hk.cap_reflex) logf("prevent GPU queueing: standing aside, the game's NVIDIA Reflex is on");
                     else if (sh.settings.frame_cap && hk.cap_gpu_bound)
-                        logf("prevent GPU queueing: the GPU is the limit - one frame queued at most (unless QueueLimit=0) | game %.1f fps | GPU done %.1f ms after the game's present | queued %.0f%%",
-                             hk.cap_game_fps, hk.cap_present_to_done_ms, hk.cap_queued_pct);
+                        logf("prevent GPU queueing: the GPU is the limit - one frame queued at most (unless QueueLimit=0) | game %.1f fps | GPU done %.1f ms after the game's present, %.1f ms after its frame start | held %.1f ms per frame | queued %.0f%%",
+                             hk.cap_game_fps, hk.cap_present_to_done_ms, hk.cap_start_to_done_ms, hk.cap_wait_ms, hk.cap_queued_pct);
+                    else if (hk.cap_active && !hk.cap_fps)
+                        logf("prevent GPU queueing: nothing queues | game %.1f fps | GPU done %.1f ms after the game's present, %.1f ms after its frame start",
+                             hk.cap_game_fps, hk.cap_present_to_done_ms, hk.cap_start_to_done_ms);
                     else if (hk.cap_active)
                         logf("prevent GPU queueing: game held to %.1f fps (now %.1f fps) | GPU done %.1f ms after the game's present, %.1f ms after its frame start | held %.1f ms per frame | queued %.0f%%",
                              hk.cap_fps, hk.cap_game_fps, hk.cap_present_to_done_ms, hk.cap_start_to_done_ms, hk.cap_wait_ms, hk.cap_queued_pct);

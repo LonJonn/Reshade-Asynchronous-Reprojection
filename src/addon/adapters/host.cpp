@@ -1,5 +1,6 @@
 #include "addon/adapters/host.hpp"
 #include "addon/frame_points.hpp"
+#include "addon/event_list.hpp"
 #include "addon/game_cost.hpp"
 #include "addon/adapters/plane_source.hpp"
 #include "addon/adapters/stalker2.hpp"
@@ -12,6 +13,7 @@
 #include "addon/input_feed.hpp"
 #include "addon/direct_camera.hpp"
 #include "addon/diag.hpp"
+#include "addon/pipeline_info.hpp"
 #include "addon/streamline_hooks.hpp"
 #include "addon/viewmodel_cover.hpp"
 #include "addon/viewmodel_cover12.hpp"
@@ -72,14 +74,24 @@ HudSink g_hud_sink;  // (the producer's entry point for kCapHud - addon.cpp)
 ViewmodelWanted g_vm_wanted;  // (kCapFirstPerson: reprojection on - automatic since E020 - and the producer's entry point - addon.cpp)
 ViewmodelSink g_vm_sink;
 FeedWanted g_feed_wanted;  // (kCapInputFeed: the panel's "Predictive view" - addon.cpp)
-const char* g_view_error = nullptr;  // (why the view turn's hooks are not in, if they were tried)
-bool g_feed_installed = false;  // (tried: the hook is installed once, the first time it is wanted)
-bool g_fg_mouse_tried = false;  // (kCapForegroundMouse: started once given; removed when no longer given and at shutdown)
-bool g_fg_mouse_running = false;
-const char* g_fg_mouse_error = "not started";
-bool g_direct_tried = false;  // (kCapDirectCamera: the engine's camera hooked once given - E030)
-bool g_direct_running = false;
-const char* g_direct_error = "not started";
+// The hooks an adapter puts into the game (AdapterDescriptor's install_ functions): each tried once, the first time it is wanted.
+struct Hook {
+    bool tried = false, running = false;
+    const char* error = "not started";  // (null: running)
+    bool start(const char* (*install)()) {  // (true: tried now)
+        if (tried || !install) return false;
+        tried = true;
+        error = install();
+        running = !error;
+        return true;
+    }
+};
+struct Hooks {
+    Hook input_feed;        // (kCapInputFeed)
+    Hook view_turn;         // (kCapViewTurn: with the input feed, if that is in)
+    Hook foreground_mouse;  // (kCapForegroundMouse: removed when no longer given)
+    Hook direct_camera;     // (kCapDirectCamera - E030)
+} g_hooks;  // (reset as a whole at shutdown: asked for again when ReShade loads the add-on again)
 Health::State g_logged_health = Health::kProbation;
 int g_match = -1;  // (table(): the adapter made for this game, whatever the switches say)
 // The state the events are told with (under g_mutex): the swap chain's back buffers, each blend state's kind and whether it
@@ -104,14 +116,7 @@ std::atomic<std::uint32_t> g_contexts_gen{1};  // (bumped when g_contexts is cle
 thread_local std::uint64_t tl_context = 0;
 thread_local ContextState* tl_state = nullptr;
 thread_local std::uint32_t tl_gen = 0;
-// (E030 switches, [FrameWarp] in ReShade.ini, read at init: AdapterFastEvents=0 passes every draw on with every target's
-// details, as before E030)
-bool g_fast_events = true;
-bool g_target_details = true;  // (the adapter's needs_target_details, or AdapterFastEvents=0 - set at init)
-bool g_discovery_aside_on = true, g_learn_aside_on = true;  // (HudDiscoveryAside=0, HudLearnAside=0: see hud_aside)
-// (E030 diagnostics, a frame: draws seen, passed on. Counted without a lock - lost counts between threads do not matter)
-std::atomic<std::uint32_t> g_draws_seen{0}, g_draws_passed{0};
-void bump(std::atomic<std::uint32_t>& n) { n.store(n.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
+bool g_target_details = true;  // (the adapter's needs_target_details - set at init)
 
 ContextState& context_state(std::uint64_t native) {
     const std::uint32_t gen = g_contexts_gen.load(std::memory_order_relaxed);
@@ -140,7 +145,7 @@ void call_core(void* arg) {
     c.first_person = c.event->kind == EventKind::kDraw && g_core.first_person(*c.event);
     // (E030: whether the context's draws can matter now - asked where that can change)
     if (c.context && (c.event->kind == EventKind::kBindTargets || c.event->kind == EventKind::kViewport))
-        c.context->matters.store(!g_fast_events || g_core.draws_matter(c.event->context), std::memory_order_relaxed);
+        c.context->matters.store(g_core.draws_matter(c.event->context), std::memory_order_relaxed);
 }
 bool guarded(void (*fn)(void*), void* arg) {
     __try {
@@ -284,19 +289,13 @@ void note_back_buffers(swapchain* chain) {
     for (uint32_t i = 0; i < chain->get_back_buffer_count(); ++i) g_back_buffers.insert(chain->get_back_buffer(i).handle);
 }
 
-Blend blend_of(const blend_desc& b) {
-    if (!b.blend_enable[0]) return Blend::kNone;
-    const blend_factor s = b.source_color_blend_factor[0], d = b.dest_color_blend_factor[0];
-    return (s == blend_factor::source_alpha || s == blend_factor::one) && d == blend_factor::one_minus_source_alpha ? Blend::kAlpha
-                                                                                                                    : Blend::kOther;
-}
 void on_init_pipeline(device*, pipeline_layout, uint32_t count, const pipeline_subobject* subobjects, pipeline p) {
     if (!p.handle) return;
     for (uint32_t i = 0; i < count; ++i)
         if (subobjects[i].type == pipeline_subobject_type::blend_state && subobjects[i].data) {
             const auto& b = *static_cast<const blend_desc*>(subobjects[i].data);
             std::lock_guard lock(g_mutex);
-            g_blend_states[p.handle] = {blend_of(b), b.render_target_write_mask[0] != 0};
+            g_blend_states[p.handle] = {static_cast<Blend>(blend_kind(b)), b.render_target_write_mask[0] != 0};
         }
 }
 void on_destroy_pipeline(device*, pipeline p) {
@@ -337,11 +336,9 @@ void on_viewports(command_list* cmd, uint32_t first, uint32_t count, const viewp
 void draw_event(command_list* cmd, const viewmodel_cover::Draw& draw) {
     if (!cmd) return;
     ContextState& c = context_state(cmd->get_native());
-    bump(g_draws_seen);
     // (E030: a draw on a context the adapter has no use for now - the 3D scene, shadows, post-processing - goes no further:
     // no lock, no event. GameAdapter::draws_matter, asked at the context's last bind or viewport)
     if (!c.matters.load(std::memory_order_relaxed)) return;
-    bump(g_draws_passed);
     AdapterEvent e = event_for(cmd, EventKind::kDraw);
     e.vertices = draw.count;
     e.pixel_shader = c.pixel_shader;
@@ -430,22 +427,11 @@ void plane_present(command_queue* queue) {
     was_in_use = in_use;
     logged_at = now;
 }
-// (E030) Every 600 presents, with diagnostics: how many of the game's draws reached the adapter.
-void draw_filter_present() {
-    static std::uint32_t presents = 0;
-    static std::uint64_t seen = 0, passed = 0;
-    seen += g_draws_seen.exchange(0, std::memory_order_relaxed);
-    passed += g_draws_passed.exchange(0, std::memory_order_relaxed);
-    if (++presents < 600) return;
-    char text[220];
-    std::snprintf(text, sizeof(text), "FrameWarp: game adapter draws over %u presents: %.0f a frame, %.0f passed on to it (%s)", presents,
-                  static_cast<double>(seen) / presents, static_cast<double>(passed) / presents,
-                  g_fast_events ? "the rest on contexts it has no use for - AdapterFastEvents=0 passes every one" : "every one: AdapterFastEvents=0");
-    diag_log(reshade::log::level::info, text);
-    presents = 0;
-    seen = passed = 0;
+void log_hook(const Hook& hook, const char* what, const char* done, const char* more = "") {
+    char text[200];
+    std::snprintf(text, sizeof(text), "FrameWarp: %s %s%s%s%s", what, hook.error ? "not " : "", done, hook.error ? ": " : more, hook.error ? hook.error : "");
+    diag_log(hook.error ? reshade::log::level::warning : reshade::log::level::info, text);
 }
-
 // The first explicit request installs the hooks. They verify the device
 // and rendering layout separately every time the respective path is used.
 void feed_present() {
@@ -463,20 +449,11 @@ void feed_present() {
     }
     input_feed::set_allowed(given);
     input_feed::set_view_allowed(view_given);
-    if (g_feed_installed || !install || !g_feed_wanted || !g_feed_wanted()) return;
-    g_feed_installed = true;
-    const char* error = install();
-    input_feed::set_install_error(error);
-    char text[200];
-    std::snprintf(text, sizeof(text), "FrameWarp: predictive view - the game's mouse reads %s%s", error ? "not observed: " : "observed",
-                  error ? error : "");
-    diag_log(error ? reshade::log::level::warning : reshade::log::level::info, text);
-    if (error || !install_view) return;
-    const char* view_error = install_view();
-    g_view_error = view_error;
-    std::snprintf(text, sizeof(text), "FrameWarp: view turn - the engine's camera %s%s", view_error ? "not hooked: " : "hooked",
-                  view_error ? view_error : "");
-    diag_log(view_error ? reshade::log::level::warning : reshade::log::level::info, text);
+    if (!install || g_hooks.input_feed.tried || !g_feed_wanted || !g_feed_wanted()) return;
+    g_hooks.input_feed.start(install);
+    input_feed::set_install_error(g_hooks.input_feed.error);
+    log_hook(g_hooks.input_feed, "predictive view - the game's mouse reads", "observed");
+    if (g_hooks.input_feed.running && g_hooks.view_turn.start(install_view)) log_hook(g_hooks.view_turn, "view turn - the engine's camera", "hooked");
 }
 
 // kCapForegroundMouse: the observer runs while the capability is given (the presenter decides whether to use what it sees); given
@@ -490,19 +467,13 @@ void foreground_mouse_present() {
         given = g_core.gives(kCapForegroundMouse);
         if (const AdapterDescriptor* d = g_core.descriptor()) { install = d->install_foreground_mouse; remove = d->remove_foreground_mouse; }
     }
-    if (given && !g_fg_mouse_tried && install) {
-        g_fg_mouse_tried = true;
-        g_fg_mouse_error = install();
-        g_fg_mouse_running = g_fg_mouse_error == nullptr;
-        char text[200];
-        std::snprintf(text, sizeof(text), "FrameWarp: foreground mouse - the game's raw mouse input %s%s",
-                      g_fg_mouse_error ? "not observed: " : "observed on its own thread (the presenter switches to it once proven)",
-                      g_fg_mouse_error ? g_fg_mouse_error : "");
-        diag_log(g_fg_mouse_error ? reshade::log::level::warning : reshade::log::level::info, text);
-    } else if (!given && g_fg_mouse_running && remove) {
+    Hook& hook = g_hooks.foreground_mouse;
+    if (given && hook.start(install)) {
+        log_hook(hook, "foreground mouse - the game's raw mouse input", "observed", " on its own thread (the presenter switches to it once proven)");
+    } else if (!given && hook.running && remove) {
         remove();
-        g_fg_mouse_running = false;
-        g_fg_mouse_error = "given up with the game adapter";
+        hook.running = false;
+        hook.error = "given up with the game adapter";
         diag_log(reshade::log::level::info, "FrameWarp: foreground mouse - observer removed (the game adapter no longer gives it)");
     }
 }
@@ -518,16 +489,9 @@ void direct_camera_present() {
         given = g_core.gives(kCapDirectCamera);
         if (const AdapterDescriptor* d = g_core.descriptor()) install = d->install_direct_camera;
     }
-    if (given && !g_direct_tried && install) {
-        g_direct_tried = true;
-        g_direct_error = install();
-        g_direct_running = g_direct_error == nullptr;
-        char text[200];
-        std::snprintf(text, sizeof(text), "FrameWarp: direct camera - the engine's camera %s%s",
-                      g_direct_error ? "not hooked: " : "hooked (sent with each frame once its layout is verified)", g_direct_error ? g_direct_error : "");
-        diag_log(g_direct_error ? reshade::log::level::warning : reshade::log::level::info, text);
-    }
-    direct_camera::set_allowed(given && g_direct_running);
+    Hook& hook = g_hooks.direct_camera;
+    if (given && hook.start(install)) log_hook(hook, "direct camera - the engine's camera", "hooked", " (sent with each frame once its layout is verified)");
+    direct_camera::set_allowed(given && hook.running);
 }
 
 // (registered after the add-on's own present event, so it runs before the add-on's ReShade present: what the adapter
@@ -547,7 +511,6 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
     e.kind = EventKind::kPresent;
     e.streamline_frame = streamline_current_frame();
     dispatch(e);
-    if (g_draw_events) draw_filter_present();
     {
         game_cost::Scope cost(game_cost::kWeaponPresent);  // (E028)
         viewmodel_present(queue, chain);
@@ -579,6 +542,14 @@ void on_init_swapchain(swapchain* chain, bool) {
     for (auto& [native, c] : g_contexts) c.matters.store(true, std::memory_order_relaxed);
 }
 
+using DrawEvents = EventList<FW_ON(init_pipeline, kResourceEvents, on_init_pipeline),
+    FW_ON(destroy_pipeline, kResourceEvents, on_destroy_pipeline), FW_ON(bind_pipeline, kAdapterEvents, on_bind_pipeline),
+    FW_ON(bind_render_targets_and_depth_stencil, kAdapterEvents, on_bind_targets), FW_ON(bind_viewports, kAdapterEvents, on_viewports),
+    FW_ON(draw, kAdapterEvents, on_draw), FW_ON(draw_indexed, kAdapterEvents, on_draw_indexed),
+    FW_ON(destroy_resource, kResourceEvents, on_destroy_resource)>;
+using PresentEvents = EventList<FW_ON(present, kPresentAdapter, on_present), FW_ON(init_swapchain, kOther, on_init_swapchain)>;
+using PlaneEvents = EventList<FW_ON(bind_render_targets_and_depth_stencil, kAdapterEvents, on_plane_bind),
+    FW_ON(begin_render_pass, kAdapterEvents, on_plane_pass), FW_ON(barrier, kAdapterEvents, on_plane_barrier)>;
 class ReShadeRegistrar final : public Registrar {
 public:
     void register_events() override {
@@ -586,42 +557,22 @@ public:
         if (!g_core.first_person_plane(g_plane_signal)) g_plane_signal = {};
         g_draw_events = needs_draw_events(g_core.enabled(), g_plane_signal.source);
         if (g_draw_events) {
-            reshade::register_event<reshade::addon_event::init_pipeline>(FW_TIMED(kResourceEvents, on_init_pipeline));
-            reshade::register_event<reshade::addon_event::destroy_pipeline>(FW_TIMED(kResourceEvents, on_destroy_pipeline));
-            reshade::register_event<reshade::addon_event::bind_pipeline>(FW_TIMED(kAdapterEvents, on_bind_pipeline));
-            reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kAdapterEvents, on_bind_targets));
-            reshade::register_event<reshade::addon_event::bind_viewports>(FW_TIMED(kAdapterEvents, on_viewports));
-            reshade::register_event<reshade::addon_event::draw>(FW_TIMED(kAdapterEvents, on_draw));
-            reshade::register_event<reshade::addon_event::draw_indexed>(FW_TIMED(kAdapterEvents, on_draw_indexed));
-            reshade::register_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy_resource));
+            DrawEvents::add();
         }
-        reshade::register_event<reshade::addon_event::present>(FW_TIMED(kPresentAdapter, on_present));
-        reshade::register_event<reshade::addon_event::init_swapchain>(FW_TIMED(kOther, on_init_swapchain));
+        PresentEvents::add();
         if (g_plane_signal.source == PlaneSignal::kTarget) {
-            reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kAdapterEvents, on_plane_bind));
-            reshade::register_event<reshade::addon_event::begin_render_pass>(FW_TIMED(kAdapterEvents, on_plane_pass));
-            reshade::register_event<reshade::addon_event::barrier>(FW_TIMED(kAdapterEvents, on_plane_barrier));
+            PlaneEvents::add();
         }
         g_registered = true;
     }
     void unregister_events() override {
         if (!g_registered) return;
         if (g_plane_signal.source == PlaneSignal::kTarget) {
-            reshade::unregister_event<reshade::addon_event::barrier>(FW_TIMED(kAdapterEvents, on_plane_barrier));
-            reshade::unregister_event<reshade::addon_event::begin_render_pass>(FW_TIMED(kAdapterEvents, on_plane_pass));
-            reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kAdapterEvents, on_plane_bind));
+            PlaneEvents::remove();
         }
-        reshade::unregister_event<reshade::addon_event::init_swapchain>(FW_TIMED(kOther, on_init_swapchain));
-        reshade::unregister_event<reshade::addon_event::present>(FW_TIMED(kPresentAdapter, on_present));
+        PresentEvents::remove();
         if (g_draw_events) {
-            reshade::unregister_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy_resource));
-            reshade::unregister_event<reshade::addon_event::draw_indexed>(FW_TIMED(kAdapterEvents, on_draw_indexed));
-            reshade::unregister_event<reshade::addon_event::draw>(FW_TIMED(kAdapterEvents, on_draw));
-            reshade::unregister_event<reshade::addon_event::bind_viewports>(FW_TIMED(kAdapterEvents, on_viewports));
-            reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kAdapterEvents, on_bind_targets));
-            reshade::unregister_event<reshade::addon_event::bind_pipeline>(FW_TIMED(kAdapterEvents, on_bind_pipeline));
-            reshade::unregister_event<reshade::addon_event::destroy_pipeline>(FW_TIMED(kResourceEvents, on_destroy_pipeline));
-            reshade::unregister_event<reshade::addon_event::init_pipeline>(FW_TIMED(kResourceEvents, on_init_pipeline));
+            DrawEvents::remove();
         }
         g_draw_events = false;
         g_registered = false;
@@ -639,19 +590,16 @@ void init(HudSink hud_sink, ViewmodelWanted viewmodel_wanted, ViewmodelSink view
     g_vm_sink = std::move(viewmodel_sink);
     g_feed_wanted = std::move(feed_wanted);
     g_logged_health = Health::kProbation;
-    g_fast_events = config("AdapterFastEvents") != "0";
-    g_discovery_aside_on = config("HudDiscoveryAside") != "0";
-    g_learn_aside_on = config("HudLearnAside") != "0";
     g_match = select_adapter(table(), game, {});
     if (g_match >= 0 && table()[g_match].set_first_person_signal) table()[g_match].set_first_person_signal(config("AdapterFirstPersonSignal"));
     g_core.init(table(), game, config, g_registrar);
-    g_target_details = !g_fast_events || g_core.needs_target_details();
+    g_target_details = g_core.needs_target_details();
     if (g_plane_signal.source != PlaneSignal::kNone) g_plane = std::make_unique<PlaneSource>(g_core, run_locked, g_vm_wanted);
     char text[200];
     if (g_core.active())
         std::snprintf(text, sizeof(text), "FrameWarp: game adapter %s (capabilities 0x%x, switched on 0x%x; draw events %s) - checking it before use",
                       g_core.name(), g_core.offered(), g_core.enabled(),
-                      !g_draw_events ? "not needed" : g_fast_events ? "on, fast" : "on, every one (AdapterFastEvents=0)");
+                      g_draw_events ? "on" : "not needed");
     else
         std::snprintf(text, sizeof(text), "FrameWarp: no game adapter for this game - nothing registered for one");
     diag_log(reshade::log::level::info, text);
@@ -660,14 +608,12 @@ void init(HudSink hud_sink, ViewmodelWanted viewmodel_wanted, ViewmodelSink view
 
 void shutdown() {
     std::lock_guard lock(g_mutex);
-    if (g_core.descriptor() && g_core.descriptor()->stop_probe) g_core.descriptor()->stop_probe();
-    if (g_core.descriptor() && g_core.descriptor()->remove_view_turn && (g_feed_installed || g_direct_running)) g_core.descriptor()->remove_view_turn();
+    const AdapterDescriptor* const d = g_core.descriptor();
+    if (d && d->stop_probe) d->stop_probe();
+    if (d && d->remove_view_turn && (g_hooks.input_feed.tried || g_hooks.direct_camera.running)) d->remove_view_turn();
     direct_camera::set_allowed(false);
-    g_direct_running = g_direct_tried = false;
-    g_direct_error = "not started";
-    if (g_core.descriptor() && g_core.descriptor()->remove_foreground_mouse && g_fg_mouse_running) g_core.descriptor()->remove_foreground_mouse();
-    g_fg_mouse_running = g_fg_mouse_tried = false;
-    g_fg_mouse_error = "not started";
+    if (d && d->remove_foreground_mouse && g_hooks.foreground_mouse.running) d->remove_foreground_mouse();
+    g_hooks = {};
     input_feed::set_view_allowed(false);
     input_feed::end_view();
     input_feed::set_shared(nullptr);
@@ -707,23 +653,14 @@ bool claims_back_buffer_hud(std::uint64_t resource) {
     return g_core.gives(kCapHud) && g_back_buffers.count(resource) != 0;
 }
 
-HudAside hud_aside() {
-    if (!g_registered) return {};  // (no adapter: no lock taken)
-    bool gives_hud;
-    {
-        std::lock_guard lock(g_mutex);
-        gives_hud = g_core.gives(kCapHud);
-    }
-    const HudAside now{gives_hud && g_discovery_aside_on, gives_hud && g_learn_aside_on};
-    static HudAside said{};
+bool hud_aside() {
+    if (!g_registered) return false;  // (no adapter: no lock taken)
+    const bool now = gives(kCapHud);
+    static bool said = false;
     static int changes = 0;
-    if ((now.discovery != said.discovery || now.learning != said.learning) && ++changes <= 40) {
-        char text[240];
-        std::snprintf(text, sizeof(text), "FrameWarp: game adapter %s the HUD - generic HUD discovery %s, HUD learning %s", gives_hud ? "gives" : "no longer gives",
-                      now.discovery ? "stands aside" : g_discovery_aside_on ? "runs" : "runs (HudDiscoveryAside=0)",
-                      now.learning ? "paused" : g_learn_aside_on ? "as set" : "as set (HudLearnAside=0)");
-        diag_log(reshade::log::level::info, text);
-    }
+    if (now != said && ++changes <= 40)
+        diag_log(reshade::log::level::info, now ? "FrameWarp: game adapter gives the HUD - generic HUD discovery stands aside, HUD learning paused"
+                                                : "FrameWarp: game adapter no longer gives the HUD - generic HUD discovery runs, HUD learning as set");
     said = now;
     return now;
 }
@@ -740,10 +677,10 @@ Status status() {
     s.first_health = g_core.first_health();
     s.offered = g_core.offered();
     s.enabled = g_core.enabled();
-    s.view_error = g_view_error;
-    s.fg_mouse_error = g_fg_mouse_error;
-    s.fg_mouse = g_fg_mouse_running ? mouse_observer::channel() : nullptr;
-    s.direct_error = g_direct_error;
+    s.view_error = g_hooks.view_turn.tried ? g_hooks.view_turn.error : nullptr;
+    s.fg_mouse_error = g_hooks.foreground_mouse.error;
+    s.fg_mouse = g_hooks.foreground_mouse.running ? mouse_observer::channel() : nullptr;
+    s.direct_error = g_hooks.direct_camera.error;
     return s;
 }
 

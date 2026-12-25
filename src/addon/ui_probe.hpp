@@ -12,6 +12,7 @@ namespace reshade::api { struct swapchain; }
 namespace fw::ui_probe {
 void init();
 void shutdown();
+void press();  // as the key does (the panel's timed captures)
 // Every present of the game's swapchain: the key, the frame boundaries, the file. immediate_native: Direct3D 11's immediate
 // context (0 for other APIs), to tell it from deferred contexts.
 void on_present(reshade::api::swapchain* chain, bool keys_on, std::uint64_t immediate_native);

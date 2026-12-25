@@ -27,7 +27,10 @@ int LoopState::handle_capture_keys(const Settings& settings) {
         return d;
     };
     const bool dump_now = source.valid && intake.slot < 0;
-    if (dump_down && !g_app.dump_was_down && !dump_stage) dump_requested = true;
+    static std::uint32_t presses = settings.capture_presses;  // (the panel's timed captures)
+    const bool timed = keys_on && presses != settings.capture_presses;
+    presses = settings.capture_presses;
+    if (((dump_down && !g_app.dump_was_down) || timed) && !dump_stage) dump_requested = true;
     if (dump_requested && dump_now) {
         dump_requested = false;
         renderer.stash_source(1, source.has_hudless);
@@ -58,12 +61,13 @@ int LoopState::handle_capture_keys(const Settings& settings) {
                                           std::pair{11, L"prev_depth"}, std::pair{12, L"prev_motion"}, std::pair{14, L"prev_hudless"},
                                           std::pair{15, L"prev2_frame"}, std::pair{16, L"prev2_hudless"}, std::pair{17, L"prev2_depth"},
                                           std::pair{18, L"prev2_motion"}, std::pair{19, L"hudless"},
-                                          std::pair{26, L"ui"},
+                                          std::pair{23, L"viewmodel"}, std::pair{26, L"ui"},
                                           std::pair{35, L"share"}}) {
             std::vector<std::uint16_t> px;
             std::uint32_t cw = 0, ch = 0;
             if (which == 2 && !source.has_scene) { logf("capture %d: no upscaler output this frame", n); continue; }
             if (which == 19 && !source.has_hudless) continue;
+            if (which == 23 && !source.has_viewmodel) continue;  // (the adapter's exact mask)
             if (which == 26 && !source.has_ui) continue;
             if (!renderer.read_back(which, px, cw, ch)) continue;
             const auto path = dir / (L"capture_" + std::to_wstring(n) + L"_" + name + L".f16");

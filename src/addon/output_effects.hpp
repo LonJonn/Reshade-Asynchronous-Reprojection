@@ -27,6 +27,4 @@ void prepare(Shared* sh, const std::wstring& framewarp_dir);
 void after_present(reshade::api::effect_runtime* runtime, Shared* sh, bool presenter_alive);
 // For the panel: the game's effects are switched off right now (the presenter draws them).
 bool game_effects_off();
-// For the panel: the depth feed runs from the old XPAR.fx (before 2.4) - the effects stay the game's until XPAR.addonfx is installed.
-bool old_feed_effect();
 }  // namespace fw::output_effects

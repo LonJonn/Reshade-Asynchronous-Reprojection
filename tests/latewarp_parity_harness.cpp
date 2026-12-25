@@ -775,7 +775,7 @@ private:
             to.pos = to.pos + to.right * pose.side + to.fwd * pose.ahead;
             Mat4 projection;
             std::memcpy(projection.data(), camera_.view_to_clip, sizeof(projection));
-            LatewarpInputs in = renderer_.latewarp_inputs(source_, st.use_ui_tags != 0, true);  // EDIT (main:3264)
+            LatewarpInputs in = renderer_.latewarp_inputs(source_, st.use_ui_tags != 0);  // EDIT (main:3264)
             in.depth_inverted = camera_.depth_inverted != 0;
             if (masked_) { in.no_warp_mask = renderer_.no_warp_mask(); in.mask_rect = source_.color_rect; }
             const double z = view_z_sign(camera_.view_to_clip);

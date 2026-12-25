@@ -40,7 +40,7 @@ std::mutex g_output_mutex;
 PendingOutput g_output;
 std::atomic<std::uint64_t> g_current_frame{0};
 std::atomic<std::int64_t> g_last_constants_qpc{0}, g_last_depth_qpc{0};
-std::atomic<int> g_constants_base{-1}, g_tag_base{-1};
+std::atomic<int> g_constants_base{-1};
 std::atomic<std::uint32_t> g_pcl_attempts{0};
 // Constants without a camera (matrices and vectors at sl::INVALID_FLOAT): the frame's camera is estimated by the presenter from the
 // motion vectors. What the constants still say waits here for the frame's tags: the vector scale is turned into pixels of the frame's
@@ -193,24 +193,17 @@ ID3D11DeviceContext* immediate_context(void* command_buffer) {
 
 // What XPAR takes a tag as (both APIs): kTexCount when not taken. Only the buffer types whose numbers are certain; UI colour was
 // identified from the logged list first. The upscaler's output (kSlScalingOutputColor) is handled apart (handle_tags).
-// (development key HudlessFloat - dev/PLAN_hdr_hudless.md: the HUD-less picture in R11G11B10_FLOAT taken too. Cyberpunk tags
-// it so with HDR on - refused, frame generation + HDR had no HUD layer and the HUD warped. On by default since 2026-11-29
-// (Cyberpunk HDR + FG, capture 28: the HUD held); HudlessFloat=0 refuses it as before. Read every 300 calls)
-bool hudless_float_on() {
-    static std::atomic<std::uint32_t> calls{0};
-    static std::atomic<bool> on{true};
-    if (calls.fetch_add(1, std::memory_order_relaxed) % 300 == 0) {
-        wchar_t v[4]{};
-        on.store(!(GetEnvironmentVariableW(L"FW_HUDLESS_FLOAT", v, 4) && v[0] == L'0'), std::memory_order_relaxed);
-    }
-    return on.load(std::memory_order_relaxed);
+// (the HUD-less picture in R11G11B10_FLOAT too: Cyberpunk tags it so with HDR on - refused, frame generation + HDR had no HUD layer)
+bool picture_wide(std::uint64_t width) {
+    const Shared* s = g_producer->shared();
+    return s && (width == s->backbuffer_width || (between_bars(*s) && width == s->presenter.picture_w));
 }
 Tex tag_kind(std::uint32_t type, DXGI_FORMAT format, std::uint64_t width) {
     if (type == kSlDepth && is_depth_format(format)) return kDepth;
     if (type == kSlMotionVectors) return kMotion;
-    if (type == kSlHudless && (is_rgba8(format) || (format == DXGI_FORMAT_R11G11B10_FLOAT && hudless_float_on()))) return kHudless;
+    if (type == kSlHudless && (is_rgba8(format) || format == DXGI_FORMAT_R11G11B10_FLOAT)) return kHudless;
     // E33 (UE StreamlineCore): UI colour + alpha from the UI hint extraction pass, full-res BGRA8.
-    if (type == kSlUiColorAlpha && is_rgba8(format) && g_producer->shared() && width == g_producer->shared()->backbuffer_width) return kUi;
+    if (type == kSlUiColorAlpha && is_rgba8(format) && picture_wide(width)) return kUi;
     return kTexCount;
 }
 
@@ -277,7 +270,7 @@ void handle_tags(std::uint64_t frame, const void* tags_ptr, std::uint32_t count,
         // The upscaler's output (the scene before post-processing and HUD): only when the HUD is to be found from it (opt-in) and the
         // game has no HUD layers; kept until DLSS has written it. Direct3D 12 only (copied after slEvaluateFeature on its list).
         if (type == kSlScalingOutputColor && api == 1 && g_producer->shared() && g_producer->shared()->settings.hud_from_scene &&
-            w == g_producer->shared()->backbuffer_width && s && s->tag_count[kSlHudless] == 0 && s->tag_count[kSlUiColorAlpha] == 0) {
+            picture_wide(w) && s && s->tag_count[kSlHudless] == 0 && s->tag_count[kSlUiColorAlpha] == 0) {
             std::lock_guard lock(g_output_mutex);
             g_output = {frame, static_cast<ID3D12Resource*>(native), state, {ext[0], ext[1], ext[2], ext[3]}};
             continue;
@@ -393,7 +386,7 @@ void try_hook_pcl() {
         if (reflex != 0 || !fn) return;
     }
     if (g_marker_hook.install(fn, reinterpret_cast<void*>(&hk_marker))) {
-        if (auto* s = stats()) { s->pcl_hooked = 1; s->hooks_installed |= 8; }
+        if (auto* s = stats()) s->hooks_installed |= 8;
     } else if (g_producer) {
         g_producer->set_message(("PCL marker hook: " + g_marker_hook.error()).c_str());
     }
@@ -409,22 +402,14 @@ const std::uint32_t kProbedFeatures[] = {0, 1, 2, 3, 4, 5, 6, 7, 1000, 1001, 100
 const int kProbedFeatureCount = 12;
 
 bool streamline_loaded() { return GetModuleHandleW(L"sl.interposer.dll") != nullptr; }
-bool streamline_camera_recent() {
+static bool within_a_second(std::int64_t last) {
     LARGE_INTEGER f; QueryPerformanceFrequency(&f);
-    const std::int64_t last = g_last_constants_qpc.load();
     return last && qpc_now() - last < f.QuadPart;
 }
-bool streamline_depth_recent() {
-    LARGE_INTEGER f; QueryPerformanceFrequency(&f);
-    const std::int64_t last = g_last_depth_qpc.load();
-    return last && qpc_now() - last < f.QuadPart;
-}
+bool streamline_camera_recent() { return within_a_second(g_last_constants_qpc.load()); }
+bool streamline_depth_recent() { return within_a_second(g_last_depth_qpc.load()); }
+bool streamline_no_camera_recent() { return within_a_second(g_last_no_camera_qpc.load()); }
 std::uint64_t streamline_current_frame() { return g_current_frame.load(); }
-bool streamline_no_camera_recent() {
-    LARGE_INTEGER f; QueryPerformanceFrequency(&f);
-    const std::int64_t last = g_last_no_camera_qpc.load();
-    return last && qpc_now() - last < f.QuadPart;
-}
 
 void probe_streamline_features() {
     HMODULE sl = GetModuleHandleW(L"sl.interposer.dll");

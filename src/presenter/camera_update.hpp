@@ -71,6 +71,24 @@ double latest_covered(double oldest, double newest, Outside&& outside) {
     return best;
 }
 
+// Balanced where the images are rendered with the view turned ahead (Settings::steady_balanced): a steady time behind the mouse, this share
+// of the way back to the camera of a mode with no look-ahead, and the views turned kSteadyLeadMs further than what is shown, which puts it
+// between the last two of them most of the time. Looking for the latest covered time instead moved the time all through a turn: uneven, and
+// 13 ms further behind (E075).
+constexpr double kSteadyShare = 0.65;
+constexpr float kSteadyLeadMs = 10;
+inline double steady_ahead(double latency, double prediction, double usual_gap) {
+    return std::max(0.0, latency * (1.0 - kSteadyShare) - prediction - std::min(usual_gap, 0.01));
+}
+// Whether the game's images come turned ahead: by the last one that says so (one of a resting view says nothing).
+struct TurnedImages {
+    bool on = false;
+    void image(const CameraUpdate& u) {
+        if (view_mode(u.active)) on = true;
+        else if (u.reason != kViewStationary) on = false;
+    }
+};
+
 struct RenderHistory {
     CameraBasis previous{};
     bool corrected = false, consecutive = false;

@@ -1,6 +1,7 @@
 #pragma once
 #include "presenter/latewarp_session.hpp"
 #include "presenter/play_judge.hpp"
+#include "presenter/present_lead.hpp"
 #include "presenter/presenter_runtime.hpp"
 
 namespace fw::presenter {
@@ -212,6 +213,7 @@ struct LoopState {
     void learn_from_fit(const MotionFit& fit);
     bool take_in(int newest, const Settings& settings);
     bool take_in_finish(const Settings& settings);
+    CameraUpdate learned_times(CameraUpdate update, const SlotMeta& m, const Camera& cam, const CameraBasis& basis, const Settings& settings);
     void take_engine_time(const CameraUpdate& update, const Settings& settings);
     bool take_in_start(int newest, const Settings& settings);
     int find_newest();
@@ -256,8 +258,19 @@ struct LoopState {
     FrameClock frame_clock;
     EngineClock engine_clock;
     PlayJudge play_judge;
+    // The same learned, for a game without an adapter that tells it (Settings::learned_frame_time, learned_times)
+    MouseClock mouse_clock;
+    CameraBasis mouse_clock_camera{};
+    std::uint64_t mouse_clock_frame = 0;
+    double mouse_clock_yaw = 0;      // (unwrapped)
+    bool mouse_clock_marked = false; // (by the game's simulation-start marks, not by when its images come)
+    bool engine_tells = false;       // (an adapter's word came once: never learned from then on)
+    bool times_learned = false, times_given_up = false;
     std::uint64_t source_frame = 0;
     std::uint64_t fill_frame = 0;  // (the last frame renderer.fill_behind_hands took)
+    std::uint64_t objects_frame = 0;  // (the last frame renderer.find_objects took)
+    double objects_interval = 0;      // (from the game frame before the shown one to it, s)
+    ObjectClock object_clock;
     FillRule fill_rule;            // whether it is asked to at all
     std::uint32_t fill_said = FillRule::kProving, fill_same = 0;  // (the log: what it said last, and for how many frames it has been otherwise)
     bool first_eval = false;
@@ -278,7 +291,7 @@ struct LoopState {
     std::deque<std::pair<std::uint64_t, double>> frame_times;  // game frame -> its time (source_time), recent ones
     std::uint64_t shown_frame = 0;
     bool source_has_sim = false;     // (the frame says when it was simulated, not only when it was presented)
-    bool was_enabled = false;        // ("Enable reprojection", for the frame generation message)
+    bool was_enabled = false;        // (Settings::enabled, for the frame generation message)
     double last_pause_log = 0;
     // The picture presented last, when it was a frame shown as it is (0: anything else): the same again is
     // not drawn (see skip_frame).
@@ -331,9 +344,7 @@ struct LoopState {
     std::uint64_t intake_fence = 0;  // submission carrying the motion samples of the frame in `intake`
     std::vector<MotionSample> motion_samples;
     CameraSearchWorker camera_worker;
-    bool camera_use = true, camera_dump = false;
-    bool camera_dumped = false;
-    std::vector<std::uint8_t> camera_bytes;
+    bool camera_use = true;
     std::vector<MatrixCandidate> camera_previous;  // (last frame's)
     std::vector<MatrixCandidate> camera_previous2;  // (the frame's before that, when the frames follow: for values a frame ahead - CameraSearch::judge)
     std::vector<MatrixCandidate> camera_cur;  // (the values that came with this frame)
@@ -409,19 +420,7 @@ struct LoopState {
             xpar = float(v[v.size() / 2]);
         }
     } latency_rows;
-    // Automatic present lead: as late as the warp still makes its refresh. Per warped frame, the time from the
-    // planned wake-up to its GPU work finished (ready, a window of them), and the refreshes from its target vblank
-    // to the screen: the usual count (the most common of a window) or more (late: missed its refresh).
-    // target = p99 of ready + margin; the margin grows with late frames and shrinks slowly while there are none.
-    // The lead in use glides towards the target a little each refresh (a jump would move the camera's time by
-    // as much in one refresh: a visible hitch).
-    struct AutoLead {
-        double lead_ms = 3.0, target_ms = 3.0, margin_ms = 0.75;
-        std::vector<double> ready;
-        int refreshes[8] = {}, matched = 0, late = 0, usual = -1;
-        int late_logged = 0, matched_logged = 0, prev_r = -1;
-        UINT prev_count = 0, stat_count = 0, stat_refresh = 0;
-    } auto_lead;
+    PresentLead auto_lead;  // (the automatic present lead: present_lead.hpp)
     struct PlannedFrame { std::int64_t submit = 0, tick = 0; };
     PlannedFrame planned[16];
     int planned_at = 0;
@@ -430,6 +429,10 @@ struct LoopState {
     std::uint64_t log_paced = 0;  // (presents whose turn even pacing made, since the last log line)
     // Auto latency "camera as of now": the time ahead of Auto's camera in use (s).
     double now_ahead = 0;
+    TurnedImages turned_images;
+    bool steady_balanced(const Settings& s) const {
+        return s.auto_prediction == 6 && s.steady_balanced && turned_images.on && !g_app.model.paced_last();
+    }
     // The predictive view (input_feed.hpp): the forecast's horizon, how far past its frame's input cutoff each refresh's camera is
     // (the auto horizon); the log every 5 s.
     FeedHorizon feed_horizon;

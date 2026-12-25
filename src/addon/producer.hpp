@@ -3,6 +3,7 @@
 // Game-side half of the transport. Runs inside the game process and only ever records
 // barriers + copies into the game's own command lists, then signals a shared fence at present.
 #include "shared/protocol.hpp"
+#include "addon/compute_pass.hpp"
 #include "addon/vk_image.hpp"
 #include <d3d11_4.h>
 #include <d3d12.h>
@@ -93,7 +94,7 @@ public:
     void detach_d3d11();
     bool d3d11() const { return d11_ != nullptr; }
     // The game's motion (found, or a candidate) at the depth's size, every channel in half floats: 66 MB for the four slots at 1080p, against 265 MB for a
-    // G-buffer target at 4K as it is - which took the background memory out of the budget of an 8 GB card. One format for all candidates: no new textures while searching.
+    // G-buffer target at 4K as it is - too much beside a game on an 8 GB card. One format for all candidates: no new textures while searching.
     // Direct3D 12: the target as the game finished writing it - its own barrier from writing to reading tells when, and the state - copied in the game's
     // list (nothing else can be done there: its bound state could not be put back), ...
     void on_motion_written_d3d12(ID3D12Resource* source, D3D12_RESOURCE_STATES state, ID3D12GraphicsCommandList* list, std::uint64_t id);
@@ -190,7 +191,7 @@ public:
     void on_hud_none() { std::lock_guard lock(mutex_); probe_none_ = true; }
     // At the game's present: copies the backbuffer via `list`, then the caller must submit `list`
     // on `queue`; finish_present() signals the fence afterwards.
-    std::uint64_t begin_present(ID3D12Resource* backbuffer, ID3D12GraphicsCommandList* list);
+    std::uint64_t begin_present(ID3D12Resource* backbuffer, ID3D12GraphicsCommandList* list, D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_PRESENT);
     void finish_present(ID3D12CommandQueue* queue, std::uint64_t frame);
     // The same for Vulkan games (Vulkan handles as integers: VkImage, VkFormat, VkImageLayout, VkCommandBuffer).
     // `aspect` is the view's aspect mask; the image's own width/height are copied (ext_* is the valid region).
@@ -205,6 +206,7 @@ public:
     void (*log_line)(const char* text) = nullptr;
 
 private:
+    void mark_ready(int slot);
     void publish(int slot, ID3D12CommandQueue* queue);  // signals the fence on `queue`, marks the slot ready
     std::atomic<std::uint64_t> highest_frame_{0}, rendering_frame_{0};
     // Each slot's last tag's command list, and whether it was handed to the GPU since (under mutex_).
@@ -240,6 +242,10 @@ private:
     int slot_for_frame(std::uint64_t frame, bool create);
     // (shader_written: the HUD layer pass writes the slot itself - see begin_present)
     bool ensure_texture(int slot, Tex kind, const D3D12_RESOURCE_DESC& source_desc, std::uint32_t vk_depth_bytes = 0, bool shader_written = false);
+    bool own_texture(Microsoft::WRL::ComPtr<ID3D12Resource>& texture, UINT64 width, UINT height, DXGI_FORMAT format,
+                     D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE);
+    void describe(int slot, Tex kind, std::uint32_t ext_x = 0, std::uint32_t ext_y = 0, std::uint32_t ext_w = 0, std::uint32_t ext_h = 0);
+    void drop_textures(Tex kind);
     int present_slot();  // the slot being presented (marks it, releases older ones); -1: none
     void release_textures();
     void copy_into(ID3D12GraphicsCommandList* list, ID3D12Resource* source, D3D12_RESOURCE_STATES state, ID3D12Resource* target);
@@ -306,23 +312,12 @@ private:
     bool probe_use_ = false, probe_used_ = false, probe_none_ = false, probe_needs_end_ = false;  // (the copy is the learned point's / its comparison done this frame / none)
     Microsoft::WRL::ComPtr<ID3D12Resource> probe_zero_;  // (an empty coverage: never written)
     void d3d12_learned(ID3D12GraphicsCommandList* list, int slot);
-    Microsoft::WRL::ComPtr<ID3D12RootSignature> probe_root_;
-    Microsoft::WRL::ComPtr<ID3D12PipelineState> probe_pso_;
-    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> probe_heap_;
-    UINT probe_ring_ = 0;
-    bool probe_failed_ = false;
-    bool ensure_probe_pass();
+    ComputePass probe_pass_, motion_pass_;
     void d3d12_probe(ID3D12GraphicsCommandList* list, int slot);
     void d3d12_motion(ID3D12GraphicsCommandList* list, int slot);
     FrameTap* taps_[2] = {};
     void d3d12_taps(ID3D12GraphicsCommandList* list, int slot);
-    bool ensure_motion_pass();
     Microsoft::WRL::ComPtr<ID3D12Resource> motion_pending_, motion_small_;
-    Microsoft::WRL::ComPtr<ID3D12RootSignature> motion_root_;
-    Microsoft::WRL::ComPtr<ID3D12PipelineState> motion_pso_;
-    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> motion_heap_;
-    UINT motion_ring_ = 0;
-    bool motion_failed_ = false;
     std::uint64_t motion_taken_ = 0, want_source_ = 0;  // (the target motion_pending_ holds, and the one wanted)
     int motion_age_ = 8;                                // (presents since that copy)
     Tex want_kind_ = kMotion;
@@ -341,6 +336,8 @@ private:
     bool ui_pending_inverted_ = false;  // (its alpha inverted: cleared to opaque black, coverage 1 - alpha)
     double ui_layer_share_ = 1.0;  // (of the frames with a HUD layer or a HUD-less copy taken: the share with a layer, lately)
     Microsoft::WRL::ComPtr<ID3D12Resource> hudless_pending_;  // the HUD-less copy taken this frame (on_hudless_copy)
+    bool hudless_copied_ = false;    // (it holds this frame's: see hudless_own_)
+    std::uint32_t hudless_own_ = 0;  // presents in a row whose frame brought the game's own HUD-less picture
     std::uint32_t hudless_age_ = 2;  // presents since the last one (handed over while at most 1)
     std::uint32_t hud_given_ = 0;    // frames in a row with the game's HUD handed over (begin_present)
     std::uint32_t game_hud_frames_ = 0, game_hud_missing_ = 0;
@@ -353,12 +350,8 @@ private:
     // ...handed over as its coverage only (alpha, 8-bit, one channel - made at the present on ReShade's list): a few MB a
     // frame whatever the game's format, and the frames' textures never change when a menu brings a layer of another one.
     Microsoft::WRL::ComPtr<ID3D12Resource> ui_alpha_;
-    Microsoft::WRL::ComPtr<ID3D12RootSignature> ui_root_;
-    Microsoft::WRL::ComPtr<ID3D12PipelineState> ui_pso_, ui_pso_inverted_;
-    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> ui_heap_;  // (a ring of SRV + UAV pairs: frames in flight keep theirs)
-    UINT ui_heap_step_ = 0, ui_ring_ = 0;
-    bool ui_pass_failed_ = false;
-    bool ensure_ui_pass();
+    ComputePass ui_pass_;
+    bool ui_pass_ready();
     Microsoft::WRL::ComPtr<ID3D12Device> own_device_;  // Vulkan games
     std::unique_ptr<VkTransport> vk_;
     Microsoft::WRL::ComPtr<ID3D11Device5> d11_;

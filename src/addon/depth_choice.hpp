@@ -11,7 +11,7 @@ namespace fw {
 // not the scene's; its list lets the user tick another, and forgets that at the end of the session. This
 // does the ticking: each depth buffer the game draws into is selected in turn (the same override the
 // checkbox sets), and the one whose depth belongs to the picture is kept - the one whose depth edges lie
-// on edges of the picture, over the largest part of it (XPAR.fx hands over a small probe of both).
+// on edges of the picture, over the largest part of it (XPAR.addonfx hands over a small probe of both).
 // Generic Depth keeps doing the rest (copies before clears, its own settings). Without Generic Depth, or
 // when nothing stands out (a menu), its own choice stays and the question is asked again later.
 
@@ -25,13 +25,13 @@ void track_depth_buffers();
 // video (Dark Souls), and a scene's count differs by game - 11-15 in Dark Souls' world - so not a test of a scene by itself.
 double depth_binds_per_frame();
 enum class DepthChoice { kUnavailable, kChoosing, kSettled };
-// Once per frame while the feed runs (reshade_finish_effects), with XPAR.fx's probe texture and the
+// Once per frame while the feed runs (reshade_finish_effects), with XPAR.addonfx's probe texture and the
 // texture ReShade binds the depth to (0: unknown). kChoosing: the depth of this frame is a candidate's,
 // not to be used.
 DepthChoice choose_depth_buffer(reshade::api::effect_runtime* runtime, reshade::api::command_list* cmd_list,
                                 reshade::api::resource_view probe, reshade::api::resource_view bound_depth);
 // Which way round the depth is stored (ReShade's RESHADE_DEPTH_INPUT_IS_REVERSED does not have to match the
-// game): checked on XPAR.fx's probe and corrected through its XPAR_Flip uniform. False until known; the
+// game): checked on XPAR.addonfx's probe and corrected through its XPAR_Flip uniform. False until known; the
 // depth of such frames is not to be used.
 bool depth_orientation_ready(reshade::api::effect_runtime* runtime, reshade::api::command_list* cmd_list,
                              reshade::api::resource_view probe, reshade::api::effect_uniform_variable flip_variable);

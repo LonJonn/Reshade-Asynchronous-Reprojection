@@ -98,8 +98,8 @@ overlay above the game.
    ```
 
 After an update, per-game settings in `ReShade.ini` reset to defaults on first launch (except
-*Record detailed diagnostics*, *Panel size*, frame counter size, and *Predictive view* with its
-strength and horizon; the learned camera model is kept).
+*Record detailed diagnostics*, *Panel size*, frame counter size, and the predictive view with its
+strength, look ahead and exact mouse timing; the learned camera model is kept).
 
 To uninstall, double-click `uninstall.bat` and choose the game. It reverts everything recorded in
 `FrameWarp\install.json`.
@@ -113,8 +113,8 @@ accepts `-Game`, `-GameDir`, `-Latewarp <dll-or-dir>`, `-EngineIni <path>`, `-No
 1. Run the game in **borderless** mode, with the game's frame generation turned off. For a game that
    only runs in exclusive fullscreen, tick **Force borderless window** (Picture tab) and restart the game.
 2. Open the ReShade overlay (Home key) and go to **Add-ons > XPAR**. The presenter starts
-   automatically with the game. If Latewarp is not ready, the header shows `Starting NVIDIA warp...`
-   or an orange `NVIDIA warp unavailable, showing the game unwarped: <reason>` message.
+   automatically with the game. Until Latewarp is ready, the header shows `Starting NVIDIA warp...`. If it
+   cannot be used, the header shows `Paused`, with the reason in orange below it.
 
 The panel has five tabs. Rest the mouse on an option to see its tooltip. Settings are remembered per game in
 `ReShade.ini` (`[FrameWarp]`), except **Enabled** and the comparison/debug switches (**Show original picture**,
@@ -137,7 +137,7 @@ the adapter's included.
 | Setting | What it does |
 |---|---|
 | **Latency** | How far behind the newest game frame the displayed camera sits. **Newest**: always the latest input, with more artifacts at the screen edge. **Balanced** (default): the latest input whenever nothing unrendered is uncovered, falling back up to one game frame during fast turns. **Neutral**: no latency added or removed. More modes are in Advanced. |
-| **Prevent GPU queueing** | On by default (DirectX 12 and 11). Measures the sustainable game rate and paces frames to reduce GPU queueing; stands aside for NVIDIA Reflex and frame generation, and falls back to limiting queue depth when GPU-bound. |
+| **Prevent GPU queueing** | On by default (DirectX 12 and 11). While the GPU is the limit, starts each game frame just late enough that it hardly waits for the GPU: less delay at the same frame rate. Stands aside while the game's NVIDIA Reflex is on. |
 | **Mouse moves the view between frames** | On by default. Raw mouse input drives the reprojected camera between game frames. |
 | **Controller moves the view between frames** | On by default. The XInput right stick drives camera rotation between game frames, with rate and response curve learned from the game's camera. |
 | **Smooth walking and strafing** | No limit by default. Camera turns are always reprojected; this caps how many refreshes after each game frame walking/strafing glides (0 = movement at the game's frame rate). |
@@ -148,6 +148,7 @@ the adapter's included.
 |---|---|
 | **Take the HUD from** | **Automatic (default)**: the game's own HUD layer or HUD-less picture where available, else the learned HUD point, else detected. Can also force one of them. **Find the HUD again** forgets what was learned. |
 | **Keep still while turning** | On by default. The weapon and the character stay in place while the view turns. |
+| **Remember the scenery behind the weapon** | On by default; shown where a game adapter provides the exact weapon outline. Fills what a turn uncovers beside the weapon with the scenery from earlier frames. The panel says why when it is not in use. |
 | **ReShade effects on FrameWarp's picture** | On by default; takes effect when the presenter starts. Draws the game's ReShade preset on FrameWarp's picture every refresh and disables the game's effects meanwhile. Depth-based effects get no depth on FrameWarp's picture. |
 | **Force borderless window** | Off by default; applies on restart. Forces a fullscreen borderless window for games that only run in exclusive fullscreen. |
 
@@ -157,7 +158,7 @@ Without one for the game, the tab says so. See [docs/game-adapters.md](docs/game
 | Setting | What it does |
 |---|---|
 | **Use this adapter** | On by default; applies on restart. Off: FrameWarp treats the game like any other. |
-| **Turn the view ahead of the game** | Predictive view. Off by default (kept over updates). Renders each game frame turned by unread mouse input plus a forecast; only the rendered view turns, not what the game reads. **Strength** and **Look ahead** tune the forecast. See [docs/viewmodel-mask-and-predicted-camera.md](docs/viewmodel-mask-and-predicted-camera.md). |
+| **Turn the view ahead of the game** | Predictive view. Off by default (kept over updates). Renders each game frame turned by unread mouse input plus a forecast; only the rendered view turns, not what the game reads. **Strength** and **Look ahead** tune the forecast; **Exact mouse timing** (on by default) uses the game's own mouse read and turn per count where the adapter tells them. See [docs/viewmodel-mask-and-predicted-camera.md](docs/viewmodel-mask-and-predicted-camera.md). |
 | **What the adapter provides** | One switch for each thing the adapter gives (camera, mouse input, weapon outline, HUD), with whether it is in use now. They apply on restart. |
 | **Reset adapter settings** | This tab back to its defaults. |
 
@@ -169,7 +170,7 @@ Without one for the game, the tab says so. See [docs/game-adapters.md](docs/game
 | **Reset camera model** | Re-learns how the game's camera responds to mouse input. |
 | **Debug strip** | Draws a top-left indicator for every presented frame. |
 | **Show the mask** | Tints the active no-warp mask (magenta = kept still; green = learned HUD still learning). |
-| **Record detailed diagnostics** | Off by default. Enables routine logs, CSV recordings, and hotkeys: **Ctrl+Shift+M** (mark), **Ctrl+Shift+D** (capture frames), **Ctrl+Shift+F8** (record sequence). |
+| **Record detailed diagnostics** | Off by default. Enables routine logs, CSV recordings, and hotkeys: **Ctrl+Shift+M** (mark), **Ctrl+Shift+D** (capture frames), **Ctrl+Shift+F8** (record sequence). **Capture in 5 seconds** below it takes 1 to 10 captures, 3 seconds apart, without the keys. |
 | **Even pacing (controller)** | On by default. Paces right-stick rotation to stick input fitted against the game's camera rather than frame arrival times. |
 | **Rotation extrapolation**, **Max extrapolation (ms)**, **Manual mouse gain** | Fine-tuning for residual rotation extrapolation and manual mouse gain/delay override. |
 | **Automatic present lead** / **Present lead (ms)** | On by default (manual initial value 6 ms). Adjusts how early each refresh starts so it reaches the vblank with the freshest camera. |
@@ -207,15 +208,15 @@ Old `ReShade.ini` keys from removed XPAR-engine settings are ignored harmlessly.
 * Without DLSS or FSR, motion-vector target search runs on DirectX 12 and 11 only (disabled on
   Vulkan); otherwise motion is estimated from the picture. Without a usable depth buffer, only camera
   turns are reprojected. DirectX 9, DirectX 10 and OpenGL are not supported.
-* Game-specific executable probes in `src/addon/game_probe.cpp` check expected bytes and skip probes
-  that do not match; they are not a compatibility guarantee across game updates.
+* The game-specific hooks for Expedition 33 (`src/addon/game_probe.cpp`) and the game adapters check
+  what they expect and stay off where it does not match, so a game update can switch them off.
 
 ## Troubleshooting
 
-**Panel says "NVIDIA warp unavailable, showing the game unwarped"**: check the reason shown in the
-panel and in `presenter.log`. Common causes are a missing `nvngx_latewarp.dll`, version 310.2 (which
-is rejected), a SHA-256 mismatch, an unsupported GPU, or a presenter-adjacent wrong DLL shadowing
-310.7. If Latewarp stops working after 3 failed evaluations in a row, the overlay hides and retries
+**Panel says "NVIDIA Latewarp is not available: the game's own picture is shown"**: check the reason
+after it (also in `presenter.log` with detailed diagnostics on). Common causes are a missing
+`nvngx_latewarp.dll`, version 310.2 (which is rejected), a SHA-256 mismatch, an unsupported GPU, or a
+presenter-adjacent wrong DLL shadowing 310.7. If Latewarp stops working after 3 failed evaluations in a row, the overlay hides and retries
 automatically (after 1, 2, 5, 10, then 30 seconds, or immediately on resize or toggling reprojection
 off and on).
 
@@ -224,8 +225,8 @@ graphics settings; FrameWarp resumes automatically.
 
 **Panel warns that video memory is nearly full**: lower the game's texture quality or resolution (for
 HDR, prefer HDR10/PQ over scRGB if available). When video memory runs short, the memory guard first
-releases sight reticle layers, then pauses FrameWarp until there is room; turning **Enable
-reprojection** off and on retries immediately (disable with `VramRetryOnToggle=0`).
+releases the sight window search and the remembered scenery behind the weapon, then pauses FrameWarp
+until there is room; turning **Enabled** off and on retries immediately (disable with `VramRetryOnToggle=0`).
 
 **Output stuck at a low frame rate**: check **Background Application Max Frame Rate** in NVIDIA
 Control Panel (Manage 3D settings). Because FrameWarp's overlay window is never focused, the driver
@@ -258,6 +259,13 @@ cmake -S . -B build -A x64
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
+
+**The whole of it, without playing:** `python -I tools/test_game.py` runs a made-up Direct3D 12 (or, with `--api d3d11`, 11) game for 30 s in a temporary
+folder, under the real ReShade with the add-on, the presenter and Latewarp, turned by a scripted mouse (yours is not touched).
+It then says pass or fail with numbers: refreshes missed, game frames lost, the shown turn against the script, the shown pictures
+against the scene drawn exactly, GPU time, and whether everything left cleanly. `--case plain resize reload bars generic killed` picks
+what is tried, `--build <folder>` another build, `--reshade` and `--latewarp` where the two DLLs are; `--keep <new folder>` keeps
+the recordings. It needs a display, and nothing else using the GPU, so it is not one of the ctest tests.
 
 To run FrameWarp, supply a verified `nvngx_latewarp.dll` (version 310.7) via `third_party\latewarp\`
 (or `-DLATEWARP_DLL=<path>`), `FW_LATEWARP_DIR`, or the installer. `tools\package.ps1` builds, tests,

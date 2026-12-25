@@ -1,6 +1,6 @@
 // Finds a game's own camera among the matrices in its constant buffers, by what they do: a matrix of the shape of world to clip (camera_search.cpp in the add-on), with last
 // frame's value of the same place, gives the motion the camera made at each point of the picture, from the depth there. Against the motion measured, in pixels: a camera's
-// predicts it with nothing to fit, a light's, a bone's or an object's that moves does not. What is measured on Cyberpunk, on every value of 9300 frames (dev/camera_dump*.py): the
+// predicts it with nothing to fit, a light's, a bone's or an object's that moves does not. What is measured on Cyberpunk, on every value of 9300 frames: the
 // camera lies among some 900 matrices a frame, in several places that take turns, and a place can hold other values in a frame besides. So every value of a place is tried with
 // every value of that place in the frame before, and the places count wins: the 8 that win most covered 72% of the frames that move, all of them 73%, with 23 pairs a frame to try.
 #pragma once

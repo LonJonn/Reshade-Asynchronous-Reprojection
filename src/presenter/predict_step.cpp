@@ -124,10 +124,15 @@ Prediction LoopState::predict_target_camera(const Settings& settings, double now
         }
         now_ahead = std::clamp(now_ahead + std::clamp(allowed - now_ahead, -0.6e-3, 0.25e-3), 0.0, ahead);
         if (now_ahead > 0) p = predict(t_camera + now_ahead);
+    } else if (steady_balanced(settings)) {
+        const double gap = engine_clock.known() ? g_app.model.mouse.usual_gap() : 0.0;  // (as in Newest)
+        const double ahead = steady_ahead(g_app.model.latency(), g_app.model.effective_prediction(), gap);
+        now_ahead += std::clamp(ahead - now_ahead, -0.6e-3, 0.25e-3);
+        if (now_ahead != 0) p = predict(t_camera + now_ahead);
     } else if (settings.auto_prediction == 6) {
         // Lowest latency without edge fill: the latest camera time whose view stays between the game's last two
         // frames' cameras (per axis) - everything the warp reveals then was rendered by one of them (the older
-        // one through background memory). From now back to one game frame before the newest. The time follows
+        // one's part is what Latewarp has to fill). From now back to one game frame before the newest. The time follows
         // gradually: back faster (1.5 ms per refresh, a flick's edge), forward slowly (0.25 ms).
         const double ahead = std::max(0.0, g_app.model.latency() - g_app.model.effective_prediction());
         const double frame = g_app.model.frame_interval();

@@ -1,4 +1,6 @@
 #include "addon/fp_probe.hpp"
+#include "addon/event_list.hpp"
+#include "addon/pipeline_info.hpp"
 #include "addon/diag.hpp"
 #include "addon/fp_capture.hpp"
 #include "addon/producer.hpp"
@@ -81,13 +83,7 @@ int which() {
 bool now() { return which() >= 0; }
 ID3D12GraphicsCommandList* native(command_list* c) { return reinterpret_cast<ID3D12GraphicsCommandList*>(c->get_native()); }
 bool has_stencil(format f) { return f == format::r32_g8_typeless || f == format::d32_float_s8_uint || f == format::r24_g8_typeless || f == format::d24_unorm_s8_uint; }
-std::uint32_t hash(const void* data) {
-    const auto* s = static_cast<const shader_desc*>(data);
-    if (!s || !s->code || !s->code_size) return 0;
-    std::uint32_t h = 2166136261u;  // (as ui_probe's: the two files name a shader alike)
-    for (std::size_t i = 0; i < s->code_size; ++i) h = (h ^ static_cast<const std::uint8_t*>(s->code)[i]) * 16777619u;
-    return h ? h : 1;
-}
+std::uint32_t hash(const void* data) { return shader_hash(*static_cast<const shader_desc*>(data)); }
 std::string hex(const void* data, std::size_t bytes) {
     static const char d[] = "0123456789abcdef";
     std::string s;
@@ -484,6 +480,8 @@ void on_present(command_queue* queue, bool keys_on) {
         command_list* list = queue->get_immediate_command_list();
         ComPtr<ID3D12Device> device;
         if (!list || FAILED(q->GetDevice(IID_PPV_ARGS(&device))) || FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(g_fence.ReleaseAndGetAddressOf())))) return;
+        // (a barrier through ReShade, which submits the list only if ReShade itself recorded something in it: see addon.cpp, E084)
+        list->barrier(resource{0}, resource_usage::unordered_access, resource_usage::unordered_access);
         g_capture.resolve_queries(native(list));
         queue->flush_immediate_command_list();
         q->Signal(g_fence.Get(), 1);
@@ -494,32 +492,31 @@ void on_present(command_queue* queue, bool keys_on) {
     }
 }
 
-#define FW_FP_EVENTS(X) \
-    X(init_pipeline, kResourceEvents, on_init_pipeline) X(destroy_pipeline, kResourceEvents, on_destroy_pipeline) X(init_pipeline_layout, kResourceEvents, on_init_layout) \
-    X(reset_command_list, kDiagProbeEvents, on_reset) X(close_command_list, kDiagProbeEvents, on_close) X(execute_secondary_command_list, kDiagProbeEvents, on_secondary) \
-    X(bind_pipeline, kDiagProbeEvents, on_bind_pipeline) X(bind_pipeline_states, kDiagProbeEvents, on_bind_states) X(push_constants, kDiagProbeEvents, on_push_constants) \
-    X(push_descriptors, kDiagProbeEvents, on_push_descriptors) X(bind_descriptor_tables, kDiagProbeEvents, on_bind_tables) \
-    X(bind_render_targets_and_depth_stencil, kDiagProbeEvents, on_bind_targets) X(begin_render_pass, kDiagProbeEvents, on_begin_pass) X(end_render_pass, kDiagProbeEvents, on_end_pass) \
-    X(draw, kDiagProbeEvents, on_draw) X(draw_indexed, kDiagProbeEvents, on_draw_indexed) X(dispatch_mesh, kDiagProbeEvents, on_mesh) X(dispatch, kDiagProbeEvents, on_dispatch) \
-    X(draw_or_dispatch_indirect, kDiagProbeEvents, on_indirect) X(barrier, kDiagProbeEvents, on_barrier) X(copy_resource, kDiagProbeEvents, on_copy) \
-    X(copy_texture_region, kDiagProbeEvents, on_copy_region)
+using Events = EventList<FW_ON(init_pipeline, kResourceEvents, on_init_pipeline),
+    FW_ON(destroy_pipeline, kResourceEvents, on_destroy_pipeline), FW_ON(init_pipeline_layout, kResourceEvents, on_init_layout),
+    FW_ON(reset_command_list, kDiagProbeEvents, on_reset), FW_ON(close_command_list, kDiagProbeEvents, on_close),
+    FW_ON(execute_secondary_command_list, kDiagProbeEvents, on_secondary), FW_ON(bind_pipeline, kDiagProbeEvents, on_bind_pipeline),
+    FW_ON(bind_pipeline_states, kDiagProbeEvents, on_bind_states), FW_ON(push_constants, kDiagProbeEvents, on_push_constants),
+    FW_ON(push_descriptors, kDiagProbeEvents, on_push_descriptors), FW_ON(bind_descriptor_tables, kDiagProbeEvents, on_bind_tables),
+    FW_ON(bind_render_targets_and_depth_stencil, kDiagProbeEvents, on_bind_targets),
+    FW_ON(begin_render_pass, kDiagProbeEvents, on_begin_pass), FW_ON(end_render_pass, kDiagProbeEvents, on_end_pass),
+    FW_ON(draw, kDiagProbeEvents, on_draw), FW_ON(draw_indexed, kDiagProbeEvents, on_draw_indexed),
+    FW_ON(dispatch_mesh, kDiagProbeEvents, on_mesh), FW_ON(dispatch, kDiagProbeEvents, on_dispatch),
+    FW_ON(draw_or_dispatch_indirect, kDiagProbeEvents, on_indirect), FW_ON(barrier, kDiagProbeEvents, on_barrier),
+    FW_ON(copy_resource, kDiagProbeEvents, on_copy), FW_ON(copy_texture_region, kDiagProbeEvents, on_copy_region)>;
 
 void init(bool on, Producer* producer) {
     g_on = on && producer;
     if (!g_on) return;
     g_producer = producer;
-#define X(event, cost, fn) reshade::register_event<reshade::addon_event::event>(FW_TIMED(cost, fn));
-    FW_FP_EVENTS(X)
-#undef X
+    Events::add();
     producer->set_frame_tap(1, &g_tap);
 }
 void shutdown() {
     if (!g_on) return;
     g_on = false;
     if (g_producer) g_producer->set_frame_tap(1, nullptr);
-#define X(event, cost, fn) reshade::unregister_event<reshade::addon_event::event>(FW_TIMED(cost, fn));
-    FW_FP_EVENTS(X)
-#undef X
+    Events::remove();
     if (g_writer.joinable()) g_writer.join();
     g_state = kIdle;
 }

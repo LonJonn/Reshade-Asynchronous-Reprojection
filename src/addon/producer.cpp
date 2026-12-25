@@ -13,7 +13,6 @@
 #include <cstring>
 
 namespace fw {
-static DXGI_FORMAT typed_format(DXGI_FORMAT f);
 thread_local bool tl_tagging = false;
 thread_local std::uint64_t tl_tag_list = 0;
 using Microsoft::WRL::ComPtr;
@@ -48,7 +47,7 @@ void default_settings(Settings& s) {
     s.hud_learn = 1;  // learn where the game draws its HUD
     s.follow_share = 1;  // the character/weapon by the share of the turn it follows
     s.share_from_input = 1;  // ...of the turn the input explains
-    s.edge_unlimited = 1;  // Auto latency 5 ("Newest camera input possible"): always the input up to now, no edge limit (user 2026-11-27)
+    s.edge_unlimited = 1;  // latency mode 5 ("Newest"): always the input up to now, no edge limit (user 2026-11-27)
     s.edge_limit_pct = 0.0f;  // camera as of now: no more of the edge uncovered than Auto's
     s.no_warp_mask = 1;   // HUD detection in games without HUD layers
     s.keep_attached = 1;  // character / first-person weapon detection, every game
@@ -70,6 +69,8 @@ void default_settings(Settings& s) {
     s.exact_frame_time = 1;
     s.fill_behind = 1;  // (automatic: where the game's frames bring what it takes - shared/fill_rule.hpp)
     s.hold_menus = 1;
+    s.black_bars = 1;
+    s.learned_frame_time = 1;  // (games without an adapter that tells it - E071)
     // (viewmodel_mask: automatic - the add-on sets it at each present while the game adapter offers first-person draws)
 }
 
@@ -123,11 +124,10 @@ bool Producer::attach(ID3D12Device* device) {
         if (ts_readback_ && ts_mapped_) ts_readback_->Unmap(0, nullptr);
         ts_heap_.Reset(); ts_readback_.Reset(); ts_mapped_ = nullptr; ts_next_ = 0; ts_failed_ = false;
         ui_pending_.Reset(); ui_pending_valid_ = false; hudless_pending_.Reset(); hudless_age_ = 2;
-        ui_alpha_.Reset(); ui_root_.Reset(); ui_pso_.Reset(); ui_pso_inverted_.Reset(); ui_heap_.Reset(); ui_ring_ = 0; ui_pass_failed_ = false;
+        ui_alpha_.Reset(); ui_pass_ = {};
         probe_pending_.Reset(); probe_cov_.Reset(); probe_end_.Reset(); probe_zero_.Reset(); probe_age_ = 2; probe_end_age_ = 2;
-        probe_root_.Reset(); probe_pso_.Reset(); probe_heap_.Reset(); probe_ring_ = 0; probe_failed_ = false;
-        motion_pending_.Reset(); motion_small_.Reset(); motion_root_.Reset(); motion_pso_.Reset(); motion_heap_.Reset();
-        motion_ring_ = 0; motion_failed_ = false; motion_taken_ = 0; motion_age_ = 8;
+        probe_pass_ = {};
+        motion_pending_.Reset(); motion_small_.Reset(); motion_pass_ = {}; motion_taken_ = 0; motion_age_ = 8;
         for (auto& m : shared_->slots) { m.state = kFree; m.frame_id = 0; }
         shared_->latest_ready_frame = 0;
         shared_->session = static_cast<std::uint64_t>(qpc_now());
@@ -143,6 +143,7 @@ bool Producer::attach(ID3D12Device* device) {
 void Producer::set_swapchain(HWND hwnd, std::uint32_t width, std::uint32_t height, DXGI_FORMAT format, std::uint32_t color_space) {
     if (!shared_) return;
     shared_->game_hwnd = reinterpret_cast<std::uint64_t>(hwnd);
+    if (width != shared_->backbuffer_width || height != shared_->backbuffer_height) shared_->presenter.picture_w = shared_->presenter.picture_h = 0;  // (black bars: found anew)
     shared_->backbuffer_width = width; shared_->backbuffer_height = height;
     shared_->backbuffer_format = format; shared_->color_space = color_space;
 }
@@ -190,7 +191,8 @@ void Producer::collect_retired() {
     if (!fence_) return;
     const auto done = fence_->GetCompletedValue();
     for (auto it = retired_.begin(); it != retired_.end();) {
-        if (it->after_fence <= done) {
+        // (one more than the signal it was replaced before: a game recording ahead gives the GPU the list that still uses it after that one)
+        if (it->after_fence < done) {
             if (vk_) vk_->destroy(it->vk);
             if (it->handle) CloseHandle(it->handle);
             it = retired_.erase(it);
@@ -203,7 +205,9 @@ void Producer::release_textures() {
         for (auto& t : slot) {
             if (vk_) vk_->destroy(t.vk);
             if (t.handle) CloseHandle(t.handle);
+            const std::uint32_t generation = t.generation;
             t = Texture{};
+            t.generation = generation;  // (counts on: with the session kept - Direct3D 11, Vulkan - the presenter took a new texture for the old one)
         }
     if (vk_) vk_->destroy(ui_vk_.vk);
     if (ui_vk_.handle) CloseHandle(ui_vk_.handle);
@@ -217,6 +221,8 @@ void Producer::release_textures() {
     d11_layer_taken_ = false;
     d11_vm_.Reset();
     d11_depth_cs_.Reset(); d11_depth_r32_.Reset();
+    d11_probe_before_.Reset(); d11_probe_cov_.Reset(); d11_probe_picture_.Reset(); d11_probe_taken_ = false;
+    d11_motion_cs_.Reset(); d11_motion_small_.Reset(); d11_motion_held_ = nullptr;
     d11_before_taken_ = d11_cs_failed_ = d11_none_ = d11_confirmed_ = d11_bb_ = d11_none_bb_ = false;
     for (auto& r : retired_) {
         if (vk_) vk_->destroy(r.vk);
@@ -278,6 +284,48 @@ bool Producer::ensure_texture(int slot, Tex kind, const D3D12_RESOURCE_DESC& sou
         return false;
     }
     return true;
+}
+
+// A texture of the add-on's own on the game's device, of this size and format: the one there, or a new one in its place. False: none could
+// be made. (The old one may still be in use on the GPU - the last frame's copies: kept until the fence is past it, as the shared textures
+// are; released at once, the game hung and crashed when its pause menu brought a layer of another format)
+bool Producer::own_texture(ComPtr<ID3D12Resource>& texture, UINT64 width, UINT height, DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags) {
+    if (texture) {
+        const auto has = texture->GetDesc();
+        if (has.Width == width && has.Height == height && has.Format == format) return true;
+        retired_.push_back({texture, nullptr, fence_value_ + 1, {}, nullptr});
+        texture.Reset();
+        collect_retired();
+    }
+    D3D12_RESOURCE_DESC d{};
+    d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    d.Width = width; d.Height = height; d.DepthOrArraySize = 1; d.MipLevels = 1;
+    d.Format = format; d.SampleDesc.Count = 1; d.Flags = flags;
+    D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    return SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&texture)));
+}
+
+// What the slot's texture holds, for the presenter (ext_*: the valid region; without a size: all of it).
+void Producer::describe(int slot, Tex kind, std::uint32_t ext_x, std::uint32_t ext_y, std::uint32_t ext_w, std::uint32_t ext_h) {
+    const auto& t = textures_[slot][kind];
+    auto& info = shared_->slots[slot].tex[kind];
+    info.width = static_cast<std::uint32_t>(t.desc.Width); info.height = t.desc.Height;
+    info.format = t.desc.Format; info.generation = t.generation;
+    if (!ext_w || !ext_h) { ext_x = ext_y = 0; ext_w = info.width; ext_h = info.height; }
+    info.ext_x = ext_x; info.ext_y = ext_y; info.ext_w = ext_w; info.ext_h = ext_h;
+    info.valid = 1;
+}
+
+// All slots' textures of a kind no longer needed (their numbers count on: a new one gets a new name, the old may still be open).
+void Producer::drop_textures(Tex kind) {
+    for (auto& slot : textures_) {
+        auto& t = slot[kind];
+        if (!t.resource) continue;
+        retired_.push_back({t.resource, t.handle, fence_value_ + 1, t.vk, t.d11});
+        const std::uint32_t generation = t.generation;
+        t = Texture{};
+        t.generation = generation;
+    }
 }
 
 void Producer::copy_into(ID3D12GraphicsCommandList* list, ID3D12Resource* source, D3D12_RESOURCE_STATES state, ID3D12Resource* target) {
@@ -499,13 +547,8 @@ void Producer::on_tag(std::uint64_t frame, Tex kind, ID3D12Resource* source, D3D
     }
     tl_tagging = false;
     slot_list_[slot] = tl_tag_list ? tl_tag_list : reinterpret_cast<std::uint64_t>(list);
-    auto& info = shared_->slots[slot].tex[kind];
     if (kind == kUi) ui_tagged_[slot] = true;
-    info.width = static_cast<std::uint32_t>(t.desc.Width); info.height = t.desc.Height;
-    info.format = t.desc.Format; info.generation = t.generation;
-    if (!ext_w || !ext_h) { ext_x = ext_y = 0; ext_w = info.width; ext_h = info.height; }
-    info.ext_x = ext_x; info.ext_y = ext_y; info.ext_w = ext_w; info.ext_h = ext_h;
-    info.valid = 1;
+    describe(slot, kind, ext_x, ext_y, ext_w, ext_h);
     // extra: the buffer kind (low byte) and which game resource it came from (a game may alternate several).
     push_event(shared_, kEvTag, frame, static_cast<std::uint64_t>(kind) | (static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(source)) << 8));
 }
@@ -572,25 +615,7 @@ void Producer::on_ui_layer(ID3D12Resource* source, D3D12_RESOURCE_STATES state, 
     DXGI_FORMAT format = copy_format(desc.Format);
     if (format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
     else if (format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) format = DXGI_FORMAT_B8G8R8A8_TYPELESS;
-    if (!ui_pending_ || ui_pending_->GetDesc().Width != desc.Width || ui_pending_->GetDesc().Height != desc.Height ||
-        ui_pending_->GetDesc().Format != format) {
-        // (the old one may still be in use on the GPU - the last frame's copies: kept until the fence is past it, as the
-        // shared textures are; released at once, the game hung and crashed when its pause menu brought a layer of
-        // another format)
-        if (ui_pending_) retired_.push_back({ui_pending_, nullptr, fence_value_ + 1, {}, nullptr});
-        ui_pending_.Reset();
-        ui_pending_valid_ = false;
-        collect_retired();
-        D3D12_RESOURCE_DESC d{};
-        d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-        d.Width = desc.Width; d.Height = desc.Height; d.DepthOrArraySize = 1; d.MipLevels = 1;
-        d.Format = format; d.SampleDesc.Count = 1; d.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-        D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-        if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&ui_pending_)))) {
-            set_message("HUD layer: create failed");
-            return;
-        }
-    }
+    if (!own_texture(ui_pending_, desc.Width, desc.Height, format)) { ui_pending_valid_ = false; set_message("HUD layer: create failed"); return; }
     const int timed = time_begin(list, kTUiTake);
     copy_into(list, source, state, ui_pending_.Get());
     time_end(list, timed);
@@ -608,25 +633,14 @@ void Producer::on_hudless_copy(ID3D12Resource* source, D3D12_RESOURCE_STATES sta
     const auto desc = source->GetDesc();
     if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1) return;
     const DXGI_FORMAT format = copy_format(desc.Format);
-    if (!hudless_pending_ || hudless_pending_->GetDesc().Width != desc.Width || hudless_pending_->GetDesc().Height != desc.Height ||
-        hudless_pending_->GetDesc().Format != format) {
-        if (hudless_pending_) retired_.push_back({hudless_pending_, nullptr, fence_value_ + 1, {}, nullptr});
-        hudless_pending_.Reset();
-        hudless_age_ = 2;
-        collect_retired();
-        D3D12_RESOURCE_DESC d{};
-        d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-        d.Width = desc.Width; d.Height = desc.Height; d.DepthOrArraySize = 1; d.MipLevels = 1;
-        d.Format = format; d.SampleDesc.Count = 1; d.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-        D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-        if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&hudless_pending_)))) {
-            set_message("HUD-less copy: create failed");
-            return;
-        }
+    if (!own_texture(hudless_pending_, desc.Width, desc.Height, format)) { hudless_age_ = 2; set_message("HUD-less copy: create failed"); return; }
+    // (E072: not while the game hands over its own with every frame, which is the one used - S.T.A.L.K.E.R. 2: a copy a frame for nothing)
+    hudless_copied_ = hudless_own_ < 60;
+    if (hudless_copied_) {
+        const int timed = time_begin(list, kTHudlessTake);
+        copy_into(list, source, state, hudless_pending_.Get());
+        time_end(list, timed);
     }
-    const int timed = time_begin(list, kTHudlessTake);
-    copy_into(list, source, state, hudless_pending_.Get());
-    time_end(list, timed);
     hudless_age_ = 0;
     ++shared_->hooks.hudless_copies;
 }
@@ -642,18 +656,7 @@ void Producer::on_hud_probe(ID3D12Resource* picture, D3D12_RESOURCE_STATES state
     if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1) return;
     const DXGI_FORMAT format = copy_format(desc.Format);
     auto& target = end ? probe_end_ : probe_pending_;
-    if (!target || target->GetDesc().Width != desc.Width || target->GetDesc().Height != desc.Height || target->GetDesc().Format != format) {
-        if (target) retired_.push_back({target, nullptr, fence_value_ + 1, {}, nullptr});
-        target.Reset();
-        (end ? probe_end_age_ : probe_age_) = 2;
-        collect_retired();
-        D3D12_RESOURCE_DESC d{};
-        d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-        d.Width = desc.Width; d.Height = desc.Height; d.DepthOrArraySize = 1; d.MipLevels = 1;
-        d.Format = format; d.SampleDesc.Count = 1; d.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-        D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-        if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&target)))) return;
-    }
+    if (!own_texture(target, desc.Width, desc.Height, format)) { (end ? probe_end_age_ : probe_age_) = 2; return; }
     const int timed = time_begin(list, kTProbe);
     copy_into(list, picture, state, target.Get());
     time_end(list, timed);
@@ -677,35 +680,6 @@ RWTexture2D<unorm float> cover : register(u0);
     cover[id.xy] = any(abs(a - b) > 0.004 + 0.03 * max(abs(a), abs(b))) ? 1.0 : 0.0;
 }
 )";
-constexpr UINT kProbeRing = 8;
-bool Producer::ensure_probe_pass() {
-    if (probe_pso_) return true;
-    if (probe_failed_ || !device_) return false;
-    probe_failed_ = true;
-    ComPtr<ID3DBlob> code, errors, blob;
-    if (FAILED(D3DCompile(kProbeShader, sizeof(kProbeShader) - 1, "hud_probe", nullptr, nullptr, "main", "cs_5_0", 0, 0, &code, &errors))) return false;
-    D3D12_DESCRIPTOR_RANGE ranges[2]{};
-    ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 0, 0};
-    ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 2};
-    D3D12_ROOT_PARAMETER param{};
-    param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    param.DescriptorTable = {2, ranges};
-    param.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    D3D12_ROOT_SIGNATURE_DESC rd{1, &param, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
-    if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors)) ||
-        FAILED(device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&probe_root_))))
-        return false;
-    D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
-    pd.pRootSignature = probe_root_.Get();
-    pd.CS = {code->GetBufferPointer(), code->GetBufferSize()};
-    D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 3 * kProbeRing, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
-    if (FAILED(device_->CreateComputePipelineState(&pd, IID_PPV_ARGS(&probe_pso_))) || FAILED(device_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&probe_heap_)))) {
-        probe_pso_.Reset();
-        return false;
-    }
-    probe_failed_ = false;
-    return true;
-}
 // The motion search on Direct3D 12 (see the header).
 void Producer::on_motion_written_d3d12(ID3D12Resource* source, D3D12_RESOURCE_STATES state, ID3D12GraphicsCommandList* list, std::uint64_t id) {
     std::lock_guard lock(mutex_);
@@ -713,18 +687,7 @@ void Producer::on_motion_written_d3d12(ID3D12Resource* source, D3D12_RESOURCE_ST
     const auto desc = source->GetDesc();
     if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1) return;
     const DXGI_FORMAT format = copy_format(desc.Format);
-    if (!motion_pending_ || motion_pending_->GetDesc().Width != desc.Width || motion_pending_->GetDesc().Height != desc.Height || motion_pending_->GetDesc().Format != format) {
-        if (motion_pending_) retired_.push_back({motion_pending_, nullptr, fence_value_ + 1, {}, nullptr});
-        motion_pending_.Reset();
-        motion_age_ = 8;
-        collect_retired();
-        D3D12_RESOURCE_DESC d{};
-        d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-        d.Width = desc.Width; d.Height = desc.Height; d.DepthOrArraySize = 1; d.MipLevels = 1;
-        d.Format = format; d.SampleDesc.Count = 1; d.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-        D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-        if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&motion_pending_)))) return;
-    }
+    if (!own_texture(motion_pending_, desc.Width, desc.Height, format)) { motion_age_ = 8; return; }
     copy_into(list, source, state, motion_pending_.Get());
     motion_taken_ = id;
     motion_age_ = 0;
@@ -744,88 +707,19 @@ RWTexture2D<float4> to : register(u0);
     to[id.xy] = from.Load(int3((float2(id.xy) + 0.5) * float2(fw, fh) / float2(tw, th), 0));
 }
 )";
-constexpr UINT kMotionRing = 8;
-bool Producer::ensure_motion_pass() {
-    if (motion_pso_) return true;
-    if (motion_failed_ || !device_) return false;
-    motion_failed_ = true;
-    ComPtr<ID3DBlob> code, errors, blob;
-    if (FAILED(D3DCompile(kMotionShader, sizeof(kMotionShader) - 1, "motion", nullptr, nullptr, "main", "cs_5_0", 0, 0, &code, &errors))) return false;
-    D3D12_DESCRIPTOR_RANGE ranges[2]{};
-    ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
-    ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 1};
-    D3D12_ROOT_PARAMETER param{};
-    param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    param.DescriptorTable = {2, ranges};
-    param.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    D3D12_ROOT_SIGNATURE_DESC rd{1, &param, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
-    if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors)) ||
-        FAILED(device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&motion_root_))))
-        return false;
-    D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
-    pd.pRootSignature = motion_root_.Get();
-    pd.CS = {code->GetBufferPointer(), code->GetBufferSize()};
-    D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 2 * kMotionRing, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
-    if (FAILED(device_->CreateComputePipelineState(&pd, IID_PPV_ARGS(&motion_pso_))) || FAILED(device_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&motion_heap_)))) {
-        motion_pso_.Reset();
-        return false;
-    }
-    motion_failed_ = false;
-    return true;
-}
 void Producer::d3d12_motion(ID3D12GraphicsCommandList* list, int slot) {
     // (not only a copy since the last present: the game's lists run on their own threads - see mv_probe's Candidate. Copies run in order: this is the newest finished)
     const bool fresh = want_source_ && motion_pending_ && motion_taken_ == want_source_ && motion_age_ < 8;
     if (motion_age_ < 8) ++motion_age_;
-    if (!fresh || !want_w_ || !want_h_ || !ensure_motion_pass()) return;
-    if (!motion_small_ || motion_small_->GetDesc().Width != want_w_ || motion_small_->GetDesc().Height != want_h_) {
-        if (motion_small_) retired_.push_back({motion_small_, nullptr, fence_value_ + 1, {}, nullptr});
-        motion_small_.Reset();
-        D3D12_RESOURCE_DESC d{};
-        d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-        d.Width = want_w_; d.Height = want_h_; d.DepthOrArraySize = 1; d.MipLevels = 1;
-        d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; d.SampleDesc.Count = 1; d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-        if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&motion_small_)))) return;
-    }
+    if (!fresh || !want_w_ || !want_h_ || !motion_pass_.ready(device_.Get(), kMotionShader, "motion", 1)) return;
+    if (!own_texture(motion_small_, want_w_, want_h_, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)) return;
     if (!ensure_texture(slot, want_kind_, motion_small_->GetDesc())) return;
-    const UINT step = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    const UINT base = (motion_ring_++ % kMotionRing) * 2;
-    D3D12_CPU_DESCRIPTOR_HANDLE cpu = motion_heap_->GetCPUDescriptorHandleForHeapStart();
-    cpu.ptr += SIZE_T(base) * step;
-    D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
-    sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-    sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    sv.Texture2D.MipLevels = 1;
-    sv.Format = typed_format(motion_pending_->GetDesc().Format);
-    device_->CreateShaderResourceView(motion_pending_.Get(), &sv, cpu);
-    cpu.ptr += step;
-    D3D12_UNORDERED_ACCESS_VIEW_DESC uv{};
-    uv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    uv.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-    device_->CreateUnorderedAccessView(motion_small_.Get(), nullptr, &uv, cpu);
-    D3D12_RESOURCE_BARRIER b[2]{};
-    for (auto& x : b) x.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    b[0].Transition = {motion_pending_.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
-    b[1].Transition = {motion_small_.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS};
-    list->ResourceBarrier(2, b);
-    ID3D12DescriptorHeap* heaps[] = {motion_heap_.Get()};
-    list->SetDescriptorHeaps(1, heaps);
-    list->SetComputeRootSignature(motion_root_.Get());
-    list->SetPipelineState(motion_pso_.Get());
-    D3D12_GPU_DESCRIPTOR_HANDLE gpu = motion_heap_->GetGPUDescriptorHandleForHeapStart();
-    gpu.ptr += UINT64(base) * step;
-    list->SetComputeRootDescriptorTable(0, gpu);
-    list->Dispatch((want_w_ + 7) / 8, (want_h_ + 7) / 8, 1);
-    for (auto& x : b) std::swap(x.Transition.StateBefore, x.Transition.StateAfter);
-    list->ResourceBarrier(2, b);
+    motion_pass_.begin(device_.Get(), list, {motion_pending_.Get()}, motion_small_.Get());
+    motion_pass_.dispatch(list);
     auto& t = textures_[slot][want_kind_];
     copy_into(list, motion_small_.Get(), D3D12_RESOURCE_STATE_COMMON, t.resource.Get());
     auto& m = shared_->slots[slot];
-    auto& info = m.tex[want_kind_];
-    info.width = static_cast<std::uint32_t>(t.desc.Width); info.height = t.desc.Height; info.format = t.desc.Format;
-    info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = info.width; info.ext_h = info.height;
-    info.valid = 1;
+    describe(slot, want_kind_);
     m.motion_candidate = want_candidate_;
     m.motion_channels = want_channels_;
 }
@@ -841,60 +735,16 @@ void Producer::d3d12_probe(ID3D12GraphicsCommandList* list, int slot) {
     probe_end_age_ = 2;
     if (probe_needs_end_ && !end) return;  // (a copy in the final picture without the end copy: not compared with the back buffer)
     ID3D12Resource* const now = end ? probe_end_.Get() : bbt.resource.Get();
-    const DXGI_FORMAT now_format = end ? probe_end_->GetDesc().Format : bbt.desc.Format;
-    if (!now || (!end && (bbt.desc.Width != pd.Width || bbt.desc.Height != pd.Height)) || !ensure_probe_pass()) return;
-    if (!probe_cov_ || probe_cov_->GetDesc().Width != pd.Width || probe_cov_->GetDesc().Height != pd.Height) {
-        if (probe_cov_) retired_.push_back({probe_cov_, nullptr, fence_value_ + 1, {}, nullptr});
-        probe_cov_.Reset();
-        D3D12_RESOURCE_DESC ad{};
-        ad.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-        ad.Width = pd.Width; ad.Height = pd.Height; ad.DepthOrArraySize = 1; ad.MipLevels = 1;
-        ad.Format = DXGI_FORMAT_R8_UNORM; ad.SampleDesc.Count = 1; ad.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-        if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &ad, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&probe_cov_)))) return;
-    }
+    if (!now || (!end && (bbt.desc.Width != pd.Width || bbt.desc.Height != pd.Height)) ||
+        !probe_pass_.ready(device_.Get(), kProbeShader, "hud_probe", 2)) return;
+    if (!own_texture(probe_cov_, pd.Width, pd.Height, DXGI_FORMAT_R8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)) return;
     if (!ensure_texture(slot, kHudProbe, probe_cov_->GetDesc())) return;
-    const UINT step = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    const UINT base = (probe_ring_++ % kProbeRing) * 3;
-    D3D12_CPU_DESCRIPTOR_HANDLE cpu = probe_heap_->GetCPUDescriptorHandleForHeapStart();
-    cpu.ptr += SIZE_T(base) * step;
-    D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
-    sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-    sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    sv.Texture2D.MipLevels = 1;
-    sv.Format = typed_format(pd.Format);
-    device_->CreateShaderResourceView(probe_pending_.Get(), &sv, cpu);
-    cpu.ptr += step;
-    sv.Format = typed_format(now_format);
-    device_->CreateShaderResourceView(now, &sv, cpu);
-    cpu.ptr += step;
-    D3D12_UNORDERED_ACCESS_VIEW_DESC uv{};
-    uv.Format = DXGI_FORMAT_R8_UNORM;
-    uv.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-    device_->CreateUnorderedAccessView(probe_cov_.Get(), nullptr, &uv, cpu);
-    D3D12_RESOURCE_BARRIER b[3]{};
-    for (auto& x : b) x.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    b[0].Transition = {probe_pending_.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
-    b[1].Transition = {now, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
-    b[2].Transition = {probe_cov_.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS};
-    list->ResourceBarrier(3, b);
-    ID3D12DescriptorHeap* heaps[] = {probe_heap_.Get()};
-    list->SetDescriptorHeaps(1, heaps);
-    list->SetComputeRootSignature(probe_root_.Get());
-    list->SetPipelineState(probe_pso_.Get());
-    D3D12_GPU_DESCRIPTOR_HANDLE gpu = probe_heap_->GetGPUDescriptorHandleForHeapStart();
-    gpu.ptr += UINT64(base) * step;
-    list->SetComputeRootDescriptorTable(0, gpu);
-    list->Dispatch(UINT((pd.Width + 7) / 8), (pd.Height + 7) / 8, 1);
-    for (auto& x : b) std::swap(x.Transition.StateBefore, x.Transition.StateAfter);
-    list->ResourceBarrier(3, b);
+    probe_pass_.begin(device_.Get(), list, {probe_pending_.Get(), now}, probe_cov_.Get());
+    probe_pass_.dispatch(list);
     auto& t = textures_[slot][kHudProbe];
     copy_into(list, probe_cov_.Get(), D3D12_RESOURCE_STATE_COMMON, t.resource.Get());
     auto& m = shared_->slots[slot];
-    auto& info = m.tex[kHudProbe];
-    info.width = static_cast<std::uint32_t>(t.desc.Width); info.height = t.desc.Height; info.format = t.desc.Format;
-    info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = info.width; info.ext_h = info.height;
-    info.valid = 1;
+    describe(slot, kHudProbe);
     m.hud_candidate = probe_candidate_;
     probe_used_ = probe_use_;
 }
@@ -911,25 +761,13 @@ void Producer::d3d12_learned(ID3D12GraphicsCommandList* list, int slot) {
     if (used && probe_cov_ && probe_cov_->GetDesc().Width == bb.width && probe_cov_->GetDesc().Height == bb.height) {
         source = probe_cov_.Get();
     } else if (none) {
-        if (!probe_zero_ || probe_zero_->GetDesc().Width != bb.width || probe_zero_->GetDesc().Height != bb.height) {
-            if (probe_zero_) retired_.push_back({probe_zero_, nullptr, fence_value_ + 1, {}, nullptr});
-            probe_zero_.Reset();
-            D3D12_RESOURCE_DESC zd{};
-            zd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-            zd.Width = bb.width; zd.Height = bb.height; zd.DepthOrArraySize = 1; zd.MipLevels = 1;
-            zd.Format = DXGI_FORMAT_R8_UNORM; zd.SampleDesc.Count = 1;
-            D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;  // (created zeroed)
-            if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &zd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&probe_zero_)))) return;
-        }
+        if (!own_texture(probe_zero_, bb.width, bb.height, DXGI_FORMAT_R8_UNORM)) return;  // (created zeroed)
         source = probe_zero_.Get();
     }
     if (!source || !ensure_texture(slot, kUi, source->GetDesc())) return;
     auto& t = textures_[slot][kUi];
     copy_into(list, source, D3D12_RESOURCE_STATE_COMMON, t.resource.Get());
-    auto& info = m.tex[kUi];
-    info.width = static_cast<std::uint32_t>(t.desc.Width); info.height = t.desc.Height; info.format = t.desc.Format;
-    info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = info.width; info.ext_h = info.height;
-    info.valid = 1;
+    describe(slot, kUi);
     m.hud_learned = used ? 1 : 2;
     ++shared_->hooks.learn_used;
 }
@@ -981,13 +819,7 @@ void Producer::on_hudless_vk(std::uint64_t image, DXGI_FORMAT format, std::uint3
                              void* command_buffer) {
     std::lock_guard lock(mutex_);
     // (a swapchain made format-mutable is reported typeless: the plain format, as the back buffer's own copy - begin_present_vk)
-    switch (format) {
-        case DXGI_FORMAT_B8G8R8A8_TYPELESS: format = DXGI_FORMAT_B8G8R8A8_UNORM; break;
-        case DXGI_FORMAT_R8G8B8A8_TYPELESS: format = DXGI_FORMAT_R8G8B8A8_UNORM; break;
-        case DXGI_FORMAT_R10G10B10A2_TYPELESS: format = DXGI_FORMAT_R10G10B10A2_UNORM; break;
-        case DXGI_FORMAT_R16G16B16A16_TYPELESS: format = DXGI_FORMAT_R16G16B16A16_FLOAT; break;
-        default: break;
-    }
+    format = typed_format(format);
     if (!ready() || !vk_ || !image || !command_buffer || !width || !height || vk_format_of(format) == VK_FORMAT_UNDEFINED) return;
     D3D12_RESOURCE_DESC desc{};
     desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
@@ -1236,10 +1068,7 @@ void Producer::d3d11_probe(ID3D11DeviceContext* context, int slot) {
     auto& t = textures_[slot][kHudProbe];
     context->CopyResource(t.d11.Get(), d11_probe_cov_.Get());
     auto& m = shared_->slots[slot];
-    auto& info = m.tex[kHudProbe];
-    info.width = bd.Width; info.height = bd.Height; info.format = t.desc.Format;
-    info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = bd.Width; info.ext_h = bd.Height;
-    info.valid = 1;
+    describe(slot, kHudProbe);
     m.hud_candidate = probe_candidate_;
     d11_probe_used_ = d11_probe_use_;
 }
@@ -1277,10 +1106,7 @@ void Producer::d3d11_learned(ID3D11DeviceContext* context, int slot) {
     if (!ensure_texture(slot, kUi, desc)) return;
     auto& t = textures_[slot][kUi];
     context->CopyResource(t.d11.Get(), d11_probe_cov_.Get());
-    auto& info = m.tex[kUi];
-    info.width = bb.width; info.height = bb.height; info.format = t.desc.Format;
-    info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = bb.width; info.ext_h = bb.height;
-    info.valid = 1;
+    describe(slot, kUi);
     m.hud_learned = used ? 1 : 2;
     ++shared_->hooks.learn_used;
 }
@@ -1302,10 +1128,7 @@ void Producer::d3d11_layer(ID3D11DeviceContext* context, int slot) {
     if (!ensure_texture(slot, kUi, desc)) return;
     auto& t = textures_[slot][kUi];
     context->CopyResource(t.d11.Get(), d11_layer_.Get());
-    auto& info = m.tex[kUi];
-    info.width = ld.Width; info.height = ld.Height; info.format = t.desc.Format;
-    info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = ld.Width; info.ext_h = ld.Height;
-    info.valid = 1;
+    describe(slot, kUi);
     ++shared_->hooks.ui_layer_handed;
 }
 
@@ -1325,17 +1148,14 @@ void Producer::d3d11_viewmodel(ID3D11DeviceContext* context, int slot) {
     auto& m = shared_->slots[slot];
     D3D11_TEXTURE2D_DESC cd{};
     cover->GetDesc(&cd);
-    if (!m.tex[kBackbuffer].valid || cd.Width != m.tex[kBackbuffer].width || cd.Height != m.tex[kBackbuffer].height) return;
+    if (!m.tex[kBackbuffer].valid || !picture_sized(*shared_, cd.Width, cd.Height)) return;
     D3D12_RESOURCE_DESC desc{};
     desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     desc.Width = cd.Width; desc.Height = cd.Height; desc.Format = cd.Format;
     if (!ensure_texture(slot, kViewmodel, desc)) return;
     auto& t = textures_[slot][kViewmodel];
     context->CopyResource(t.d11.Get(), cover.Get());
-    auto& info = m.tex[kViewmodel];
-    info.width = cd.Width; info.height = cd.Height; info.format = t.desc.Format;
-    info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = cd.Width; info.ext_h = cd.Height;
-    info.valid = 1;
+    describe(slot, kViewmodel);
     m.fp_depth[0] = d11_vm_depth_[0]; m.fp_depth[1] = d11_vm_depth_[1];
 }
 
@@ -1357,11 +1177,7 @@ void Producer::d3d11_cover(ID3D11DeviceContext* context, int slot, ID3D11Resourc
         if (!ensure_texture(slot, kHudless, textures_[slot][kBackbuffer].desc)) return;
         auto& t = textures_[slot][kHudless];
         copy_d3d11(context, hudless, t.d11.Get());
-        const auto& b = m.tex[kBackbuffer];
-        auto& info = m.tex[kHudless];
-        info.width = b.width; info.height = b.height; info.format = t.desc.Format;
-        info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = b.width; info.ext_h = b.height;
-        info.valid = 1;
+        describe(slot, kHudless);
         ++shared_->hooks.hudless_handed;
         return;
     }
@@ -1398,10 +1214,7 @@ void Producer::d3d11_cover(ID3D11DeviceContext* context, int slot, ID3D11Resourc
         if (!ensure_texture(slot, kUi, desc)) return;
         auto& t = textures_[slot][kUi];
         context->CopyResource(t.d11.Get(), d11_cover_.Get());
-        auto& info = m.tex[kUi];
-        info.width = bb.width; info.height = bb.height; info.format = t.desc.Format;
-        info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = bb.width; info.ext_h = bb.height;
-        info.valid = 1;
+        describe(slot, kUi);
         ++shared_->hooks.ui_layer_handed;
         return;
     }
@@ -1460,10 +1273,7 @@ void Producer::d3d11_cover(ID3D11DeviceContext* context, int slot, ID3D11Resourc
     if (!ensure_texture(slot, kUi, desc)) return;
     auto& t = textures_[slot][kUi];
     context->CopyResource(t.d11.Get(), d11_cover_.Get());
-    auto& info = m.tex[kUi];
-    info.width = bd.Width; info.height = bd.Height; info.format = t.desc.Format;
-    info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = bd.Width; info.ext_h = bd.Height;
-    info.valid = 1;
+    describe(slot, kUi);
     ++shared_->hooks.ui_layer_handed;
 }
 
@@ -1487,61 +1297,12 @@ RWTexture2D<float4> coverage : register(u0);
 #endif
 }
 )";
-constexpr UINT kUiRing = 8;
-bool Producer::ensure_ui_pass() {
-    if (ui_pso_) return true;
-    if (ui_pass_failed_ || !device_) return false;
-    ui_pass_failed_ = true;  // (until it succeeds: tried once)
-    ComPtr<ID3DBlob> code, code_inverted, errors;
-    const D3D_SHADER_MACRO inverted[] = {{"INVERTED", "1"}, {nullptr, nullptr}};
-    if (FAILED(D3DCompile(kUiAlphaShader, sizeof(kUiAlphaShader) - 1, "ui_alpha", nullptr, nullptr, "main", "cs_5_0", 0, 0, &code, &errors)) ||
-        FAILED(D3DCompile(kUiAlphaShader, sizeof(kUiAlphaShader) - 1, "ui_alpha", inverted, nullptr, "main", "cs_5_0", 0, 0, &code_inverted, &errors))) {
-        set_message("HUD layer: shader failed");
-        shared_->hooks.ui_layer_pass = 2;
-        return false;
-    }
-    D3D12_DESCRIPTOR_RANGE ranges[2]{};
-    ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
-    ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 1};
-    D3D12_ROOT_PARAMETER param{};
-    param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    param.DescriptorTable = {2, ranges};
-    param.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    D3D12_ROOT_SIGNATURE_DESC rd{1, &param, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
-    ComPtr<ID3DBlob> blob;
-    if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors)) ||
-        FAILED(device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&ui_root_)))) {
-        set_message("HUD layer: root signature failed");
-        shared_->hooks.ui_layer_pass = 2;
-        return false;
-    }
-    D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
-    pd.pRootSignature = ui_root_.Get();
-    pd.CS = {code->GetBufferPointer(), code->GetBufferSize()};
-    D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 2 * kUiRing, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
-    D3D12_COMPUTE_PIPELINE_STATE_DESC pi = pd;
-    pi.CS = {code_inverted->GetBufferPointer(), code_inverted->GetBufferSize()};
-    if (FAILED(device_->CreateComputePipelineState(&pd, IID_PPV_ARGS(&ui_pso_))) || FAILED(device_->CreateComputePipelineState(&pi, IID_PPV_ARGS(&ui_pso_inverted_))) ||
-        FAILED(device_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&ui_heap_)))) {
-        ui_pso_.Reset();
-        set_message("HUD layer: pipeline failed");
-        shared_->hooks.ui_layer_pass = 2;
-        return false;
-    }
-    ui_heap_step_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    ui_pass_failed_ = false;
-    shared_->hooks.ui_layer_pass = 1;
-    return true;
-}
-// A shader can only read a typed format.
-static DXGI_FORMAT typed_format(DXGI_FORMAT f) {
-    switch (f) {
-        case DXGI_FORMAT_R8G8B8A8_TYPELESS: return DXGI_FORMAT_R8G8B8A8_UNORM;
-        case DXGI_FORMAT_B8G8R8A8_TYPELESS: return DXGI_FORMAT_B8G8R8A8_UNORM;
-        case DXGI_FORMAT_R10G10B10A2_TYPELESS: return DXGI_FORMAT_R10G10B10A2_UNORM;
-        case DXGI_FORMAT_R16G16B16A16_TYPELESS: return DXGI_FORMAT_R16G16B16A16_FLOAT;
-        default: return f;
-    }
+bool Producer::ui_pass_ready() {
+    const char* wrong = nullptr;
+    const bool ready = ui_pass_.ready(device_.Get(), kUiAlphaShader, "ui_alpha", 1, "INVERTED", &wrong);
+    if (wrong) set_message((std::string("HUD layer: ") + wrong + " failed").c_str());
+    if (ready || wrong) shared_->hooks.ui_layer_pass = ready ? 1 : 2;
+    return ready;
 }
 
 // The viewmodel mask's coverage into the presented frame, with the depth range (as d3d11_viewmodel) - from exactly this frame's plane.
@@ -1554,18 +1315,15 @@ void Producer::d3d12_taps(ID3D12GraphicsCommandList* list, int slot) {
         FrameTap::Cover cover;
         if (!tap || !tap->presenting(present, cover) || !cover.texture || !(cover.hi > cover.lo) || m.tex[kViewmodel].valid) continue;
         const auto desc = cover.texture->GetDesc();
-        if (desc.Width != m.tex[kBackbuffer].width || desc.Height != m.tex[kBackbuffer].height || !ensure_texture(slot, kViewmodel, desc)) continue;
+        if (!picture_sized(*shared_, desc.Width, desc.Height) || !ensure_texture(slot, kViewmodel, desc)) continue;
         auto& t = textures_[slot][kViewmodel];
         copy_into(list, cover.texture, D3D12_RESOURCE_STATE_COMMON, t.resource.Get());
-        auto& info = m.tex[kViewmodel];
-        info.width = static_cast<std::uint32_t>(t.desc.Width); info.height = t.desc.Height; info.format = t.desc.Format;
-        info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = info.width; info.ext_h = info.height;
-        info.valid = 1;
+        describe(slot, kViewmodel);
         m.fp_depth[0] = cover.lo; m.fp_depth[1] = cover.hi;
     }
 }
 
-std::uint64_t Producer::begin_present(ID3D12Resource* backbuffer, ID3D12GraphicsCommandList* list) {
+std::uint64_t Producer::begin_present(ID3D12Resource* backbuffer, ID3D12GraphicsCommandList* list, D3D12_RESOURCE_STATES state) {
     std::lock_guard lock(mutex_);
     if (!ready() || !backbuffer || !list) return 0;
     const int slot = present_slot();
@@ -1575,12 +1333,9 @@ std::uint64_t Producer::begin_present(ID3D12Resource* backbuffer, ID3D12Graphics
     if (ensure_texture(slot, kBackbuffer, desc)) {
         auto& t = textures_[slot][kBackbuffer];
         const int timed = time_begin(list, kTBackbuffer);
-        copy_into(list, backbuffer, D3D12_RESOURCE_STATE_PRESENT, t.resource.Get());
+        copy_into(list, backbuffer, state, t.resource.Get());
         time_end(list, timed);
-        auto& info = m.tex[kBackbuffer];
-        info.width = static_cast<std::uint32_t>(t.desc.Width); info.height = t.desc.Height; info.format = t.desc.Format;
-        info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = info.width; info.ext_h = info.height;
-        info.valid = 1;
+        describe(slot, kBackbuffer);
         d3d12_motion(list, slot);  // (the motion search's candidate, or the motion found)
         d3d12_probe(list, slot);  // (HUD learning: the copy at this frame's candidate point, against this picture)
         d3d12_taps(list, slot);
@@ -1596,68 +1351,28 @@ std::uint64_t Producer::begin_present(ID3D12Resource* backbuffer, ID3D12Graphics
     const bool layer_not_kept = ui_pending_valid_ && hudless_now && shared_->presenter.layer_trust != 1 && ui_layer_share_ < 0.95;
     // (the HUD layer taken this frame, see on_ui_layer: its coverage into the frame's UI slot - on this list, ReShade's,
     // submitted right after: the descriptor heap bound here disturbs nothing of the game's)
-    if (ui_pending_valid_ && !layer_not_kept && !m.tex[kUi].valid && ensure_ui_pass()) {
+    if (ui_pending_valid_ && !layer_not_kept && !m.tex[kUi].valid && ui_pass_ready()) {
         const auto pd = ui_pending_->GetDesc();
         // (the layer handed over with its colour - see kUiAlphaShader)
         const DXGI_FORMAT tf = typed_format(pd.Format);
         const DXGI_FORMAT ui_format = tf == DXGI_FORMAT_R16G16B16A16_FLOAT || tf == DXGI_FORMAT_R32G32B32A32_FLOAT || tf == DXGI_FORMAT_R11G11B10_FLOAT
                                           ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
-        if (!ui_alpha_ || ui_alpha_->GetDesc().Width != pd.Width || ui_alpha_->GetDesc().Height != pd.Height || ui_alpha_->GetDesc().Format != ui_format) {
-            if (ui_alpha_) retired_.push_back({ui_alpha_, nullptr, fence_value_ + 1, {}, nullptr});
-            ui_alpha_.Reset();
-            D3D12_RESOURCE_DESC ad{};
-            ad.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-            ad.Width = pd.Width; ad.Height = pd.Height; ad.DepthOrArraySize = 1; ad.MipLevels = 1;
-            ad.Format = ui_format; ad.SampleDesc.Count = 1; ad.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-            D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-            if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &ad, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&ui_alpha_))))
-                ui_alpha_.Reset();
-        }
-        if (ui_alpha_ && ensure_texture(slot, kUi, ui_alpha_->GetDesc(), 0, true)) {
+        if (own_texture(ui_alpha_, pd.Width, pd.Height, ui_format, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) &&
+            ensure_texture(slot, kUi, ui_alpha_->GetDesc(), 0, true)) {
             auto& t = textures_[slot][kUi];
             // (straight into the slot where it takes shader writes - see ensure_texture)
             const bool direct = (t.desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0;
             ID3D12Resource* written = direct ? t.resource.Get() : ui_alpha_.Get();
-            const UINT base = (ui_ring_++ % kUiRing) * 2;
-            D3D12_CPU_DESCRIPTOR_HANDLE cpu = ui_heap_->GetCPUDescriptorHandleForHeapStart();
-            cpu.ptr += SIZE_T(base) * ui_heap_step_;
-            D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
-            sv.Format = typed_format(pd.Format);
-            sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-            sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-            sv.Texture2D.MipLevels = 1;
-            device_->CreateShaderResourceView(ui_pending_.Get(), &sv, cpu);
-            cpu.ptr += ui_heap_step_;
-            D3D12_UNORDERED_ACCESS_VIEW_DESC uv{};
-            uv.Format = ui_format;
-            uv.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-            device_->CreateUnorderedAccessView(written, nullptr, &uv, cpu);
-            D3D12_RESOURCE_BARRIER b[2]{};
-            b[0].Type = b[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-            b[0].Transition = {ui_pending_.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
-            b[1].Transition = {written, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS};
-            list->ResourceBarrier(2, b);
-            ID3D12DescriptorHeap* heaps[] = {ui_heap_.Get()};
-            list->SetDescriptorHeaps(1, heaps);
-            list->SetComputeRootSignature(ui_root_.Get());
-            list->SetPipelineState(ui_pending_inverted_ ? ui_pso_inverted_.Get() : ui_pso_.Get());
-            D3D12_GPU_DESCRIPTOR_HANDLE gpu = ui_heap_->GetGPUDescriptorHandleForHeapStart();
-            gpu.ptr += UINT64(base) * ui_heap_step_;
-            list->SetComputeRootDescriptorTable(0, gpu);
+            ui_pass_.begin(device_.Get(), list, {ui_pending_.Get()}, written, ui_pending_inverted_);
             const int timed_pass = time_begin(list, kTUiPass);
-            list->Dispatch(UINT((pd.Width + 7) / 8), (pd.Height + 7) / 8, 1);
-            for (auto& x : b) std::swap(x.Transition.StateBefore, x.Transition.StateAfter);
-            list->ResourceBarrier(2, b);
+            ui_pass_.dispatch(list);
             time_end(list, timed_pass);
             if (!direct) {
                 const int timed_slot = time_begin(list, kTUiSlot);
                 copy_into(list, ui_alpha_.Get(), D3D12_RESOURCE_STATE_COMMON, t.resource.Get());
                 time_end(list, timed_slot);
             }
-            auto& info = m.tex[kUi];
-            info.width = static_cast<std::uint32_t>(t.desc.Width); info.height = t.desc.Height; info.format = t.desc.Format;
-            info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = info.width; info.ext_h = info.height;
-            info.valid = 1;
+            describe(slot, kUi);
             ++shared_->hooks.ui_layer_handed;
         }
     }
@@ -1666,15 +1381,13 @@ std::uint64_t Producer::begin_present(ID3D12Resource* backbuffer, ID3D12Graphics
     // list; also when it was recorded just after the last present - a game recording ahead - but not older. Not with a
     // HUD layer - the pair would pass for a game's HUD-less picture + UI layer - nor over the game's own)
     if (m.tex[kUi].valid) hudless_age_ = 2;
-    if (hudless_pending_ && hudless_age_ <= 1 && !m.tex[kHudless].valid && ensure_texture(slot, kHudless, hudless_pending_->GetDesc())) {
+    hudless_own_ = m.tex[kHudless].valid ? hudless_own_ + 1 : 0;
+    if (hudless_pending_ && hudless_copied_ && hudless_age_ <= 1 && !m.tex[kHudless].valid && ensure_texture(slot, kHudless, hudless_pending_->GetDesc())) {
         auto& t = textures_[slot][kHudless];
         const int timed = time_begin(list, kTHudlessSlot);
         copy_into(list, hudless_pending_.Get(), D3D12_RESOURCE_STATE_COMMON, t.resource.Get());
         time_end(list, timed);
-        auto& info = m.tex[kHudless];
-        info.width = static_cast<std::uint32_t>(t.desc.Width); info.height = t.desc.Height; info.format = t.desc.Format;
-        info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = info.width; info.ext_h = info.height;
-        info.valid = 1;
+        describe(slot, kHudless);
         ++shared_->hooks.hudless_handed;
     }
     if (hudless_age_ < 2) ++hudless_age_;
@@ -1691,15 +1404,7 @@ std::uint64_t Producer::begin_present(ID3D12Resource* backbuffer, ID3D12Graphics
     // as tagged and the upscaler's output stopped after 60 frames, before a wrong layer could be rejected)
     const bool tagged_ui = m.tex[kUi].valid && ui_tagged_[slot];
     hud_given_ = m.tex[kHudless].valid || tagged_ui || shared_->presenter.layer_trust == 1 ? hud_given_ + 1 : 0;
-    if (hud_given_ == 300)
-        for (int s = 0; s < kSlots; ++s) {
-            auto& t = textures_[s][kScene];
-            if (!t.resource) continue;
-            retired_.push_back({t.resource, t.handle, fence_value_ + 1, t.vk, t.d11});
-            const std::uint32_t generation = t.generation;  // (a new one gets a new name: the old may still be open)
-            t = Texture{};
-            t.generation = generation;
-        }
+    if (hud_given_ == 300) drop_textures(kScene);
     m.qpc_present = qpc_now();
     return m.frame_id + 1;  // 0 means "nothing to finish"
 }
@@ -1714,8 +1419,8 @@ void Producer::finish_present(ID3D12CommandQueue* queue, std::uint64_t token) {
     time_report(queue);
 }
 
-void Producer::publish(int slot, ID3D12CommandQueue* queue) {
-    if (FAILED(queue->Signal(fence_.Get(), ++fence_value_))) return;
+// The slot's copies end with the fence at fence_value_ (signalled, or its signal on the way): the presenter may take it.
+void Producer::mark_ready(int slot) {
     auto& m = shared_->slots[slot];
     m.fence_value = fence_value_;
     InterlockedExchange(&m.state, kReady);
@@ -1724,22 +1429,19 @@ void Producer::publish(int slot, ID3D12CommandQueue* queue) {
     push_event(shared_, kEvPublished, m.frame_id, fence_value_);
 }
 
+void Producer::publish(int slot, ID3D12CommandQueue* queue) {
+    if (FAILED(queue->Signal(fence_.Get(), ++fence_value_))) return;
+    mark_ready(slot);
+}
+
 bool Producer::attach_vulkan(reshade::api::device* device) {
     if (!shared_ || !device) return false;
     const auto vk_device = reinterpret_cast<VkDevice>(device->get_native());
     if (vk_ && vk_->device() == vk_device) return true;
     detach_vulkan();
     // A D3D12 device of our own on the game's GPU creates what the presenter opens.
-    LUID luid{};
-    if (!device->get_property(reshade::api::device_properties::adapter_luid, &luid)) { set_message("Vulkan: adapter LUID unknown"); return false; }
-    Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
-    Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
     Microsoft::WRL::ComPtr<ID3D12Device> own;
-    if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))) || FAILED(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter))) ||
-        FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&own)))) {
-        set_message("Vulkan: no D3D12 device on the game's GPU"); return false;
-    }
-    if (!attach(own.Get())) return false;
+    if (!own_device_for(device, "Vulkan", own) || !attach(own.Get())) return false;
     auto vk = std::make_unique<VkTransport>();
     std::string error;
     if (!vk->init(device, error)) { set_message(error.c_str()); return false; }
@@ -1787,12 +1489,7 @@ void Producer::on_tag_vk(std::uint64_t frame, Tex kind, std::uint64_t image, std
     if (depth_bytes) barrier_aspect = VK_IMAGE_ASPECT_DEPTH_BIT | (has_stencil(static_cast<VkFormat>(vk_format)) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
     vk_->copy(static_cast<VkCommandBuffer>(command_buffer), reinterpret_cast<VkImage>(image), barrier_aspect, mip, layer,
               static_cast<VkImageLayout>(layout), t.vk, width, height);
-    auto& info = shared_->slots[slot].tex[kind];
-    info.width = width; info.height = height;
-    info.format = t.desc.Format; info.generation = t.generation;
-    if (!ext_w || !ext_h) { ext_x = ext_y = 0; ext_w = width; ext_h = height; }
-    info.ext_x = ext_x; info.ext_y = ext_y; info.ext_w = ext_w; info.ext_h = ext_h;
-    info.valid = 1;
+    describe(slot, kind, ext_x, ext_y, ext_w, ext_h);
     push_event(shared_, kEvTag, frame, static_cast<std::uint64_t>(kind) | (image << 8));
 }
 
@@ -1803,13 +1500,7 @@ std::uint64_t Producer::begin_present_vk(std::uint64_t image, DXGI_FORMAT format
     if (slot < 0) return 0;
     auto& m = shared_->slots[slot];
     // Vulkan swapchains made format-mutable (as ReShade does) are reported typeless: share the plain format.
-    switch (format) {
-        case DXGI_FORMAT_B8G8R8A8_TYPELESS: format = DXGI_FORMAT_B8G8R8A8_UNORM; break;
-        case DXGI_FORMAT_R8G8B8A8_TYPELESS: format = DXGI_FORMAT_R8G8B8A8_UNORM; break;
-        case DXGI_FORMAT_R10G10B10A2_TYPELESS: format = DXGI_FORMAT_R10G10B10A2_UNORM; break;
-        case DXGI_FORMAT_R16G16B16A16_TYPELESS: format = DXGI_FORMAT_R16G16B16A16_FLOAT; break;
-        default: break;
-    }
+    format = typed_format(format);
     D3D12_RESOURCE_DESC desc{};
     desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     desc.Width = width; desc.Height = height; desc.Format = format;
@@ -1820,20 +1511,14 @@ std::uint64_t Producer::begin_present_vk(std::uint64_t image, DXGI_FORMAT format
         auto& t = textures_[slot][kBackbuffer];
         vk_->copy(static_cast<VkCommandBuffer>(command_buffer), reinterpret_cast<VkImage>(image), VK_IMAGE_ASPECT_COLOR_BIT, 0, 0,
                   VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, t.vk, width, height);
-        auto& info = m.tex[kBackbuffer];
-        info.width = width; info.height = height; info.format = t.desc.Format;
-        info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = width; info.ext_h = height;
-        info.valid = 1;
+        describe(slot, kBackbuffer);
     }
     // (the HUD layer taken, see on_ui_layer_vk: into the frame's UI slot, unless the game tags one itself)
     if (ui_vk_.resource && ui_vk_age_ <= 1 && !m.tex[kUi].valid && ensure_texture(slot, kUi, ui_vk_.desc)) {
         auto& t = textures_[slot][kUi];
         vk_->copy(static_cast<VkCommandBuffer>(command_buffer), reinterpret_cast<VkImage>(ui_vk_.vk.image), VK_IMAGE_ASPECT_COLOR_BIT, 0, 0,
                   VK_IMAGE_LAYOUT_GENERAL, t.vk, static_cast<std::uint32_t>(ui_vk_.desc.Width), ui_vk_.desc.Height);
-        auto& info = m.tex[kUi];
-        info.width = static_cast<std::uint32_t>(t.desc.Width); info.height = t.desc.Height; info.format = t.desc.Format;
-        info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = info.width; info.ext_h = info.height;
-        info.valid = 1;
+        describe(slot, kUi);
         ++shared_->hooks.ui_layer_handed;
     }
     if (ui_vk_age_ < 2) ++ui_vk_age_;
@@ -1842,25 +1527,14 @@ std::uint64_t Producer::begin_present_vk(std::uint64_t image, DXGI_FORMAT format
         auto& t = textures_[slot][kHudless];
         vk_->copy(static_cast<VkCommandBuffer>(command_buffer), reinterpret_cast<VkImage>(hudless_vk_.vk.image), VK_IMAGE_ASPECT_COLOR_BIT, 0, 0,
                   VK_IMAGE_LAYOUT_GENERAL, t.vk, static_cast<std::uint32_t>(hudless_vk_.desc.Width), hudless_vk_.desc.Height);
-        auto& info = m.tex[kHudless];
-        info.width = static_cast<std::uint32_t>(t.desc.Width); info.height = t.desc.Height; info.format = t.desc.Format;
-        info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = info.width; info.ext_h = info.height;
-        info.valid = 1;
+        describe(slot, kHudless);
     }
     hudless_vk_fresh_ = false;
     // (frames in a row with the HUD handed over, as in begin_present: the upscaler's output no longer copied past 60, its
     // slot textures released at 300. The UI slot here only ever holds the layer the add-on took - its check against the
     // upscaler's output needs that until the presenter trusts it: DOOM Eternal)
     hud_given_ = m.tex[kHudless].valid || shared_->presenter.layer_trust == 1 ? hud_given_ + 1 : 0;
-    if (hud_given_ == 300)
-        for (int s = 0; s < kSlots; ++s) {
-            auto& t = textures_[s][kScene];
-            if (!t.resource) continue;
-            retired_.push_back({t.resource, t.handle, fence_value_ + 1, t.vk, t.d11});
-            const std::uint32_t generation = t.generation;
-            t = Texture{};
-            t.generation = generation;
-        }
+    if (hud_given_ == 300) drop_textures(kScene);
     m.qpc_present = qpc_now();
     return m.frame_id + 1;  // 0 means "nothing to finish"
 }
@@ -1918,15 +1592,7 @@ void Producer::copy_d3d11(ID3D11DeviceContext* context, ID3D11Resource* source, 
     if (SUCCEEDED(source->QueryInterface(IID_PPV_ARGS(&texture)))) texture->GetDesc(&desc);
     if (desc.SampleDesc.Count > 1) {
         // (a multisampled swapchain, as older games have: resolved, which needs a typed format)
-        DXGI_FORMAT typed = desc.Format;
-        switch (typed) {
-            case DXGI_FORMAT_R8G8B8A8_TYPELESS: typed = DXGI_FORMAT_R8G8B8A8_UNORM; break;
-            case DXGI_FORMAT_B8G8R8A8_TYPELESS: typed = DXGI_FORMAT_B8G8R8A8_UNORM; break;
-            case DXGI_FORMAT_R10G10B10A2_TYPELESS: typed = DXGI_FORMAT_R10G10B10A2_UNORM; break;
-            case DXGI_FORMAT_R16G16B16A16_TYPELESS: typed = DXGI_FORMAT_R16G16B16A16_FLOAT; break;
-            default: break;
-        }
-        context->ResolveSubresource(target, 0, source, 0, typed);
+        context->ResolveSubresource(target, 0, source, 0, typed_format(desc.Format));
     } else {
         context->CopySubresourceRegion(target, 0, 0, 0, 0, source, 0, nullptr);
     }
@@ -2111,11 +1777,7 @@ bool Producer::on_motion_d3d11(std::uint64_t frame, Tex kind, ID3D11Resource* so
     if (!ensure_texture(slot, kind, desc)) { ++shared_->hooks.copies_failed; return false; }
     auto& t = textures_[slot][kind];
     copy_d3d11(context, d11_motion_small_.Get(), t.d11.Get());
-    auto& info = shared_->slots[slot].tex[kind];
-    info.width = width; info.height = height;
-    info.format = t.desc.Format; info.generation = t.generation;
-    info.ext_x = info.ext_y = 0; info.ext_w = width; info.ext_h = height;
-    info.valid = 1;
+    describe(slot, kind);
     push_event(shared_, kEvTag, frame, static_cast<std::uint64_t>(kind) | (static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(source)) << 8));
     return true;
 }
@@ -2154,17 +1816,21 @@ void Producer::on_tag_d3d11(std::uint64_t frame, Tex kind, ID3D11Resource* sourc
     if (!ensure_texture(slot, kind, desc)) { ++shared_->hooks.copies_failed; return; }
     auto& t = textures_[slot][kind];
     copy_d3d11(context, source, t.d11.Get());
-    auto& info = shared_->slots[slot].tex[kind];
-    info.width = sd.Width; info.height = sd.Height;
-    info.format = t.desc.Format; info.generation = t.generation;
-    if (!ext_w || !ext_h) { ext_x = ext_y = 0; ext_w = info.width; ext_h = info.height; }
-    info.ext_x = ext_x; info.ext_y = ext_y; info.ext_w = ext_w; info.ext_h = ext_h;
-    info.valid = 1;
+    describe(slot, kind, ext_x, ext_y, ext_w, ext_h);
     push_event(shared_, kEvTag, frame, static_cast<std::uint64_t>(kind) | (static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(source)) << 8));
 }
 
 std::uint64_t Producer::begin_present_d3d11(ID3D11Resource* backbuffer, ID3D11DeviceContext* context) {
     std::lock_guard lock(mutex_);
+    // (the pictures the HUD's copies were taken from are this present's: kept past it - no frame, a pass that failed - a back buffer among
+    // them made the game's ResizeBuffers fail)
+    struct LetGo {
+        Producer& p;
+        ~LetGo() {
+            p.d11_picture_.Reset(); p.d11_probe_picture_.Reset();
+            p.d11_before_taken_ = p.d11_probe_taken_ = false;
+        }
+    } let_go{*this};
     if (!ready() || !d11_ || !backbuffer || !context) { d11_vm_.Reset(); return 0; }
     const int slot = present_slot();
     if (slot < 0) { d11_vm_.Reset(); return 0; }  // (the viewmodel coverage is this present's: never carried to the next)
@@ -2176,20 +1842,11 @@ std::uint64_t Producer::begin_present_d3d11(ID3D11Resource* backbuffer, ID3D11De
     desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     desc.Width = sd.Width; desc.Height = sd.Height; desc.Format = sd.Format;
     // (swapchains made format-mutable are typeless: share the plain format)
-    switch (desc.Format) {
-        case DXGI_FORMAT_B8G8R8A8_TYPELESS: desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM; break;
-        case DXGI_FORMAT_R8G8B8A8_TYPELESS: desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM; break;
-        case DXGI_FORMAT_R10G10B10A2_TYPELESS: desc.Format = DXGI_FORMAT_R10G10B10A2_UNORM; break;
-        case DXGI_FORMAT_R16G16B16A16_TYPELESS: desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; break;
-        default: break;
-    }
+    desc.Format = typed_format(desc.Format);
     if (sd.Width && sd.Height && ensure_texture(slot, kBackbuffer, desc)) {
         auto& t = textures_[slot][kBackbuffer];
         copy_d3d11(context, backbuffer, t.d11.Get());
-        auto& info = m.tex[kBackbuffer];
-        info.width = sd.Width; info.height = sd.Height; info.format = t.desc.Format;
-        info.generation = t.generation; info.ext_x = info.ext_y = 0; info.ext_w = sd.Width; info.ext_h = sd.Height;
-        info.valid = 1;
+        describe(slot, kBackbuffer);
     }
     d3d11_layer(context, slot);  // (first pattern: the game's own HUD layer, if the final draw read one this frame)
     d3d11_cover(context, slot, backbuffer);  // (third pattern, or a game adapter's back-buffer copy: the HUD, if a copy before it was taken this frame)
@@ -2214,12 +1871,7 @@ void Producer::finish_present_d3d11(ID3D11DeviceContext* context, std::uint64_t 
         game_cost::Scope cost(game_cost::kDriverSignal);  // (E028)
         if (FAILED(context->QueryInterface(IID_PPV_ARGS(&context4))) || FAILED(context4->Signal(d11_fence_.Get(), ++fence_value_))) return;
     }
-    auto& m = shared_->slots[slot];
-    m.fence_value = fence_value_;
-    InterlockedExchange(&m.state, kReady);
-    InterlockedExchange64(&shared_->latest_ready_frame, static_cast<LONG64>(frame));
-    ++shared_->hooks.frames_published;
-    push_event(shared_, kEvPublished, frame, fence_value_);
+    mark_ready(slot);
 }
 
 void Producer::finish_present_vk(reshade::api::command_queue* queue, std::uint64_t token) {
@@ -2238,11 +1890,7 @@ void Producer::finish_present_vk(reshade::api::command_queue* queue, std::uint64
         return;
     }
     ++fence_value_;
-    m.fence_value = fence_value_;
-    InterlockedExchange(&m.state, kReady);
-    InterlockedExchange64(&shared_->latest_ready_frame, static_cast<LONG64>(frame));
-    ++shared_->hooks.frames_published;
-    push_event(shared_, kEvPublished, frame, fence_value_);
+    mark_ready(slot);
 }
 
 }  // namespace fw

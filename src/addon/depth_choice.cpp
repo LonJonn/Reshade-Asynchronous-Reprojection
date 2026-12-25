@@ -1,4 +1,5 @@
 #include "addon/depth_choice.hpp"
+#include "addon/event_list.hpp"
 #include "addon/game_cost.hpp"
 #include "addon/frame_cap.hpp"
 #include "addon/reshade_feed.hpp"
@@ -98,7 +99,7 @@ constexpr double kMinScore = 0.5;   // brightness changes 1.5x stronger across t
 // scored 0.32-0.49 and was never taken, the warp had no depth); buffers unrelated to the picture score near 0 (0.00-0.08)
 constexpr double kAcceptScore = 0.25;
 
-// Reads XPAR.fx's probe back to the CPU (a few frames after the copy).
+// Reads XPAR.addonfx's probe back to the CPU (a few frames after the copy).
 struct ProbeReader {
     ComPtr<ID3D12Resource> readback;
     ComPtr<ID3D11Texture2D> staging;  // (Direct3D 11)
@@ -301,7 +302,7 @@ bool read_probe(ProbeReader& r, std::vector<float>& px, std::uint32_t& w, std::u
     return true;
 }
 
-// Which way round the game stores its depth (depth_orientation_ready). The depth XPAR.fx hands over is
+// Which way round the game stores its depth (depth_orientation_ready). The depth XPAR.addonfx hands over is
 // near = 1 and proportional to 1 / distance, so nearly everything in a picture - and the sky, 0 - lies
 // close to zero; the wrong way round, it all bunches up near 1. Three readings in a row decide.
 struct Orientation {
@@ -426,7 +427,7 @@ void settle(generic_depth_data* gd, std::uint64_t frame) {
 // A game can draw each frame into the next of two depth buffers, the other being last frame's for its temporal passes (Enshrouded). The buffer chosen is then
 // a frame old every other frame: on half of the frames depth and motion disagreed, and the camera fit and the warp with them. Generic Depth stays on the chosen one;
 // its twin - the same size and format, bound the nearest number of times - is copied each frame into a texture of ours, as Generic Depth copies when it
-// cannot read a buffer directly, and XPAR.fx sees which of the two changed.
+// cannot read a buffer directly, and XPAR.addonfx sees which of the two changed.
 effect_runtime* g_runtime = nullptr;
 resource g_twin_copy{0};
 resource_view g_twin_view{0};
@@ -442,7 +443,7 @@ void drop_twin(effect_runtime* runtime) {
     g_twin_gone = false;
     g_twin_of = 0;
     if (runtime) {
-        if (const auto v = runtime->find_uniform_variable(xpar_effect_name(), "XPAR_Twin"); v.handle) runtime->set_uniform_value_bool(v, false);
+        if (const auto v = runtime->find_uniform_variable(kXparEffect, "XPAR_Twin"); v.handle) runtime->set_uniform_value_bool(v, false);
         if (g_twin_view.handle) runtime->update_texture_bindings("XPAR_TWIN_DEPTH", resource_view{0}, resource_view{0});
         if (g_twin_view.handle) runtime->get_device()->destroy_resource_view(g_twin_view);
         if (g_twin_copy.handle) runtime->get_device()->destroy_resource(g_twin_copy);
@@ -468,8 +469,7 @@ bool bind_twin(effect_runtime* runtime, resource res) {
     }
     g_twin = res;
     runtime->update_texture_bindings("XPAR_TWIN_DEPTH", g_twin_view, g_twin_view);
-    if (const auto v = runtime->find_uniform_variable(xpar_effect_name(), "XPAR_Twin"); v.handle) runtime->set_uniform_value_bool(v, true);
-    else why(5, "XPAR: this XPAR.fx cannot read a second depth buffer (an older one?)");
+    if (const auto v = runtime->find_uniform_variable(kXparEffect, "XPAR_Twin"); v.handle) runtime->set_uniform_value_bool(v, true);
     return true;
 }
 void on_present(command_queue*, swapchain*, const rect*, const rect*, uint32_t, const rect*) {
@@ -492,7 +492,7 @@ void on_present(command_queue*, swapchain*, const rect*, const rect*, uint32_t, 
         if (chosen == g_seen.end() || chosen->second.binds < 60) return;
         // (the one of the same size and format in use, bound the nearest number of times - no gate on how near: Enshrouded's pair was bound 111 and 105 times
         // in one session, past the twentieth asked before, and every other frame's depth was the frame before's (seq_4: 100% identical on alternate frames) -
-        // the character held and let go in turn, a shake. Which of the two to read is decided each frame by XPAR.fx (XPAR_PickPS): the twin only when the chosen
+        // the character held and let go in turn, a shake. Which of the two to read is decided each frame by XPAR.addonfx (XPAR_PickPS): the twin only when the chosen
         // one did not change and it did, so a buffer bound beside it that is not its twin is never read while the chosen one is drawn)
         std::uint64_t nearest = ~0ull, twin_binds = 0;
         for (const auto& [handle, k] : g_seen)
@@ -519,25 +519,30 @@ void on_begin_effects(effect_runtime*, command_list* cmd_list, resource_view, re
     cmd_list->copy_resource(g_twin, g_twin_copy);
     cmd_list->barrier(2, both, to, from);
 }
-void on_destroy_runtime(effect_runtime* runtime) { if (runtime == g_runtime) { drop_twin(runtime); g_runtime = nullptr; } }
-
-void register_depth_choice_events() {
-    reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kDepthChoiceEvents, on_bind));
-    reshade::register_event<reshade::addon_event::begin_render_pass>(FW_TIMED(kDepthChoiceEvents, on_begin_pass));
-    reshade::register_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy));
-    reshade::register_event<reshade::addon_event::present>(FW_TIMED(kPresentDepthChoice, on_present));
-    reshade::register_event<reshade::addon_event::destroy_effect_runtime>(FW_TIMED(kOther, on_destroy_runtime));
-    reshade::register_event<reshade::addon_event::reshade_begin_effects>(FW_TIMED(kFeedEffects, on_begin_effects));
-}
-void unregister_depth_choice_events() {
-    reshade::unregister_event<reshade::addon_event::reshade_begin_effects>(FW_TIMED(kFeedEffects, on_begin_effects));
-    reshade::unregister_event<reshade::addon_event::destroy_effect_runtime>(FW_TIMED(kOther, on_destroy_runtime));
-    reshade::unregister_event<reshade::addon_event::present>(FW_TIMED(kPresentDepthChoice, on_present));
-    reshade::unregister_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy));
-    reshade::unregister_event<reshade::addon_event::begin_render_pass>(FW_TIMED(kDepthChoiceEvents, on_begin_pass));
-    reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kDepthChoiceEvents, on_bind));
+// (the probe's copies are the device's: kept, the next device's commands wrote the old one's buffer, and Vulkan's was given back to a device gone)
+void drop_readers() {
     c.reader.reset();
     g_orient.reader.reset();
+    c.copied = c.verify_copied = g_orient.copied = false;
+    g_queue = nullptr;
+}
+void on_destroy_runtime(effect_runtime* runtime) {
+    if (runtime != g_runtime) return;
+    drop_twin(runtime);
+    drop_readers();
+    g_runtime = nullptr;
+}
+
+using Events = EventList<FW_ON(bind_render_targets_and_depth_stencil, kDepthChoiceEvents, on_bind),
+    FW_ON(begin_render_pass, kDepthChoiceEvents, on_begin_pass), FW_ON(destroy_resource, kResourceEvents, on_destroy),
+    FW_ON(present, kPresentDepthChoice, on_present), FW_ON(destroy_effect_runtime, kOther, on_destroy_runtime),
+    FW_ON(reshade_begin_effects, kFeedEffects, on_begin_effects)>;
+void register_depth_choice_events() {
+    Events::add();
+}
+void unregister_depth_choice_events() {
+    Events::remove();
+    drop_readers();
 }
 
 DepthChoice choose_depth_buffer(effect_runtime* runtime, command_list* cmd_list, resource_view probe, resource_view bound_depth) {
@@ -669,12 +674,12 @@ DepthChoice choose_depth_buffer(effect_runtime* runtime, command_list* cmd_list,
         if (c.cand.size() > 16) c.cand.resize(16);
         for (auto& k : c.cand) { k.sum = 0; k.probes = 0; }
         if (c.cand.empty() || !probe.handle) {
-            // None (nothing to choose), or an XPAR.fx without the probe: ReShade's own choice until another
+            // None (nothing to choose), or an XPAR.addonfx without the probe: ReShade's own choice until another
             // comes into use. (A single one is still probed: whether it holds any depth at all.)
             if (c.said_candidates != c.cand.size()) {
                 char text[200];
                 std::snprintf(text, sizeof(text), "XPAR: %zu depth buffer(s) of the picture's shape in use (of %zu the game binds)%s: ReShade's own choice",
-                              c.cand.size(), seen, probe.handle ? "" : ", and XPAR.fx has no probe (an older XPAR.fx?)");
+                              c.cand.size(), seen, probe.handle ? "" : ", and XPAR.addonfx has no probe");
                 say(text);
                 c.said_candidates = c.cand.size();
                 // (what the game binds, for the log: the twelve bound most recently)
@@ -765,7 +770,7 @@ DepthChoice choose_depth_buffer(effect_runtime* runtime, command_list* cmd_list,
 bool depth_orientation_ready(effect_runtime* runtime, command_list* cmd_list, resource_view probe, effect_uniform_variable flip_variable) {
     Orientation& o = g_orient;
     g_queue = runtime->get_command_queue();
-    if (!probe.handle || !flip_variable.handle) return true;  // (an older XPAR.fx: ReShade's setting as it is)
+    if (!probe.handle || !flip_variable.handle) return true;  // (ReShade's setting as it is)
     runtime->set_uniform_value_bool(flip_variable, o.flip);
     if (--o.wait > 0) return o.decided;
     device* dev = runtime->get_device();

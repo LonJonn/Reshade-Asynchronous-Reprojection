@@ -67,7 +67,6 @@ public:
 
     explicit MouseArbiter(std::int64_t qpc_frequency, Emit emit = nullptr)
         : freq_(qpc_frequency > 0 ? qpc_frequency : 1), emit_(std::move(emit)) {}
-    void set_emit(Emit emit) { emit_ = std::move(emit); }
 
     // The foreground channel's state, from the reader at each pass: whether the source can be used at all (channel present,
     // observer watching, game in the foreground) and why not; epoch: the observer's (a change breaks its stream). The reader

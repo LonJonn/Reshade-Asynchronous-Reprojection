@@ -1,4 +1,5 @@
 #include "addon/hud_learn.hpp"
+#include "addon/event_list.hpp"
 #include "addon/game_cost.hpp"
 #include <reshade.hpp>
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include <unordered_map>
 #include <vector>
 #include "addon/diag.hpp"
+#include "addon/pipeline_info.hpp"
 
 using namespace reshade::api;
 
@@ -44,29 +46,15 @@ std::atomic<std::uint64_t> g_last_full{0};  // the last back-buffer-sized textur
 // draw), with the present count then. Watched (lock-free check at a bind): those and the back buffers.
 struct Final { std::uint64_t res; std::uint32_t seen; };
 std::vector<Final> g_finals;
-// Feeders: full-size textures copied into a final picture, or into such a texture (a step further back), lately - with what
-// they were copied into, their size and format, and the copies (the log). Watched too. A feeder is the frame's picture
-// (source_seen) when the final picture it was copied into is not drawn into after that copy: the picture reaching the screen
-// through the copy, its drawings the frame's candidates and the learned point's (see on_present's pic). Returnal with its
-// frame generation: its final picture filled by a copy every frame and never drawn into, from a ring of three textures the
-// picture and its HUD are drawn into - the same drawings, its learned point among them, as without frame generation.
-// Any other feeder: logged only, never a candidate (see drawn).
-// A feeder the game draws into (drawn_seen: when last seen drawn into, at its copy or in the frame's drawings) is kept before
-// any other: with the game's frame generation its own textures are copied into the generated images many times a frame
-// (Returnal: 900 copies every 600 presents), and those pushed the game's ring out before its drawings were ever seen.
-struct Feeder { std::uint64_t res, into; std::uint32_t seen, w, h, format, copies, source_seen, drawn_seen; };
-std::vector<Feeder> g_feeders;
-std::uint32_t g_feed_copies = 0, g_idle_presents = 0;
-// Full-size textures (not a back buffer) drawn into over the last presents, with the present then (see note_full).
-std::vector<std::pair<std::uint64_t, std::uint32_t>> g_drawn_full;
+// Feeders: full-size textures copied into a final picture, or into such a texture (a step further back), lately. Nothing is learned from
+// what is drawn into them, a final picture that is one included: with the game's frame generation its picture reaches the screen through
+// such copies, and a copy taken there, on frame generation's own command list, froze Returnal (2026-11-13).
+std::vector<Final> g_feeders;
 std::atomic<std::uint32_t> g_present_now{0};
 thread_local std::uint32_t tl_full_present = 0;
-// This present: the copies into a final picture or feeder (from, into, that picture drawn into after it).
-struct Copy { std::uint64_t src, dst; bool dst_drawn; };
-std::vector<Copy> g_frame_copies;
-// (back buffers, up to 8 final pictures - with frame generation the generated images reach the back buffer too: Returnal 9,
-// its real final picture pushed out of 4 - and up to 6 feeders)
-constexpr int kWatch = 20;
+// (back buffers and up to 8 final pictures - with frame generation the generated images reach the back buffer too: Returnal 9,
+// its real final picture pushed out of 4)
+constexpr int kWatch = 16;
 std::atomic<std::uint64_t> g_watch[kWatch];
 // This frame: draws into watched textures (texture, fingerprint, blend, draws), merged while the same; the final
 // picture found; the back buffer drawn into yet; the candidate's copy taken.
@@ -137,43 +125,14 @@ void rebuild_watch() {
     int n = 0;
     for (const auto b : g_bbs) if (n < kWatch) g_watch[n++] = b;
     for (const auto& f : g_finals) if (n < kWatch) g_watch[n++] = f.res;
-    for (const auto& f : g_feeders) if (n < kWatch) g_watch[n++] = f.res;
     while (n < kWatch) g_watch[n++] = 0;
 }
 bool is_final(std::uint64_t r) { return std::any_of(g_finals.begin(), g_finals.end(), [&](const Final& f) { return f.res == r; }); }
-bool is_feeder(std::uint64_t r) { return std::any_of(g_feeders.begin(), g_feeders.end(), [&](const Feeder& f) { return f.res == r; }); }
-// (the frame's picture lately - see Feeder)
-bool is_source(std::uint64_t r) {
-    return std::any_of(g_feeders.begin(), g_feeders.end(), [&](const Feeder& f) { return f.res == r && f.source_seen && g_presents - f.source_seen <= 300; });
-}
-void note_full(std::uint64_t r) {  // (under g_mutex: a full-size texture drawn into this present)
-    for (auto& e : g_drawn_full) if (e.first == r) { e.second = g_presents; return; }
-    if (g_drawn_full.size() >= 32)
-        g_drawn_full.erase(std::min_element(g_drawn_full.begin(), g_drawn_full.end(), [](const auto& a, const auto& b) { return a.second < b.second; }));
-    g_drawn_full.push_back({r, g_presents});
-}
-bool drawn_lately(std::uint64_t r) {  // (this present or the last two)
-    for (const auto& e : g_drawn_full) if (e.first == r) return g_presents - e.second <= 2;
-    return false;
-}
-bool feeder_drawn(const Feeder& f) { return f.drawn_seen && g_presents - f.drawn_seen <= 300; }
-void add_feeder(std::uint64_t r, std::uint64_t into, const resource_desc& d) {  // (under g_mutex)
-    ++g_feed_copies;
-    const bool drawn = drawn_lately(r);
-    for (auto& f : g_feeders)
-        if (f.res == r) { f.seen = g_presents; f.into = into; ++f.copies; if (drawn) f.drawn_seen = g_presents; return; }
-    if (g_feeders.size() >= 6) {
-        // (one not drawn into goes first, the least recently copied of them - see drawn_seen)
-        const auto out = std::min_element(g_feeders.begin(), g_feeders.end(), [](const Feeder& a, const Feeder& b) {
-            const bool da = feeder_drawn(a), db = feeder_drawn(b);
-            return da != db ? !da : a.seen < b.seen;
-        });
-        if (feeder_drawn(*out) && !drawn) return;  // (all drawn into, this one not: not kept)
-        g_feeders.erase(out);
-    }
-    g_feeders.push_back({r, into, g_presents, d.texture.width, d.texture.height, static_cast<std::uint32_t>(d.texture.format), 1, 0,
-                         drawn ? g_presents : 0u});
-    rebuild_watch();
+bool is_feeder(std::uint64_t r) { return std::any_of(g_feeders.begin(), g_feeders.end(), [&](const Final& f) { return f.res == r; }); }
+void add_feeder(std::uint64_t r) {  // (under g_mutex)
+    for (auto& f : g_feeders) if (f.res == r) { f.seen = g_presents; return; }
+    if (g_feeders.size() >= 64) g_feeders.erase(std::min_element(g_feeders.begin(), g_feeders.end(), [](const Final& a, const Final& b) { return a.seen < b.seen; }));
+    g_feeders.push_back({r, g_presents});
 }
 bool watched(std::uint64_t r) {
     for (auto& w : g_watch) if (w.load(std::memory_order_relaxed) == r) return true;
@@ -188,17 +147,6 @@ void add_final(std::uint64_t r) {  // (under g_mutex)
 }
 bool api_ok(device* dev) { return dev && (dev->get_api() == device_api::d3d12 || dev->get_api() == device_api::d3d11); }
 
-std::uint32_t fingerprint(const void* code, std::size_t size) {
-    std::uint32_t h = 2166136261u;
-    const auto* p = static_cast<const std::uint8_t*>(code);
-    for (std::size_t i = 0; i < size; ++i) h = (h ^ p[i]) * 16777619u;
-    return h > kAfterPicture ? h : 1;  // (0, kAfterPicture: not a shader's)
-}
-std::uint8_t blend_kind(const blend_desc& b) {
-    if (!b.blend_enable[0]) return 0;
-    const blend_factor s = b.source_color_blend_factor[0], d = b.dest_color_blend_factor[0];
-    return (s == blend_factor::source_alpha || s == blend_factor::one) && d == blend_factor::one_minus_source_alpha ? 1 : 2;
-}
 void on_init_pipeline(device* dev, pipeline_layout, uint32_t count, const pipeline_subobject* subobjects, pipeline p) {
     if (!p.handle || !api_ok(dev)) return;
     Pipe pipe;
@@ -206,8 +154,8 @@ void on_init_pipeline(device* dev, pipeline_layout, uint32_t count, const pipeli
     for (uint32_t i = 0; i < count; ++i) {
         if (!subobjects[i].data) continue;
         if (subobjects[i].type == pipeline_subobject_type::pixel_shader) {
-            const auto* sh = static_cast<const shader_desc*>(subobjects[i].data);
-            if (sh->code && sh->code_size) { pipe.fp = fingerprint(sh->code, sh->code_size); any = true; }
+            const std::uint32_t h = shader_hash(*static_cast<const shader_desc*>(subobjects[i].data));
+            if (h) { pipe.fp = h > kAfterPicture ? h : 1; any = true; }  // (0, kAfterPicture: not a shader's)
         } else if (subobjects[i].type == pipeline_subobject_type::blend_state) {
             pipe.blend = blend_kind(*static_cast<const blend_desc*>(subobjects[i].data));
             any = true;
@@ -276,7 +224,6 @@ void drawn(command_list* cmd) {
                 tl_full_list = list; tl_full_res = tl_target; tl_full_present = now;
                 std::lock_guard<std::mutex> lock(g_mutex);
                 if (g_api == device_api::d3d12) g_lists[list].last_full = tl_target;
-                note_full(tl_target);
             }
         }
         return;
@@ -295,7 +242,6 @@ void drawn(command_list* cmd) {
         if (!bb && tl_full) {  // (a watched final picture is still the last full-size texture drawn into)
             g_last_full.store(res, std::memory_order_relaxed);
             if (g_api == device_api::d3d12) { g_lists[list].last_full = res; tl_full_list = list; tl_full_res = res; }
-            note_full(res);
         }
         if (bb) {
             g_bb_frame = res;
@@ -330,8 +276,7 @@ void drawn(command_list* cmd) {
         }
         if (!g_log.empty() && g_log.back().res == res && g_log.back().fp == fp && g_log.back().blend == blend) ++g_log.back().draws;
         else if (g_log.size() < 2048) g_log.push_back({res, fp, blend, 1});
-        for (auto& cp : g_frame_copies) if (cp.dst == res) cp.dst_drawn = true;  // (drawn into after the copy: not filled by it alone)
-        if (g_active && fp == g_active && !g_taken && (bb || !is_feeder(res))) {  // (a feeder: logged only - see Feeder)
+        if (g_active && fp == g_active && !g_taken && (bb || !is_feeder(res))) {  // (never in a feeder - see g_feeders)
             const auto c = g_cands.find(fp);
             if (c != g_cands.end() && (c->second.role == 1) == bb) { g_taken = true; take = true; if (!bb) g_taken_res = res; in_final = !bb; }
         }
@@ -362,10 +307,9 @@ void copied(command_list* cmd, resource src, resource dst) {
         if (!into_bb && !is_final(dst.handle) && !is_feeder(dst.handle)) return;
         const resource_desc d = dev->get_resource_desc(src);
         if (d.texture.width != g_w || d.texture.height != g_h) return;
-        if (!into_bb) {  // (into a final picture or a feeder: see Feeder)
+        if (!into_bb) {  // (into a final picture or a feeder)
             if (src.handle == dst.handle) return;
-            add_feeder(src.handle, dst.handle, d);
-            if (g_frame_copies.size() < 64) g_frame_copies.push_back({src.handle, dst.handle, false});
+            add_feeder(src.handle);
         } else {
             g_final = src.handle;
             add_final(src.handle);
@@ -397,13 +341,12 @@ void on_barrier(command_list* cmd, uint32_t count, const resource* resources, co
 }
 // (a destroyed texture is forgotten: never copied again)
 void on_destroy_resource(device*, resource r) {
-    if (!r.handle || !watched(r.handle)) return;
+    if (!r.handle) return;
     std::lock_guard<std::mutex> lock(g_mutex);
+    g_feeders.erase(std::remove_if(g_feeders.begin(), g_feeders.end(), [&](const Final& f) { return f.res == r.handle; }), g_feeders.end());
+    if (!watched(r.handle)) return;
     const auto before = g_finals.size();
     g_finals.erase(std::remove_if(g_finals.begin(), g_finals.end(), [&](const Final& f) { return f.res == r.handle; }), g_finals.end());
-    const auto feeders = g_feeders.size();
-    g_feeders.erase(std::remove_if(g_feeders.begin(), g_feeders.end(), [&](const Feeder& f) { return f.res == r.handle; }), g_feeders.end());
-    if (g_feeders.size() != feeders) rebuild_watch();
     g_fstate.erase(r.handle);
     if (g_taken_res == r.handle) g_taken_res = 0;
     if (g_taken_res_last == r.handle) g_taken_res_last = 0;
@@ -425,64 +368,36 @@ bool on_copy_region(command_list* cmd, resource src, uint32_t, const subresource
     return false;
 }
 // The frame's groups into a texture: consecutive draws by one pixel shader.
-std::string describe(std::uint64_t res, const char* name, bool last = false) {
+std::string describe(std::uint64_t res, const char* name) {
     std::string out = std::string(name) + ":";
     char item[48];
     int n = 0;
-    // (last: the last 24 groups and how many came before - a feeder the scene is drawn into has hundreds before the HUD)
-    std::size_t skip = 0;
-    if (last) {
-        std::size_t total = 0;
-        for (const auto& e : g_log) if (e.res == res) ++total;
-        if (total > 24) { skip = total - 24; out += " (" + std::to_string(skip) + " groups before) ..."; }
-    }
     for (const auto& e : g_log) {
         if (e.res != res) continue;
-        if (skip) { --skip; continue; }
         std::snprintf(item, sizeof(item), " %08x/%c%u", e.fp, "oa+-"[std::min<int>(e.blend, 3)], e.draws);
         out += item;
-        if (++n >= 24) { if (!last) out += " ..."; break; }
+        if (++n >= 24) { out += " ..."; break; }
     }
     return out;
 }
 }  // namespace
 
+using Events = EventList<FW_ON(init_pipeline, kResourceEvents, on_init_pipeline),
+    FW_ON(destroy_pipeline, kResourceEvents, on_destroy_pipeline), FW_ON(bind_pipeline, kHudLearnEvents, on_bind_pipeline),
+    FW_ON(bind_render_targets_and_depth_stencil, kHudLearnEvents, on_bind), FW_ON(begin_render_pass, kHudLearnEvents, on_begin_pass),
+    FW_ON(end_render_pass, kHudLearnEvents, on_end_pass), FW_ON(draw, kHudLearnEvents, on_draw),
+    FW_ON(draw_indexed, kHudLearnEvents, on_draw_indexed), FW_ON(draw_or_dispatch_indirect, kHudLearnEvents, on_draw_indirect),
+    FW_ON(copy_resource, kHudLearnEvents, on_copy_resource), FW_ON(copy_texture_region, kHudLearnEvents, on_copy_region),
+    FW_ON(execute_command_list, kHudLearnEvents, on_execute), FW_ON(barrier, kHudLearnEvents, on_barrier),
+    FW_ON(destroy_resource, kHudLearnEvents, on_destroy_resource), FW_ON(reset_command_list, kHudLearnEvents, on_reset)>;
 void init(Probe probe, std::function<void()> none) {
     g_probe = std::move(probe);
     g_none = std::move(none);
     for (auto& w : g_watch) w = 0;
-    reshade::register_event<reshade::addon_event::init_pipeline>(FW_TIMED(kResourceEvents, on_init_pipeline));
-    reshade::register_event<reshade::addon_event::destroy_pipeline>(FW_TIMED(kResourceEvents, on_destroy_pipeline));
-    reshade::register_event<reshade::addon_event::bind_pipeline>(FW_TIMED(kHudLearnEvents, on_bind_pipeline));
-    reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kHudLearnEvents, on_bind));
-    reshade::register_event<reshade::addon_event::begin_render_pass>(FW_TIMED(kHudLearnEvents, on_begin_pass));
-    reshade::register_event<reshade::addon_event::end_render_pass>(FW_TIMED(kHudLearnEvents, on_end_pass));
-    reshade::register_event<reshade::addon_event::draw>(FW_TIMED(kHudLearnEvents, on_draw));
-    reshade::register_event<reshade::addon_event::draw_indexed>(FW_TIMED(kHudLearnEvents, on_draw_indexed));
-    reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(FW_TIMED(kHudLearnEvents, on_draw_indirect));
-    reshade::register_event<reshade::addon_event::copy_resource>(FW_TIMED(kHudLearnEvents, on_copy_resource));
-    reshade::register_event<reshade::addon_event::copy_texture_region>(FW_TIMED(kHudLearnEvents, on_copy_region));
-    reshade::register_event<reshade::addon_event::execute_command_list>(FW_TIMED(kHudLearnEvents, on_execute));
-    reshade::register_event<reshade::addon_event::barrier>(FW_TIMED(kHudLearnEvents, on_barrier));
-    reshade::register_event<reshade::addon_event::destroy_resource>(FW_TIMED(kHudLearnEvents, on_destroy_resource));
-    reshade::register_event<reshade::addon_event::reset_command_list>(FW_TIMED(kHudLearnEvents, on_reset));
+    Events::add();
 }
 void shutdown() {
-    reshade::unregister_event<reshade::addon_event::init_pipeline>(FW_TIMED(kResourceEvents, on_init_pipeline));
-    reshade::unregister_event<reshade::addon_event::destroy_pipeline>(FW_TIMED(kResourceEvents, on_destroy_pipeline));
-    reshade::unregister_event<reshade::addon_event::bind_pipeline>(FW_TIMED(kHudLearnEvents, on_bind_pipeline));
-    reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kHudLearnEvents, on_bind));
-    reshade::unregister_event<reshade::addon_event::begin_render_pass>(FW_TIMED(kHudLearnEvents, on_begin_pass));
-    reshade::unregister_event<reshade::addon_event::end_render_pass>(FW_TIMED(kHudLearnEvents, on_end_pass));
-    reshade::unregister_event<reshade::addon_event::draw>(FW_TIMED(kHudLearnEvents, on_draw));
-    reshade::unregister_event<reshade::addon_event::draw_indexed>(FW_TIMED(kHudLearnEvents, on_draw_indexed));
-    reshade::unregister_event<reshade::addon_event::draw_or_dispatch_indirect>(FW_TIMED(kHudLearnEvents, on_draw_indirect));
-    reshade::unregister_event<reshade::addon_event::copy_resource>(FW_TIMED(kHudLearnEvents, on_copy_resource));
-    reshade::unregister_event<reshade::addon_event::copy_texture_region>(FW_TIMED(kHudLearnEvents, on_copy_region));
-    reshade::unregister_event<reshade::addon_event::execute_command_list>(FW_TIMED(kHudLearnEvents, on_execute));
-    reshade::unregister_event<reshade::addon_event::barrier>(FW_TIMED(kHudLearnEvents, on_barrier));
-    reshade::unregister_event<reshade::addon_event::destroy_resource>(FW_TIMED(kHudLearnEvents, on_destroy_resource));
-    reshade::unregister_event<reshade::addon_event::reset_command_list>(FW_TIMED(kHudLearnEvents, on_reset));
+    Events::remove();
     g_probe = nullptr;
     g_none = nullptr;
 }
@@ -530,20 +445,6 @@ void on_present(swapchain* chain, bool learning, bool paused, std::uint32_t pick
     }
     g_exec.clear();
     if (g_lists.size() > 4096) g_lists.clear();
-    // The textures the game draws into and copies on with nothing drawn over the copy (sources - see Feeder): found and
-    // logged, not learned from. Learning there with frame generation also needs its comparison handed over with frame
-    // generation's frames, and that, recorded on frame generation's own command list, froze Returnal (2026-11-13) - so with
-    // frame generation the frame's picture stays the final picture, which it never draws into: nothing to learn.
-    for (auto& f : g_feeders)
-        if (std::any_of(g_log.begin(), g_log.end(), [&](const Entry& e) { return e.res == f.res; })) f.drawn_seen = g_presents;
-    // (a source stays one for 300 presents - see is_source: with frame generation the game's drawings and its copy out of
-    // them often fall on either side of a present - a real and a generated one per game frame - and a source taken only
-    // within one present was never found: Returnal, its ring's drawings seen, 0 candidates)
-    for (const auto& cp : g_frame_copies) {
-        if (cp.dst_drawn || !drawn_lately(cp.src)) continue;
-        for (auto& f : g_feeders) if (f.res == cp.src) f.source_seen = g_presents;
-    }
-    g_frame_copies.clear();
     const std::uint64_t pic = g_final;
     // The frame's candidates: the groups into its picture, and into the back buffer after its first draw.
     // (the last 16 groups of each: the HUD comes at the end - a final picture the scene is drawn into as well, Elden Ring,
@@ -572,47 +473,11 @@ void on_present(swapchain* chain, bool learning, bool paused, std::uint32_t pick
         it = g_presents - it->second.last > 600 ? g_cands.erase(it) : std::next(it);
     // (every 600 presents, what the frame drawn last looked like)
     if (g_presents % 600 == 0 && g_final) {
-        const std::string text = "XPAR HUD learning: " + describe(pic, pic == g_final ? "final picture" : "final picture (copied in from)") + " | " + describe(g_bb_frame, "back buffer") +
+        const std::string text = "XPAR HUD learning: " + describe(pic, "final picture") + " | " + describe(g_bb_frame, "back buffer") +
                                  " | candidates " + std::to_string(g_cands.size());
         fw::diag_log(reshade::log::level::info, text.c_str());
     }
-    // (diagnostic, every 600 presents: the textures copied into the final pictures, and what was drawn into them last frame -
-    // see g_feeders)
-    if (idle()) ++g_idle_presents;
-    for (auto it = g_feeders.begin(); it != g_feeders.end();) {
-        if (g_presents - it->seen > 300) { it = g_feeders.erase(it); rebuild_watch(); }
-        else ++it;
-    }
-    // (the drawings: from the last frame in the window's last 60 presents that drew into a feeder - with frame generation every
-    // other present is a generated image, no drawing before it)
-    static std::string drawn_text;
-    if (g_presents % 600 >= 540 && !g_feeders.empty() &&
-        std::any_of(g_log.begin(), g_log.end(), [](const Entry& e) { return is_feeder(e.res); })) {
-        drawn_text.clear();
-        char name[64];
-        for (const auto& f : g_feeders) {
-            std::snprintf(name, sizeof(name), " | %llx drawn", static_cast<unsigned long long>(f.res));
-            drawn_text += describe(f.res, name, true);
-        }
-    }
-    if (g_presents % 600 == 0) {
-        if (g_feed_copies || !g_feeders.empty()) {
-            std::string text = "XPAR HUD learning: copies into the final pictures " + std::to_string(g_feed_copies) + " (paused " +
-                               std::to_string(g_idle_presents) + " of 600 presents)";
-            char item[200];
-            for (const auto& f : g_feeders) {
-                const char* into = is_final(f.into) ? "a final picture" : is_feeder(f.into) ? "another feeder" : "a texture gone";
-                std::snprintf(item, sizeof(item), " | from %llx into %s (%llx), %ux%u format %u, %u copies",
-                              static_cast<unsigned long long>(f.res), into, static_cast<unsigned long long>(f.into), f.w, f.h, f.format, f.copies);
-                text += item;
-            }
-            text += drawn_text.empty() ? " | nothing drawn into them seen" : drawn_text;
-            fw::diag_log(reshade::log::level::info, text.c_str());
-        }
-        drawn_text.clear();
-        g_feed_copies = g_idle_presents = 0;
-        for (auto& f : g_feeders) f.copies = 0;
-    }
+    g_feeders.erase(std::remove_if(g_feeders.begin(), g_feeders.end(), [](const Final& f) { return g_presents - f.seen > 300; }), g_feeders.end());
     // The saved point (FrameWarp\profiles\hud_point.txt), once: locked from the start - no learning on every launch.
     if (!g_profile_read && !g_profile.empty()) {
         g_profile_read = true;

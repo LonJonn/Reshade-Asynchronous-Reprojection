@@ -1,13 +1,14 @@
 // Fault recorder: a game that installs its own crash handler (id Tech's DOOM Eternal) closes without a word when something
 // goes wrong - no Windows error report, no dump, nothing in ReShade's log. What ends the process goes to
-// FrameWarp\logs\crash.txt, with the call stack (module + offset per frame - the add-on's resolve with
-// dev/tools/resolve_crash.py against the build folder's FrameWarp.pdb):
+// FrameWarp\logs\crash.txt, with the call stack (module + offset per frame - the add-on's resolve
+// against the build folder's FrameWarp.pdb):
 //  - faults (access violations, illegal instructions, stack overruns...), seen first by a vectored handler, then passed on
 //    to whoever handles them, as before - at most 8 per run;
 //  - every other exception raised (C++ exceptions, the driver's own), one short line each - at most 32: what was going on;
 //  - abort, std::terminate, the C runtime's invalid-parameter and pure-call errors;
 //  - the process exiting on its own (DllMain's process detach while the process ends): who called the exit, from where.
 #include "addon/fault_log.hpp"
+#include "addon/game_cost.hpp"
 
 #include <windows.h>
 #include <tlhelp32.h>
@@ -268,6 +269,9 @@ void fault_log_process_exit() { note("process exiting (ExitProcess or the end of
 }  // namespace fw
 
 BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID reserved) {
-    if (reason == DLL_PROCESS_DETACH && reserved) fw::fault_log_process_exit();
+    if (reason == DLL_PROCESS_DETACH && reserved) {
+        fw::game_cost::g_process_ending = true;  // (before the C runtime destroys the add-on's objects)
+        fw::fault_log_process_exit();
+    }
     return TRUE;
 }

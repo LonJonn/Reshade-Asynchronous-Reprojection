@@ -75,7 +75,7 @@ fitted mouse gain, and the warp itself.
 | Capability | The adapter tells | Used for | State |
 |---|---|---|---|
 | `kCapHud` | where the game starts drawing its HUD | the HUD-less picture | Direct3D 11 |
-| `kCapFirstPerson` | which draws are the hands and weapon, and their depth range | [the viewmodel mask](viewmodel-mask-and-predicted-camera.md) | Direct3D 11 |
+| `kCapFirstPerson` | which draws are the hands and weapon, and their depth range; on Direct3D 12 the value that marks them (`PlaneSignal`) | [the viewmodel mask](viewmodel-mask-and-predicted-camera.md) | X-Ray (Direct3D 11), S.T.A.L.K.E.R. 2 (Direct3D 12) |
 | `kCapInputFeed` | where the game reads the mouse (observed, never changed) | [the predictive view](viewmodel-mask-and-predicted-camera.md) | any API |
 | `kCapViewTurn` | how to turn only the rendered camera (with the mouse reads) | the predictive view without moving the game's aim | X-Ray, S.T.A.L.K.E.R. 2 (unproven in play) |
 | `kCapForegroundMouse` | the game's own raw mouse input, observed as it arrives (never changed) | every mouse report for the pose and the predictive feed while the game is in the foreground (E022) | X-Ray, S.T.A.L.K.E.R. 2 |
@@ -91,15 +91,13 @@ Each can be switched off in `[FrameWarp]`: `AdapterHud=0`, `AdapterFirstPerson=0
 - **Draw filter.** After each bind and viewport the host asks `draws_matter(context)`. Draws on a context where the
   adapter has no use for them are stopped before any lock or event. X-Ray uses only a back buffer bound (the HUD) or
   the near viewport (first person). Pipeline binds keep only handles; blend states are looked up for draws passed on.
-  `needs_target_details() == false` spares every target description at binds. `AdapterFastEvents=0` passes every draw
-  with every detail. The default (`true`, every draw) keeps other adapters unchanged.
+  `needs_target_details() == false` spares every target description at binds. The default (`true`,
+  every draw) keeps other adapters unchanged.
 - **Generic HUD paths.** While the adapter gives the HUD (`kCapHud`, trusted), ui_layer's own Direct3D 11 discovery
   stands aside (`ui_layer_aside.hpp`) and HUD learning is paused. On probation after a resize, after being let go
-  or when switched off, discovery resumes from a fresh start. `HudDiscoveryAside=0` and `HudLearnAside=0` keep
-  either running.
+  or when switched off, discovery resumes from a fresh start.
 
-With diagnostics on, the log notes each change of what stands aside, and every 600 presents the draws per frame
-and how many reached the adapter.
+With diagnostics on, the log notes each change of what stands aside.
 
 ## Trust
 
@@ -161,6 +159,17 @@ X-Ray (E068) tells the read and the turn per count. Its images were timed by tha
 turn per count: right within a few moving frames of a zoom, where the learned one stays wrong for seconds.
 
 `toolkit_tests` checks the rules one by one.
+
+**Without an adapter (E066, E071).** The same is learned from the game's camera against the raw mouse counts (`MouseClock`), used once
+proven and dropped on contradiction. An adapter's word always goes first. On by default; `LearnedFrameTime=0` in `[FrameWarp]`, or the
+checkbox in the adapter section, turns it off.
+- The read lies at a fixed point of the game's own frames (S.T.A.L.K.E.R. 2: about 2.5 before the image), not a fixed time before it, so
+  the wait is learned in frames.
+- A game that marks its simulation's start is learned by that mark. Where the learned read is the mark (X-Ray), the mark's own time is used and
+  only the turn per count is learned. In S.T.A.L.K.E.R. 2 it is not.
+- Not learned: an estimated camera, and the game's frame generation (found badly or not at all).
+- In replays of S.T.A.L.K.E.R. 2 and Anomaly (E071) Newest loses most of its lag. Balanced and Neutral change little. Not yet tried in play.
+
 `stalker2_turn_tests` runs the real hooks on a made-up game. With a recorded `stalker2_view.csv` as argument it also checks the gain on it.
 
 ## Whether the player is in play
@@ -185,7 +194,8 @@ the toolkit and `xray.cpp`.
 
 ### 1. Look at a frame
 
-Turn on "Record detailed diagnostics" (Debug section) and press Ctrl+Shift+D in game.
+Turn on "Record detailed diagnostics" (*Advanced > Debug views and recording*) and press Ctrl+Shift+D in game, or
+use "Capture in 5 seconds" below it, which presses it for you while you play.
 `FrameWarp\logs\ui_probe_<n>.txt` lists the frame's draws in order: render targets and sizes, viewport depth ranges,
 depth test and write, pixel shader hashes, copies, clears and where the upscaler ran. Take captures with and without
 a weapon out, with the upscaler on and off, and in a menu. From them, find:
@@ -201,7 +211,7 @@ itself: a wrong mask is worse than none, and one game's evidence is no rule. A t
 1. In `[FrameWarp]` of `ReShade.ini` set `HandsMarkProbe=1`, turn on "Record detailed diagnostics" and restart the game. The probe works in any
    Direct3D 12 game whose DLSS or FSR FrameWarp sees. It only reads, but it listens to every draw: set it back to 0 afterwards. It
    has not been tried in a game with Direct3D 12's enhanced barriers; if the game crashes on the press, that is the first suspect.
-2. Press Ctrl+Shift+D once per shot, always **while turning**, and in at least one in a fast turn:
+2. Press Ctrl+Shift+D (or take timed captures) once per shot, always **while turning**, and in at least one in a fast turn:
    - each kind of weapon and tool, aimed and not, and a knife or bare hands (three shots at least);
    - one with nothing in the hands and no hands in view;
    - one with somebody walking in view, one beside a pickup or door, one looking down at your own legs.
@@ -300,7 +310,7 @@ observer on a real registration. Set FW_TEST_MOUSE_MOVES=1 to include injected r
 
 - `tests/toolkit_tests.cpp`: the toolkit's rules, without an engine.
 - `tests/adapter_tests.cpp`: feed synthetic events; check what is classified, and when trust is given and lost.
-- In game: the Debug section shows the adapter's name, state, capabilities, and weapon outline draw/warp counters. Turn
+- In game: *Adapter details* in the panel's *Adapter* tab shows the adapter's name, state, capabilities, and weapon outline counters. Turn
   the camera for a minute before judging the predictive view, so the mouse gain is learned.
 
 ## What belongs in an adapter

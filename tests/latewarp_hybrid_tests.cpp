@@ -110,14 +110,14 @@ int main() {
         exact.viewmodel_enabled = true;
         exact.has_exact_viewmodel = true;
         auto d = decide_nvidia_hybrid(exact);
-        EXPECT(d.active && d.skip_generic_mask_build && d.mask_mode == HybridMaskMode::kExactViewmodel,
+        EXPECT(d.active && d.mask_mode == HybridMaskMode::kExactViewmodel,
                "exact viewmodel mask with trusted HUD");
 
         // Trusted HUD without weapon out -> kTrustedHudOnly (null mask, HUD once).
         HybridPolicyInput hud_only = exact;
         hud_only.has_exact_viewmodel = false;
         d = decide_nvidia_hybrid(hud_only);
-        EXPECT(d.active && d.skip_generic_mask_build && d.mask_mode == HybridMaskMode::kTrustedHudOnly,
+        EXPECT(d.active && d.mask_mode == HybridMaskMode::kTrustedHudOnly,
                "trusted HUD without weapon uses kTrustedHudOnly");
 
         // Missing trusted HUD -> falls back to standard mask without double-masking.
@@ -125,7 +125,7 @@ int main() {
         no_hud.trusted_hud_layers = false;
         no_hud.has_standard_mask = true;
         d = decide_nvidia_hybrid(no_hud);
-        EXPECT(d.active && !d.skip_generic_mask_build && d.mask_mode == HybridMaskMode::kFallbackStandardMask,
+        EXPECT(d.active && d.mask_mode == HybridMaskMode::kFallbackStandardMask,
                "missing trusted HUD falls back to standard mask");
 
         // Frame generation (the presenter steps aside before it gets here): inactive.
@@ -141,7 +141,7 @@ int main() {
         for (const auto& k : kDevKeys) {
             if (std::strcmp(k.ini, "NvidiaHybridUiPremul") == 0) premul_key = &k;
         }
-        for (const char* gone : {"NvidiaHybrid", "AlwaysWarp", "FlowLight", "MaskSmooth", "MotionReference", "AttachedEstimated", "AttachedAbsolute"})
+        for (const char* gone : {"NvidiaHybrid", "AlwaysWarp", "FlowLight", "MaskSmooth", "MotionReference", "AttachedEstimated", "AttachedAbsolute", "LayerCheckMotion", "CameraDump"})
             for (const auto& k : kDevKeys) EXPECT(std::strcmp(k.ini, gone) != 0, "%s is no key any more", gone);
         EXPECT(premul_key != nullptr && std::strcmp(premul_key->env, "FW_NVIDIA_HYBRID_UI_PREMUL") == 0,
                "NvidiaHybridUiPremul present in kDevKeys");
@@ -486,9 +486,9 @@ int main() {
     // 10. E035 diagnostic engine labels preserved verbatim.
     {
         HybridDecision off{};
-        HybridDecision exact{true, true, HybridMaskMode::kExactViewmodel, "exact"};
-        HybridDecision hud{true, true, HybridMaskMode::kTrustedHudOnly, "hud"};
-        HybridDecision fallback{true, false, HybridMaskMode::kFallbackStandardMask, "fallback"};
+        HybridDecision exact{true, HybridMaskMode::kExactViewmodel, "exact"};
+        HybridDecision hud{true, HybridMaskMode::kTrustedHudOnly, "hud"};
+        HybridDecision fallback{true, HybridMaskMode::kFallbackStandardMask, "fallback"};
         EXPECT(std::strcmp(presenter_engine_label(false, exact), "none") == 0, "label none");
         EXPECT(std::strcmp(presenter_engine_label(true, off), "latewarp") == 0, "label latewarp");
         EXPECT(std::strcmp(presenter_engine_label(true, exact), "latewarp-hybrid-vm") == 0, "label latewarp-hybrid-vm");
@@ -517,7 +517,7 @@ int main() {
             in.color_rect = kRect;
             NvidiaHybridLogState log_state{};
             const auto r = prepare_nvidia_frame(inputs, in, log_state);
-            EXPECT(r.decision.active && !r.decision.skip_generic_mask_build &&
+            EXPECT(r.decision.active &&
                        r.decision.mask_mode == HybridMaskMode::kFallbackStandardMask && !r.hybrid_vm_used &&
                        inputs.no_warp_mask == kStdMask && !inputs.ui_premultiplied &&
                        std::strcmp(presenter_engine_label(true, r.decision), "latewarp-hybrid") == 0,
@@ -538,11 +538,30 @@ int main() {
             in.color_rect = kRect;
             NvidiaHybridLogState log_state{};
             const auto r = prepare_nvidia_frame(inputs, in, log_state);
-            EXPECT(r.decision.active && r.decision.skip_generic_mask_build &&
+            EXPECT(r.decision.active &&
                        r.decision.mask_mode == HybridMaskMode::kTrustedHudOnly && !r.hybrid_vm_used &&
                        inputs.no_warp_mask == nullptr && inputs.ui_premultiplied &&
                        std::strcmp(presenter_engine_label(true, r.decision), "latewarp-hybrid-hud") == 0,
                    "trusted HUD with viewmodel disabled routes kTrustedHudOnly with null mask");
+        }
+
+        // E082: the same with the hands found by their motion (Settings::hands_by_motion): the generic mask, the HUD from its layers.
+        // An adapter's word comes before it, also when it says there are none this frame.
+        for (const bool adapter : {false, true}) {
+            LatewarpInputs inputs{};
+            inputs.no_warp_mask = kStdMask;
+            inputs.mask_rect = kRect;
+            NvidiaFramePrepInput in{};
+            in.trusted_hud_layers = in.source_masked = in.source_ui_from_hudless = in.hands_by_motion = true;
+            in.viewmodel_enabled = adapter;
+            in.standard_no_warp_mask = kStdMask;
+            in.color_rect = kRect;
+            NvidiaHybridLogState log_state{};
+            const auto r = prepare_nvidia_frame(inputs, in, log_state);
+            EXPECT(r.decision.active && !r.hybrid_vm_used && inputs.ui_premultiplied &&
+                       r.decision.mask_mode == (adapter ? HybridMaskMode::kTrustedHudOnly : HybridMaskMode::kFallbackStandardMask) &&
+                       inputs.no_warp_mask == (adapter ? nullptr : kStdMask),
+                   "hands by motion beside trusted HUD layers, adapter %d", int(adapter));
         }
 
         // Partial capability: exact weapon coverage without trusted HUD must NOT use kExactViewmodel.
@@ -559,7 +578,7 @@ int main() {
             in.color_rect = kRect;
             NvidiaHybridLogState log_state{};
             const auto r = prepare_nvidia_frame(inputs, in, log_state);
-            EXPECT(r.decision.active && !r.decision.skip_generic_mask_build &&
+            EXPECT(r.decision.active &&
                        r.decision.mask_mode == HybridMaskMode::kFallbackStandardMask && !r.hybrid_vm_used &&
                        inputs.no_warp_mask == kStdMask && !inputs.ui_premultiplied,
                    "weapon coverage without trusted HUD falls back to standard mask");
@@ -632,7 +651,7 @@ int main() {
             in.standard_no_warp_mask = kStdMask;
             in.color_rect = kRect1;
             const auto r = prepare_nvidia_frame(inputs, in, log_state);
-            EXPECT(r.decision.mask_mode == HybridMaskMode::kFallbackStandardMask && !r.decision.skip_generic_mask_build &&
+            EXPECT(r.decision.mask_mode == HybridMaskMode::kFallbackStandardMask &&
                        !r.hybrid_vm_used && r.state_changed && inputs.no_warp_mask == kStdMask && !inputs.ui_premultiplied &&
                        std::strcmp(presenter_engine_label(true, r.decision), "latewarp-hybrid") == 0,
                    "transition step 3 (generic masked): uses generic standard mask, never stale exact mask");
@@ -650,7 +669,7 @@ int main() {
             in.standard_no_warp_mask = nullptr;
             in.color_rect = kRect1;
             const auto r = prepare_nvidia_frame(inputs, in, log_state);
-            EXPECT(r.decision.mask_mode == HybridMaskMode::kStandard && !r.decision.skip_generic_mask_build &&
+            EXPECT(r.decision.mask_mode == HybridMaskMode::kStandard &&
                        !r.hybrid_vm_used && r.state_changed && inputs.no_warp_mask == nullptr && !inputs.ui_premultiplied,
                    "transition step 4 (generic unmasked): null mask and generic build enabled");
         }
@@ -666,7 +685,7 @@ int main() {
             in.exact_viewmodel_mask = kVmMask2;
             in.color_rect = kRect2;
             const auto r = prepare_nvidia_frame(inputs, in, log_state);
-            EXPECT(r.decision.mask_mode == HybridMaskMode::kExactViewmodel && r.decision.skip_generic_mask_build &&
+            EXPECT(r.decision.mask_mode == HybridMaskMode::kExactViewmodel &&
                        r.hybrid_vm_used && r.state_changed && inputs.no_warp_mask == kVmMask2 &&
                        inputs.mask_rect.x == kRect2.x && inputs.mask_rect.y == kRect2.y &&
                        inputs.mask_rect.w == kRect2.w && inputs.mask_rect.h == kRect2.h && inputs.ui_premultiplied &&

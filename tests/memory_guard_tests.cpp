@@ -1,5 +1,5 @@
 // The video memory guard (src/presenter/memory_guard.hpp) driven with readings: its steps, its return, and the retry when
-// reprojection is turned off and on again (dev/PLAN_vram_retry.md).
+// reprojection is turned off and on again.
 #include "presenter/memory_guard.hpp"
 #include <cstdio>
 

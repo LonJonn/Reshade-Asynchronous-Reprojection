@@ -34,15 +34,15 @@ void set_search(bool on) {
 // The search on - unless the direct camera decided at this present, or the one before, that the search sits out the next frame. (Not
 // renewed - no take of a direct camera at a present - the search comes back.)
 void search_on() { set_search(!(direct_camera::search_paused() && g_presents - g_sat_out_at <= 1)); }
-struct SearchArgs { const volatile long* held; long held_state; std::uint64_t frame; };
+struct SearchArgs { const volatile long* held; long held_state; };
 std::uint32_t search_take(MatrixCandidate* out, std::uint32_t capacity, void* ctx) {
     const auto* a = static_cast<const SearchArgs*>(ctx);
-    return camera_search::take(out, capacity, a->held, a->held_state, a->frame);
+    return camera_search::take(out, capacity, a->held, a->held_state);
 }
 // The frame's camera values: the direct block, then the search's (if it ran through the frame). searched: g_search_running at the present's
 // start, before anything here changed it.
-std::uint32_t camera_values(Shared* sh, MatrixCandidate* out, std::uint64_t frame, bool searched) {
-    SearchArgs args{sh ? sh->camera_held : nullptr, sh ? sh->camera_held_state : 0, frame};
+std::uint32_t camera_values(Shared* sh, MatrixCandidate* out, bool searched) {
+    SearchArgs args{sh ? sh->camera_held : nullptr, sh ? sh->camera_held_state : 0};
     const std::uint32_t n = direct_camera::take(out, kMatrixCandidates, sh, searched, &search_take, &args);
     if (direct_camera::search_paused()) g_sat_out_at = g_presents;
     search_on();
@@ -66,21 +66,16 @@ bool named(const char* reported, const char* declared) {
     return n == m || !std::isalnum(static_cast<unsigned char>(reported[n - m - 1]));
 }
 
-// XPAR's effect file: XPAR.addonfx since 2.4 - an add-on effect, drawn even while ReShade's effects are switched off (as the add-on
-// does while the presenter draws them on its own picture: output_effects.hpp); XPAR.fx before it (still found: an install not updated).
-const char* g_effect = "XPAR.fx";
-
-// XPAR's technique and its output.
+// XPAR's technique and its output. (An add-on effect: drawn even while ReShade's effects are switched off, as the add-on does while the
+// presenter draws them on its own picture - output_effects.hpp)
 void scan(effect_runtime* runtime) {
     g.scanned = true;
-    g_effect = "XPAR.addonfx";
-    g.feed = runtime->find_technique(g_effect, "XPAR_Feed");
-    if (!g.feed.handle) { g_effect = "XPAR.fx"; g.feed = runtime->find_technique(g_effect, "XPAR_Feed"); }
+    g.feed = runtime->find_technique(kXparEffect, "XPAR_Feed");
     g.depth = {0}; g.probe = {0}; g.bound = {0};
-    g.flip = runtime->find_uniform_variable(g_effect, "XPAR_Flip");
-    g.far_switch = runtime->find_uniform_variable(g_effect, "XPAR_Far");
+    g.flip = runtime->find_uniform_variable(kXparEffect, "XPAR_Flip");
+    g.far_switch = runtime->find_uniform_variable(kXparEffect, "XPAR_Far");
     g.far_on = false;  // (a reloaded effect starts with its default)
-    runtime->enumerate_texture_variables(g_effect, [&](effect_runtime* r, effect_texture_variable v) {
+    runtime->enumerate_texture_variables(kXparEffect, [&](effect_runtime* r, effect_texture_variable v) {
         char name[160] = "";
         r->get_texture_variable_name(v, name);
         if (named(name, "XPAR_Depth")) g.depth = v;
@@ -95,20 +90,13 @@ void set_status(const char* text) { std::snprintf(g.status, sizeof(g.status), "%
 
 void install_reshade_feed(Producer* producer) { g_producer = producer; mv_probe::set_producer(producer); }
 
-const char* xpar_effect_name() { return g_effect; }
-
-bool feed_needs_user_effects(effect_runtime* runtime) {
-    if (!runtime || !g.scanned || !g.feed.handle || std::strcmp(g_effect, "XPAR.fx") != 0) return false;
-    return runtime->get_technique_state(g.feed);
-}
-
 const char* reshade_feed_status() { return g.status; }
 
 void on_reshade_reloaded_effects(effect_runtime*) { g.scanned = false; }  // (every handle from before is gone)
 
 void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, resource_view, resource_view) {
     Producer* p = g_producer;
-    if (!p || !p->ready() || !runtime || !cmd_list) return;
+    if (!p || !p->ready() || !runtime || !cmd_list || !game_window(p->shared(), runtime->get_hwnd(), true)) return;
     ++g_presents;
     const bool searched = g_search_running;  // (the camera search ran through the frame this present shows - E030)
     device* dev = runtime->get_device();
@@ -129,7 +117,7 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
     if (wanted) { track_depth_buffers(); search_on(); } else release_depth_choice(runtime);
     if (upscaler_search) {
         static MatrixCandidate upscaler_matrices[kMatrixCandidates];
-        const std::uint32_t count = camera_values(p->shared(), upscaler_matrices, 0, searched);
+        const std::uint32_t count = camera_values(p->shared(), upscaler_matrices, searched);
         if (count) p->set_present_matrices(upscaler_matrices, count);
     }
     // (an upscaler's data now: nothing of the motion search stays - its scale, its timing, its hooks at work on every target. Found again if the feed comes back)
@@ -142,7 +130,7 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
     static unsigned s_said = 0;
     if ((!wanted || g.waited < 600) && ++s_said % 300 == 0) {
         char text[200];
-        std::snprintf(text, sizeof(text), "XPAR: ReShade feed waiting: on %d, the game's depth seen %d, depth buffers bound a frame %.0f, frames of a 3D scene %u of 600, XPAR.fx %d",
+        std::snprintf(text, sizeof(text), "XPAR: ReShade feed waiting: on %d, the game's depth seen %d, depth buffers bound a frame %.0f, frames of a 3D scene %u of 600, XPAR.addonfx %d",
                       int(p->shared()->settings.enabled), int(p->game_depth_seen()), depth_binds_per_frame(), g.waited, int(g.feed.handle != 0));
         fw::diag_log(reshade::log::level::info, text);
     }
@@ -154,7 +142,7 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
         return;
     }
     if (!g.feed.handle || !g.depth.handle) {
-        set_status("No DLSS or FSR data from this game. XPAR.fx is not loaded: put it in reshade-shaders\\Shaders "
+        set_status("No DLSS or FSR data from this game. XPAR.addonfx is not loaded: put it in reshade-shaders\\Shaders "
                    "(and turn off 'Load only enabled effects' in ReShade's settings).");
         return;
     }
@@ -178,13 +166,12 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
     // its orientation is not known yet), everything is handed over as far away: the camera's turns are warped
     // exactly all the same (they need no depth), walking and strafing move at the game's frame rate. Better
     // than an unrelated buffer's depth, which moves parts of the picture by distances that are not there.
-    // (An older XPAR.fx without the switch: the depth is not published until it is known, as before.)
     const bool usable = depth_usable() && !choosing;
-    // The depth handed over at the size of the game's depth buffer, once the one that belongs to the picture is chosen (XPAR.fx's
+    // The depth handed over at the size of the game's depth buffer, once the one that belongs to the picture is chosen (XPAR.addonfx's
     // XPAR_FEED_W/H; the effect is rebuilt with it, from the next frames on): it is the size the game renders at before upscaling.
     // Half of a 4K picture before, 1920x1080, for a game rendering at 1280x720 (Cyberpunk, XeSS Ultra Performance): every pass of the
     // presenter's on 2.25 times the pixels the game's depth had - depth and motion 1.3 ms a game frame, 0.11 ms with DLSS's own depth.
-    // Never larger than it was before (XPAR.fx's XPAR_FEED_DIV: the picture up to 1440p, half of it above): the depth chosen can be one
+    // Never larger than it was before (XPAR.addonfx's XPAR_FEED_DIV: the picture up to 1440p, half of it above): the depth chosen can be one
     // the size of the picture - Cyberpunk, XeSS, a 3840x2160 one chosen after a scene change - and at 4K every slot and pass of the
     // presenter's went with it: 2 GB of an 8 GB card's budget of 1.3, XPAR aside for good, the game freezing.
     // (The cap also before a buffer is chosen: a size saved in the preset larger than it is brought down at once.)
@@ -203,34 +190,14 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
             if (sw && shh && gd.texture.width >= sw && gd.texture.height >= shh) scene_depth_size(rw, rh);
             fw_ = std::min(rw, cap_w); fh_ = std::min(rh, cap_h);
         }
-        // (development, FeedGridKey=1: Page Up switches the size between half the picture and a quarter of it - an A/B of the grid the
-        // presenter analyses the motion on; the game's motion vectors are looked for again after each switch, their scale found on the grid)
-        static int forced_div = 0, restart_in = 0;
-        static bool page_up_was = false;
-        if (sw && shh && GetEnvironmentVariableW(L"FW_FEED_KEY", nullptr, 0)) {
-            const bool down = (GetAsyncKeyState(VK_PRIOR) & 0x8000) != 0;
-            if (down && !page_up_was) {
-                forced_div = forced_div == 4 ? 2 : 4;
-                restart_in = 30;  // (once frames at the new size come: the effect is rebuilt with it first)
-                char text[160];
-                std::snprintf(text, sizeof(text), "XPAR: FeedGridKey: the grid set to %ux%u (Page Up switches; the motion vectors looked for again)", sw / forced_div, shh / forced_div);
-                fw::diag_log(reshade::log::level::info, text);
-            }
-            page_up_was = down;
-            if (forced_div) { fw_ = sw / forced_div; fh_ = shh / forced_div; }
-            if (restart_in > 0 && --restart_in == 0 && g_producer && g_producer->shared()) {
-                InterlockedExchange(&g_producer->shared()->motion_found, 0);
-                InterlockedIncrement(&g_producer->shared()->motion_restarts);
-            }
-        }
         static uint32_t asked_w = 0, asked_h = 0;
         if (fw_ >= 64 && fh_ >= 64 && (fw_ != w || fh_ != h) && (fw_ != asked_w || fh_ != asked_h)) {
             asked_w = fw_; asked_h = fh_;
             char v[16];
             std::snprintf(v, sizeof(v), "%u", fw_);
-            runtime->set_preprocessor_definition_for_effect(g_effect, "XPAR_FEED_W", v);
+            runtime->set_preprocessor_definition_for_effect(kXparEffect, "XPAR_FEED_W", v);
             std::snprintf(v, sizeof(v), "%u", fh_);
-            runtime->set_preprocessor_definition_for_effect(g_effect, "XPAR_FEED_H", v);
+            runtime->set_preprocessor_definition_for_effect(kXparEffect, "XPAR_FEED_H", v);
             char text[200];
             std::snprintf(text, sizeof(text), "XPAR: ReShade feed: depth handed over at the game's depth buffer's size, %ux%u (was %ux%u, the picture %ux%u)", fw_, fh_, w, h, sw, shh);
             fw::diag_log(reshade::log::level::info, text);
@@ -277,16 +244,16 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
     Camera cam{};
     cam.valid = 1;
     cam.estimated = 1;
-    cam.depth_inverted = 1;  // (XPAR.fx writes near = 1, far = 0)
+    cam.depth_inverted = 1;  // (XPAR.addonfx writes near = 1, far = 0)
     // No motion vectors: the presenter estimates them from the picture, in uv; this makes them pixels of the depth.
     cam.mvec_scale[0] = static_cast<float>(w);
     cam.mvec_scale[1] = static_cast<float>(h);
-    // (development, MotionSearch=1: the game's own motion, once found - see mv_probe::motion_step. Direct3D 11 and 12; Vulkan not searched, see kVulkanSearch)
+    // (MotionSearch, on by default: the game's own motion, once found - see mv_probe::motion_step. Direct3D 11 and 12; Vulkan not searched, see mv_probe.cpp)
     Shared* sh = p->shared();
     const mv_probe::MotionStep search = mv_probe::motion_step(sh->motion_found != 0, sh->motion_candidate, w, sh->motion_ruled_out);
     if (search.lost) { InterlockedExchange(&sh->motion_found, 0); InterlockedIncrement(&sh->motion_restarts); }
     // (the motion and the candidates at no more than 1920 wide, whatever the depth's size: the warp needs no more of it, and at 4K four slots of it took XPAR over
-    // an 8 GB card's budget - the background memory let go of, Cyberpunk with XeSS)
+    // an 8 GB card's budget, Cyberpunk with XeSS)
     const std::uint32_t small_w = std::min(w, 1920u), small_h = std::max(1u, static_cast<std::uint32_t>(std::uint64_t(h) * small_w / std::max(w, 1u)));
     if (sh->motion_found) {  // (also while it is not drawn: see Renderer::ingest)
         cam.mvec_scale[0] = sh->motion_scale_x;
@@ -294,22 +261,11 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
     }
     p->on_constants(frame, cam);
     if (dev->get_api() == device_api::vulkan) {
-        // (XPAR.fx's depth, R32F, left readable by shaders as every effect render target is - see copy_probe)
+        // (XPAR.addonfx's depth, R32F, left readable by shaders as every effect render target is - see copy_probe)
         if (desc.texture.format != format::r32_float) return;
         constexpr std::uint32_t kVkR32Float = 100, kVkColour = 1, kVkShaderReadOnly = 5;  // (VK_FORMAT_R32_SFLOAT, VK_IMAGE_ASPECT_COLOR_BIT,
                                                                                            // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
         p->on_tag_vk(frame, kDepth, depth.handle, kVkR32Float, kVkColour, 0, 0, kVkShaderReadOnly, w, h, 0, 0, w, h, reinterpret_cast<void*>(cmd_list->get_native()));
-        // (the add-on's copy of the target, as big as the game made it, in copy_source - see mv_probe. The presenter resamples it to the depth's size)
-        if (search.vulkan.handle) {
-            constexpr std::uint32_t kVkTransferSource = 6;  // (VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
-            const resource_desc md = dev->get_resource_desc(search.vulkan);
-            const VkFormat format = vk_format_of(static_cast<DXGI_FORMAT>(md.texture.format));
-            if (format != VK_FORMAT_UNDEFINED) {
-                p->on_tag_vk(frame, search.motion.handle ? kMotion : kMotionProbe, search.vulkan.handle, static_cast<std::uint32_t>(format), kVkColour, 0, 0, kVkTransferSource,
-                             md.texture.width, md.texture.height, 0, 0, md.texture.width, md.texture.height, reinterpret_cast<void*>(cmd_list->get_native()));
-                p->set_motion_meta(frame, search.candidate, search.motion.handle ? (sh->motion_channel_x + 1) | ((sh->motion_channel_y + 1) << 8) : 0u);
-            }
-        }
     } else if (dev->get_api() == device_api::d3d11) {
         // (the immediate context: ReShade renders its effects there)
         p->on_tag_d3d11(frame, kDepth, reinterpret_cast<ID3D11Resource*>(depth.handle), 0, 0, w, h,
@@ -334,7 +290,7 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
     // before - every picture paired with the depth and motion of the frame before it (Enshrouded: colour fitted the next index's motion in 27 of 27 frames).
     {
         static MatrixCandidate matrices[kMatrixCandidates];
-        if (const std::uint32_t count = camera_values(sh, matrices, frame, searched)) p->set_matrices(frame, matrices, count);
+        if (const std::uint32_t count = camera_values(sh, matrices, searched)) p->set_matrices(frame, matrices, count);
     }
     p->on_present_marker(frame);
     char text[200];

@@ -56,7 +56,7 @@ public:
     }
     // Its textures' size (MB): the picture `w` x `h` at `bytes` a pixel, the HUD layer likewise, depth `dw` x `dh`.
     static double megabytes(std::uint32_t w, std::uint32_t h, std::uint32_t bytes, std::uint32_t layer_bytes, std::uint32_t dw, std::uint32_t dh) {
-        return (double(w) * h * (3.0 * bytes + layer_bytes + 5.0) + double(dw) * dh * 8.0) / 1048576.0;
+        return (double(w) * h * (4.0 * bytes + layer_bytes + 5.0) + double(dw) * dh * 8.0) / 1048576.0;
     }
 
 private:

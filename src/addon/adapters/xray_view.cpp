@@ -3,6 +3,7 @@
 #include "addon/game_cost.hpp"
 #include "addon/adapters/rtti.hpp"
 #include "addon/adapters/toolkit/aim.hpp"
+#include "addon/adapters/toolkit/table_hook.hpp"
 #include "addon/adapters/xray_input.hpp"
 #include "addon/adapters/xray_view_layout.hpp"
 #include "addon/diag.hpp"
@@ -34,11 +35,16 @@ struct Original { VoidFn begin, end, render_ui; CacheXformFn cache_xform; };
 Original g_original{};
 void** g_device_table = nullptr;
 void** g_hud_table = nullptr;
-// The tables are patched once (install_hooks), for the view turn (install: the mouse reads first) or the direct camera (install_camera), or
-// both - each switched on by its own install; remove() takes the hooks out for both.
-std::once_flag g_hooks_once, g_turn_once;
-const char* g_hooks_result = "not installed";
-const char* g_result = "not installed";
+bool g_begin_in = false, g_end_in = false, g_ui_in = false, g_cache_in = false;  // (toolkit/table_hook.hpp)
+// The tables are looked for once and patched (install_hooks) for the view turn (install: the mouse reads first) or the direct camera
+// (install_camera), or both - each switched on by its own install; remove() takes the hooks out for both, and a later install - ReShade
+// loading the add-on again - puts them in again. (Installed at a present, the render thread's. Removed where the last device is let go of,
+// by whatever thread does that: only the render thread takes the hooks out while it may be in a frame, for only it can put the engine's camera back.)
+std::mutex g_table;                         // (the tables' entries, g_original, g_*_in)
+std::atomic<DWORD> g_render_thread{0};      // (hook_begin's; 0: no frame has come through)
+std::atomic<bool> g_leaving{false};         // (removed by another thread: out at this frame's end, or the next)
+std::once_flag g_tables_once;
+const char* g_tables_result = "not installed";
 std::atomic<bool> g_turn_on{false}, g_camera_on{false};
 
 // (all below: the render thread's)
@@ -288,17 +294,19 @@ void hook_cache_xform(void* self, Matrix& view, Matrix& projection) {
 void hook_begin(void* self) {
     game_cost::Scope cost(game_cost::kCameraView);
     g_render_device = self;
+    if (g_render_thread.load(std::memory_order_relaxed) != GetCurrentThreadId()) g_render_thread = GetCurrentThreadId();
     guarded(&restore, self);  // (a frame left turned: put back first)
     {
         game_cost::Scope game(game_cost::kGameOriginal);
         g_original.begin(self);
     }
-    if (g_turn_on.load(std::memory_order_acquire)) guarded(&turn_frame, self);
+    if (g_turn_on.load()) guarded(&turn_frame, self);
     if (g_camera_on.load(std::memory_order_acquire)) {
         guarded_capture(self);
         if (g_capture_faulted) direct_camera::begin(direct_camera::Capture{});  // (a frame with no capture: none sent with it)
     }
 }
+void leave();
 void hook_end(void* self) {
     game_cost::Scope cost(game_cost::kCameraView);
     guarded(&restore, self);
@@ -308,6 +316,7 @@ void hook_end(void* self) {
     }
     if (g_camera_on.load(std::memory_order_acquire)) direct_camera::end();
     input_feed::end_view();
+    if (g_leaving.load(std::memory_order_relaxed)) leave();
 }
 void hook_render_ui(void* self) {
     game_cost::Scope cost(game_cost::kCameraView);
@@ -316,59 +325,59 @@ void hook_render_ui(void* self) {
     g_original.render_ui(self);
 }
 
-bool patch(void** table, int slot, void* hook) {
-    DWORD protect = 0;
-    if (!VirtualProtect(&table[slot], sizeof(void*), PAGE_EXECUTE_READWRITE, &protect)) return false;
-    InterlockedExchangePointer(&table[slot], hook);
-    VirtualProtect(&table[slot], sizeof(void*), protect, &protect);
-    return true;
-}
-
-void do_install_hooks() {
+void find_tables() {
     const HMODULE exe = GetModuleHandleW(nullptr);
     const rtti::Vtable device = rtti::find_vtable(exe, ".?AVdxRenderDeviceRender@@");
     const rtti::Vtable hud = rtti::find_vtable(exe, ".?AVCHUDManager@@");
-    if (!device.table || !hud.table) { g_hooks_result = "the engine's render device or HUD manager was not found"; return; }
+    if (!device.table || !hud.table) { g_tables_result = "the engine's render device or HUD manager was not found"; return; }
     if (device.count != kDeviceFunctions || hud.count != kHudFunctions ||
         rtti::function_length(device.table[kSlotCacheXform]) != kCacheXformLength ||
         rtti::function_length(device.table[kSlotCacheXformPrev]) != kCacheXformLength) {
-        g_hooks_result = "the engine's functions are not the ones known (another engine build)";
+        g_tables_result = "the engine's functions are not the ones known (another engine build)";
         return;
     }
-    g_original.begin = reinterpret_cast<VoidFn>(device.table[kSlotBegin]);
-    g_original.end = reinterpret_cast<VoidFn>(device.table[kSlotEnd]);
-    g_original.cache_xform = reinterpret_cast<CacheXformFn>(device.table[kSlotCacheXform]);
-    g_original.render_ui = reinterpret_cast<VoidFn>(hud.table[kSlotRenderUI]);
     g_device_table = device.table;
     g_hud_table = hud.table;
-    if (!patch(device.table, kSlotCacheXform, reinterpret_cast<void*>(&hook_cache_xform)) ||
-        !patch(device.table, kSlotEnd, reinterpret_cast<void*>(&hook_end)) ||
-        !patch(hud.table, kSlotRenderUI, reinterpret_cast<void*>(&hook_render_ui)) ||
-        !patch(device.table, kSlotBegin, reinterpret_cast<void*>(&hook_begin))) {  // (last: nothing is turned without the rest)
-        remove();
-        g_hooks_result = "the engine's function tables could not be written";
-        return;
-    }
-    g_hooks_result = nullptr;
+    g_tables_result = nullptr;
+}
+constexpr DWORD kWhileWriting = PAGE_EXECUTE_READWRITE;
+void take_out() {
+    if (!g_device_table) return;
+    toolkit::put_back(&g_device_table[kSlotBegin], &hook_begin, g_original.begin, g_begin_in, kWhileWriting);
+    toolkit::put_back(&g_device_table[kSlotEnd], &hook_end, g_original.end, g_end_in, kWhileWriting);
+    toolkit::put_back(&g_device_table[kSlotCacheXform], &hook_cache_xform, g_original.cache_xform, g_cache_in, kWhileWriting);
+    toolkit::put_back(&g_hud_table[kSlotRenderUI], &hook_render_ui, g_original.render_ui, g_ui_in, kWhileWriting);
+}
+void leave() {
+    std::lock_guard lock(g_table);
+    if (g_leaving.exchange(false)) take_out();
 }
 const char* install_hooks() {
-    std::call_once(g_hooks_once, do_install_hooks);
-    return g_hooks_result;
-}
-
-void do_install() {
-    if (const char* error = xray_input::install()) { g_result = error; return; }
-    if (const char* error = install_hooks()) { g_result = error; return; }
-    g_result = nullptr;
-    g_turn_on.store(true, std::memory_order_release);
-    input_feed::set_view_status(kFeedOn);
+    std::call_once(g_tables_once, find_tables);
+    if (g_tables_result) return g_tables_result;
+    std::lock_guard lock(g_table);
+    g_leaving = false;
+    // (taken out in the middle of a frame: what was kept of that frame is not this one's)
+    if (!g_begin_in && !g_end_in && !g_ui_in) g_turned = g_have_aim = g_have_last = false;
+    if (!toolkit::put_in(&g_device_table[kSlotCacheXform], &hook_cache_xform, g_original.cache_xform, g_cache_in, kWhileWriting) ||
+        !toolkit::put_in(&g_device_table[kSlotEnd], &hook_end, g_original.end, g_end_in, kWhileWriting) ||
+        !toolkit::put_in(&g_hud_table[kSlotRenderUI], &hook_render_ui, g_original.render_ui, g_ui_in, kWhileWriting) ||
+        !toolkit::put_in(&g_device_table[kSlotBegin], &hook_begin, g_original.begin, g_begin_in, kWhileWriting)) {  // (last: nothing is turned without the rest)
+        take_out();
+        return "the engine's function tables could not be written";
+    }
+    return nullptr;
 }
 
 }  // namespace
 
 const char* install() {
-    std::call_once(g_turn_once, do_install);
-    return g_result;
+    if (const char* error = xray_input::install()) return error;
+    if (const char* error = install_hooks()) return error;
+    g_turn_on.store(true, std::memory_order_release);
+    // (what this run has ruled out stays so)
+    input_feed::set_view_status(g_faulted ? kViewFault : !g_layout.view_saved && g_layout_tries >= kLayoutLimit ? kViewLayoutFailed : kFeedOn);
+    return nullptr;
 }
 
 const char* install_camera() {
@@ -378,14 +387,18 @@ const char* install_camera() {
 }
 
 void remove() {
-    g_turn_on.store(false, std::memory_order_release);
+    g_turn_on = false;
     g_camera_on.store(false, std::memory_order_release);
-    if (g_device_table) {
-        if (g_original.begin) patch(g_device_table, kSlotBegin, reinterpret_cast<void*>(g_original.begin));
-        if (g_original.end) patch(g_device_table, kSlotEnd, reinterpret_cast<void*>(g_original.end));
-        if (g_original.cache_xform) patch(g_device_table, kSlotCacheXform, reinterpret_cast<void*>(g_original.cache_xform));
+    {
+        std::lock_guard lock(g_table);
+        const DWORD render = g_render_thread;
+        if (!render || render == GetCurrentThreadId()) {
+            if (g_render_device) guarded(&restore, g_render_device);  // (in the middle of a turned frame)
+            take_out();
+        } else {
+            g_leaving = true;  // (never waited for: until then the hooks pass the engine's calls on)
+        }
     }
-    if (g_hud_table && g_original.render_ui) patch(g_hud_table, kSlotRenderUI, reinterpret_cast<void*>(g_original.render_ui));
     input_feed::set_view_status(kViewUnavailable);
     input_feed::end_view();
 }

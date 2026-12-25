@@ -27,6 +27,7 @@ struct NvidiaFramePrepInput {
     ID3D12Resource* exact_viewmodel_mask = nullptr;
     ID3D12Resource* standard_no_warp_mask = nullptr;
     Rect2 color_rect{};
+    bool hands_by_motion = false;
 };
 
 struct NvidiaHybridLogState {
@@ -53,6 +54,7 @@ inline NvidiaFramePrepResult prepare_nvidia_frame(LatewarpInputs& inputs,
     hpi.viewmodel_enabled = in.viewmodel_enabled;
     hpi.has_exact_viewmodel = in.exact_viewmodel_mask != nullptr;
     hpi.has_standard_mask = in.source_masked && in.standard_no_warp_mask != nullptr;
+    hpi.hands_by_motion = in.hands_by_motion;
 
     out.decision = decide_nvidia_hybrid(hpi);
     if (out.decision.active != log_state.last_active || out.decision.mask_mode != log_state.last_mode) {

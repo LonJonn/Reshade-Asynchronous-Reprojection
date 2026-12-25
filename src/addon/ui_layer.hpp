@@ -42,7 +42,8 @@ void init(std::function<void(std::uint64_t, std::uint32_t, std::uint64_t, bool)>
 void shutdown();
 // Every present of the game's swapchain: its back buffers and size; one frame ends. adapter_gives_hud (E030,
 // ui_layer_aside.hpp): a trusted game adapter gives the HUD - the Direct3D 11 discovery stands aside for the next frame.
-void on_present(reshade::api::swapchain* chain, bool adapter_gives_hud = false);
+// (inner: the size of the picture between black bars, where the presenter found some - layers of that size are taken too)
+void on_present(reshade::api::swapchain* chain, bool adapter_gives_hud = false, std::uint32_t inner_w = 0, std::uint32_t inner_h = 0);
 // Relearn (the panel's, or the test bench's): everything learned about how the game draws its HUD forgotten - the patterns seen,
 // the final pictures, the layers known over frames - as on a fresh start (user 2026-11-26: "relearn button should make xpar forget
 // everything as if it was a fresh start"; a game draws its HUD one way, so nothing is forgotten on its own).

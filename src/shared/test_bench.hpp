@@ -1,6 +1,6 @@
 #pragma once
 // Development (dev key TestBench=1 -> FW_TESTBENCH): the presenter hands every refresh it draws to the XPAR test game's scorer
-// (dev/testgame) - the picture it presented (a copy of its back buffer, in a ring of shared textures) and what it drew it from (the
+// (not in this repository) - the picture it presented (a copy of its back buffer, in a ring of shared textures) and what it drew it from (the
 // game frame, its camera and the camera the warp aimed at, the moments). The scorer renders the real picture for the same moment
 // and scores the warp. Nothing of this runs without the key.
 //
@@ -27,7 +27,7 @@ enum Flags : std::uint32_t {
     kRepeat = 2,           // nothing new presented: the screen keeps the previous picture (no copy)
     kNotShown = 4,         // the presenter is not showing (the game's own picture is on the screen)
     kEstimated = 8,        // the frame's camera is XPAR's estimate (cameras in the estimate's own space)
-    kObjectsBetween = 16,  // what moves on its own drawn at the held-back moment (Renderer::set_objects_between)
+    kObjectsBetween = 16,  // what moves on its own drawn at the held-back moment (never set since E038)
     kHeldBetween = 32,     // the held weapon at the held-back moment
     kNoCopy = 64,          // presented, but no slot was free: no picture for this refresh
 };

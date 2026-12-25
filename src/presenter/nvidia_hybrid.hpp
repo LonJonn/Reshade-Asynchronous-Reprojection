@@ -153,7 +153,7 @@ enum class HybridMaskMode {
     kStandard,              // no mask at all (no trusted HUD layers, no generic mask built)
     kExactViewmodel,        // the game adapter's exact R8 viewmodel coverage as NoWarpMask + trusted HUD
     kTrustedHudOnly,        // trusted HUD layers, no viewmodel out this frame -> null NoWarpMask
-    kFallbackStandardMask,  // no trusted HUD layers -> the generic no_warp_mask
+    kFallbackStandardMask,  // no trusted HUD layers (or hands_by_motion) -> the generic no_warp_mask
 };
 
 struct HybridPolicyInput {
@@ -162,24 +162,27 @@ struct HybridPolicyInput {
     bool viewmodel_enabled = false;
     bool has_exact_viewmodel = false;
     bool has_standard_mask = false;
+    bool hands_by_motion = false;  // (Settings::hands_by_motion: the generic mask, hands only, beside trusted HUD layers)
 };
 
 struct HybridDecision {
     bool active = false;
-    bool skip_generic_mask_build = false;
     HybridMaskMode mask_mode = HybridMaskMode::kStandard;
     const char* reason = "off";
 };
 
 inline HybridDecision decide_nvidia_hybrid(const HybridPolicyInput& in) {
-    if (in.frame_generation) return {false, false, HybridMaskMode::kStandard, "not with the game's frame generation"};
+    if (in.frame_generation) return {false, HybridMaskMode::kStandard, "not with the game's frame generation"};
     if (in.trusted_hud_layers && in.viewmodel_enabled && in.has_exact_viewmodel) {
-        return {true, true, HybridMaskMode::kExactViewmodel, "exact viewmodel mask + trusted HUD layers"};
+        return {true, HybridMaskMode::kExactViewmodel, "exact viewmodel mask + trusted HUD layers"};
+    }
+    if (in.trusted_hud_layers && !in.viewmodel_enabled && in.hands_by_motion && in.has_standard_mask) {
+        return {true, HybridMaskMode::kFallbackStandardMask, "trusted HUD layers, the weapon by its motion"};
     }
     if (in.trusted_hud_layers) {
-        return {true, true, HybridMaskMode::kTrustedHudOnly, "trusted HUD layers only (no viewmodel this frame)"};
+        return {true, HybridMaskMode::kTrustedHudOnly, "trusted HUD layers only (no viewmodel this frame)"};
     }
-    return {true, false, in.has_standard_mask ? HybridMaskMode::kFallbackStandardMask : HybridMaskMode::kStandard,
+    return {true, in.has_standard_mask ? HybridMaskMode::kFallbackStandardMask : HybridMaskMode::kStandard,
             "no trusted HUD layers; falling back to standard mask"};
 }
 

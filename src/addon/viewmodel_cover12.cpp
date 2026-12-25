@@ -20,7 +20,7 @@ cbuffer C : register(b0) {
     uint4 pic;                           // the picture's rectangle in the coverage
     uint channel, mask, value, seq;
     float near_depth; uint flags; float2 distance;  // flags: 1 depth inverted, 2 motion given, 4 picture given, 8 by depth, 16 the plane read as colour,
-                                                       // 32 count by distance too, 64 cover the near marks only
+                                                       // 32 count by distance too, 64 cover the near marks only, 128 this frame's tiles are known
     float guard_depth; uint guard_limit; uint most; float margin;  // (margin: rendered pixels the marks are grown by)
 };
 Texture2D<uint4> id_t : register(t0);
@@ -30,6 +30,8 @@ Texture2D<float4> pic_t : register(t3);
 Texture2D<float4> colour_t : register(t4);  // (the plane, in a format Direct3D does not read as integers: 8 bits a channel)
 RWTexture2D<unorm float> cover_u : register(u0);
 RWByteAddressBuffer m_u : register(u1);
+RWByteAddressBuffer tiles_u : register(u2);  // (cs_measure's groups, row by row: whether anything in one is covered - covers())
+uint tiles_across() { return (ext.z + 15) / 16; }
 
 bool nearer(float d, float than) { return (flags & 1) ? d >= than : d <= than; }
 uint marked(int2 p) {
@@ -57,12 +59,12 @@ uint covers(int2 p) {
 }
 
 groupshared uint g_n[8];
-groupshared uint g_lo, g_hi, g_guard;
+groupshared uint g_lo, g_hi, g_guard, g_covers;
 groupshared uint g_bin[48];  // (pixels, carried, world: 10 bits each - at most 256 of a group)
-[numthreads(16, 16, 1)] void cs_measure(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
+[numthreads(16, 16, 1)] void cs_measure(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint gi : SV_GroupIndex) {
     if (gi < 8) g_n[gi] = 0;
     if (gi < 48) g_bin[gi] = 0;
-    if (gi == 0) { g_lo = 0xffffffffu; g_hi = 0; g_guard = 0; }
+    if (gi == 0) { g_lo = 0xffffffffu; g_hi = 0; g_guard = 0; g_covers = 0; }
     GroupMemoryBarrierWithGroupSync();
     if (all(id.xy < ext.zw)) {
         const float d = depth_t.Load(int3(id.xy + ext.xy, 0));
@@ -76,6 +78,7 @@ groupshared uint g_bin[48];  // (pixels, carried, world: 10 bits each - at most 
         }
         uint sort = 1;
         if (m) InterlockedAdd(g_n[0], 1, ignored);
+        if (m && (near || !(flags & 64))) InterlockedOr(g_covers, 1, ignored);
         if (near) InterlockedAdd(g_n[2], 1, ignored);
         if (m && near) {
             InterlockedAdd(g_n[1], 1, ignored);
@@ -114,6 +117,7 @@ groupshared uint g_bin[48];  // (pixels, carried, world: 10 bits each - at most 
     }
     if (gi == 0) {
         uint ignored;
+        tiles_u.Store((group.y * tiles_across() + group.x) * 4, g_covers);
         m_u.InterlockedAdd(4, g_n[0], ignored);
         m_u.InterlockedAdd(8, g_n[1], ignored);
         m_u.InterlockedAdd(12, g_n[2], ignored);
@@ -133,7 +137,7 @@ groupshared uint g_bin[48];  // (pixels, carried, world: 10 bits each - at most 
 // further, whatever the colours say: an upscaler spreads the first-person models' edge over the pixels next to it, and what is not
 // marked there moves off with the scenery as a thin second outline (E048: a quarter of the weapon's colour one output pixel outside,
 // a sixth at two). The marks round a group are read once, for all of its pixels.
-groupshared uint g_count;
+groupshared uint g_count, g_empty;
 groupshared uint g_marks[256];  // (16x16: 8 output pixels, at most a rendered one each, and 3 more either side)
 int2 marks_size() { return min(16, int2(ceil(8 * float2(ext.zw) / float2(pic.zw))) + 7); }  // (of them needed, and read: 11x11 at half resolution)
 int2 marks_from(uint2 group) { return int2(floor((float2(int2(group * 8) - int2(pic.xy)) + 0.5) * float2(ext.zw) / float2(pic.zw) + jitter - 0.5)) - 3; }
@@ -143,11 +147,18 @@ uint mark_at(int2 q, int2 from, int2 size) {
 }
 [numthreads(8, 8, 1)] void cs_cover(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint gi : SV_GroupIndex) {
     const int2 from = marks_from(group.xy), size = marks_size();
-    if (gi == 0) g_count = 0;
+    [branch] if (gi == 0) {
+        g_count = 0;
+        // (E072: nothing covered in the tiles these marks lie in - nearly every group: none of them is read. At most 16 across: two tiles each way.
+        // Not where a rendered pixel is smaller than one of the picture: the marks are looked at again below)
+        const int2 top = int2(ext.zw) - 1, a = clamp(from, 0, top) / 16, b = clamp(from + size - 1, 0, top) / 16;
+        const uint across = tiles_across();
+        g_empty = (flags & 128) && all(ext.zw <= pic.zw) && !(tiles_u.Load((a.y * across + a.x) * 4) | tiles_u.Load((a.y * across + b.x) * 4) | tiles_u.Load((b.y * across + a.x) * 4) | tiles_u.Load((b.y * across + b.x) * 4)) ? 1 : 0;
+    }
     GroupMemoryBarrierWithGroupSync();
     uint mine = 0, before;
     const uint area = size.x * size.y;
-    for (uint n = gi; n < area; n += 64) {
+    for (uint n = g_empty ? area : gi; n < area; n += 64) {
         const int2 i = int2(n % size.x, n / size.x);
         const uint one = covers(from + i);
         g_marks[i.y * 16 + i.x] = one;
@@ -229,7 +240,7 @@ static_assert(sizeof(Constants) == 40 * 4);
 
 constexpr unsigned kFrames = 4;     // (planes held: a game records a frame or two ahead)
 constexpr unsigned kRing = 8;       // (dispatches in flight: descriptors, numbers coming back)
-constexpr unsigned kViews = 7;      // (5 read, 2 written)
+constexpr unsigned kViews = 8;      // (5 read, 3 written)
 constexpr unsigned kStamps = 2 * kFrames + 4 * kRing;
 constexpr UINT kNumbers = 656;       // (cs_begin's layout: 64 bytes, the bins, the frame's number again)
 constexpr UINT64 kSlotBytes = 1024, kStampsAt = 704;  // (of the readback buffer: the numbers, then the time stamps)
@@ -255,7 +266,7 @@ struct State {
     ComPtr<ID3D12PipelineState> begin, measure, cover;
     ComPtr<ID3D12DescriptorHeap> heap;
     ComPtr<ID3D12QueryHeap> stamps;
-    ComPtr<ID3D12Resource> numbers, readback, coverage;
+    ComPtr<ID3D12Resource> numbers, tiles, readback, coverage;
     const std::uint8_t* mapped = nullptr;
     UINT step = 0;
     bool failed = false;
@@ -264,6 +275,7 @@ struct State {
     Back back[kRing];
     unsigned ring = 0;
     std::uint32_t seq = 0;
+    Frame tiles_of;  // (what the tiles were measured with: good for a coverage of the very same)
     std::vector<std::pair<ComPtr<ID3D12Resource>, int>> old;
     std::uint64_t frequency = 0;
     std::vector<float> ms[3];
@@ -354,7 +366,7 @@ bool ensure_pass() {
         }
     D3D12_DESCRIPTOR_RANGE ranges[2]{};
     ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 5, 0, 0, 0};
-    ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2, 0, 0, 5};
+    ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 3, 0, 0, 5};
     D3D12_ROOT_PARAMETER params[2]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants = {0, 0, sizeof(Constants) / 4};
@@ -413,6 +425,11 @@ Plane* plane_of(const Frame& f) {
 }
 
 // Descriptors, constants and pipeline-independent state for one dispatch.
+bool tiles_known(const Frame& f) {
+    const Frame& t = g.tiles_of;
+    return t.frame == f.frame && t.depth == f.depth && same_area(t.depth_ext, f.depth_ext) && t.near_depth == f.near_depth && t.depth_inverted == f.depth_inverted &&
+           t.by_depth == f.by_depth && t.near_only == f.near_only && t.mark.channel == f.mark.channel && t.mark.mask == f.mark.mask && t.mark.value == f.mark.value;
+}
 void bind(ID3D12GraphicsCommandList* list, const Frame& f, const Plane& p, unsigned set, std::uint32_t seq, ID3D12Resource* target) {
     D3D12_CPU_DESCRIPTOR_HANDLE cpu = g.heap->GetCPUDescriptorHandleForHeapStart();
     D3D12_GPU_DESCRIPTOR_HANDLE gpu = g.heap->GetGPUDescriptorHandleForHeapStart();
@@ -445,6 +462,9 @@ void bind(ID3D12GraphicsCommandList* list, const Frame& f, const Plane& p, unsig
     uv.Buffer.NumElements = kNumbers / 4;
     uv.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
     g.device->CreateUnorderedAccessView(g.numbers.Get(), nullptr, &uv, cpu);
+    cpu.ptr += g.step;
+    uv.Buffer.NumElements = UINT(g.tiles->GetDesc().Width / 4);
+    g.device->CreateUnorderedAccessView(g.tiles.Get(), nullptr, &uv, cpu);
     Constants c{};
     std::memcpy(c.clip_to_prev, f.clip_to_prev, sizeof(c.clip_to_prev));
     for (int i = 0; i < 2; ++i) {
@@ -456,7 +476,7 @@ void bind(ID3D12GraphicsCommandList* list, const Frame& f, const Plane& p, unsig
     std::memcpy(c.pic, pic, sizeof(pic));
     c.channel = f.mark.channel & 3; c.mask = f.mark.mask; c.value = f.mark.value; c.seq = seq;
     c.near_depth = f.near_depth;
-    c.flags = (f.depth_inverted ? 1u : 0u) | (f.motion ? 2u : 0u) | (f.picture ? 4u : 0u) | (f.by_depth ? 8u : 0u) | (colour ? 16u : 0u) | (f.bins ? 32u : 0u) | (f.near_only ? 64u : 0u);
+    c.flags = (f.depth_inverted ? 1u : 0u) | (f.motion ? 2u : 0u) | (f.picture ? 4u : 0u) | (f.by_depth ? 8u : 0u) | (colour ? 16u : 0u) | (f.bins ? 32u : 0u) | (f.near_only ? 64u : 0u) | (target && tiles_known(f) ? 128u : 0u);
     c.distance[0] = f.distance[0]; c.distance[1] = f.distance[1];
     c.guard_depth = f.guard_depth; c.guard_limit = f.guard_limit; c.most = f.most; c.margin = f.margin;
     ID3D12DescriptorHeap* heaps[] = {g.heap.Get()};
@@ -482,6 +502,13 @@ bool usable(const Frame& f, const Plane* p) {
         if (!as_depth && (!same_area(f.motion_ext, e) || e.x + e.w > md.Width || e.y + e.h > md.Height)) { g.reason = "motion vectors at another size"; return false; }
     }
     if (!ensure_pass()) { g.reason = "the pass could not be made"; return false; }
+    const UINT64 tiles = UINT64((f.depth_ext.w + 15) / 16) * ((f.depth_ext.h + 15) / 16) * 4;
+    if (!g.tiles || g.tiles->GetDesc().Width < tiles) {
+        if (g.tiles) g.old.emplace_back(std::move(g.tiles), kKeep);
+        g.tiles.Reset();
+        g.tiles_of = {};
+        if (!tiles || !make_buffer(g.tiles, tiles, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON)) { g.reason = "the tiles could not be made"; return false; }
+    }
     return true;
 }
 void add_ms(int kind, std::uint64_t a, std::uint64_t b) {
@@ -579,6 +606,9 @@ bool measure(const Frame& f, ID3D12GraphicsCommandList* list) {
     list->ResourceBarrier(1, &uav);
     list->SetPipelineState(g.measure.Get());
     list->Dispatch((p->ext.w + 15) / 16, (p->ext.h + 15) / 16, 1);
+    uav.UAV.pResource = g.tiles.Get();
+    list->ResourceBarrier(1, &uav);
+    g.tiles_of = f;
     D3D12_RESOURCE_BARRIER copy = change(g.numbers.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
     list->ResourceBarrier(1, &copy);
     list->CopyBufferRegion(g.readback.Get(), kSlotBytes * ring, g.numbers.Get(), 0, kNumbers);

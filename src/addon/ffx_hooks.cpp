@@ -7,11 +7,9 @@
 #include <wrl/client.h>
 #include <atomic>
 #include <mutex>
-#include <cstdio>
 #include <algorithm>
 #include <cstring>
 #include <string>
-#include "addon/diag.hpp"
 
 namespace fw {
 namespace {
@@ -47,48 +45,7 @@ struct ffxDispatchDescUpscale {
 static_assert(sizeof(FfxApiResource) == 48, "FfxApiResource layout");
 static_assert(offsetof(ffxDispatchDescUpscale, output) == 312 && offsetof(ffxDispatchDescUpscale, flags) == 428, "dispatch layout");
 constexpr ffxStructType_t kCreateUpscale = 0x00010000u, kDispatchUpscale = 0x00010001u;
-// Frame generation (ffx_framegeneration.h): the dispatch that generates the images between the previous frame
-// and the one being presented, recorded on commandList.
-struct FfxApiRect2D { std::int32_t left, top, width, height; };
-struct ffxDispatchDescFrameGeneration {
-    ffxApiHeader header;
-    void* commandList;
-    FfxApiResource presentColor;  // the frame being presented
-    FfxApiResource outputs[4];    // the generated images, numGeneratedFrames of them
-    std::uint32_t numGeneratedFrames;
-    bool reset;
-    std::uint32_t backbufferTransferFunction;
-    float minMaxLuminance[2];
-    FfxApiRect2D generationRect;
-    std::uint64_t frameID;
-};
-static_assert(offsetof(ffxDispatchDescFrameGeneration, numGeneratedFrames) == 264 && offsetof(ffxDispatchDescFrameGeneration, frameID) == 304,
-              "frame generation dispatch layout");
 constexpr ffxStructType_t kDispatchFrameGeneration = 0x00020003u;
-// Frame generation's setup (ffx_framegeneration.h): a game may hand over its picture without the HUD
-// (HUDLessColor, may be empty); and the frame generation swapchain's UI layer (ffx_api_framegeneration_dx12.h,
-// may be empty). Read for the log only, so far.
-struct ffxConfigureDescFrameGeneration {
-    ffxApiHeader header;
-    void* swapChain;
-    void* presentCallback;
-    void* presentCallbackUserContext;
-    void* frameGenerationCallback;
-    void* frameGenerationCallbackUserContext;
-    bool frameGenerationEnabled;
-    bool allowAsyncWorkloads;
-    FfxApiResource HUDLessColor;
-    std::uint32_t flags;
-};
-static_assert(offsetof(ffxConfigureDescFrameGeneration, HUDLessColor) == 64 && offsetof(ffxConfigureDescFrameGeneration, flags) == 112,
-              "frame generation configure layout");
-struct ffxConfigureDescFrameGenerationSwapChainRegisterUiResourceDX12 {
-    ffxApiHeader header;
-    FfxApiResource uiResource;
-    std::uint32_t flags;
-};
-static_assert(offsetof(ffxConfigureDescFrameGenerationSwapChainRegisterUiResourceDX12, flags) == 64, "UI resource registration layout");
-constexpr ffxStructType_t kConfigureFrameGeneration = 0x00020002u, kConfigureRegisterUi = 0x00030002u;
 constexpr std::uint32_t kDepthInverted = 1u << 3;  // the same bit in both APIs' upscaler creation flags
 
 // FidelityFX SDK 1.0 (FSR 3.0; ffx_types.h and ffx_fsr3upscaler.h of tags fsr3-v3.0.3 / fsr3-v3.0.4),
@@ -164,39 +121,22 @@ using SdkCreateFn = std::int32_t (*)(void*, const FfxSdkUpscalerContextDescripti
 using SdkDispatchFn = std::int32_t (*)(void*, const FfxSdkUpscalerDispatchDescription*);
 using Fsr2CreateFn = std::int32_t (*)(void*, const Fsr2ContextDescription*);
 using Fsr2DispatchFn = std::int32_t (*)(void*, const void*);
-using ConfigureFn = ffxReturnCode_t (*)(ffxContext*, const ffxApiHeader*);
-using PassFn = std::int32_t (*)(void*, void*);  // (frame generation entry points, looked at but not read)
+using PassFn = std::int32_t (*)(void*, void*);
 
 Producer* g_producer = nullptr;
 // One pair per DLL that exports the API (the FSR 4 loader forwards to the upscaler DLL, so both may be
 // hooked; only the outermost call is looked at).
 constexpr const wchar_t* kModules[] = {L"amd_fidelityfx_dx12.dll", L"amd_fidelityfx_loader_dx12.dll", L"amd_fidelityfx_upscaler_dx12.dll"};
-InlineHook g_create_hooks[3], g_dispatch_hooks[3], g_configure_hooks[3];
+InlineHook g_create_hooks[3], g_dispatch_hooks[3];
 // FSR 3.0 (FidelityFX SDK 1.0): its own upscaler DLL and entry points.
 constexpr const wchar_t* kSdkModule = L"ffx_fsr3upscaler_x64.dll";
 InlineHook g_sdk_create_hook, g_sdk_dispatch_hook;
 // FSR 2: its API DLL.
 constexpr const wchar_t* kFsr2Module = L"ffx_fsr2_api_x64.dll";
 InlineHook g_fsr2_create_hook, g_fsr2_dispatch_hook;
-// Frame generation (diagnostics for now): FSR 3.0's (FidelityFX SDK 1.0) entry points, each call a
-// kEvFrameGen event with its source: 3 ffxFsr3DispatchFrameGeneration, 4 ffxFrameInterpolationDispatch,
-// 5 ffxFsr3ConfigureFrameGeneration, 6 ffxFsr3ContextDispatchUpscale; and FSR 3.1's frame generation DLL
-// called directly (not through the loader, e.g. from its own presenting thread): 8 ffxDispatch, 9 ffxConfigure.
-// (1: an FFX API dispatch and 2: an FFX API configure of a frame generation or swapchain description; FFX API
-// calls carry the description's type above the low byte.)
-struct FgEntry { const wchar_t* module; const char* name; std::uint64_t source; };
-constexpr FgEntry kFgEntries[] = {{L"ffx_fsr3_x64.dll", "ffxFsr3DispatchFrameGeneration", 3},
-                                  {L"ffx_frameinterpolation_x64.dll", "ffxFrameInterpolationDispatch", 4},
-                                  {L"ffx_fsr3_x64.dll", "ffxFsr3ConfigureFrameGeneration", 5},
-                                  {L"ffx_fsr3_x64.dll", "ffxFsr3ContextDispatchUpscale", 6},
-                                  {L"amd_fidelityfx_framegeneration_dx12.dll", "ffxDispatch", 8},
-                                  {L"amd_fidelityfx_framegeneration_dx12.dll", "ffxConfigure", 9}};
-constexpr int kFgCount = int(sizeof(kFgEntries) / sizeof(kFgEntries[0]));
-InlineHook g_fg_hooks[kFgCount];
-bool frame_generation_type(ffxStructType_t type) { return (type >> 16) == 2 || (type >> 16) == 3; }
-void note_frame_generation(std::uint64_t extra) {
-    if (g_producer && g_producer->shared()) push_event(g_producer->shared(), kEvFrameGen, 0, extra);
-}
+// FSR 3.0's frame generation (FidelityFX SDK 1.0): counted. (No detour around ffxFsr3ContextDispatchUpscale: it calls the upscaler DLL
+// hooked above, which would then look like an inner call, not looked at.)
+InlineHook g_fg_hook;
 std::atomic<int> g_fsr2_layout{0};  // 0 not known yet, 21: 2.1 and later, 20: 2.0 release, -1: neither (not used)
 thread_local int t_depth = 0;
 
@@ -330,64 +270,14 @@ ffxReturnCode_t hk_create(ffxContext* context, ffxApiHeader* desc, const void* m
     return result;
 }
 
-// What the game hands to frame generation's setup: its HUD-less picture, its UI layer (both
-// logged when they change).
-void log_frame_generation_setup(const ffxApiHeader* desc) {
-    static std::atomic<std::uint64_t> said_hudless{~0ull}, said_ui{~0ull};
-    auto key = [](const FfxApiResource& r) {
-        return r.resource ? (std::uint64_t(r.description.width) << 40) ^ (std::uint64_t(r.description.height) << 20) ^ r.description.format ^ 1ull : 0ull;
-    };
-    char text[220];
-    if (const auto* fg = find_desc<ffxConfigureDescFrameGeneration>(desc, kConfigureFrameGeneration)) {
-        const std::uint64_t k = key(fg->HUDLessColor);
-        if (said_hudless.exchange(k) != k) {
-            if (fg->HUDLessColor.resource)
-                std::snprintf(text, sizeof(text), "XPAR: FSR frame generation setup: the game hands over its HUD-less picture (%ux%u, format %u, state %u)",
-                              fg->HUDLessColor.description.width, fg->HUDLessColor.description.height, fg->HUDLessColor.description.format, fg->HUDLessColor.state);
-            else
-                std::snprintf(text, sizeof(text), "XPAR: FSR frame generation setup: no HUD-less picture (frame generation %s)", fg->frameGenerationEnabled ? "on" : "off");
-            fw::diag_log(reshade::log::level::info, text);
-        }
-    }
-    if (const auto* ui = find_desc<ffxConfigureDescFrameGenerationSwapChainRegisterUiResourceDX12>(desc, kConfigureRegisterUi)) {
-        const std::uint64_t k = key(ui->uiResource) ^ (std::uint64_t(ui->flags) << 60);
-        if (said_ui.exchange(k) != k) {
-            if (ui->uiResource.resource)
-                std::snprintf(text, sizeof(text), "XPAR: FSR frame generation setup: the game registers a UI layer (%ux%u, format %u, flags %u)",
-                              ui->uiResource.description.width, ui->uiResource.description.height, ui->uiResource.description.format, ui->flags);
-            else
-                std::snprintf(text, sizeof(text), "XPAR: FSR frame generation setup: UI layer registered empty");
-            fw::diag_log(reshade::log::level::info, text);
-        }
-    }
-}
-
-template <int I>
-ffxReturnCode_t hk_configure(ffxContext* context, const ffxApiHeader* desc) {
-    if (t_depth == 0 && desc && frame_generation_type(desc->type)) note_frame_generation(2 | (desc->type << 8));
-    if (t_depth == 0 && desc) log_frame_generation_setup(desc);
-    ++t_depth;
-    const ffxReturnCode_t result = reinterpret_cast<ConfigureFn>(g_configure_hooks[I].original())(context, desc);
-    --t_depth;
-    return result;
-}
-
-template <int I>
+// (FSR 3.0's frame generation is not taken, but counts: XPAR steps aside while it is on)
 std::int32_t hk_fg(void* a, void* b) {
-    if (kFgEntries[I].source < 8) note_frame_generation(kFgEntries[I].source);
-    // (FSR 3.0's frame generation is not taken, but counts: XPAR steps aside while it is on)
-    if (kFgEntries[I].source == 3 && g_producer && g_producer->shared()) InterlockedIncrement(&g_producer->shared()->generation_calls);
-    else if (t_depth == 0 && b) note_frame_generation(kFgEntries[I].source | (static_cast<const ffxApiHeader*>(b)->type << 8));
-    if (kFgEntries[I].source == 9 && t_depth == 0 && b) log_frame_generation_setup(static_cast<const ffxApiHeader*>(b));
-    ++t_depth;
-    const std::int32_t result = reinterpret_cast<PassFn>(g_fg_hooks[I].original())(a, b);
-    --t_depth;
-    return result;
+    if (g_producer && g_producer->shared()) InterlockedIncrement(&g_producer->shared()->generation_calls);
+    return reinterpret_cast<PassFn>(g_fg_hook.original())(a, b);
 }
 
 template <int I>
 ffxReturnCode_t hk_dispatch(ffxContext* context, const ffxApiHeader* desc) {
-    if (t_depth == 0 && desc && frame_generation_type(desc->type)) note_frame_generation(1 | (desc->type << 8));
     const ffxDispatchDescUpscale* up = t_depth == 0 ? find_desc<ffxDispatchDescUpscale>(desc, kDispatchUpscale) : nullptr;
     Upscale u{};
     std::uint64_t published = 0;
@@ -522,21 +412,15 @@ void install_ffx_hooks(Producer* producer) {
     void* const creates[3] = {reinterpret_cast<void*>(&hk_create<0>), reinterpret_cast<void*>(&hk_create<1>), reinterpret_cast<void*>(&hk_create<2>)};
     void* const dispatches[3] = {reinterpret_cast<void*>(&hk_dispatch<0>), reinterpret_cast<void*>(&hk_dispatch<1>),
                                  reinterpret_cast<void*>(&hk_dispatch<2>)};
-    void* const configures[3] = {reinterpret_cast<void*>(&hk_configure<0>), reinterpret_cast<void*>(&hk_configure<1>),
-                                 reinterpret_cast<void*>(&hk_configure<2>)};
     for (int i = 0; i < 3; ++i) {
-        if (g_create_hooks[i].installed() && g_dispatch_hooks[i].installed() && g_configure_hooks[i].installed()) continue;
+        if (g_create_hooks[i].installed() && g_dispatch_hooks[i].installed()) continue;
         HMODULE module = GetModuleHandleW(kModules[i]);
         if (!module) continue;
         install(module, "ffxCreateContext", g_create_hooks[i], creates[i], 1u << (i * 2), producer);
         install(module, "ffxDispatch", g_dispatch_hooks[i], dispatches[i], 1u << (i * 2 + 1), producer);
-        install(module, "ffxConfigure", g_configure_hooks[i], configures[i], 1u << (10 + i), producer);
     }
-    void* const fg[kFgCount] = {reinterpret_cast<void*>(&hk_fg<0>), reinterpret_cast<void*>(&hk_fg<1>), reinterpret_cast<void*>(&hk_fg<2>),
-                                reinterpret_cast<void*>(&hk_fg<3>), reinterpret_cast<void*>(&hk_fg<4>), reinterpret_cast<void*>(&hk_fg<5>)};
-    for (int i = 0; i < kFgCount; ++i)
-        if (HMODULE module = g_fg_hooks[i].installed() ? nullptr : GetModuleHandleW(kFgEntries[i].module))
-            install(module, kFgEntries[i].name, g_fg_hooks[i], fg[i], 1u << (13 + i), producer);
+    if (HMODULE module = g_fg_hook.installed() ? nullptr : GetModuleHandleW(L"ffx_fsr3_x64.dll"))
+        install(module, "ffxFsr3DispatchFrameGeneration", g_fg_hook, reinterpret_cast<void*>(&hk_fg), 1u << 10, producer);
     if (!g_sdk_create_hook.installed() || !g_sdk_dispatch_hook.installed()) {
         if (HMODULE module = GetModuleHandleW(kSdkModule)) {
             install(module, "ffxFsr3UpscalerContextCreate", g_sdk_create_hook, reinterpret_cast<void*>(&hk_sdk_create), 1u << 6, producer);

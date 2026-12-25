@@ -78,7 +78,7 @@ WarpResult LoopState::evaluate_latewarp(ID3D12GraphicsCommandList* list, const S
     const Vec3 origin = source_basis.pos;
     Mat4 projection;
     std::memcpy(projection.data(), source_camera.view_to_clip, sizeof(projection));
-    auto inputs = renderer.latewarp_inputs(source, settings.use_ui_tags != 0, true);
+    auto inputs = renderer.latewarp_inputs(source, settings.use_ui_tags != 0);
     inputs.depth_inverted = source_camera.depth_inverted != 0;
     if (source_masked) {
         inputs.no_warp_mask = renderer.no_warp_mask();
@@ -97,11 +97,14 @@ WarpResult LoopState::evaluate_latewarp(ID3D12GraphicsCommandList* list, const S
             renderer.viewmodel_cover_mask(source),
             source_masked ? renderer.no_warp_mask() : nullptr,
             source.color_rect,
+            settings.hands_by_motion != 0,
         },
         session.hybrid_log_state);
     hybrid_decision = prep.decision;
     hybrid_vm_used = prep.hybrid_vm_used;
     if (hybrid_vm_used) renderer.use_filled(source, inputs);  // (Settings::fill_behind: this frame's, filled when it was taken in)
+    if (settings.carry_objects && source_frame == objects_frame)  // (E077: what moves by itself, where it is at this refresh)
+        renderer.carry_objects(inputs, object_clock.at(planned_camera_t, source_time, objects_interval));
     if (prep.state_changed) {
         logf("E033 NVIDIA hybrid state: active=%d, mode=%s", int(hybrid_decision.active), hybrid_decision.reason);
     }

@@ -1,6 +1,7 @@
 // An Unreal 5 adapter's live side: see unreal5_view.hpp.
 #include "addon/adapters/unreal5_view.hpp"
 #include "addon/adapters/rtti.hpp"
+#include "addon/adapters/toolkit/table_hook.hpp"
 #include "addon/adapters/toolkit/aim.hpp"
 #include "addon/adapters/toolkit/images.hpp"
 #include "addon/adapters/toolkit/mouse_observer.hpp"
@@ -113,6 +114,7 @@ struct Probe {
     void** table = nullptr;
     CalcSceneViewFn calc = nullptr;
     ProjectionDataFn projection = nullptr;
+    bool calc_in = false, projection_in = false;  // (see toolkit/table_hook.hpp; under g_table)
     // (the game's thread only)
     std::uint64_t seq = 0;
     LONG64 mouse_read = 0;
@@ -664,20 +666,25 @@ void* hook_calc(void* self, void* family, void* location, void* rotation, void* 
     return view;
 }
 
-bool patch(void** entry, void* to) {
-    DWORD protect = 0;
-    if (!VirtualProtect(entry, sizeof(void*), PAGE_READWRITE, &protect)) return false;
-    InterlockedExchangePointer(entry, to);
-    VirtualProtect(entry, sizeof(void*), protect, &protect);
-    return true;
-}
-// (only an entry still ours is put back: another tool may have hooked it since)
+std::mutex g_table;  // (the probe's thread and the add-on's end can both write the entries: one would close the page the other writes)
 void unhook(Probe& p) {
-    static std::mutex once;  // (the probe's thread and the add-on's end can both come here: one would close the page the other writes)
-    std::lock_guard lock(once);
+    std::lock_guard lock(g_table);
+    p.stopping = true;  // (under the lock: put_hooks clears it there)
     if (!p.table) return;
-    if (p.table[p.game.slot_calc_scene_view] == reinterpret_cast<void*>(&hook_calc)) patch(&p.table[p.game.slot_calc_scene_view], reinterpret_cast<void*>(p.calc));
-    if (p.table[p.game.slot_projection_data] == reinterpret_cast<void*>(&hook_projection)) patch(&p.table[p.game.slot_projection_data], reinterpret_cast<void*>(p.projection));
+    toolkit::put_back(&p.table[p.game.slot_calc_scene_view], &hook_calc, p.calc, p.calc_in);
+    toolkit::put_back(&p.table[p.game.slot_projection_data], &hook_projection, p.projection, p.projection_in);
+}
+enum class Put { kIn, kStopping, kFailed };  // (all or nothing)
+Put put_hooks(Probe& p) {
+    {
+        std::lock_guard lock(g_table);
+        if (g_stopping) return Put::kStopping;  // (the add-on ended while the engine was looked for: nothing goes in after that)
+        p.stopping = false;
+        if (put_in(&p.table[p.game.slot_projection_data], &hook_projection, p.projection, p.projection_in) &&
+            put_in(&p.table[p.game.slot_calc_scene_view], &hook_calc, p.calc, p.calc_in)) return Put::kIn;
+    }
+    unhook(p);
+    return Put::kFailed;
 }
 
 // Through the kernel, for the probe's own thread: an object gone is an error, never a fault.
@@ -744,7 +751,7 @@ std::wstring logs_directory() {
     return dir.substr(0, dir.find_last_of(L"\\/")) + L"\\FrameWarp\\logs\\";
 }
 
-const char* hook(Probe& p, std::string& why) {
+const char* find(Probe& p, std::string& why) {
     const HMODULE exe = GetModuleHandleW(nullptr);
     const rtti::Range text = rtti::section(exe, ".text"), rdata = rtti::section(exe, ".rdata");
     const auto base = reinterpret_cast<const std::uint8_t*>(exe);
@@ -764,13 +771,7 @@ const char* hook(Probe& p, std::string& why) {
     if (up != primitive) return "the engine's classes are not laid out as known";
     p.hands.send = reinterpret_cast<SendFn>(const_cast<std::uint8_t*>(base + p.layout.send_transform));
     p.table = reinterpret_cast<void**>(const_cast<std::uint8_t*>(base + p.layout.vtable));
-    p.calc = reinterpret_cast<CalcSceneViewFn>(p.table[p.game.slot_calc_scene_view]);
-    p.projection = reinterpret_cast<ProjectionDataFn>(p.table[p.game.slot_projection_data]);
-    g_probe.store(&p, std::memory_order_release);  // (before the first call can come through)
-    if (!patch(&p.table[p.game.slot_projection_data], reinterpret_cast<void*>(&hook_projection)) || !patch(&p.table[p.game.slot_calc_scene_view], reinterpret_cast<void*>(&hook_calc))) {
-        unhook(p);
-        return "the engine's function table could not be written";
-    }
+    g_probe = &p;  // (before the first call can come through; and stop() either finds it or has set g_stopping before put_hooks looks)
     return nullptr;
 }
 
@@ -786,10 +787,17 @@ const char* smoothing_text(const Probe& p) {
 void run() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     const std::int64_t began = qpc();
-    auto* probe = new Probe(*g_game.load());
-    Probe& p = *probe;
+    // (ReShade took the add-on out and in again: the engine is found already, and what this run has ruled out stays so)
+    Probe* const found = g_probe.load();
+    Probe& p = found ? *found : *new Probe(*g_game.load());
     std::string why;
-    if (const char* error = hook(p, why)) {
+    const char* error = found ? nullptr : find(p, why);
+    if (!error) {
+        const Put put = put_hooks(p);
+        if (put == Put::kStopping) return;
+        if (put == Put::kFailed) error = "the engine's function table could not be written";
+    }
+    if (error) {
         say(reshade::log::level::warning, "not used, nothing hooked: %s", error);
         g_hook_error = (new std::string(error))->c_str();  // (kept for the run: the panel shows it)
         input_feed::set_view_status(kViewLayoutFailed);
@@ -833,7 +841,7 @@ void run() {
     std::int64_t said_at = qpc();
     std::uint64_t said_presents = g_presents.load();
     bool said_fault = false, said_off = false;
-    while (!g_stopping.load()) {
+    while (!g_stopping.load() && !p.stopping.load()) {
         Sleep(200);
         bool fresh = false;
         Row last;
@@ -945,7 +953,8 @@ void run() {
 void on_point(frame_points::Point point, std::uint32_t frame, const Camera* camera) {
     if (point == frame_points::kReShadePresent) {
         // (not before the game shows frames: its classes are registered by then)
-        if (g_presents.fetch_add(1, std::memory_order_relaxed) < 300 || (!probing() && !g_wanted) || g_started.exchange(true)) return;
+        if (g_presents.fetch_add(1, std::memory_order_relaxed) < 300 || (!probing() && !g_wanted) || g_hook_error.load() || g_running.load() ||
+            g_started.exchange(true)) return;
         g_running = true;
         std::thread([] { run(); g_running = false; }).detach();
         return;
@@ -997,6 +1006,7 @@ void start(const Description& game) {
     size_t size = sizeof value;
     g_probe_allowed = !(reshade::get_config_value(nullptr, "FrameWarp", game.probe_key, value, &size) && value[0] == '0');
     g_stopping = false;
+    g_started = false;  // (after a stop: looked at again, once the last run has ended)
     frame_points::g_observer.store(&on_point);
 }
 

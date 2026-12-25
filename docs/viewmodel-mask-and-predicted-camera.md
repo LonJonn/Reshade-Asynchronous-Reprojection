@@ -1,22 +1,18 @@
 # Viewmodel mask and predicted camera
 
 Two features built for first-person games. Each needs hints that only an optional
-[game adapter](game-adapters.md) can provide. The worked example in the source tree is the X-Ray
-adapter (`src/addon/adapters/xray.cpp`).
+[game adapter](game-adapters.md) can provide. The source tree has two: X-Ray
+(`src/addon/adapters/xray.cpp`, the worked example) and S.T.A.L.K.E.R. 2 (`stalker2.cpp`).
 
 | | Viewmodel mask | Predictive view |
 |---|---|---|
 | Problem it solves | A rim of old background round the weapon on a quick turn | The warp has to cover a lot: uncovered screen edges, a displaced picture |
 | How | Passes the weapon's exact R8 coverage to NVIDIA Latewarp as `NoWarpMask` | Makes the game render closer to the camera that will be shown |
-| Default | Built in wherever the adapter supports it, with no setting | Off |
-| Panel | None. Debug section shows draw counts, GPU time, and presenter warp counts | Camera motion > "Predictive view", then strength and horizon |
-| `[FrameWarp]` keys | None. An old `ViewmodelMask` is ignored | `CameraUpdate`, `PredictStrength`, `PredictHorizon` |
+| Default | On wherever the adapter supports it | Off |
+| Panel (*Adapter* tab) | *Exact weapon outline* (applies after a restart) | *Turn the view ahead of the game*, then *Strength*, *Look ahead* and *Exact mouse timing* |
+| `[FrameWarp]` keys | `AdapterFirstPerson`. An old `ViewmodelMask` is ignored | `CameraUpdate`, `PredictStrength`, `PredictHorizon`, `ExactFrameTime` |
 | Needs from the adapter | `kCapFirstPerson` | `kCapInputFeed` (observing the reads) and `kCapViewTurn` |
-| Debug details | Debug section: draw counts, GPU time, presenter warps | Debug section: last turn and forecast |
-
-E020 simplified both. The mask is no longer a choice, and the old `ViewmodelMask=0` no longer turns
-it off. The camera update keeps a single choice, Predictive view. Late view and legacy mouse input
-are gone. Speed always comes from report times.
+| *Adapter details* in that tab | Draw or plane counts, GPU time, presenter warps | Last turn and forecast |
 
 ## The viewmodel mask
 
@@ -24,7 +20,7 @@ The first-person hands and weapon move with the camera, so the warp must leave t
 while the world moves behind them. Found from the game's depth, the weapon's edge is only as exact
 as the rendered resolution, and an upscaler's soft edge mixes background into its outer pixels.
 
-1. **In the game:** every draw the adapter calls first-person is drawn once more into an 8x
+1. **In the game** (Direct3D 11; for Direct3D 12 see [below](#direct3d-12-a-plane-the-game-writes-or-distance-e044-e048)): every draw the adapter calls first-person is drawn once more into an 8x
    multisampled coverage target at the screen's size ([viewmodel_cover.cpp](../src/addon/viewmodel_cover.cpp)).
    The resolved R8 texture says how much of each pixel the weapon covers.
 2. **With the frame:** that coverage (`Tex::kViewmodel`) and the depth range the first-person models
@@ -43,9 +39,9 @@ back gracefully: no adapter, `AdapterFirstPerson=0`, an adapter still on probati
 weapon out (in which case trusted HUD frames use `HybridMaskMode::kTrustedHudOnly` with a null mask,
 or `kFallbackStandardMask` when no trusted HUD layers are present). A frame whose coverage would be
 incomplete hands nothing over either (for example more than 256 first-person draws or bound stream
-output). Debug shows why the mask is not in use.
+output). *Adapter details* shows why the mask is not in use.
 
-Being on by default costs GPU time in the game for each first-person draw replayed (shown in Debug).
+On Direct3D 11 each first-person draw replayed costs GPU time in the game (shown in *Adapter details*).
 GPU timing includes each replay and the resolve; a full 256-draw frame uses 257 timestamp pairs,
 excluding incomplete and disjoint samples.
 
@@ -100,8 +96,8 @@ turns the mask off.
 
 ## Predictive view
 
-`CameraUpdate` stores the panel's single choice. Its value does not reset on an update, and neither
-do `PredictStrength` and `PredictHorizon`.
+`CameraUpdate` stores whether it is on. Its value does not reset on an update, and neither do
+`PredictStrength`, `PredictHorizon` and `ExactFrameTime`.
 
 | Saved value | Meaning since E020 |
 |---|---|
@@ -109,7 +105,7 @@ do `PredictStrength` and `PredictHorizon`.
 | 2 | Predictive view: the render uses the unread mouse counts plus a forecast up to the display time |
 | 1 (old Late view), 3 (old legacy mouse input), anything else | Off. The add-on writes 0 back on loading |
 
-Strength and horizon appear only while the box is ticked. Old `PredictUseMargin` and
+The settings below it appear only while the box is ticked. Old `PredictUseMargin` and
 `PredictReportTimes` keys are ignored, and old `PredictCamera` and `PredictViewOnly` values cannot
 select a mode.
 
@@ -143,8 +139,8 @@ before allowing a turn (supporting the affine 4×3 projection inverse alongside 
 inverse). A missing or ambiguous match leaves the camera untouched, and `ReShade.log` reports the
 failing check.
 
-To verify activation, tick Predictive view, close the menu, turn the camera and reopen the menu. The
-counters show how many source frames used a forecast and how many used only the unread input since
+To verify activation, tick *Turn the view ahead of the game*, close the menu, turn the camera and reopen
+the menu. *Adapter details* shows how many source frames used a forecast and how many used only the unread input since
 selection.
 
 Enable detailed diagnostics for paired trials. Join `sources.csv` and `outputs.csv` by `run_id` and
@@ -174,9 +170,9 @@ already given rather than carrying the last frame's speed forward.
 ## Making them work in all games
 
 What is already game-independent: the presenter side (Latewarp mask routing, camera model, horizon),
-the Direct3D 11 coverage replay, and the forecast decision at render time. What is game-specific is
-identifying which draws are the weapon and where the game reads the mouse. None of the ideas below
-has been built:
+the Direct3D 11 coverage replay, the Direct3D 12 plane copy, and the forecast decision at render time. What is game-specific is
+identifying which draws (or which value in a plane) are the weapon and where the game reads the mouse.
+None of the ideas below has been built:
 
 ### Viewmodel mask
 
@@ -184,11 +180,11 @@ has been built:
    depth clear before weapon draws).
 2. **Games without a full-resolution weapon draw** (replaying render-resolution weapon draws with a
    scaled viewport and un-jittering).
-3. **Direct3D 12 and Vulkan replay** (command-list and pipeline-state replay).
+3. **Vulkan** (neither a replay nor a plane copy yet).
 
 ### Predictive view
 
-1. **Generic input observers** (DirectInput 8, Raw Input, XInput). A view turn still needs the
+1. **Generic observers of the game's mouse reads** (DirectInput 8, Raw Input). A view turn still needs the
    engine's camera (`kCapViewTurn`).
 2. **Automatic eligibility checks** (counting mouse reads per frame and checking fitted camera
    smoothing), kept opt-in due to anti-cheat risk.
@@ -198,5 +194,6 @@ has been built:
 `latewarp_hybrid_tests` (310.7 verification and `HybridMaskMode` routing), `latewarp_mask_tests`
 (GPU verification of 310.7 `NoWarpMask` and trusted HUD semantics; run serially with
 `--latewarp-dir`), `latewarp_state_tests` (unavailable/failed fallback and retry backoff),
-`d3d11_tests` (coverage replay), `adapter_tests` (X-Ray rules, trust, and `CameraUpdate` values),
+`d3d11_tests` (coverage replay), `viewmodel_cover12_tests` (the Direct3D 12 plane),
+`fill_behind_tests` (the scenery behind the hands), `adapter_tests` (X-Ray rules, trust, and `CameraUpdate` values),
 `pose_tests` (report-time speed, easing/braking, glide), and `pipeline_tests`.

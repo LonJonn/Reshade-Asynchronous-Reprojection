@@ -1,4 +1,5 @@
 #include "addon/camera_search.hpp"
+#include "addon/event_list.hpp"
 #include "addon/game_cost.hpp"
 #include "common/inline_hook.hpp"
 #include <reshade.hpp>
@@ -8,14 +9,12 @@
 #include <smmintrin.h>
 #include <algorithm>
 #include <atomic>
-#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 #include "addon/diag.hpp"
 
@@ -95,9 +94,10 @@ struct Once {
 Once g_labelled;
 // (copy: Direct3D 11's, what was last written to it, its version counted - a buffer is written again and again in a frame, each time for the draws after)
 // (game: Vulkan's, read through the game's own pointer - never unmapped by us)
-struct Mapped { std::uint8_t* data = nullptr; std::uint64_t size = 0; std::uint32_t heap = 0, version = 0; bool copy = false, game = false; };
+// (gone: the buffer destroyed - its handle may be another buffer's next, mapped anew then)
+struct Mapped { std::uint8_t* data = nullptr; std::uint64_t size = 0; std::uint32_t version = 0; bool copy = false, game = false, gone = false; };
 std::unordered_map<std::uint64_t, Mapped> g_mapped;                // (Direct3D 12: upload buffers, mapped for reading; data 0: unreadable, or gone)
-std::uint64_t g_copied_bytes = 0;                                  // (Direct3D 11, for the log)
+std::atomic<std::uint32_t> g_gone{0};                              // (how many went)
 // (Direct3D 11) Each constant buffer: the slot it was last bound to, and whether it was bound since its last write. Most games bind a
 // buffer after filling it, and it is read there; a game that binds its buffers once and refills them in place (Metro 2033 Redux: 14
 // buffers, about 1400 writes a frame, no binds at all) is read at the write instead - a write with no bind since the one before. Its own
@@ -131,22 +131,6 @@ std::uint64_t g_bytes = 0, g_ranges = 0;
 std::atomic<bool> g_budget_spent{false};
 std::uint32_t g_rotate = 0;
 std::vector<MatrixCandidate> g_raw;
-// (CameraDump=2, development - plan_character_coordinates.md, Phase 0: every frame searched, and the object matrices too - an object's
-// place in the world, rotation and uniform scale with a move, which no camera's shape passes - flags 4, 2 when stored in columns. Only
-// for the dump: they go after the camera's values, and the presenter's camera search never sees them)
-int g_dump = 0;
-std::vector<MatrixCandidate> g_raw_objects;
-std::size_t g_found_objects = 0;
-// (CameraDump=2, round 2: no budget and no window - the whole frame read, up to kDumpRangeBytes of each range; Direct3D 12's buffer views
-// too - root ones, and those in tables - where objects' and bones' transforms are kept; and every value found written by the add-on itself,
-// logs/camera_values.bin, by frame: the 2048 the presenter is sent cannot hold them. Started once a camera place is held - the game is being played)
-constexpr std::uint64_t kDumpRangeBytes = 1u << 20;
-constexpr std::size_t kDumpValues = 1u << 16;
-constexpr std::uint64_t kDumpFileBytes = 3ull << 30;
-FILE* g_values_file = nullptr;
-std::uint64_t g_values_bytes = 0;
-bool g_values_started = false;
-std::uint64_t g_dump_srv_views = 0, g_dump_root_views = 0, g_dump_root_read = 0;
 // Places found: held like a found motion buffer. The presenter sends back the keys that win; a key is mix(slot, offset), and mix can be undone, so wherever a slot is bound
 // the offset each key would have there is known, and those 64 bytes are read every frame - past the budget, past 4 KB of a buffer without a size, first in what is sent.
 // While places are held the rest is searched only when they stop predicting the motion (Shared::camera_held_state): the camera can take turns between places (AC6,
@@ -179,7 +163,6 @@ std::atomic<std::uint32_t> g_held_slots{0};
 std::atomic<std::uint64_t> g_held_mask{0};
 std::uint64_t bit_of(std::uint32_t slot) { return 1ull << ((slot * 0x9E3779B1u) >> 26); }
 bool wanted(std::uint32_t slot) {
-    if (g_dump == 2) return true;
     if (g_searching.load(std::memory_order_relaxed) && !g_budget_spent.load(std::memory_order_relaxed)) return true;
     if (!(g_held_mask.load(std::memory_order_relaxed) & bit_of(slot))) return false;
     const std::uint32_t n = g_held_slots.load(std::memory_order_acquire);
@@ -195,74 +178,8 @@ struct Page { buffer_range views[kPageViews]; };
 struct Heap { std::atomic<std::uint64_t> handle{0}; std::atomic<Page*> pages[1024] = {}; };
 Heap g_heaps[32];
 
-// What the hooks cost, for the log.
-std::atomic<std::uint64_t> g_ticks{0}, g_copied{0}, g_written{0}, g_bound{0}, g_skipped{0};
 std::atomic<std::uint32_t> g_frame{0};
-std::atomic<std::uint64_t> g_ticks_searching{0}, g_search_frames{0}, g_search_frames_parts{0};  // (the hooks' time on frames searched whole, and those frames)
-// Where a game keeps its constants, for the log: what is bound and written by kind (0 sampler, 2 shader resource, 3 unordered access, 6 constant buffer...), the memory of the constant
-// buffers bound directly (1 default, 2 upload, 3 readback, 4 custom), views found in the tables bound.
-std::atomic<std::uint64_t> g_pushed_kind[16], g_written_kind[16], g_pushed_heap[8], g_table_views{0}, g_table_empty{0}, g_unsized{0}, g_large{0}, g_spent_frames{0};
-LARGE_INTEGER g_frequency{};
-// (counted on each thread and added to the shared counts every 256 calls: a count every render thread writes at each bind keeps its memory moving between the cores)
-struct Pending { std::atomic<std::uint64_t>* to[24]; std::uint64_t n[24]; int used = 0; unsigned calls = 0; };
-thread_local Pending t_pending;
-void tally(std::atomic<std::uint64_t>& count, std::uint64_t n) {
-    Pending& p = t_pending;
-    for (int i = 0; i < p.used; ++i) if (p.to[i] == &count) { p.n[i] += n; return; }
-    if (p.used < 24) { p.to[p.used] = &count; p.n[p.used++] = n; }
-    else count.fetch_add(n, std::memory_order_relaxed);
-}
-void settle() {
-    Pending& p = t_pending;
-    if (++p.calls % 256) return;
-    for (int i = 0; i < p.used; ++i) if (p.n[i]) { p.to[i]->fetch_add(p.n[i], std::memory_order_relaxed); p.n[i] = 0; }
-}
-// (diagnostics, 2026-11-04: where the hooks' time goes, by part - [0] all frames, [1] frames searched whole. Binds, pushes, descriptor writes, copies, Direct3D 11
-// writes are the hooks; places (ReShade's descriptor position lookups), reads (copying what is bound and looking through it) and held reads are within them)
-// (parts timed for each of tens of thousands of items a frame - position lookups, held reads, copied entries - measured mostly the clock: 42000 copies' entries took
-// 1.3 ms, about what reading the clock costs. Timed now by the hook call only, and the clock's own cost taken off)
-enum Part { kBind, kPush, kWrite, kCopy, kD3D11, kPlace, kScan, kParts };
-const char* const kPartNames[kParts] = {"binds", "pushes", "descriptor writes", "copies", "Direct3D 11 writes", "-", "reads"};
-std::int64_t g_clock_cost = 0;  // (ticks between two readings of the clock, the least of many: taken off each one timed)
-std::atomic<std::uint64_t> g_part_ticks[2][kParts], g_part_calls[kParts];
-thread_local bool t_timing = false;  // (this call is one of those timed: so are the parts within it)
-// (one call in eight timed, counted eight times: the clock read twice at every bind is a cost of its own)
-struct Timed {
-    bool timing, searching;
-    int part;
-    LARGE_INTEGER start{};
-    explicit Timed(int p) : timing(fw::diag() && t_pending.calls % 8 == 0), searching(g_searching.load(std::memory_order_relaxed)), part(p) {
-        tally(g_part_calls[p], 1);
-        if (timing) { t_timing = true; QueryPerformanceCounter(&start); }
-    }
-    ~Timed() {
-        if (timing) {
-            LARGE_INTEGER end;
-            QueryPerformanceCounter(&end);
-            const std::uint64_t t = 8 * std::uint64_t(std::max<std::int64_t>(end.QuadPart - start.QuadPart - g_clock_cost, 0));
-            tally(g_ticks, t);
-            tally(g_part_ticks[0][part], t);
-            if (searching) { tally(g_ticks_searching, t); tally(g_part_ticks[1][part], t); }
-            t_timing = false;
-        }
-        settle();
-    }
-};
-// (a part within a hook: timed when the hook is, counted as it is)
-struct Within {
-    bool timing;
-    int part;
-    LARGE_INTEGER start{};
-    explicit Within(int p) : timing(t_timing), part(p) { if (timing) QueryPerformanceCounter(&start); }
-    ~Within() {
-        if (!timing) return;
-        LARGE_INTEGER end;
-        QueryPerformanceCounter(&end);
-        const std::uint64_t t = 8 * std::uint64_t(std::max<std::int64_t>(end.QuadPart - start.QuadPart - g_clock_cost, 0));
-        tally(g_part_ticks[0][part], t);
-        if (g_searching.load(std::memory_order_relaxed)) tally(g_part_ticks[1][part], t);
-    }
-};
+std::uint32_t g_search_frames = 0, g_spent_frames = 0;  // (for the log)
 
 Heap* heap_of(std::uint64_t handle, bool create) {
     for (Heap& h : g_heaps) {
@@ -545,57 +462,7 @@ bool can_be_camera(const float* m) {
 }
 bool unit_length(float x, float y, float z) { return std::fabs(std::sqrt(x * x + y * y + z * z) - 1.0f) < 0.01f; }
 std::uint64_t value_of(const float* m);
-std::uint32_t object_form(const float* m);
 std::uint32_t mix(std::uint32_t a, std::uint32_t b);
-// (CameraDump=2, under the lock) A range's values for the add-on's file: the camera's shape (flags 1 / 3) and objects' (4 / 6), whatever the
-// search's budget and window - the search itself goes on as without the dump, and what the presenter is sent stays the same (round 2's
-// first build read the frame whole for the search too: the 2048 sent were the frame's first five buffers, the camera never in them, and the
-// camera shook)
-std::vector<MatrixCandidate> g_dump_found;
-std::unordered_set<std::uint64_t> g_dump_seen;
-std::uint64_t g_dump_bytes = 0, g_dump_ranges = 0;
-void dump_read(const std::uint8_t* data, std::uint64_t size, std::uint32_t slot) {
-    size = std::min(size, kDumpRangeBytes);
-    if (size < 64 || g_dump_found.size() >= kDumpValues) return;
-    g_dump_bytes += size; ++g_dump_ranges;
-    static thread_local std::vector<float> local;
-    if (local.size() < kDumpRangeBytes / 4) local.resize(kDumpRangeBytes / 4);
-    wc_copy(local.data(), data, size);
-    for (std::uint64_t offset = 0; offset + 64 <= size && g_dump_found.size() < kDumpValues; offset += 16) {
-        const float* m = local.data() + offset / 4;
-        std::uint32_t flags = 0;
-        if (can_be_camera(m)) {
-            if (unit_length(m[12], m[13], m[14])) flags = 1;
-            else if (unit_length(m[3], m[7], m[11])) flags = 3;
-        } else {
-            flags = object_form(m);
-        }
-        if (!flags) continue;
-        // (each place in memory once a frame: a ring of constants bound at many places gave its values again under each - round 2's first
-        // run filled the 65536 from 7 bindings)
-        if (!g_dump_seen.insert(reinterpret_cast<std::uintptr_t>(data) + offset).second) continue;
-        const std::uint32_t key = mix(slot, std::uint32_t(offset));
-        MatrixCandidate c{};
-        c.key = key; c.flags = flags;
-        std::memcpy(c.m, m, sizeof(c.m));
-        g_dump_found.push_back(c);
-    }
-}
-// An object's matrix (CameraDump=2): the three rows of a 3x4 - or the three columns of a 4x4 stored in columns, its move in the last
-// one - at right angles and of one length, finite, not the identity left in place. 4: the move in m[3], m[7], m[11]; 6: in m[12..14].
-// (The tolerance only sorts what is dumped: the dump is read offline)
-std::uint32_t object_form(const float* m) {
-    for (int i = 0; i < 16; ++i) if (!std::isfinite(m[i]) || std::fabs(m[i]) > 1e6f) return 0;
-    const float* r[3] = {m, m + 4, m + 8};
-    const auto dot = [](const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
-    const float s0 = dot(r[0], r[0]), s1 = dot(r[1], r[1]), s2 = dot(r[2], r[2]);
-    if (s0 < 1e-4f || s0 > 1e4f || std::fabs(s1 - s0) > 0.02f * s0 || std::fabs(s2 - s0) > 0.02f * s0) return 0;
-    if (std::fabs(dot(r[0], r[1])) > 0.02f * s0 || std::fabs(dot(r[0], r[2])) > 0.02f * s0 || std::fabs(dot(r[1], r[2])) > 0.02f * s0) return 0;
-    const bool columns = m[3] == 0.0f && m[7] == 0.0f && m[11] == 0.0f && m[15] == 1.0f;
-    const float tx = columns ? m[12] : m[3], ty = columns ? m[13] : m[7], tz = columns ? m[14] : m[11];
-    if (tx == 0.0f && ty == 0.0f && tz == 0.0f && m[0] == 1.0f && m[5] == 1.0f && m[10] == 1.0f) return 0;
-    return columns ? 6u : 4u;
-}
 std::uint64_t value_of(const float* m) {
     std::uint64_t value = 14695981039346656037ull;
     const auto* bytes = reinterpret_cast<const std::uint8_t*>(m);
@@ -609,28 +476,18 @@ void scan(const std::uint8_t* data, std::uint64_t size) {
     // (where the frame filled up, noted here: once the budget is spent the hooks read nothing more, and the window never moved on - Dark Souls read from 0 on every frame,
     // its camera past the budget in some places, never found there)
     if (g_bytes + size > kBudgetBytes) { g_budget_spent = true; if (!g_full_at && g_read_index) g_full_at = g_read_index - 1; return; }
-    Within within(kScan);
     g_bytes += size;
     ++g_ranges;
     static thread_local float local[kRangeBytes / 4];
     wc_copy(local, data, size);  // (at once: written-combined memory is read in one go, and the game writes on)
     for (std::uint64_t offset = 0; offset + 64 <= size; offset += 16) {
         const float* m = local + offset / 4;
-        if (!can_be_camera(m)) {
-            if (g_dump == 2 && g_found_objects < kMatrixCandidates * 2)
-                if (const std::uint32_t form = object_form(m)) {
-                    Found f{std::uint32_t(offset), form, value_of(m), {}};
-                    std::memcpy(f.m, m, sizeof(f.m));
-                    g_found.push_back(f);
-                    ++g_found_objects;
-                }
-            continue;
-        }
+        if (!can_be_camera(m)) continue;
         // Every value of the shape, however many a place holds in a frame, in the order they came. Clip w is the distance along the view, so one row of world to clip - the last,
         // or the last column when stored the other way round - is the camera's forward: length 1. (Keeping the first of a place, those that stay, 64 of them: Cyberpunk's
         // camera comes around the 900th, and not always first in its place: with those it was in what the presenter got on 12% of the frames that move, with none 75%.)
         const bool rows = unit_length(m[12], m[13], m[14]);
-        if (g_found.size() - g_found_objects >= kMatrixCandidates * 4 || (!rows && !unit_length(m[3], m[7], m[11]))) continue;
+        if (g_found.size() >= kMatrixCandidates * 4 || (!rows && !unit_length(m[3], m[7], m[11]))) continue;
         Found f{std::uint32_t(offset), rows ? 1u : 3u, value_of(m), {}};
         std::memcpy(f.m, m, sizeof(f.m));
         g_found.push_back(f);
@@ -640,15 +497,14 @@ void scan(const std::uint8_t* data, std::uint64_t size) {
 void label(const Read& read, std::uint32_t slot) {
     for (std::size_t i = read.first; i < read.first + read.count; ++i) {
         const Found& f = g_found[i];
-        std::vector<MatrixCandidate>& to = (f.flags & 4) ? g_raw_objects : g_raw;
-        if (to.size() >= kMatrixCandidates) continue;
+        if (g_raw.size() >= kMatrixCandidates) return;
         const std::uint32_t key = mix(slot, f.offset);
         if (!g_labelled.insert(f.value ^ (std::uint64_t(key) * 0x9E3779B97F4A7C15ull)).second) continue;
         MatrixCandidate c{};
         c.key = key;
         c.flags = f.flags;
         std::memcpy(c.m, f.m, sizeof(c.m));
-        to.push_back(c);
+        g_raw.push_back(c);
     }
 }
 // (under the lock) The places held, wherever this slot would have them in what is bound to it.
@@ -677,7 +533,6 @@ void read_held(const std::uint8_t* data, std::uint64_t size, std::uint32_t slot)
 // (under the lock) What was bound or written just now, seen once.
 void read_now(const std::uint8_t* data, std::uint64_t size, std::uint32_t slot) {
     read_held(data, std::min(size, kRangeBytes), slot);
-    if (g_dump == 2) dump_read(data, size, slot);
     if (!g_searching.load(std::memory_order_relaxed) || !in_window()) return;
     Read read{g_found.size(), 0};
     scan(data, size);
@@ -696,20 +551,19 @@ void on_push_constants(command_list* cmd, shader_stage, pipeline_layout layout, 
 }
 // (under the lock) An upload buffer's memory, mapped once.
 Mapped mapped(device* dev, resource buffer) {
-    auto it = g_mapped.find(buffer.handle);
-    if (it != g_mapped.end()) return it->second;
+    const auto it = g_mapped.find(buffer.handle);
+    if (it != g_mapped.end() && !it->second.gone) return it->second;
     if (dev->get_api() == device_api::vulkan) return Mapped{};  // (Vulkan: noted by the hooks, see vk)
     Mapped m;
     void* data = nullptr;
     const resource_desc desc = dev->get_resource_desc(buffer);
-    m.heap = std::uint32_t(desc.heap);
     // (gpu_upload: the video memory the CPU can reach with Resizable BAR, where Requiem keeps its 700 constant buffers a frame. custom: maps if its pages can be reached, or does not)
     if (desc.type == resource_type::buffer && (desc.heap == memory_heap::upload || desc.heap == memory_heap::scratch || desc.heap == memory_heap::gpu_upload || desc.heap == memory_heap::custom) &&
         dev->map_buffer_region(buffer, 0, UINT64_MAX, map_access::read_only, &data) && data) {
         m.data = static_cast<std::uint8_t*>(data);
         m.size = desc.buffer.size;
     }
-    g_mapped.emplace(buffer.handle, m);
+    g_mapped[buffer.handle] = m;  // (in place: a pointer to the entry stays good)
     return m;
 }
 void read_range(const buffer_range& r, std::uint32_t slot) {  // (under the lock)
@@ -734,10 +588,6 @@ void read_range(const buffer_range& r, std::uint32_t slot) {  // (under the lock
     const std::uint8_t* data = it->second.data + r.offset;
     const std::uint64_t there = std::min(it->second.size - r.offset, kRangeBytes);
     read_held(data, r.size == UINT64_MAX ? there : std::min(r.size, there), slot);
-    if (g_dump == 2) {
-        const std::uint64_t whole = std::min(it->second.size - r.offset, kDumpRangeBytes);
-        dump_read(data, r.size == UINT64_MAX ? std::min(whole, kRangeBytes) : std::min(r.size, whole), slot);  // (no size: a constant buffer's most, 64 KB)
-    }
     if (!g_searching.load(std::memory_order_relaxed) || !in_window()) return;
     auto seen = g_read.find(id);
     if (seen == g_read.end()) {
@@ -748,42 +598,8 @@ void read_range(const buffer_range& r, std::uint32_t slot) {  // (under the lock
     }
     label(seen->second, slot);
 }
-// (CameraDump=2) Direct3D 12's root buffer views (SetGraphicsRootShaderResourceView): where engines keep objects' and bones' transforms.
-// Which form ReShade hands them in is not documented for root views: a view first (its description says), else a range whose buffer is checked
-// to be a resource before anything is asked of it.
-bool is_resource(std::uint64_t handle) {
-    __try { return handle && reinterpret_cast<ID3D12Resource*>(handle)->GetDesc().Dimension == D3D12_RESOURCE_DIMENSION_BUFFER; }
-    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
-}
-void dump_root_views(device* dev, pipeline_layout layout, uint32_t param, const descriptor_table_update& update) {
-    std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
-    if (!lock) return;
-    g_dump_root_views += update.count;
-    const std::uint32_t base = mix(mix(9, layout_of(layout)), param);
-    for (uint32_t i = 0; i < update.count && i < 1; ++i) {  // (a root view is one)
-        buffer_range r{};
-        const resource_view view = static_cast<const resource_view*>(update.descriptors)[i];
-        const resource_view_desc vd = view.handle ? dev->get_resource_view_desc(view) : resource_view_desc{};
-        if (vd.type == resource_view_type::buffer) {
-            r.buffer = dev->get_resource_from_view(view);
-            r.offset = vd.buffer.offset;
-            r.size = vd.format == format::unknown ? std::uint64_t(vd.buffer.structured.count) * vd.buffer.structured.stride : vd.buffer.size;
-        } else {
-            r = *static_cast<const buffer_range*>(update.descriptors);
-            if (!is_resource(r.buffer.handle)) continue;
-        }
-        const Mapped m = mapped(dev, r.buffer);
-        if (!m.data || r.offset >= m.size) continue;
-        ++g_dump_root_read;
-        const std::uint64_t whole = std::min(m.size - r.offset, kDumpRangeBytes);
-        dump_read(m.data + r.offset, r.size == UINT64_MAX || r.size == 0 ? whole : std::min(r.size, whole), mix(base, i));
-    }
-}
 void on_push_descriptors(command_list* cmd, shader_stage stage, pipeline_layout layout, uint32_t param, const descriptor_table_update& update) {
     if (g_paused.load(std::memory_order_relaxed)) return;
-    if (cmd) g_pushed_kind[std::uint32_t(update.type) & 15].fetch_add(update.count, std::memory_order_relaxed);
-    if (cmd && update.descriptors && g_dump == 2 && update.type == descriptor_type::buffer_shader_resource_view && cmd->get_device()->get_api() == device_api::d3d12)
-        dump_root_views(cmd->get_device(), layout, param, update);
     if (!cmd || !holds_ranges(update.type) || !update.descriptors) return;
     device* dev = cmd->get_device();
     // (Direct3D 11: every constant buffer is bound this way, *SetConstantBuffers, by stage; what it holds is the copy kept at its last write)
@@ -796,8 +612,7 @@ void on_push_descriptors(command_list* cmd, shader_stage stage, pipeline_layout 
         for (uint32_t i = 0; i < update.count; ++i)
             if (bound[i].buffer.handle) { D3D11Buffer& d = g_d3d11[bound[i].buffer.handle]; d.key = mix(key_base, update.binding + i); d.keyed = true; d.bound = true; }
     }
-    if ((!d3d11 && !vulkan && dev->get_api() != device_api::d3d12) || (g_dump != 2 && g_budget_spent.load(std::memory_order_relaxed) && !g_held_count.load(std::memory_order_relaxed))) return;
-    Timed timed(kPush);
+    if ((!d3d11 && !vulkan && dev->get_api() != device_api::d3d12) || (g_budget_spent.load(std::memory_order_relaxed) && !g_held_count.load(std::memory_order_relaxed))) return;
     const auto* ranges = static_cast<const buffer_range*>(update.descriptors);
     const std::uint32_t base = d3d11 ? mix(mix(mix(6, layout_of(layout)), param), std::uint32_t(stage)) : mix(mix(2, layout_of(layout)), param);
     bool any = false;
@@ -806,9 +621,7 @@ void on_push_descriptors(command_list* cmd, shader_stage stage, pipeline_layout 
     std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
     if (!lock) return;
     for (uint32_t i = 0; i < update.count; ++i) {
-        if (ranges[i].buffer.handle && !d3d11 && !vulkan) g_pushed_heap[mapped(dev, ranges[i].buffer).heap & 7].fetch_add(1, std::memory_order_relaxed);  // (bound now: it exists)
-        if (ranges[i].size == UINT64_MAX) g_unsized.fetch_add(1, std::memory_order_relaxed);
-        else if (ranges[i].size >= kRangeBytes) g_large.fetch_add(1, std::memory_order_relaxed);
+        if (ranges[i].buffer.handle && !d3d11 && !vulkan) mapped(dev, ranges[i].buffer);  // (bound now: it exists)
         if (!wanted(mix(base, update.binding + i))) continue;
         if (d3d11 && ranges[i].buffer.handle && !g_searching.load(std::memory_order_relaxed)) hold_buffer(ranges[i].buffer.handle);
         read_range(ranges[i], mix(base, update.binding + i));
@@ -819,39 +632,24 @@ bool on_update_tables(device* dev, uint32_t count, const descriptor_table_update
     if (g_paused.load(std::memory_order_relaxed)) return false;
     const bool vulkan = dev->get_api() == device_api::vulkan;
     if (dev->get_api() != device_api::d3d12 && !vulkan) return false;
-    Timed timed(kWrite);
     for (uint32_t u = 0; u < count; ++u) {
         const descriptor_table_update& update = updates[u];
         descriptor_heap heap;
         uint32_t offset;
         if (!update.count || !place_of(dev, update.table, update.binding, update.array_offset, heap, offset)) continue;
-        tally(g_written, update.count);
-        tally(g_written_kind[std::uint32_t(update.type) & 15], update.count);
         // (Vulkan: storage buffers too - Enshrouded has 3 uniform buffers and writes ten thousand storage buffer descriptors a frame)
-        // (CameraDump=2: Direct3D 12's buffer views - structured, raw - too, as ranges)
-        const bool srvs = g_dump == 2 && !vulkan && (update.type == descriptor_type::shader_resource_view || update.type == descriptor_type::buffer_shader_resource_view);
-        const bool views = update.type == descriptor_type::constant_buffer || (vulkan && holds_ranges(update.type)) || srvs;
+        const bool views = update.type == descriptor_type::constant_buffer || (vulkan && holds_ranges(update.type));
         Heap* h = heap_of(heap.handle, views);
         if (!h) continue;
         const auto* ranges = static_cast<const buffer_range*>(update.descriptors);
-        static thread_local std::uint64_t known = 0;  // (a ring of constants is one buffer: the lock once)
+        static thread_local std::uint64_t known = 0;  // (a ring of constants is one buffer: the lock once, until a buffer goes)
+        static thread_local std::uint32_t known_at = 0;
+        if (const std::uint32_t gone = g_gone.load(std::memory_order_relaxed); gone != known_at) { known = 0; known_at = gone; }
         for (uint32_t i = 0; i < update.count; ++i) {
             buffer_range* to = view_at(h, offset + i, views);
             if (!to) continue;
             if (!views) { to->buffer = {0}; continue; }
-            buffer_range range{};
-            if (srvs) {
-                const resource_view view = static_cast<const resource_view*>(update.descriptors)[i];
-                if (!view.handle) { to->buffer = {0}; continue; }
-                const resource_view_desc vd = dev->get_resource_view_desc(view);
-                if (vd.type != resource_view_type::buffer) { to->buffer = {0}; continue; }
-                range.buffer = dev->get_resource_from_view(view);
-                range.offset = vd.buffer.offset;
-                range.size = vd.format == format::unknown ? std::uint64_t(vd.buffer.structured.count) * vd.buffer.structured.stride : vd.buffer.size;
-                ++g_dump_srv_views;
-            } else {
-                range = ranges[i];
-            }
+            const buffer_range range = ranges[i];
             if (!vulkan && range.buffer.handle && range.buffer.handle != known) {
                 std::lock_guard<std::mutex> lock(g_mutex);
                 mapped(dev, range.buffer);
@@ -865,14 +663,12 @@ bool on_update_tables(device* dev, uint32_t count, const descriptor_table_update
 bool on_copy_tables(device* dev, uint32_t count, const descriptor_table_copy* copies) {
     if (g_paused.load(std::memory_order_relaxed)) return false;
     if (dev->get_api() != device_api::d3d12 && dev->get_api() != device_api::vulkan) return false;
-    Timed timed(kCopy);
     for (uint32_t c = 0; c < count; ++c) {
         const descriptor_table_copy& copy = copies[c];
         descriptor_heap from_heap, to_heap;
         uint32_t from, to;
         if (!copy.count || !place_of(dev, copy.source_table, copy.source_binding, copy.source_array_offset, from_heap, from) ||
             !place_of(dev, copy.dest_table, copy.dest_binding, copy.dest_array_offset, to_heap, to)) continue;
-        tally(g_copied, copy.count);
         Heap* source = heap_of(from_heap.handle, false);
         Heap* dest = heap_of(to_heap.handle, source != nullptr);
         if (!dest) continue;
@@ -891,13 +687,11 @@ bool on_copy_tables(device* dev, uint32_t count, const descriptor_table_copy* co
     return false;
 }
 void on_bind_tables(command_list* cmd, shader_stage, pipeline_layout layout, uint32_t first, uint32_t count, const descriptor_table* tables, uint32_t dynamic_count, const uint32_t*) {
-    if (g_paused.load(std::memory_order_relaxed) || !cmd || !tables || (g_dump != 2 && g_budget_spent.load(std::memory_order_relaxed) && !g_held_count.load(std::memory_order_relaxed))) return;
+    if (g_paused.load(std::memory_order_relaxed) || !cmd || !tables || (g_budget_spent.load(std::memory_order_relaxed) && !g_held_count.load(std::memory_order_relaxed))) return;
     device* dev = cmd->get_device();
     if (dev->get_api() != device_api::d3d12 && dev->get_api() != device_api::vulkan) return;
     // (Vulkan's dynamic offsets are not added: none in either game measured - counted, for the one that has them)
     if (dynamic_count) vk::g_dynamic.fetch_add(dynamic_count, std::memory_order_relaxed);
-    Timed timed(kBind);
-    tally(g_bound, count);
     for (uint32_t t = 0; t < count; ++t) {
         // (how long a table is, the layout knows: the first few places are enough for a view's constants)
         const std::uint32_t base = mix(mix(5, layout_of(layout)), first + t);
@@ -911,8 +705,7 @@ void on_bind_tables(command_list* cmd, shader_stage, pipeline_layout layout, uin
         for (uint32_t i = 0; i < 8; ++i) {
             if (!wanted(mix(base, i))) continue;
             const buffer_range* v = view_at(h, offset + i, false);
-            if (!v || !v->buffer.handle) { tally(g_table_empty, 1); continue; }
-            tally(g_table_views, 1);
+            if (!v || !v->buffer.handle) continue;
             const buffer_range r = *v;
             // (bound before in this frame on this thread, the same range in the same slot - draw after draw: read once, without the lock. Every range this thread has
             // seen this frame, not only the last: with the last alone Cyberpunk's threads met at the lock 1700-2200 times a frame between searches, binds 2.3-3.5 ms)
@@ -924,7 +717,7 @@ void on_bind_tables(command_list* cmd, shader_stage, pipeline_layout layout, uin
             if (!seen_here.insert(seen).second) continue;
             // (never waited for: a render thread that finds it taken goes on, the camera's constants are bound a hundred times a frame)
             std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
-            if (!lock) { tally(g_skipped, 1); return; }
+            if (!lock) return;
             read_range(r, mix(base, i));
         }
     }
@@ -959,7 +752,6 @@ void keep(Kept& k, resource res, const std::uint8_t* data, std::uint64_t offset,
     std::vector<std::uint8_t>& copy = k.copy;
     if (copy.size() < offset + size) copy.resize(offset + size);
     wc_copy(copy.data() + offset, data, size);
-    g_copied_bytes += size;
     if (!k.mapped) k.mapped = &g_mapped[res.handle];
     Mapped& m = *k.mapped;
     m.data = copy.data();
@@ -979,7 +771,6 @@ void on_map(device* dev, resource res, uint64_t, uint64_t size, map_access acces
 }
 void on_unmap(device* dev, resource res) {
     if (g_paused.load(std::memory_order_relaxed) || dev->get_api() != device_api::d3d11) return;
-    Timed timed(kD3D11);
     std::lock_guard<std::mutex> lock(g_mutex);
     const auto it = g_kept.find(res.handle);
     if (it == g_kept.end() || !it->second.writing) return;
@@ -992,7 +783,6 @@ bool on_update_buffer(device* dev, const void* data, resource dest, uint64_t off
     if (g_paused.load(std::memory_order_relaxed) || dev->get_api() != device_api::d3d11 || !data) return false;
     const resource_desc desc = dev->get_resource_desc(dest);
     if (desc.type != resource_type::buffer || (desc.usage & resource_usage::constant_buffer) == 0) return false;
-    Timed timed(kD3D11);
     std::lock_guard<std::mutex> lock(g_mutex);
     if (offset >= kRangeBytes) return false;
     keep(g_kept[dest.handle], dest, static_cast<const std::uint8_t*>(data), offset, size == UINT64_MAX ? desc.buffer.size - offset : size);
@@ -1012,6 +802,8 @@ void on_destroy(device* dev, resource res) {
     if (it->second.data && !it->second.copy && !it->second.game) dev->unmap_buffer_region(res);
     if (it->second.game) vk::g_buffers.erase(res.handle);  // (its memory's list keeps the handle: refresh checks the memory still matches)
     it->second = Mapped{};  // (kept: views to it are still listed)
+    it->second.gone = true;
+    g_gone.fetch_add(1, std::memory_order_relaxed);
     std::lock_guard<std::mutex> d3d11_lock(g_d3d11_mutex);
     g_d3d11.erase(res.handle);
     if (kept == g_kept.end()) return;
@@ -1021,91 +813,24 @@ void on_destroy(device* dev, resource res) {
 }
 }  // namespace
 
-std::uint32_t take(MatrixCandidate* out, std::uint32_t capacity, const volatile long* held, long held_state, std::uint64_t frame) {
+std::uint32_t take(MatrixCandidate* out, std::uint32_t capacity, const volatile long* held, long held_state) {
     if (!g_on) return 0;
     std::lock_guard<std::mutex> lock(g_mutex);
     // (the places held first: the rest is cut at the capacity)
     const std::uint32_t h = std::uint32_t(std::min<std::size_t>(g_held_found.size(), capacity));
     std::copy(g_held_found.begin(), g_held_found.begin() + h, out);
-    // (CameraDump=2: every value found this frame to logs/camera_values.bin - 'XPAV', count, frame, the values - once a place is held)
-    if (g_dump == 2 && frame) {
-        if (!g_values_started && g_held_count.load(std::memory_order_relaxed)) {
-            g_values_started = true;
-            // (beside the add-on, else beside the game's exe; the path and the error said - the first try could not open it, unexplained)
-            std::string said;
-            for (int where = 0; where < 2 && !g_values_file; ++where) {
-                HMODULE self = nullptr;
-                wchar_t path[MAX_PATH]{};
-                if (where == 0 && !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&take), &self)) continue;
-                if (!GetModuleFileNameW(self, path, MAX_PATH)) continue;
-                std::wstring file = path;
-                file = file.substr(0, file.find_last_of(L"\\/")) + L"\\FrameWarp\\logs\\camera_values.bin";
-                g_values_file = _wfsopen(file.c_str(), L"wb", _SH_DENYNO);
-                const int error = errno;
-                char one[700];
-                std::snprintf(one, sizeof(one), " %ls (%s)", file.c_str(), g_values_file ? "opened" : std::strerror(error));
-                said += one;
-            }
-            fw::diag_log(reshade::log::level::info, (std::string("XPAR: camera search: CameraDump=2, every value found to") + said).c_str());
-        }
-        if (g_values_file) {
-            const std::uint32_t head[2] = {0x56415058u, std::uint32_t(g_dump_found.size())};
-            std::fwrite(head, sizeof(head), 1, g_values_file);
-            std::fwrite(&frame, sizeof(frame), 1, g_values_file);
-            std::fwrite(g_dump_found.data(), sizeof(MatrixCandidate), g_dump_found.size(), g_values_file);
-            g_values_bytes += 16 + std::uint64_t(head[1]) * sizeof(MatrixCandidate);
-            if (g_values_bytes > kDumpFileBytes) {
-                std::fclose(g_values_file);
-                g_values_file = nullptr;
-                fw::diag_log(reshade::log::level::info, "XPAR: camera search: logs/camera_values.bin written (3 GB)");
-            }
-        }
-        static std::uint32_t dump_frames = 0;
-        if (++dump_frames % 300 == 0) {
-            char text[300];
-            std::size_t objects = 0;
-            for (const MatrixCandidate& c : g_dump_found) objects += (c.flags & 4) ? 1 : 0;
-            std::snprintf(text, sizeof(text), "XPAR: camera search, CameraDump=2: this frame %llu KB in %llu ranges, %zu values, %zu of them object matrices; buffer views so far: %llu in tables, %llu root (%llu read)",
-                          static_cast<unsigned long long>(g_dump_bytes / 1024), static_cast<unsigned long long>(g_dump_ranges), g_dump_found.size(), objects,
-                          static_cast<unsigned long long>(g_dump_srv_views), static_cast<unsigned long long>(g_dump_root_views), static_cast<unsigned long long>(g_dump_root_read));
-            fw::diag_log(reshade::log::level::info, text);
-        }
-    }
-    // (CameraDump=2: the objects' after the camera's values, in at most half the room left)
-    const std::size_t room = capacity - h, objects_least = std::min(g_raw_objects.size(), room / 2);
-    const std::uint32_t n = h + std::uint32_t(std::min(g_raw.size(), room - objects_least));
+    const std::uint32_t n = h + std::uint32_t(std::min(g_raw.size(), std::size_t(capacity - h)));
     std::copy(g_raw.begin(), g_raw.begin() + (n - h), out + h);
-    const std::uint32_t objects = std::uint32_t(std::min(g_raw_objects.size(), std::size_t(capacity - n)));
-    std::copy(g_raw_objects.begin(), g_raw_objects.begin() + objects, out + n);
-    if (g_budget_spent) { g_spent_frames.fetch_add(1, std::memory_order_relaxed); for (std::uint32_t i = 0; i < n + objects; ++i) out[i].flags |= 8; }  // (for the dump: this frame was cut short)
-    if (fw::diag() && g_said < 60 && ++g_rotate % 300 == 150) {  // (the hooks' times are taken only while it is written - Timed)
+    if (g_budget_spent) { ++g_spent_frames; for (std::uint32_t i = 0; i < n; ++i) out[i].flags |= 8; }  // (this frame was cut short: part of camera_search_d3d11_tests' digest)
+    if (fw::diag() && g_said < 60 && ++g_rotate % 300 == 150) {
         ++g_said;
         char text[1400];
-        const double ms = 1000.0 * double(g_ticks.load()) / double(g_frequency.QuadPart) / 300.0;
-        std::snprintf(text, sizeof(text), "XPAR: camera search: this frame %llu KB in %llu ranges, %zu matrices, %zu under their slots, %zu from %u places held; a frame: %.2f ms in the hooks (all threads), %llu descriptors written, %llu copied, %llu tables bound, %llu skipped",
-                      static_cast<unsigned long long>(g_bytes / 1024), static_cast<unsigned long long>(g_ranges), g_found.size(), g_raw.size(), g_held_found.size(), g_held_count.load(), ms, static_cast<unsigned long long>(g_written.load() / 300),
-                      static_cast<unsigned long long>(g_copied.load() / 300), static_cast<unsigned long long>(g_bound.load() / 300), static_cast<unsigned long long>(g_skipped.load() / 300));
-        fw::diag_log(reshade::log::level::info, text);
-        {
-            const double all = double(g_ticks.load()), searching = double(g_ticks_searching.exchange(0)), tick_ms = 1000.0 / double(g_frequency.QuadPart);
-            const std::uint64_t searched = g_search_frames.exchange(0);
-            std::snprintf(text, sizeof(text), "XPAR: camera search: frames searched whole %llu of 300, the hooks %.2f ms on each of them, %.2f ms on each of the others; searched from read %u of %u; constants kept (Direct3D 11) %llu KB a frame",
-                          static_cast<unsigned long long>(searched), searched ? searching * tick_ms / double(searched) : 0.0, searched < 300 ? (all - searching) * tick_ms / double(300 - searched) : 0.0, g_window, g_reads_last,
-                          static_cast<unsigned long long>(g_copied_bytes / 300 / 1024));
-            g_copied_bytes = 0;
-            fw::diag_log(reshade::log::level::info, text);
-        }
-        const auto list = [](std::atomic<std::uint64_t>* values, int count) {
-            std::string out;
-            for (int i = 0; i < count; ++i) if (const std::uint64_t n = values[i].exchange(0) / 300) { char one[32]; std::snprintf(one, sizeof(one), " %d:%llu", i, static_cast<unsigned long long>(n)); out += one; }
-            return out;
-        };
         std::size_t readable = 0;
         for (const auto& [handle, m] : g_mapped) readable += m.data ? 1 : 0;
-        const std::string pushed = list(g_pushed_kind, 16), written = list(g_written_kind, 16), heaps = list(g_pushed_heap, 8);
-        std::snprintf(text, sizeof(text), "XPAR: camera search: a frame: bound directly, by kind%s; written, by kind%s; constant buffers bound directly, by memory%s; in tables bound, %llu views, %llu places without one; buffers known %zu, readable %zu; bound without a size %llu, of 64 KB or more %llu; budget spent on %llu of 300 frames",
-                      pushed.c_str(), written.c_str(), heaps.c_str(), static_cast<unsigned long long>(g_table_views.exchange(0) / 300), static_cast<unsigned long long>(g_table_empty.exchange(0) / 300), g_mapped.size(), readable,
-                      static_cast<unsigned long long>(g_unsized.exchange(0) / 300), static_cast<unsigned long long>(g_large.exchange(0) / 300), static_cast<unsigned long long>(g_spent_frames.exchange(0)));
+        std::snprintf(text, sizeof(text), "XPAR: camera search: this frame %llu KB in %llu ranges, %zu matrices, %zu under their slots, %zu from %u places held; of 300 frames %u searched whole, the budget spent on %u; searched from read %u of %u; buffers known %zu, readable %zu",
+                      static_cast<unsigned long long>(g_bytes / 1024), static_cast<unsigned long long>(g_ranges), g_found.size(), g_raw.size(), g_held_found.size(), g_held_count.load(),
+                      g_search_frames, g_spent_frames, g_window, g_reads_last, g_mapped.size(), readable);
+        g_search_frames = g_spent_frames = 0;
         fw::diag_log(reshade::log::level::info, text);
         if (vk::g_device) {
             std::size_t mapped_now = 0, buffers_readable = 0;
@@ -1117,31 +842,8 @@ std::uint32_t take(MatrixCandidate* out, std::uint32_t capacity, const volatile 
                           static_cast<unsigned long long>(vk::g_dynamic.exchange(0)));
             fw::diag_log(reshade::log::level::info, text);
         }
-        {
-            std::string parts;
-            const double tick_ms = 1000.0 / double(g_frequency.QuadPart);
-            const std::uint64_t searched = std::max<std::uint64_t>(g_search_frames_parts.exchange(0), 1);
-            for (int p = 0; p < kParts; ++p) {
-                if (p == kPlace) continue;
-                char one[160];
-                const std::uint64_t calls = g_part_calls[p].exchange(0);
-                std::snprintf(one, sizeof(one), "%s %s %.2f ms (searched whole %.2f)%s", p ? ";" : "", kPartNames[p], double(g_part_ticks[0][p].exchange(0)) * tick_ms / 300.0,
-                              double(g_part_ticks[1][p].exchange(0)) * tick_ms / double(searched), "");
-                parts += one;
-                if (p < kPlace) { std::snprintf(one, sizeof(one), " %llu calls", static_cast<unsigned long long>(calls / 300)); parts += one; }
-            }
-            int trusted = 0, refused = 0, bases = 0;
-            for (int i = 0; i < g_known_count.load(); ++i)
-                for (int k = 0; k < g_known[i].based.load(); ++k) { const int st = g_known[i].bases[k].state.load(); ++bases; trusted += st == 1; refused += st == -1; }
-            std::snprintf(text, sizeof(text), "XPAR: camera search: where the hooks' time goes, a frame (all threads):%s; Direct3D 12 table bases placed by us %d, left to ReShade %d (of %d, in %d heaps)", parts.c_str(), trusted, refused, bases, g_known_count.load());
-            fw::diag_log(reshade::log::level::info, text);
-        }
-        g_ticks = 0; g_written = 0; g_copied = 0; g_bound = 0; g_skipped = 0;
     }
     g_raw.clear();
-    g_raw_objects.clear();
-    g_found_objects = 0;
-    g_dump_found.clear(); g_dump_seen.clear(); g_dump_bytes = g_dump_ranges = 0;
     const bool held_read = !g_held_found.empty();
     g_held_found.clear();
     std::uint32_t count = 0, before[kHeld];
@@ -1163,14 +865,14 @@ std::uint32_t take(MatrixCandidate* out, std::uint32_t capacity, const volatile 
     g_reads_last = g_read_index;
     g_read_index = g_full_at = 0;
     // (nothing read from the places held - their slots are found again only by a search, and with nothing sent the presenter judges nothing: its last word stays)
-    g_searching = g_dump == 2 || !count || held_state == 2 || !held_read || (held_state == 0 && ++frames % kSearchEvery < kSearchFrames);
-    if (g_searching) { g_search_frames.fetch_add(1, std::memory_order_relaxed); g_search_frames_parts.fetch_add(1, std::memory_order_relaxed); }
+    g_searching = !count || held_state == 2 || !held_read || (held_state == 0 && ++frames % kSearchEvery < kSearchFrames);
+    if (g_searching) ++g_search_frames;
     g_found.clear();
     g_read.clear();
     g_labelled.clear();
     g_bytes = g_ranges = 0;
     g_budget_spent = false;
-    return n + objects;
+    return n;
 }
 
 void pause() {
@@ -1181,46 +883,22 @@ void pause() {
     for (auto& [handle, k] : g_kept) { k.writing = nullptr; k.writing_size = 0; }
 }
 void resume() { g_paused.store(false, std::memory_order_relaxed); }
+using Events = EventList<FW_ON(init_device, kOther, vk::on_init_device), FW_ON(init_swapchain, kOther, vk::on_init_swapchain),
+    FW_ON(push_constants, kCameraSearchEvents, on_push_constants), FW_ON(push_descriptors, kCameraSearchEvents, on_push_descriptors),
+    FW_ON(update_descriptor_tables, kCameraSearchEvents, on_update_tables),
+    FW_ON(copy_descriptor_tables, kCameraSearchEvents, on_copy_tables), FW_ON(bind_descriptor_tables, kCameraSearchEvents, on_bind_tables),
+    FW_ON(map_buffer_region, kCameraSearchEvents, on_map), FW_ON(unmap_buffer_region, kCameraSearchEvents, on_unmap),
+    FW_ON(update_buffer_region, kCameraSearchEvents, on_update_buffer), FW_ON(destroy_resource, kResourceEvents, on_destroy)>;
 void init() {
     char value[8] = {};
     size_t size = sizeof(value);
     // (on by default since 2.2; CameraSearch=0 turns it off)
     g_on = !(reshade::get_config_value(nullptr, "FrameWarp", "CameraSearch", value, &size) && value[0] == '0');
     if (!g_on) return;
-    size = sizeof(value);
-    value[0] = 0;
-    if (reshade::get_config_value(nullptr, "FrameWarp", "CameraDump", value, &size)) g_dump = value[0] - '0';
-    QueryPerformanceFrequency(&g_frequency);
-    {
-        LARGE_INTEGER a, b;
-        std::int64_t least = INT64_MAX;
-        for (int i = 0; i < 1000; ++i) { QueryPerformanceCounter(&a); QueryPerformanceCounter(&b); least = std::min<std::int64_t>(least, b.QuadPart - a.QuadPart); }
-        g_clock_cost = least;
-    }
-    reshade::register_event<reshade::addon_event::init_device>(FW_TIMED(kOther, vk::on_init_device));
-    reshade::register_event<reshade::addon_event::init_swapchain>(FW_TIMED(kOther, vk::on_init_swapchain));
-    reshade::register_event<reshade::addon_event::push_constants>(FW_TIMED(kCameraSearchEvents, on_push_constants));
-    reshade::register_event<reshade::addon_event::push_descriptors>(FW_TIMED(kCameraSearchEvents, on_push_descriptors));
-    reshade::register_event<reshade::addon_event::update_descriptor_tables>(FW_TIMED(kCameraSearchEvents, on_update_tables));
-    reshade::register_event<reshade::addon_event::copy_descriptor_tables>(FW_TIMED(kCameraSearchEvents, on_copy_tables));
-    reshade::register_event<reshade::addon_event::bind_descriptor_tables>(FW_TIMED(kCameraSearchEvents, on_bind_tables));
-    reshade::register_event<reshade::addon_event::map_buffer_region>(FW_TIMED(kCameraSearchEvents, on_map));
-    reshade::register_event<reshade::addon_event::unmap_buffer_region>(FW_TIMED(kCameraSearchEvents, on_unmap));
-    reshade::register_event<reshade::addon_event::update_buffer_region>(FW_TIMED(kCameraSearchEvents, on_update_buffer));
-    reshade::register_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy));
+    Events::add();
 }
 void shutdown() {
     if (!g_on) return;
-    reshade::unregister_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy));
-    reshade::unregister_event<reshade::addon_event::update_buffer_region>(FW_TIMED(kCameraSearchEvents, on_update_buffer));
-    reshade::unregister_event<reshade::addon_event::unmap_buffer_region>(FW_TIMED(kCameraSearchEvents, on_unmap));
-    reshade::unregister_event<reshade::addon_event::map_buffer_region>(FW_TIMED(kCameraSearchEvents, on_map));
-    reshade::unregister_event<reshade::addon_event::bind_descriptor_tables>(FW_TIMED(kCameraSearchEvents, on_bind_tables));
-    reshade::unregister_event<reshade::addon_event::copy_descriptor_tables>(FW_TIMED(kCameraSearchEvents, on_copy_tables));
-    reshade::unregister_event<reshade::addon_event::update_descriptor_tables>(FW_TIMED(kCameraSearchEvents, on_update_tables));
-    reshade::unregister_event<reshade::addon_event::push_descriptors>(FW_TIMED(kCameraSearchEvents, on_push_descriptors));
-    reshade::unregister_event<reshade::addon_event::push_constants>(FW_TIMED(kCameraSearchEvents, on_push_constants));
-    reshade::unregister_event<reshade::addon_event::init_swapchain>(FW_TIMED(kOther, vk::on_init_swapchain));
-    reshade::unregister_event<reshade::addon_event::init_device>(FW_TIMED(kOther, vk::on_init_device));
+    Events::remove();
 }
 }  // namespace fw::camera_search

@@ -5,10 +5,10 @@
 #include <reshade.hpp>
 #include "addon/panel.hpp"
 #include "addon/adapters/host.hpp"
+#include "addon/capture_timer.hpp"
 #include "addon/direct_camera.hpp"
 #include "addon/ffx_hooks.hpp"
 #include "addon/frame_cap.hpp"
-#include "addon/game_probe.hpp"
 #include "addon/hud_learn.hpp"
 #include "addon/input_feed.hpp"
 #include "addon/ngx_hooks.hpp"
@@ -23,6 +23,7 @@
 #include "shared/game_input.hpp"
 #include "shared/input_feed.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
@@ -209,7 +210,7 @@ void Panel::warnings() {
                            "It starts again by itself once there is room. Lower the game's texture quality to make room.");
     else if (alive && p.memory_guard)
         ImGui::TextColored(kWarn, "FrameWarp paused the sight window search and the scenery behind the weapon because video memory is low.");
-    // (VramRetryOnToggle, on by default - dev/PLAN_vram_retry.md: reprojection off and on again retries at once - the presenter's
+    // (VramRetryOnToggle, on by default - reprojection off and on again retries at once - the presenter's
     // MemoryGuard::retry. The key reaches this process's environment at the presenter's launch - see launch_presenter)
     if (alive && p.memory_guard) {
         static int vram_retry = -1, vram_retry_frames = 0;
@@ -342,23 +343,31 @@ void Panel::feel() {
         hint(kDetails[i]);
         note(kLatencyModes[i].what);
     }
+    if (s.auto_prediction == 6 && s.predict_camera == fw::kCameraPredict) {
+        bool steady = s.steady_balanced != 0;
+        if (ImGui::Checkbox("Steadier Balanced", &steady)) s.steady_balanced = steady ? 1 : 0;
+        hint("For games whose view FrameWarp turns ahead. On: the turn stays a steady, shorter time behind your mouse, so it is more even and "
+             "passes its end less when you stop. A fast turn uncovers a little more at the screen's edge, less than in Neutral. Off: clean "
+             "edges first. Remembered per game.");
+    }
     if (!shown) note("Another latency mode is chosen in Advanced, under Warp tuning.");
     if (alive && p.lat_age_ms > 0.0f) ImGui::TextDisabled("Camera age on screen: %.1f ms", p.lat_age_ms);
     ImGui::Spacing();
     bool cap = s.frame_cap != 0;
     if (ImGui::Checkbox("Prevent GPU queueing", &cap)) s.frame_cap = cap;
-    hint("Not a frame rate limit you set: FrameWarp finds by itself the rate the game's GPU sustains and holds the game just "
-         "below it, so no frame waits in the GPU's queue and the game reads input later (what NVIDIA Reflex does). Stands "
-         "aside by itself while the game's Reflex is on; while the GPU is the limit it holds the game to one frame queued instead "
-         "(holding it to a rate would only cost frames). Remembered per game.");
+    hint("Not a frame rate limit: while the GPU is the limit, each frame of the game starts just late enough that it hardly waits in "
+         "the GPU's queue, so the game reads input later (what NVIDIA Reflex does) at the same frame rate. Stands aside by itself "
+         "while the game's Reflex is on. Remembered per game.");
     if (cap) {
         const fw::FrameCapStatus st = fw::frame_cap_status();
         ImGui::Indent(ImGui::GetFrameHeight());
         if (st.reflex)
             ImGui::TextDisabled("Off: the game's Reflex is on");
         else if (st.gpu_bound)
-            ImGui::TextDisabled("The GPU is the limit: one frame queued at most | game %.1f fps, GPU done %.1f ms after present",
-                                st.game_fps, st.present_to_done_ms);
+            ImGui::TextDisabled("The GPU is the limit: one frame queued at most | game %.1f fps, GPU done %.1f ms after present, held %.1f ms",
+                                st.game_fps, st.present_to_done_ms, st.wait_ms);
+        else if (st.active && !st.cap_fps)
+            ImGui::TextDisabled("Nothing queues | game %.1f fps, GPU done %.1f ms after present", st.game_fps, st.present_to_done_ms);
         else if (st.active && st.game_fps < 0.97f * st.cap_fps)  // (the cap rises while no queue forms: a game locked lower never reaches it)
             ImGui::TextDisabled("Cap %.1f fps, not reached: the game runs at %.1f | GPU done %.1f ms after present | held %.1f ms", st.cap_fps,
                                 st.game_fps, st.present_to_done_ms, st.wait_ms);
@@ -393,7 +402,7 @@ void Panel::feel() {
 void Panel::picture() {
     ImGui::SeparatorText("HUD");
     {
-        // Where the HUD is taken from, as one choice (2026-11-25, user: in the simplified panel too). It sets the three switches
+        // Where the HUD is taken from, as one choice. It sets the three switches
         // listed under HUD detection in Advanced - KeepHudStill (use_ui_tags), GameHudLayers, HudLearn - each remembered per
         // game as before; a mix none of the choices makes shows as "Custom" and is left alone until one is picked.
         static const char* const kHudFrom[] = {"Automatic (default)", "The game's own HUD layer", "Learned HUD point", "Detected",
@@ -432,15 +441,35 @@ void Panel::picture() {
     if (ImGui::Checkbox("Keep still while turning", &attached)) s.keep_attached = attached;
     hint("What moves with the camera (first-person weapon, third-person character) is not warped and moves at the game's frame rate.");
     if (attached) {
-        if (!alive || p.mv_scale_x == 0.0f) note("Starts after a few seconds of turning the camera.");
+        const bool alone = !s.viewmodel_mask && p.hud_source == 1;  // (HUD layers and no adapter: see Settings::hands_by_motion)
+        if (alone) {
+            bool guess = s.hands_by_motion != 0;
+            if (ImGui::Checkbox("Find the weapon by its motion", &guess)) s.hands_by_motion = guess;
+            hint("This game hands over its HUD, and no adapter tells its weapon: on, the weapon is found by how it moves. Costs up to about 0.7 ms more "
+                 "graphics time per game frame at 3440x1440. Off: the weapon turns with the scenery between the game's frames.");
+        }
+        if (alone && !s.hands_by_motion) note("Not in use in this game.");
+        else if (!alive || p.mv_scale_x == 0.0f) note("Starts after a few seconds of turning the camera.");
         else note(p.character_source == 2 ? "In use: exact outline from the game adapter." : "In use: estimated from the motion.");
     }
+    bool bars = s.black_bars != 0;
+    if (ImGui::Checkbox("Find black bars", &bars)) s.black_bars = bars;
+    hint("A game whose picture does not fill the screen: only the picture between the black bars is turned, by the right amount. "
+         "Off: the whole screen is turned, bars and all.");
+    if (bars && alive && p.picture_w) note(("In use: the picture is " + std::to_string(p.picture_w) + "x" + std::to_string(p.picture_h) + ".").c_str());
     if (s.viewmodel_mask) {
         bool fill = s.fill_behind != 0;
         if (ImGui::Checkbox("Remember the scenery behind the weapon", &fill)) s.fill_behind = fill;
         hint("Turning uncovers scenery beside the weapon. On: it is what was there in the frames before, wherever the game gives what that "
              "takes. Off: NVIDIA's warp repeats what is next to it.");
         if (fill && alive) note(p.fill_state == fw::FillRule::kOn ? "In use." : (std::string("Not in use now: ") + fw::FillRule::text(p.fill_state) + ".").c_str());
+    }
+
+    if (s.viewmodel_mask) {
+        bool carry = s.carry_objects != 0;
+        if (ImGui::Checkbox("Move people and vehicles at every refresh (trial)", &carry)) s.carry_objects = carry;
+        hint("The view turns at the display's rate, but what moves in the scene by itself steps at the game's. On: it is moved on between the "
+             "game's frames by its own motion. A sudden stop or turn shows a little past where it was for one game frame.");
     }
 
     ImGui::SeparatorText("Display");
@@ -458,9 +487,7 @@ void Panel::picture() {
                 case 0: ImGui::TextDisabled("  Applies from the presenter's next start."); break;
                 case 1: ImGui::TextColored(kWarn, "  Not available: %s", note); break;
                 case 2:
-                    if (fw::output_effects::old_feed_effect())
-                        ImGui::TextColored(kWarn, "  Not drawing: XPAR.fx is the old XPAR effect - install FrameWarp again (it brings XPAR.addonfx).");
-                    else ImGui::TextDisabled("  Not drawing: %s", sh.reshade_fx_active ? "loading effects, or the picture not shown" : "no effect is on in the game");
+                    ImGui::TextDisabled("  Not drawing: %s", sh.reshade_fx_active ? "loading effects, or the picture not shown" : "no effect is on in the game");
                     break;
                 default:
                     if (p.reshade_gpu_ms > 0.0f) ImGui::TextDisabled("  Drawn each refresh: %.2f ms of GPU time%s", p.reshade_gpu_ms,
@@ -497,9 +524,17 @@ bool part_on(fw::adapters::Capability cap) {
 
 void Panel::adapter_tab() {
     const char* const name = adapter.name ? adapter.name : adapter.match;
+    const auto learned_timing = [&] {
+        bool learned = s.learned_frame_time != 0;
+        if (ImGui::Checkbox("Learn the mouse timing", &learned)) s.learned_frame_time = learned ? 1 : 0;
+        hint("On: from the camera and your mouse FrameWarp learns when the game reads the mouse and how far it turns, and uses it once it is sure "
+             "(after some seconds of looking around, when the mouse rests). Less lag in Newest. Off: each image is timed by when it comes. "
+             "Not used with the game's frame generation. Remembered per game.");
+    };
     if (!name) {
         ImGui::SeparatorText("No adapter for this game");
         ImGui::TextWrapped("FrameWarp finds the camera, the weapon and the HUD by itself.");
+        learned_timing();
         note("Predictive view needs an adapter, so it is not available here.");
         return;
     }
@@ -521,7 +556,7 @@ void Panel::adapter_tab() {
     }
     ImGui::Unindent(ImGui::GetFrameHeight());
     note("Off: FrameWarp treats this game like any other.");
-    if (!adapter.name) return;
+    if (!adapter.name) { learned_timing(); return; }
 
     ImGui::BeginDisabled(!use);
     if (adapter.offered & fw::adapters::kCapInputFeed) {
@@ -852,10 +887,6 @@ void Panel::hud_tuning() {
             if (hud_kept && g_producer && g_producer->shared()) {
                 const auto& ps = g_producer->shared()->presenter;
                 const auto& hs = g_producer->shared()->hooks;
-                static const char* const kSources[] = {"-", "the game's HUD layers (HUD-less picture + UI layer)", "the game's HUD-less picture",
-                                                       "the game's own HUD layer (exact)", "the upscaler output", "the upscaler output + camera motion check",
-                                                       "learned from camera motion", "the game's HUD point (learned)"};
-                if (ps.hud_source > 0 && ps.hud_source < 8) ImGui::TextDisabled("HUD in use: from %s", kSources[ps.hud_source]);
                 if (!s.game_hud_layers)
                     ImGui::TextDisabled("Game's HUD layer: not used (the HUD is detected)");
                 // (a game may use both: Hi-Fi Rush has a layer in its splash screens, draws its HUD straight onto the
@@ -936,12 +967,12 @@ void Panel::frame_pacing() {
     {
         bool auto_lead = s.present_lead_auto != 0;
         if (ImGui::Checkbox("Automatic present lead", &auto_lead)) s.present_lead_auto = auto_lead;
-        hint("Renders each refresh as late as the warp still makes it in time (measured), for the freshest camera.");
+        hint("Starts each picture as late as it is still finished in time for its refresh (measured), for the freshest camera.");
         if (auto_lead && alive && p.present_lead_ms > 0.0f) { ImGui::SameLine(); ImGui::TextDisabled("(now %.1f ms)", p.present_lead_ms); }
         if (auto_lead) ImGui::BeginDisabled();
         ImGui::SliderFloat("Present lead (ms)", &s.present_lead_ms, 0.0f, 7.0f, "%.1f");
         if (auto_lead) ImGui::EndDisabled();
-        hint("Manual: render this long before the next refresh; 0 = right after the previous one.");
+        hint("Manual: counted from 2.5 ms after the refresh, so 4.0 starts a picture 1.5 ms before it; 0 = right after the previous one.");
     }
     if (p.lat_age_ms > 0.0f)
         ImGui::Text("Latency: camera shown %.1f ms behind | present to screen %.1f ms | camera age on screen %.1f ms | presents queued %.1f",
@@ -969,6 +1000,20 @@ void Panel::debug_views() {
         reshade::set_config_value(nullptr, "FrameWarp", "RecordDiagnostics", record ? "1" : "0");
     }
     hint("Frame-by-frame recordings in the FrameWarp\\logs folder; remembered for this game.");
+    if (!record) return;
+    static int count = 3;
+    const double now = double(GetTickCount64()) / 1000.0;
+    auto& timer = fw::g_capture_timer;
+    if (timer.left > 0) {
+        if (ImGui::Button("Stop the captures")) timer.stop();
+        ImGui::SameLine();
+        ImGui::Text("%d to go, the next in %.0f s", timer.left, std::max(0.0, std::ceil(timer.next - now)));
+        return;
+    }
+    if (ImGui::Button("Capture in 5 seconds")) timer.start(now, count);
+    hint("As Ctrl+Shift+D, without the keys: close this menu and turn. The picture stops for about a second at each capture.");
+    ImGui::SetNextItemWidth(150);
+    ImGui::SliderInt("captures, 3 seconds apart", &count, 1, 10);
 }
 
 // Development (Settings::dev_features_off): each category of work switched off by what it does in the picture, over the settings (which
@@ -1057,9 +1102,6 @@ void Panel::upscaler_diagnostics() {
             features += " " + std::to_string(fw::kProbedFeatures[i]) + ":" + std::to_string(h.feature_result[i]) + "/" + std::to_string(h.feature_loaded[i]);
         ImGui::TextWrapped("%s", features.c_str());
         ImGui::Text("Marker lookup: PCL %d, Reflex %d", h.pcl_lookup_result, h.reflex_lookup_result);
-        ImGui::TextUnformatted("UE plugin probes (calls):");
-        for (int i = 0; i < fw::kProbeCount; ++i)
-            ImGui::Text("  %-28s %s %u", fw::kProbes[i].name, (h.probe_installed & (1u << i)) ? "hooked" : "not hooked", h.probe_calls[i]);
         if (h.message[0]) ImGui::TextWrapped("Last message: %s", h.message);
         if (!fw::streamline_loaded()) ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "sl.interposer.dll is not loaded in this game.");
         else if (!h.tag_calls && !h.tag_for_frame_calls)

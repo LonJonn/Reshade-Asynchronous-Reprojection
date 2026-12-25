@@ -102,9 +102,11 @@ struct Game {
         for (auto& [o, list] : children) { put(o, l.attach_children, list.data()); put(o, l.attach_children + 8, std::int32_t(list.size())); }
         probe->base = base;
         probe->hands.send = &send;
-        probe->calc = &calc;
-        probe->projection = &projection;
+        table[kBuild.slot_calc_scene_view] = reinterpret_cast<void*>(&calc);
+        table[kBuild.slot_projection_data] = reinterpret_cast<void*>(&projection);
+        probe->table = table;
         live::g_probe = probe;
+        EXPECT(live::put_hooks(*probe) == live::Put::kIn, "hooked");
         g_channel = {};
         g_channel.state = fgmouse::kObserverWatching;
         g_channel.thread_id = static_cast<LONG>(GetCurrentThreadId());
@@ -155,7 +157,7 @@ struct Game {
     static void* calc(void* self, void*, void* location, void* rotation, void* viewport, void*, int stereo) {
         Game& g = *g_game;
         alignas(16) std::uint8_t data[kDataSize];
-        if (!live::hook_projection(self, viewport, data, stereo) || g.no_view) return nullptr;
+        if (!reinterpret_cast<live::ProjectionDataFn>(g.table[kBuild.slot_projection_data])(self, viewport, data, stereo) || g.no_view) return nullptr;
         read_view(data, g.rendered);
         std::memcpy(location, g.made.origin, 24);
         const double r[3] = {g.camera_pitch, g.aim_yaw + g.sway, 0};
@@ -195,7 +197,7 @@ struct Game {
         double location[3]{}, rotation[3]{};
         now.clear();
         rendered = made;
-        live::hook_calc(player, nullptr, location, rotation, nullptr, nullptr, -1);
+        reinterpret_cast<live::CalcSceneViewFn>(table[kBuild.slot_calc_scene_view])(player, nullptr, location, rotation, nullptr, nullptr, -1);
         EXPECT(!std::memcmp(&untouched[0], weapon + kBuild.component_pose, sizeof(Pose)) && !std::memcmp(&untouched[1], body + kBuild.component_pose, sizeof(Pose)) &&
                (weapon[kBuild.bounds] == 0x11 || turn_now() == 0), "gameplay finds the hands as they were");  // (sent back: the bounds of the true place)
         EXPECT(no_view || (location[0] == x && rotation[1] == aim_yaw + sway && rotation[0] == camera_pitch), "and the caller the camera's own place");
@@ -387,10 +389,99 @@ int recorded(const char* path) {
     return 0;
 }
 
+// ReShade takes its add-ons out and loads them again (its own reload, or the game making its device anew): the module stays, and so does all
+// it remembers.
+void* g_other_calc = nullptr;
+void* other_tool(void* self, void* family, void* location, void* rotation, void* viewport, void* drawer, int stereo) {
+    return reinterpret_cast<live::CalcSceneViewFn>(g_other_calc)(self, family, location, rotation, viewport, drawer, stereo);
+}
+void test_reload() {
+    Game g;
+    live::g_game = &kBuild;
+    live::g_started = true;  // (the probe's thread has run)
+    live::g_presents = 1000;
+    void*& entry = g.table[kBuild.slot_calc_scene_view];
+    auto unload = [&] { live::stop(); live::remove_view_turn(); };
+    auto load = [&] {
+        live::start(kBuild);
+        EXPECT(live::install_view_turn() == nullptr, "installed again");
+        live::on_point(frame_points::kReShadePresent, 0, nullptr);
+        for (int i = 0; i < 100 && g.probe->stopping; ++i) Sleep(5);
+        Sleep(20);
+    };
+    for (int round = 0; round < 3; ++round) {
+        EXPECT(g.warm() < 200 && g.turn_now() > 0, "round %d: turning", round);
+        unload();
+        EXPECT(entry == reinterpret_cast<void*>(&Game::calc), "round %d: the engine's own function put back", round);
+        for (int i = 0; i < 20; ++i) { g.step(6, 2); EXPECT(g.turn_now() == 0, "unloaded: nothing turned"); }
+        g.shown.clear();  // (nobody is told of an image while unloaded)
+        load();
+        EXPECT(entry == reinterpret_cast<void*>(&live::hook_calc), "round %d: hooked again", round);
+    }
+    EXPECT(g.warm() < 200 && g.turn_now() > 0, "turning after the last");
+    g.check_shown(0, "reloaded");
+    // Another tool hooked after ours: ours stays in its chain, and is not put in a second time (it would call itself without end).
+    g_other_calc = entry;
+    entry = reinterpret_cast<void*>(&other_tool);
+    unload();
+    EXPECT(entry == reinterpret_cast<void*>(&other_tool), "the other tool's hook left alone");
+    load();
+    EXPECT(entry == reinterpret_cast<void*>(&other_tool) && g.probe->calc == &Game::calc, "ours not put in twice");
+    EXPECT(g.warm() < 200 && g.turn_now() > 0, "and turning through it");
+    // What this run ruled out stays ruled out.
+    live::turn_off(*g.probe, kViewHands, "test");
+    unload();
+    load();
+    for (int i = 0; i < 100; ++i) { g.step(6, 2); EXPECT(g.turn_now() == 0, "off for the run stays off"); }
+    unload();
+}
+
+// The add-on's end while its thread still looks for the engine, and a table of which only one entry can be written.
+void test_put_hooks() {
+    void* table[128]{};
+    void*&calc = table[kBuild.slot_calc_scene_view], *&projection = table[kBuild.slot_projection_data];
+    calc = reinterpret_cast<void*>(&Game::calc);
+    projection = reinterpret_cast<void*>(&Game::projection);
+    live::Probe p(kBuild);
+    p.table = table;
+    live::g_stopping = true;
+    EXPECT(live::put_hooks(p) == live::Put::kStopping && calc == reinterpret_cast<void*>(&Game::calc) && projection == reinterpret_cast<void*>(&Game::projection),
+           "nothing goes in after the add-on's end");
+    live::g_stopping = false;
+    EXPECT(live::put_hooks(p) == live::Put::kIn && calc == reinterpret_cast<void*>(&live::hook_calc) && projection == reinterpret_cast<void*>(&live::hook_projection), "loaded again meanwhile: in");
+    live::unhook(p);
+    EXPECT(p.stopping && calc == reinterpret_cast<void*>(&Game::calc) && projection == reinterpret_cast<void*>(&Game::projection), "and out");
+
+    // (a read-only view of a file mapping cannot be made writable: the calc entry at its very end, the projection entry in the page after it)
+    constexpr std::size_t k64 = 65536;
+    auto* at = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 2 * k64, MEM_RESERVE, PAGE_NOACCESS));
+    VirtualFree(at, 0, MEM_RELEASE);
+    const HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, k64, nullptr);
+    void* const view = MapViewOfFileEx(section, FILE_MAP_READ, 0, 0, k64, at);
+    void* const page = VirtualAlloc(at + k64, k64, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    EXPECT(view && page, "the two halves mapped side by side");
+    if (view && page) {
+        live::Probe half(kBuild);
+        half.table = reinterpret_cast<void**>(at + k64) - kBuild.slot_calc_scene_view - 1;
+        half.table[kBuild.slot_projection_data] = reinterpret_cast<void*>(&Game::projection);
+        EXPECT(live::put_hooks(half) == live::Put::kFailed, "the calc entry cannot be written");
+        EXPECT(half.table[kBuild.slot_projection_data] == reinterpret_cast<void*>(&Game::projection) && !half.projection_in && !half.calc_in, "neither hook left in");
+    }
+    if (view) UnmapViewOfFile(view);
+    if (page) VirtualFree(page, 0, MEM_RELEASE);
+    CloseHandle(section);
+}
+
 }  // namespace
+// (what start() asks of ReShade)
+extern "C" __declspec(dllexport) bool ReShadeRegisterAddon(void*, std::uint32_t) { return true; }
+extern "C" __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
+extern "C" __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char*, char*, size_t*) { return false; }
 
 int main(int argc, char** argv) {
     test_game();
+    test_put_hooks();
+    test_reload();
     if (argc > 1) failures += recorded(argv[1]);
     if (!failures) std::printf("stalker2_turn_tests: all passed\n");
     return failures ? 1 : 0;

@@ -11,7 +11,7 @@ inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); re
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
 constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
-constexpr std::uint32_t kVersion = 117;  // 117: E065, Settings::hold_menus. 116: E064: PresenterStatus::fill_state, viewmodel_mask 2. 115: E062: Shared::game_play. 114: E049, Settings::fill_behind. 113: E056, CameraUpdate::aim_qpc. 112: E048, PredictFeed::ahead_ms. 111: E038, NVIDIA-only layout. 110 was used by E042/E043.
+constexpr std::uint32_t kVersion = 124;  // 124: 25 December 2026: Settings::capture_presses, steady_balanced, black_bars, carry_objects, hands_by_motion, PresenterStatus::picture_w and _h, less in HookStats, PresenterStatus, DirectStatus and Shared (123 was never installed). 122: E071, Settings::learned_frame_time. 118 to 121 were used by E070. 117: E065, Settings::hold_menus. 116: E064: PresenterStatus::fill_state, viewmodel_mask 2. 115: E062: Shared::game_play. 114: E049, Settings::fill_behind. 113: E056, CameraUpdate::aim_qpc. 112: E048, PredictFeed::ahead_ms. 111: E038, NVIDIA-only layout. 110 was used by E042/E043.
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -83,7 +83,7 @@ struct CameraUpdate {
     std::int64_t read_qpc, render_qpc, report_qpc;
     float unread[2], forecast[2], applied[2];  // counts, counts and radians
     ViewAxes game, render;
-    // Told by an engine whose view, aim and mouse the adapter reads (S.T.A.L.K.E.R. 2), turned or not; all 0 from any other:
+    // Told by an engine whose view, aim and mouse the adapter reads, turned or not (S.T.A.L.K.E.R. 2; X-Ray all but pending_pitch); all 0 from any other:
     std::int64_t aim_qpc;    // when the mouse was last read into this view's aim
     float turn_per_count[2]; // radians the aim turns by per count (0: not known now)
     float pending_pitch;     // radians the aim is ahead of the view's own camera
@@ -196,13 +196,23 @@ struct Settings {
     std::uint32_t hold_menus;          // default on: where no adapter tells whether the player is in play (Shared::game_play), the presenter
                                        // judges it from the camera and the mouse (presenter/play_judge.hpp) and shows menus and loading
                                        // screens as the game made them (saved per game)
+    std::uint32_t learned_frame_time;  // default on (E071): a game no adapter tells when it read the mouse for an image: that moment and the
+                                       // turn per count learned from its camera against the mouse, used once proven
+                                       // (presenter/mouse_clock.hpp; saved per game)
+    std::uint32_t capture_presses;     // counted up by the panel's timed captures (addon/capture_timer.hpp): each one is a Ctrl+Shift+D
+    std::uint32_t steady_balanced;     // default off (E075): Balanced where the images are rendered with the view turned ahead: a steady time behind the mouse
+                                       // instead of the latest one the last two images cover (camera_update.hpp, kSteadyShare; saved per game)
+    std::uint32_t black_bars;          // default on (E078): a picture between black bars found, and only it warped (presenter/black_bars.hpp;
+                                       // saved per game)
+    std::uint32_t carry_objects;       // default off (E077): people, vehicles and thrown things moved on at every refresh by the motion the
+                                       // game's vectors give them (presenter/object_motion.hpp; saved per game)
+    std::uint32_t hands_by_motion;     // default off (E082): with keep_attached, the weapon and hands found by their motion are held also in games that
+                                       // hand over their HUD and have no adapter to tell them (viewmodel_mask 0): without it nothing is (saved per game)
 };
 // (Settings::dev_features_off: each bit one category, by what it does in the final picture)
 enum DevFeature : std::uint32_t {
     kDevCarried = 1u,    // the weapon / character carried with the camera moves with it (follow share, attached, hold, sight reticles)
     kDevHud = 4u,        // the HUD kept still (game HUD layers, HUD detection and learning)
-    kDevLimits = 64u,    // limit passes to the regions they affect
-    kDevProgressive = 1024u,  // sparse HUD work and progressive exact mask passes
     // (a category since E030 - set: off) the engine's own camera handed with each frame (shared/direct_camera.hpp): proven, the camera
     // search skipped in the game and followed in the presenter without discovery or fitting; off: the search and the fit as before
     kDevDirectCamera = 8192u,
@@ -221,22 +231,20 @@ struct PresenterStatus {
     float output_fps, source_fps, warp_gpu_ms, source_age_ms;
     float gain_x, gain_y, delay_ms, fit_quality_x, fit_quality_y;
     std::uint32_t calibrated_x, calibrated_y;
-    std::uint32_t frames_presented, frames_warped, sources_consumed;
     std::uint32_t frame_generation;  // 1: the game presents more images than it renders (frame generation): stepped aside
     float tau_x_ms, tau_y_ms, latency_ms;
     float frame_interval_ms, effective_prediction_ms;
     float display_hz;  // measured refresh rate of the display the overlay is on (0 = not measured yet)
-    float mv_scale_x, mv_scale_y;  // fitted game motion vector -> uv scale (0: not fitted)
-    float mv_fit_quality;          // R^2 of the fit on the latest frames
+    float mv_scale_x;  // fitted game motion vector -> uv scale (0: not fitted)
     float moving_fraction;         // share of pixels flagged as moving objects
     std::uint32_t latewarp;        // NVIDIA Latewarp: 0 starting, 1 unavailable (message says why), 2 ready
     // Video memory nearly full (within the last 10 s): Windows left the presenter less than a quarter more than
     // it uses, as when the game and XPAR together need more than the GPU has. MB: the adapter's total use (all
-    // processes, -1 unknown) and its size; the presenter's use and budget.
+    // processes, -1 unknown) and its size.
     std::uint32_t vram_pressure;
-    float vram_adapter_mb, vram_adapter_size_mb, vram_own_mb, vram_budget_mb;
-    // The presenter's video memory guard (main.cpp, MemoryGuard): 0 everything in use; close to its budget, let go of -
-    // 1 disables the sight window search, 3 steps aside and shows the game as it is.
+    float vram_adapter_mb, vram_adapter_size_mb;
+    // The presenter's video memory guard (memory_guard.hpp): 0 everything in use; close to its budget, let go of -
+    // 1 the sight window search and the scenery behind the weapon, 3 steps aside and shows the game as it is.
     std::uint32_t memory_guard;
     // Output held below the refresh rate by something outside XPAR (fps, 0: not seen): for 3 s the presents
     // themselves were held back while XPAR had little to do - a frame rate cap of the graphics driver, such as
@@ -289,13 +297,13 @@ struct PresenterStatus {
     std::uint32_t viewmodel_refreshes, viewmodel_warped;
     char viewmodel_note[96];
     std::uint32_t fill_state;  // (Settings::fill_behind: FillRule::Why - 0 in use, else why not)
+    std::uint32_t picture_w, picture_h;  // (black bars found: the size of the picture between them. 0: none)
 };
 
 struct HookStats {
     std::uint32_t constants_calls, tag_calls, tag_for_frame_calls, marker_calls;
     std::int32_t constants_base, tag_base;  // detected BaseStructure size (-1 unknown)
     std::uint32_t hooks_installed;          // bitmask
-    std::uint32_t pcl_hooked;
     std::uint32_t marker_counts[16];
     // One entry per Streamline BufferType value seen (first 32): format and size of the last tag.
     std::uint32_t tag_format[64], tag_width[64], tag_height[64], tag_count[64];
@@ -306,8 +314,6 @@ struct HookStats {
     std::int32_t feature_result[12];     // slIsFeatureLoaded result code per probed feature (-1 = not probed)
     std::uint32_t feature_loaded[12];
     std::int32_t pcl_lookup_result, reflex_lookup_result;
-    std::uint32_t probe_calls[8];  // game-specific plugin probes (game_probe.cpp)
-    std::uint32_t probe_installed;
     // Prevent GPU queueing (frame_cap.hpp), for the presenter's log: 1 capping; the cap and the game's rate
     // (fps); the GPU done after the present / after the frame's start (medians, ms); held back per frame (ms).
     std::uint32_t cap_active, cap_reflex;  // (cap_reflex: the game's Reflex is on, the cap stands aside)
@@ -324,12 +330,7 @@ struct HookStats {
 };
 
 // Game-side event log (lock-free ring) written by the add-on, dumped to CSV by the presenter.
-// Frame generation (diagnostics): kEvFrameGen per call into it (extra: the source, see ffx_hooks.cpp /
-// ngx_hooks.cpp; FFX API calls carry the description type above the low byte), kEvImage per reshade_present
-// (frame: the effect runtime, extra: its back buffer), kEvSwapPresent per present ReShade sees (frame: the
-// swapchain, extra: its current back buffer).
-enum EventKind : std::uint32_t { kEvConstants = 1, kEvTag = 2, kEvSimStart = 3, kEvPresentMarker = 4, kEvPresent = 5, kEvPublished = 6,
-                                 kEvFrameGen = 7, kEvImage = 8, kEvSwapPresent = 9 };
+enum EventKind : std::uint32_t { kEvConstants = 1, kEvTag = 2, kEvSimStart = 3, kEvPresentMarker = 4, kEvPresent = 5, kEvPublished = 6 };
 struct TimelineEvent {
     std::int64_t qpc;
     std::uint32_t kind, tid;
@@ -361,7 +362,7 @@ enum NgxMask : std::uint32_t { kNgxMaskTransparency = 1, kNgxMaskParticles = 2, 
 
 // AMD FidelityFX (FSR 3.1 / FSR 4) upscaler calls, for diagnostics and games without Streamline.
 struct FsrStats {
-    std::uint32_t hooks;  // bits: 2*i create, 2*i+1 dispatch for amd_fidelityfx_dx12 / _loader_dx12 / _upscaler_dx12; 6/7: FSR 3.0 SDK create/dispatch; 8/9: FSR 2 create/dispatch; 10-12: FFX API configure; 13-18: frame generation entry points (diagnostics, ffx_hooks.cpp kFgEntries)
+    std::uint32_t hooks;  // bits: 2*i create, 2*i+1 dispatch for amd_fidelityfx_dx12 / _loader_dx12 / _upscaler_dx12; 6/7: FSR 3.0 SDK create/dispatch; 8/9: FSR 2 create/dispatch; 10: FSR 3.0 frame generation points (diagnostics, ffx_hooks.cpp kFgEntries)
     std::uint32_t upscale_creates, upscale_dispatches, resets, create_flags;
     std::uint32_t render_w, render_h, out_w, out_h, depth_format, mv_format, depth_state, output_state;
     float jitter[2], mv_scale[2];
@@ -438,9 +439,8 @@ struct DirectStatus {
     volatile LONG64 captured, sent, search_skipped, addon_fallback;
     volatile LONG64 addon_by_reason[24];
     // presenter: frames followed by the direct camera, frames it was checked against the measured motion and agreed, disagreed, frames
-    // that went the generic way (by why), cuts followed as one
+    // that went the generic way, cuts followed as one
     volatile LONG64 used, verified, disagreed, presenter_fallback, cuts;
-    volatile LONG64 presenter_by_reason[24];
 };
 
 struct Shared {
@@ -477,10 +477,9 @@ struct Shared {
     // The motion search's result, written by the presenter (motion_search.hpp): the add-on then hands that target over as the motion.
     volatile LONG motion_found;
     std::uint32_t motion_candidate, motion_channel_x, motion_channel_y;
-    float motion_scale_x, motion_scale_y, motion_quality;
-    // ...a target that holds vectors only for what moves on its own (motion_partial 1): the raw value of its channels x, y where nothing was drawn, and
-    // whether its vectors are the whole motion on the screen (motion_full 1) or the motion on top of the camera's (0).
-    std::uint32_t motion_partial, motion_full;
+    float motion_scale_x, motion_scale_y;
+    // ...a target that holds vectors only for what moves on its own (motion_partial 1): the raw value of its channels x, y where nothing was drawn.
+    std::uint32_t motion_partial;
     float motion_clear_x, motion_clear_y;
     // The add-on's turn: the target found is gone (a change of resolution): +1, and the presenter starts over. The presenter's turn: candidates ruled out, a bit each.
     volatile LONG motion_restarts;
@@ -500,6 +499,16 @@ struct Shared {
     // world whose camera still follows the mouse, a loading screen, a menu, a cutscene - the frame is shown as it is, nothing turned.
     volatile LONG game_play;
 };
+// The game's own window, of all a process can present to. unknown: the answer while none is followed yet.
+inline bool game_window(const Shared* s, const void* hwnd, bool unknown = false) {
+    return s && s->game_hwnd ? s->game_hwnd == reinterpret_cast<std::uint64_t>(hwnd) : unknown;
+}
+// Whether picture_w, picture_h hold now: a presenter that has ended leaves its last ones.
+inline bool between_bars(const Shared& s) { return s.presenter.pid && s.settings.black_bars && s.presenter.picture_w; }
+// A whole picture of the game: the back buffer's size or, with black bars, that of the picture between them.
+inline bool picture_sized(const Shared& s, std::uint64_t w, std::uint64_t h) {
+    return (w == s.backbuffer_width && h == s.backbuffer_height) || (between_bars(s) && w == s.presenter.picture_w && h == s.presenter.picture_h);
+}
 enum GamePlay : LONG { kPlayUnknown = 0, kPlayOn = 1, kPlayNot = 2 };
 
 inline void push_event(Shared* s, EventKind kind, std::uint64_t frame, std::uint64_t extra = 0) {

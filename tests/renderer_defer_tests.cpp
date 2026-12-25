@@ -722,7 +722,7 @@ int main() {
             const bool filled = renderer.fill_behind_hands(src, identity, true, false, format == DXGI_FORMAT_R8_UNORM);
             EXPECT(filled, "F: filled (format %d): %s", int(format), renderer.fill_note().c_str());
             EXPECT(renderer.fill_allocated() && renderer.fill_megabytes(src) > 0, "F: its memory is told");
-            LatewarpInputs in = renderer.latewarp_inputs(src, true, true);
+            LatewarpInputs in = renderer.latewarp_inputs(src, true);
             in.no_warp_mask = renderer.viewmodel_cover_mask(src);
             const ID3D12Resource* const ui_before = in.ui;
             EXPECT(renderer.use_filled(src, in) && in.ui != ui_before && in.ui_premultiplied, "F: given to the warp as a premultiplied layer (format %d)", int(format));

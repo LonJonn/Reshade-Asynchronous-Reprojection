@@ -151,6 +151,36 @@ NVSDK_NGX_Result NVSDK_CONV hk_vk_create1(VkDevice device, VkCommandBuffer cb, N
 // The upscaled output of a DLSS evaluation, copied once the evaluation is recorded (HUD from the scene only).
 template <class Res> struct DlssOutput { std::uint64_t frame = 0; Res* resource = nullptr; std::uint32_t w = 0, h = 0; };
 
+// The numbers an evaluation carries, any API; returns its reset flag.
+bool read_numbers(NgxStats* s, const NVSDK_NGX_Parameter* params) {
+    float f = 0; unsigned int v = 0; int reset = 0;
+    if (params->Get(NVSDK_NGX_Parameter_Jitter_Offset_X, &f) == NVSDK_NGX_Result_Success) s->jitter[0] = f;
+    if (params->Get(NVSDK_NGX_Parameter_Jitter_Offset_Y, &f) == NVSDK_NGX_Result_Success) s->jitter[1] = f;
+    if (params->Get(NVSDK_NGX_Parameter_MV_Scale_X, &f) == NVSDK_NGX_Result_Success) s->mv_scale[0] = f;
+    if (params->Get(NVSDK_NGX_Parameter_MV_Scale_Y, &f) == NVSDK_NGX_Result_Success) s->mv_scale[1] = f;
+    if (params->Get(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, &v) == NVSDK_NGX_Result_Success) s->subrect_w = v;
+    if (params->Get(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height, &v) == NVSDK_NGX_Result_Success) s->subrect_h = v;
+    if (params->Get(NVSDK_NGX_Parameter_Reset, &reset) == NVSDK_NGX_Result_Success && reset) ++s->resets;
+    return reset != 0;
+}
+
+// The camera of a frame whose own is not known - the presenter estimates it from the motion vectors - with the sizes of the depth (w, h)
+// and of the motion vectors.
+Camera estimated_camera(const NgxStats* s, bool reset, std::uint32_t& w, std::uint32_t& h, MotionSize& ms) {
+    w = s->subrect_w ? s->subrect_w : s->depth_w; h = s->subrect_h ? s->subrect_h : s->depth_h;
+    ms = motion_size(s, w, h);
+    Camera cam{};
+    cam.valid = 1;
+    cam.estimated = 1;
+    cam.reset = reset ? 1u : 0u;
+    // Unreal and most modern engines use reversed depth; the create flags say so when we saw them.
+    cam.depth_inverted = (s->create_flags == 0 || (s->create_flags & NVSDK_NGX_DLSS_Feature_Flags_DepthInverted)) ? 1u : 0u;
+    cam.jitter[0] = s->jitter[0]; cam.jitter[1] = s->jitter[1];
+    cam.mvec_scale[0] = (s->mv_scale[0] != 0 ? s->mv_scale[0] : 1.0f) * ms.sx;  // motion vector * scale = render pixels
+    cam.mvec_scale[1] = (s->mv_scale[1] != 0 ? s->mv_scale[1] : 1.0f) * ms.sy;
+    return cam;
+}
+
 // What a DLSS evaluation shares between Direct3D 12 and 11 (Res: ID3D12Resource or ID3D11Resource): the feature identified,
 // its inputs described, and its depth and motion vectors handed to tag(frame, kind, resource, width, height), which
 // records their copy on the evaluation's own command list or context. Returns the feature.
@@ -179,14 +209,7 @@ std::uint32_t before_evaluate(NgxStats* s, const NVSDK_NGX_Handle* handle, const
         describe<Res>(params, NVSDK_NGX_Parameter_MotionVectors, s->mv_w, s->mv_h, s->mv_format);
         describe<Res>(params, NVSDK_NGX_Parameter_Color, s->color_w, s->color_h, s->color_format);
         describe<Res>(params, NVSDK_NGX_Parameter_Output, s->output_w, s->output_h, s->output_format);
-        float f = 0; unsigned int v = 0; int reset = 0;
-        if (params->Get(NVSDK_NGX_Parameter_Jitter_Offset_X, &f) == NVSDK_NGX_Result_Success) s->jitter[0] = f;
-        if (params->Get(NVSDK_NGX_Parameter_Jitter_Offset_Y, &f) == NVSDK_NGX_Result_Success) s->jitter[1] = f;
-        if (params->Get(NVSDK_NGX_Parameter_MV_Scale_X, &f) == NVSDK_NGX_Result_Success) s->mv_scale[0] = f;
-        if (params->Get(NVSDK_NGX_Parameter_MV_Scale_Y, &f) == NVSDK_NGX_Result_Success) s->mv_scale[1] = f;
-        if (params->Get(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, &v) == NVSDK_NGX_Result_Success) s->subrect_w = v;
-        if (params->Get(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height, &v) == NVSDK_NGX_Result_Success) s->subrect_h = v;
-        if (params->Get(NVSDK_NGX_Parameter_Reset, &reset) == NVSDK_NGX_Result_Success && reset) ++s->resets;
+        const bool reset = read_numbers(s, params);
         // (diagnostics: which optional masks the game hands DLSS - pixels whose motion vectors it does not trust)
         {
             static const std::pair<const char*, std::uint32_t> kMasks[] = {
@@ -240,18 +263,9 @@ std::uint32_t before_evaluate(NgxStats* s, const NVSDK_NGX_Handle* handle, const
         if (inputs && no_camera) {
             const std::uint64_t frame = next_upscaler_frame();
             g_last_dlss_publish = qpc_now();
-            Camera cam{};
-            cam.valid = 1;
-            cam.estimated = 1;
-            cam.reset = reset ? 1u : 0u;
-            // Unreal and most modern engines use reversed depth; the create flags say so when we saw them.
-            cam.depth_inverted = (s->create_flags == 0 || (s->create_flags & NVSDK_NGX_DLSS_Feature_Flags_DepthInverted)) ? 1u : 0u;
-            cam.jitter[0] = s->jitter[0]; cam.jitter[1] = s->jitter[1];
-            cam.mvec_scale[0] = s->mv_scale[0] != 0 ? s->mv_scale[0] : 1.0f;  // motion vector * scale = render pixels
-            cam.mvec_scale[1] = s->mv_scale[1] != 0 ? s->mv_scale[1] : 1.0f;
-            const std::uint32_t w = s->subrect_w ? s->subrect_w : s->depth_w, h = s->subrect_h ? s->subrect_h : s->depth_h;
-            const MotionSize ms = motion_size(s, w, h);
-            cam.mvec_scale[0] *= ms.sx; cam.mvec_scale[1] *= ms.sy;
+            std::uint32_t w, h;
+            MotionSize ms;
+            const Camera cam = estimated_camera(s, reset, w, h, ms);
             g_producer->on_constants(frame, cam);
             tag(frame, kDepth, depth, w, h);
             tag(frame, kMotion, motion, ms.w, ms.h);
@@ -273,17 +287,8 @@ NVSDK_NGX_Result NVSDK_CONV hk_evaluate(ID3D12GraphicsCommandList* list, const N
             g_producer->on_tag(frame, kind, r, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, 0, 0, w, h, list);
         });
         if (feature == kFrameGeneration && params) {
-            // (diagnostics: 7 | MultiFrameIndex << 8 | MultiFrameCount << 16, frame: BackbufferFrameID)
-            unsigned int index = 0, count = 0, enable = 1;
-            unsigned long long id = 0;
-            params->Get("DLSSG.MultiFrameIndex", &index);
-            params->Get("DLSSG.MultiFrameCount", &count);
+            unsigned int enable = 1;
             params->Get("DLSSG.EnableInterp", &enable);
-            if (params->Get("DLSSG.BackbufferFrameID", &id) != NVSDK_NGX_Result_Success) {
-                unsigned int id32 = 0;
-                if (params->Get("DLSSG.BackbufferFrameID", &id32) == NVSDK_NGX_Result_Success) id = id32;
-            }
-            push_event(g_producer->shared(), kEvFrameGen, id, 7 | (std::uint64_t(index) << 8) | (std::uint64_t(count) << 16) | (std::uint64_t(enable) << 24));
             if (enable) InterlockedIncrement(&g_producer->shared()->generation_calls);
         }
     }
@@ -365,30 +370,15 @@ NVSDK_NGX_Result NVSDK_CONV hk_vk_evaluate(VkCommandBuffer cb, const NVSDK_NGX_H
             describe_vk(params, NVSDK_NGX_Parameter_MotionVectors, s->mv_w, s->mv_h, s->mv_format);
             describe_vk(params, NVSDK_NGX_Parameter_Color, s->color_w, s->color_h, s->color_format);
             describe_vk(params, NVSDK_NGX_Parameter_Output, s->output_w, s->output_h, s->output_format);
-            float f = 0; unsigned int v = 0; int reset = 0;
-            if (params->Get(NVSDK_NGX_Parameter_Jitter_Offset_X, &f) == NVSDK_NGX_Result_Success) s->jitter[0] = f;
-            if (params->Get(NVSDK_NGX_Parameter_Jitter_Offset_Y, &f) == NVSDK_NGX_Result_Success) s->jitter[1] = f;
-            if (params->Get(NVSDK_NGX_Parameter_MV_Scale_X, &f) == NVSDK_NGX_Result_Success) s->mv_scale[0] = f;
-            if (params->Get(NVSDK_NGX_Parameter_MV_Scale_Y, &f) == NVSDK_NGX_Result_Success) s->mv_scale[1] = f;
-            if (params->Get(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, &v) == NVSDK_NGX_Result_Success) s->subrect_w = v;
-            if (params->Get(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height, &v) == NVSDK_NGX_Result_Success) s->subrect_h = v;
-            if (params->Get(NVSDK_NGX_Parameter_Reset, &reset) == NVSDK_NGX_Result_Success && reset) ++s->resets;
+            const bool reset = read_numbers(s, params);
             const auto* depth = vk_image(params, NVSDK_NGX_Parameter_Depth);
             const auto* motion = vk_image(params, NVSDK_NGX_Parameter_MotionVectors);
             if (s->dlss_calls > 60 && depth && motion) {
                 const std::uint64_t frame = next_upscaler_frame();
                 g_last_dlss_publish = qpc_now();
-                Camera cam{};
-                cam.valid = 1;
-                cam.estimated = 1;
-                cam.reset = reset ? 1u : 0u;
-                cam.depth_inverted = (s->create_flags == 0 || (s->create_flags & NVSDK_NGX_DLSS_Feature_Flags_DepthInverted)) ? 1u : 0u;
-                cam.jitter[0] = s->jitter[0]; cam.jitter[1] = s->jitter[1];
-                cam.mvec_scale[0] = s->mv_scale[0] != 0 ? s->mv_scale[0] : 1.0f;  // motion vector * scale = render pixels
-                cam.mvec_scale[1] = s->mv_scale[1] != 0 ? s->mv_scale[1] : 1.0f;
-                const std::uint32_t w = s->subrect_w ? s->subrect_w : s->depth_w, h = s->subrect_h ? s->subrect_h : s->depth_h;
-                const MotionSize ms = motion_size(s, w, h);
-                cam.mvec_scale[0] *= ms.sx; cam.mvec_scale[1] *= ms.sy;
+                std::uint32_t w, h;
+                MotionSize ms;
+                const Camera cam = estimated_camera(s, reset, w, h, ms);
                 g_producer->on_constants(frame, cam);
                 tag_vk(frame, kDepth, depth, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, w, h, cb);
                 tag_vk(frame, kMotion, motion, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, ms.w, ms.h, cb);

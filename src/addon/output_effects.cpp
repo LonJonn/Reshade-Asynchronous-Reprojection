@@ -1,4 +1,5 @@
 #include "addon/output_effects.hpp"
+#include "addon/event_list.hpp"
 #include "addon/game_cost.hpp"
 #include "addon/reshade_feed.hpp"
 #include "addon/diag.hpp"
@@ -20,7 +21,6 @@ struct State {
     bool loaded = false;                // its effects have finished loading once (exported only then: nothing partial)
     bool dirty = true;                  // the preset changed since it was last written for the presenter
     bool active = false;
-    bool old_feed = false;              // the depth feed runs from the old XPAR.fx (feed_needs_user_effects)
     bool counted = false, counted_user_on = true;  // (active counted again for the current change / toggle)
     std::int64_t last_export = 0;
     unsigned counter = 0;
@@ -129,30 +129,21 @@ void on_destroy_runtime(effect_runtime* runtime) {
 }
 }  // namespace
 
+using Events = EventList<FW_ON(reshade_set_uniform_value, kOther, on_set_uniform),
+    FW_ON(reshade_set_technique_state, kOther, on_set_technique), FW_ON(reshade_reorder_techniques, kOther, on_reorder),
+    FW_ON(reshade_set_current_preset_path, kOther, on_preset_path), FW_ON(reshade_reloaded_effects, kOther, on_reloaded),
+    FW_ON(reshade_set_effects_state, kOther, on_effects_state), FW_ON(destroy_effect_runtime, kOther, on_destroy_runtime)>;
 void register_events() {
-    reshade::register_event<reshade::addon_event::reshade_set_uniform_value>(FW_TIMED(kOther, on_set_uniform));
-    reshade::register_event<reshade::addon_event::reshade_set_technique_state>(FW_TIMED(kOther, on_set_technique));
-    reshade::register_event<reshade::addon_event::reshade_reorder_techniques>(FW_TIMED(kOther, on_reorder));
-    reshade::register_event<reshade::addon_event::reshade_set_current_preset_path>(FW_TIMED(kOther, on_preset_path));
-    reshade::register_event<reshade::addon_event::reshade_reloaded_effects>(FW_TIMED(kOther, on_reloaded));
-    reshade::register_event<reshade::addon_event::reshade_set_effects_state>(FW_TIMED(kOther, on_effects_state));
-    reshade::register_event<reshade::addon_event::destroy_effect_runtime>(FW_TIMED(kOther, on_destroy_runtime));
+    Events::add();
 }
 void unregister_events() {
     // (the game's effects back as the user has them, if we held them off)
     if (g.runtime && g.off_by_us) g.runtime->set_effects_state(g.user_on);
     g.off_by_us = false;
-    reshade::unregister_event<reshade::addon_event::destroy_effect_runtime>(FW_TIMED(kOther, on_destroy_runtime));
-    reshade::unregister_event<reshade::addon_event::reshade_set_effects_state>(FW_TIMED(kOther, on_effects_state));
-    reshade::unregister_event<reshade::addon_event::reshade_reloaded_effects>(FW_TIMED(kOther, on_reloaded));
-    reshade::unregister_event<reshade::addon_event::reshade_set_current_preset_path>(FW_TIMED(kOther, on_preset_path));
-    reshade::unregister_event<reshade::addon_event::reshade_reorder_techniques>(FW_TIMED(kOther, on_reorder));
-    reshade::unregister_event<reshade::addon_event::reshade_set_technique_state>(FW_TIMED(kOther, on_set_technique));
-    reshade::unregister_event<reshade::addon_event::reshade_set_uniform_value>(FW_TIMED(kOther, on_set_uniform));
+    Events::remove();
 }
 
 bool game_effects_off() { return g.off_by_us; }
-bool old_feed_effect() { return g.old_feed; }
 
 void prepare(Shared* sh, const std::wstring& dir) {
     if (!sh || !sh->settings.reshade_on_output || dir.empty()) return;
@@ -216,7 +207,7 @@ void prepare(Shared* sh, const std::wstring& dir) {
 }
 
 void after_present(effect_runtime* runtime, Shared* sh, bool presenter_alive) {
-    if (!runtime || !sh || reinterpret_cast<std::uint64_t>(runtime->get_hwnd()) != sh->game_hwnd) return;
+    if (!runtime || !game_window(sh, runtime->get_hwnd())) return;
     if (g.runtime != runtime) {
         if (g.runtime && g.off_by_us) g.runtime->set_effects_state(g.user_on);  // (a swap chain made again: the old one's back as it was)
         g.runtime = runtime;
@@ -224,13 +215,11 @@ void after_present(effect_runtime* runtime, Shared* sh, bool presenter_alive) {
         g.off_by_us = false; g.dirty = true;
     }
     const bool setting = sh->settings.reshade_on_output != 0;
-    // (any of the user's techniques on: every 30 pictures, or at once after a change. Not reported while the old XPAR.fx runs the depth
-    // feed: the game's effects cannot be switched off then, and drawn by the presenter too they would be drawn twice)
+    // (any of the user's techniques on: every 30 pictures, or at once after a change)
     if ((g.dirty && !g.counted) || ++g.counter % 30 == 0 || g.user_on != g.counted_user_on) {
         g.counted = g.dirty; g.counted_user_on = g.user_on;
         g.active = g.user_on && any_user_technique_on(runtime);
-        g.old_feed = feed_needs_user_effects(runtime);
-        InterlockedExchange(&sh->reshade_fx_active, g.active && !g.old_feed ? 1 : 0);
+        InterlockedExchange(&sh->reshade_fx_active, g.active ? 1 : 0);
     }
     if (!g.dirty) g.counted = false;
     // The preset for the presenter, at most 5 times a second while it changes (a slider dragged).
@@ -242,11 +231,10 @@ void after_present(effect_runtime* runtime, Shared* sh, bool presenter_alive) {
         InterlockedIncrement(&sh->reshade_preset_serial);
     }
     // Off while the presenter draws them (recently: it stops when its picture is not shown), never while the ReShade menu is open (with
-    // effects off it hides their list - the game draws them then, the presenter does not), never when XPAR's own effect is the old
-    // XPAR.fx with its feed running (an ordinary effect: switched off with the rest).
+    // effects off it hides their list - the game draws them then, the presenter does not).
     // (2 s: the presenter presents nothing new while neither the camera nor the game's picture changes; hidden, it says so at once)
     const bool drawing = sh->presenter.reshade_state == 3 && now - sh->presenter.reshade_drawn_qpc < sh->qpc_frequency * 2;
-    const bool off = setting && presenter_alive && drawing && g.active && !sh->overlay_open && !feed_needs_user_effects(runtime);
+    const bool off = setting && presenter_alive && drawing && g.active && !sh->overlay_open;
     if (off != g.off_by_us) {
         g.off_by_us = off;
         runtime->set_effects_state(off ? false : g.user_on);

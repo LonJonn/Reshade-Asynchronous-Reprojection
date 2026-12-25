@@ -1,4 +1,5 @@
 #include "addon/ui_layer.hpp"
+#include "addon/event_list.hpp"
 #include "addon/game_cost.hpp"
 #include "addon/fourth_pattern.hpp"
 #include "addon/ui_layer_aside.hpp"
@@ -15,6 +16,7 @@
 #include <unordered_set>
 #include <vector>
 #include "addon/diag.hpp"
+#include "addon/pipeline_info.hpp"
 
 namespace fw::ui_layer {
 namespace {
@@ -29,7 +31,6 @@ std::function<void(std::uint64_t, std::uint32_t, std::uint32_t, std::uint32_t, s
 // was taken this frame (then that is the HUD, as in DOOM Eternal - no HUD-less copy), and for the log.
 std::uint64_t g_vk_finished = 0;
 bool g_vk_layer_frame = false, g_vk_hudless_logged = false;
-std::uint32_t g_vk_hudless_n = 0;
 std::mutex g_mutex;
 device_api g_api = device_api::d3d12;  // the game's (its swapchain's device)
 // (E030, ui_layer_aside.hpp) Direct3D 11 discovery standing aside: a trusted game adapter gives the HUD. Read without the lock
@@ -43,15 +44,12 @@ bool g_triggered = false;              // a frame's end was seen since the last 
 struct Bound { std::uint64_t res = 0; bool depth = false; };
 std::unordered_map<std::uint64_t, Bound> g_rt;
 std::unordered_map<std::uint64_t, std::uint8_t> g_blend, g_bound_blend;
-// Fourth pattern on Direct3D 11 (development key D3D11BackBufferHud - dev/PLAN_d3d11_fourth_pattern.md): the pixel shader bound on
+// Fourth pattern on Direct3D 11: the pixel shader bound on
 // each context, each back buffer's steps this frame, and whether the third pattern confirmed a copy of its own this frame
 std::unordered_map<std::uint64_t, std::uint64_t> g_bound_ps;
 std::unordered_map<std::uint64_t, fw::fourth::State> g_bb11;
-bool g_bb11_on = true, g_bb11_logged = false, g_third_frame = false;
-// (FinalUnarmedEnd - dev/PLAN_hdr_hudless.md "The latch": a final picture drawn into without a picture copied in first ends a
-// first-pattern frame - see target(). On by default since 2026-11-29 (Cyberpunk: held after FG and HDR off); FinalUnarmedEnd=0
-// off. Read with FW_D3D11_BB_HUD, every 300 presents)
-bool g_final_unarmed_on = true, g_final_unarmed_logged = false;
+bool g_bb11_logged = false, g_third_frame = false;
+bool g_final_unarmed_logged = false;
 std::unordered_set<std::uint64_t> g_overwritten;
 std::uint64_t g_logged_before = 0;
 std::uint64_t g_hud_picture = 0;  // the picture the HUD was last seen drawn into (third pattern)
@@ -72,7 +70,10 @@ thread_local bool tl_depth = false;
 thread_local std::uint64_t tl_inverted = 0;  // (Direct3D 12: the render target bound on tl_list, if a candidate cleared to opaque black)
 // (the list a render pass is open on, Direct3D 12: no copy may be recorded inside one - see drawn_back_buffer)
 thread_local std::uint64_t tl_pass_list = 0;
-std::uint32_t g_width = 0, g_height = 0;
+std::uint32_t g_width = 0, g_height = 0, g_inner_w = 0, g_inner_h = 0;
+bool picture_sized(const resource_desc& d) {
+    return (d.texture.width == g_width && d.texture.height == g_height) || (g_inner_w && d.texture.width == g_inner_w && d.texture.height == g_inner_h);
+}
 // This frame (since the last present): the layers cleared to transparent, and when each was last drawn into (0: not).
 std::unordered_map<std::uint64_t, std::uint64_t> g_cleared;  // resource -> draw order
 std::unordered_set<std::uint64_t> g_inverted;  // ...of them, cleared to opaque black: alpha 1 is nothing (see cleared_to_transparent)
@@ -86,14 +87,13 @@ std::unordered_set<std::uint64_t> g_inverted_seen;
 // (textures ever bound together with other render targets: a G-buffer's, never a HUD layer - see target_set)
 std::unordered_set<std::uint64_t> g_multi;
 std::unordered_map<std::uint64_t, std::uint32_t> g_inverted_state;  // (their last state, over frames - a barrier recorded before the bind)
-std::uint32_t g_inv_turned_down = 0, g_inv_alpha = 0, g_inv_draws = 0;  // (for the log every 600 frames)
 std::unordered_set<std::uint64_t> g_with_depth;               // ...of them, drawn with a depth buffer bound since cleared
 std::uint64_t g_order = 0;
 bool g_taken = false;
 // Vulkan: the frame's end seen while no layer was readable yet (DOOM Eternal may make it readable just after): taken when
 // one becomes readable; dropped when the next frame's layers start, or after two presents.
 bool g_end_pending = false;
-std::uint32_t g_pending_presents = 0, g_waited = 0;
+std::uint32_t g_pending_presents = 0;
 // The layers' states as changed on each command list (native list -> resource -> state after its last change there).
 std::unordered_map<std::uint64_t, std::unordered_map<std::uint64_t, std::uint32_t>> g_states;
 // ...and on whichever list it was changed last this frame (a game may make it readable at the end of the list that draws
@@ -111,18 +111,19 @@ struct Final {
 std::unordered_map<std::uint64_t, Final> g_finals;
 std::uint32_t g_serial = 0;
 std::uint32_t g_logged_finals = 0;
-// (for the log, every 600 presents: copies onto a back buffer, pictures copied into a final picture, render-target binds
-// of one, of them without a picture copied in first, copies taken, binds skipped for an unknown state)
-std::uint32_t g_presents = 0, g_copies_out = 0, g_copies_in = 0, g_final_binds = 0, g_unarmed = 0, g_hudless_taken_n = 0, g_hudless_unknown = 0;
 // Back-buffer-sized textures bound as render targets, with the present count then (a copy onto the back buffer from one
 // of them is a picture the game drew into - the second pattern's final picture - not the end of a first-pattern frame).
 std::unordered_map<std::uint64_t, std::uint32_t> g_rt_bound;
-// For the log: what was taken, and how its state was known (on the final list / elsewhere this frame / not at all).
+// For the log: what was taken.
 std::uint64_t g_logged = 0;
 bool g_logged_final11 = false;  // (the Direct3D 11 final draw's shader resources, logged once - see drawn_final_d3d11)
-std::uint32_t g_frames = 0, g_same_list = 0, g_elsewhere = 0, g_skipped = 0, g_not_read = 0, g_at_copy = 0, g_with_depth_n = 0;
 
 void end_of_frame(device* dev, command_list* cmd, const char* at);
+void start_over() {  // (under the lock: the frame's layers)
+    g_cleared.clear(); g_with_depth.clear(); g_inverted.clear(); g_last_state.clear();
+    g_order = 0;
+    g_taken = false;
+}
 const char kComputeEnd[] = "a compute pass writing the back buffer";
 bool is_back_buffer(std::uint64_t r) {
     for (const std::uint64_t b : g_back_buffers) if (b == r) return true;
@@ -170,15 +171,14 @@ void cleared_to_transparent(device* dev, resource_view rtv, bool inverted = fals
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!r.handle || !g_width || is_back_buffer(r.handle)) return;
     const resource_desc d = dev->get_resource_desc(r);
-    if (d.texture.width != g_width || d.texture.height != g_height || d.texture.samples > 1) return;
+    if (!picture_sized(d) || d.texture.samples > 1) return;
     // (a HUD layer carries its coverage: an alpha channel of 8 bits or more. Taken in its place before: Armored Core VI's
     // R11G11B10 and R10G10B10A2 3D targets, DOOM Eternal's R11G11B10, Cyberpunk's R32_UINT - the real layers are 8-bit or
     // 16-bit RGBA)
     if (!coverage_format(d.texture.format) || g_multi.count(r.handle)) return;
     if (g_end_pending) {  // (the next frame's layers start: the frame that waited is not taken)
         g_end_pending = false;
-        ++g_frames; ++g_not_read;
-        g_cleared.clear(); g_with_depth.clear(); g_inverted.clear(); g_last_state.clear(); g_order = 0; g_taken = false;
+        start_over();
     }
     g_cleared[r.handle] = 0;
     g_with_depth.erase(r.handle);
@@ -223,7 +223,6 @@ void on_barrier(command_list* cmd, uint32_t count, const resource* resources, co
                     !(static_cast<std::uint32_t>(new_states[i]) & 0x80000000u)) {
                     vk_hudless = g_vk_finished;
                     g_vk_finished = 0;
-                    ++g_vk_hudless_n;
                 }
         // (this call's own changes first: a game makes its HUD layer readable and the back buffer writable in one
         // barrier - the end below then sees the layer as it is after it)
@@ -276,14 +275,13 @@ void on_barrier(command_list* cmd, uint32_t count, const resource* resources, co
 // may_wait: none readable yet - nothing counted or taken, false returned with `waits` set (see g_end_pending).
 bool pick(device* dev, command_list* cmd, const char* at, std::uint64_t& layer, std::uint32_t& state, bool may_wait, bool wait_inverted,
           bool& waits) {
-    const bool at_copy = at[0] == 'a' && at[2] == 'c';  // ("a copy onto the back buffer")
     waits = false;
     const auto states = g_states.find(cmd->get_native());
     bool any_plain = false;
     for (const auto& [res, order] : g_cleared)
         if (order && !g_with_depth.count(res)) any_plain = true;
     std::uint64_t best_order = 0, unread_inverted = 0;
-    bool any_state = false, same_list = false;
+    bool any_state = false;
     for (const auto& [res, order] : g_cleared) {
         if (!order || (any_plain && g_with_depth.count(res))) continue;
         // (cleared to opaque black: a HUD layer only if what was drawn into it is mostly alpha-blended - at least 4 draws, 60%
@@ -291,15 +289,10 @@ bool pick(device* dev, command_list* cmd, const char* at, std::uint64_t& layer, 
         // with alpha left below 1 here and there would otherwise be taken, and held there as HUD)
         if (g_inverted.count(res)) {
             const auto n = g_inverted_draws.find(res);
-            if (n == g_inverted_draws.end() || n->second.second < 4 || n->second.first * 10 < n->second.second * 6) {
-                ++g_inv_turned_down;
-                g_inv_alpha = n == g_inverted_draws.end() ? 0 : n->second.first; g_inv_draws = n == g_inverted_draws.end() ? 0 : n->second.second;
-                continue;
-            }
+            if (n == g_inverted_draws.end() || n->second.second < 4 || n->second.first * 10 < n->second.second * 6) continue;
         }
         std::uint32_t st = 0;
-        bool here = false;
-        if (states != g_states.end() && states->second.count(res)) { st = states->second.at(res); here = true; }
+        if (states != g_states.end() && states->second.count(res)) st = states->second.at(res);
         else if (const auto last = g_last_state.find(res); last != g_last_state.end()) st = last->second;
         else if (const auto inv = g_inverted.count(res) ? g_inverted_state.find(res) : g_inverted_state.end(); inv != g_inverted_state.end()) st = inv->second;
         else continue;
@@ -307,7 +300,7 @@ bool pick(device* dev, command_list* cmd, const char* at, std::uint64_t& layer, 
         // (D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | NON_PIXEL_SHADER_RESOURCE)
         if (!(st & 0xC0u) && g_inverted.count(res)) unread_inverted = std::max(unread_inverted, order);
         if (!(st & 0xC0u) || order <= best_order) continue;
-        best_order = order; layer = res; state = st; same_list = here;
+        best_order = order; layer = res; state = st;
     }
     if (!layer && any_state && may_wait) { waits = true; return false; }
     // (a layer cleared to opaque black, drawn after every readable one, not readable yet: waited for - Armored Core VI makes
@@ -316,12 +309,8 @@ bool pick(device* dev, command_list* cmd, const char* at, std::uint64_t& layer, 
     // a render target at the end, stays left out as before)
     if (wait_inverted && unread_inverted > best_order) { layer = 0; waits = true; return false; }
     g_taken = true;
-    ++g_frames;
-    if (!layer) { ++(any_state ? g_not_read : g_skipped); return false; }
-    ++(same_list ? g_same_list : g_elsewhere);
-    if (at_copy) ++g_at_copy;
+    if (!layer) return false;
     const bool with_depth = g_with_depth.count(layer) != 0;
-    if (with_depth) ++g_with_depth_n;
     if (layer != g_logged) {
         g_logged = layer;
         char text[224];
@@ -342,9 +331,8 @@ void copied(command_list* cmd, resource src, resource dst) {
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (is_back_buffer(dst.handle)) {
-            ++g_copies_out;
             const resource_desc d = dev->get_resource_desc(src);
-            if (d.texture.width == g_width && d.texture.height == g_height && d.texture.samples <= 1) {
+            if (picture_sized(d) && d.texture.samples <= 1) {
                 g_finals[src.handle].seen = g_serial;
                 const auto bound = g_rt_bound.find(src.handle);
                 const bool drawn = bound != g_rt_bound.end() && g_serial - bound->second <= 1;
@@ -352,7 +340,6 @@ void copied(command_list* cmd, resource src, resource dst) {
             }
         } else if (const auto f = g_finals.find(dst.handle); f != g_finals.end()) {
             f->second.armed = true;
-            ++g_copies_in;
         }
     }
     if (end) end_of_frame(dev, cmd, "a copy onto the back buffer");
@@ -385,7 +372,7 @@ void target(command_list* cmd, resource_view first, bool depth) {
     }
     if (!layer_api(dev)) return;
     // Second pattern: the final picture bound as a render target after a picture was copied into it: the HUD's turn.
-    // (FinalUnarmedEnd, on by default - dev/PLAN_hdr_hudless.md "The latch": a final picture bound with no picture copied into
+    // (A final picture bound with no picture copied into
     // it first - drawn whole, then copied onto the back buffer - while a cleared layer was drawn this frame ends the frame as
     // the final draw onto a back buffer does. Cyberpunk, once its frame generation was on in a session: its final draw goes
     // into an intermediate 4K texture copied onto the back buffer - drawn into, so the copy did not end the frame either -
@@ -399,17 +386,14 @@ void target(command_list* cmd, resource_view first, bool depth) {
             const auto f = depth ? g_finals.end() : g_finals.find(r.handle);
             if (f != g_finals.end()) {
                 Final& fin = f->second;
-                ++g_final_binds;
                 if (!fin.armed) {
-                    ++g_unarmed;
-                    final_unarmed = g_final_unarmed_on && g_order && !g_taken;
+                    final_unarmed = g_order && !g_taken;
                 } else {
                     fin.armed = false;
                     const auto it = fin.states.find(cmd->get_native());
                     if (it != fin.states.end()) hstate = it->second;
                     else if (fin.known) hstate = fin.last;
-                    else { ++g_hudless_unknown; return; }
-                    ++g_hudless_taken_n;
+                    else return;
                     hudless = r.handle;
                     if (g_logged_finals < 4) {  // (each final picture's first copy, a few)
                         ++g_logged_finals;
@@ -430,7 +414,7 @@ void target(command_list* cmd, resource_view first, bool depth) {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (g_width && !is_back_buffer(r.handle)) {
             const resource_desc d = dev->get_resource_desc(r);
-            if (d.texture.width == g_width && d.texture.height == g_height) g_rt_bound[r.handle] = g_serial;
+            if (picture_sized(d)) g_rt_bound[r.handle] = g_serial;
         }
         if (g_api == device_api::d3d12 && !g_taken && g_inverted_seen.count(r.handle) && !g_cleared.count(r.handle)) {
             g_cleared[r.handle] = 0;  // (its clear recorded elsewhere - see g_inverted_seen)
@@ -444,10 +428,10 @@ void target(command_list* cmd, resource_view first, bool depth) {
         if ((!is_back_buffer(r.handle) && !final_unarmed) || !g_order || g_taken) return;
         if (final_unarmed && !g_final_unarmed_logged) {
             g_final_unarmed_logged = true;
-            fw::diag_log(reshade::log::level::info, "XPAR: the final draw goes into a final picture copied onto the back buffer - taken as the frame's end (FinalUnarmedEnd; =0 turns it off)");
+            fw::diag_log(reshade::log::level::info, "XPAR: the final draw goes into a final picture copied onto the back buffer - taken as the frame's end");
         }
     }
-    // The final draw (a back buffer bound as the render target - or, FinalUnarmedEnd, a final picture drawn whole).
+    // The final draw (a back buffer bound as the render target - or a final picture drawn whole).
     end_of_frame(dev, cmd, final_unarmed ? "the final draw into a final picture" : "the final draw");
 }
 // The frame's end (first pattern): the layer the game can read now handed over - on this command list - and the frame's
@@ -470,15 +454,10 @@ void end_of_frame(device* dev, command_list* cmd, const char* at) {
         if (waits) {
             g_end_pending = true;
             g_pending_presents = 0;
-            ++g_waited;
             return;
         }
         g_end_pending = false;
-        g_cleared.clear();
-        g_with_depth.clear(); g_inverted.clear();
-        g_last_state.clear();
-        g_order = 0;
-        g_taken = false;
+        start_over();
         if (!picked) return;
     }
     if (dev->get_api() == device_api::vulkan) {
@@ -502,7 +481,7 @@ void on_bind(command_list* cmd, uint32_t n, const resource_view* rtvs, resource_
 // (what is kept over frames goes with the texture: its handle may be another texture's later)
 void on_destroy_resource(device*, resource r) {
     std::lock_guard<std::mutex> lock(g_mutex);
-    g_multi.erase(r.handle); g_inverted_seen.erase(r.handle); g_inverted_draws.erase(r.handle); g_inverted_state.erase(r.handle);
+    g_finals.erase(r.handle); g_multi.erase(r.handle); g_inverted_seen.erase(r.handle); g_inverted_draws.erase(r.handle); g_inverted_state.erase(r.handle);
 }
 bool on_end_pass(command_list* cmd) { if (cmd && tl_pass_list == cmd->get_native()) tl_pass_list = 0; return false; }
 bool on_begin_pass(command_list* cmd, uint32_t n, const render_pass_render_target_desc* rts, const render_pass_depth_stencil_desc* ds, render_pass_flags) {
@@ -525,11 +504,6 @@ bool on_begin_pass(command_list* cmd, uint32_t n, const render_pass_render_targe
 // into a picture overwritten since: the HUD's turn - a copy of the picture then (the HUD-less picture, in the picture's
 // own colours), and at the present the picture with its HUD compared with it: the HUD (see Producer::on_hud_before).
 // The scene's own transparencies blend with depth: not taken.
-std::uint8_t blend_kind(const blend_desc& b) {
-    if (!b.blend_enable[0]) return 0;
-    const blend_factor s = b.source_color_blend_factor[0], d = b.dest_color_blend_factor[0];
-    return (s == blend_factor::source_alpha || s == blend_factor::one) && d == blend_factor::one_minus_source_alpha ? 1 : 2;
-}
 void on_init_pipeline(device* dev, pipeline_layout, uint32_t count, const pipeline_subobject* subobjects, pipeline p) {
     if (!p.handle || !dev || (dev->get_api() != device_api::d3d11 && dev->get_api() != device_api::d3d12)) return;
     for (uint32_t i = 0; i < count; ++i)
@@ -628,8 +602,6 @@ bool drawn_final_d3d11(command_list* cmd) {
             fw::diag_log(reshade::log::level::info, text.c_str());
         }
         if (!layer) return false;
-        ++g_frames; ++g_same_list;
-        if (g_with_depth.count(layer)) ++g_with_depth_n;
         if (layer != g_logged) {
             g_logged = layer;
             char text[200];
@@ -640,9 +612,7 @@ bool drawn_final_d3d11(command_list* cmd) {
         }
         // (the frame's layers start over - as end_of_frame)
         g_triggered = true;
-        g_cleared.clear(); g_with_depth.clear(); g_inverted.clear(); g_last_state.clear();
-        g_order = 0;
-        g_taken = false;
+        start_over();
     }
     if (g_take_before) g_take_before(layer, 4, cmd->get_native());
     return true;
@@ -707,7 +677,7 @@ void drawn(command_list* cmd) {
     }
     if (g_api != device_api::d3d11 || !cmd) return;
     if (drawn_final_d3d11(cmd)) return;
-    if (g_bb11_on) {  // (fourth pattern on Direct3D 11: the HUD drawn straight onto the back buffer - see fourth_pattern.hpp)
+    {  // (fourth pattern on Direct3D 11: the HUD drawn straight onto the back buffer - see fourth_pattern.hpp)
         std::uint64_t bb = 0;
         fw::fourth::Act act = fw::fourth::Act::None;
         {
@@ -775,7 +745,7 @@ void drawn(command_list* cmd) {
                     device* dev = cmd->get_device();
                     if (!dev || !g_width) return;
                     const resource_desc d = dev->get_resource_desc(resource{res});
-                    if (d.texture.width == g_width && d.texture.height == g_height && d.texture.samples <= 1) g_overwritten.insert(res);
+                    if (picture_sized(d) && d.texture.samples <= 1) g_overwritten.insert(res);
                     return;
                 }
             } else {
@@ -804,6 +774,14 @@ void on_reset(command_list* cmd) {
 }
 }  // namespace
 
+using Events = EventList<FW_ON(destroy_resource, kResourceEvents, on_destroy_resource),
+    FW_ON(init_pipeline, kResourceEvents, on_init_pipeline), FW_ON(destroy_pipeline, kResourceEvents, on_destroy_pipeline),
+    FW_ON(bind_pipeline, kHudLayerEvents, on_bind_pipeline), FW_ON(draw, kHudLayerEvents, on_draw),
+    FW_ON(draw_indexed, kHudLayerEvents, on_draw_indexed), FW_ON(copy_resource, kHudLayerEvents, on_copy_resource),
+    FW_ON(copy_texture_region, kHudLayerEvents, on_copy_region), FW_ON(clear_render_target_view, kHudLayerEvents, on_clear),
+    FW_ON(barrier, kHudLayerEvents, on_barrier), FW_ON(bind_render_targets_and_depth_stencil, kHudLayerEvents, on_bind),
+    FW_ON(begin_render_pass, kHudLayerEvents, on_begin_pass), FW_ON(end_render_pass, kHudLayerEvents, on_end_pass),
+    FW_ON(reset_command_list, kHudLayerEvents, on_reset)>;
 void init(std::function<void(std::uint64_t, std::uint32_t, std::uint64_t, bool)> take,
           std::function<void(std::uint64_t, std::uint32_t, std::uint64_t)> take_hudless,
           std::function<void(std::uint64_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint64_t)> take_vk,
@@ -814,20 +792,7 @@ void init(std::function<void(std::uint64_t, std::uint32_t, std::uint64_t, bool)>
     g_take_hudless = std::move(take_hudless);
     g_take_vk = std::move(take_vk);
     g_take_before = std::move(take_before);
-    reshade::register_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy_resource));
-    reshade::register_event<reshade::addon_event::init_pipeline>(FW_TIMED(kResourceEvents, on_init_pipeline));
-    reshade::register_event<reshade::addon_event::destroy_pipeline>(FW_TIMED(kResourceEvents, on_destroy_pipeline));
-    reshade::register_event<reshade::addon_event::bind_pipeline>(FW_TIMED(kHudLayerEvents, on_bind_pipeline));
-    reshade::register_event<reshade::addon_event::draw>(FW_TIMED(kHudLayerEvents, on_draw));
-    reshade::register_event<reshade::addon_event::draw_indexed>(FW_TIMED(kHudLayerEvents, on_draw_indexed));
-    reshade::register_event<reshade::addon_event::copy_resource>(FW_TIMED(kHudLayerEvents, on_copy_resource));
-    reshade::register_event<reshade::addon_event::copy_texture_region>(FW_TIMED(kHudLayerEvents, on_copy_region));
-    reshade::register_event<reshade::addon_event::clear_render_target_view>(FW_TIMED(kHudLayerEvents, on_clear));
-    reshade::register_event<reshade::addon_event::barrier>(FW_TIMED(kHudLayerEvents, on_barrier));
-    reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kHudLayerEvents, on_bind));
-    reshade::register_event<reshade::addon_event::begin_render_pass>(FW_TIMED(kHudLayerEvents, on_begin_pass));
-    reshade::register_event<reshade::addon_event::end_render_pass>(FW_TIMED(kHudLayerEvents, on_end_pass));
-    reshade::register_event<reshade::addon_event::reset_command_list>(FW_TIMED(kHudLayerEvents, on_reset));
+    Events::add();
 }
 void forget() {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -841,20 +806,7 @@ void forget() {
 }
 
 void shutdown() {
-    reshade::unregister_event<reshade::addon_event::reset_command_list>(FW_TIMED(kHudLayerEvents, on_reset));
-    reshade::unregister_event<reshade::addon_event::destroy_resource>(FW_TIMED(kResourceEvents, on_destroy_resource));
-    reshade::unregister_event<reshade::addon_event::begin_render_pass>(FW_TIMED(kHudLayerEvents, on_begin_pass));
-    reshade::unregister_event<reshade::addon_event::end_render_pass>(FW_TIMED(kHudLayerEvents, on_end_pass));
-    reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(FW_TIMED(kHudLayerEvents, on_bind));
-    reshade::unregister_event<reshade::addon_event::barrier>(FW_TIMED(kHudLayerEvents, on_barrier));
-    reshade::unregister_event<reshade::addon_event::clear_render_target_view>(FW_TIMED(kHudLayerEvents, on_clear));
-    reshade::unregister_event<reshade::addon_event::copy_texture_region>(FW_TIMED(kHudLayerEvents, on_copy_region));
-    reshade::unregister_event<reshade::addon_event::copy_resource>(FW_TIMED(kHudLayerEvents, on_copy_resource));
-    reshade::unregister_event<reshade::addon_event::draw_indexed>(FW_TIMED(kHudLayerEvents, on_draw_indexed));
-    reshade::unregister_event<reshade::addon_event::draw>(FW_TIMED(kHudLayerEvents, on_draw));
-    reshade::unregister_event<reshade::addon_event::bind_pipeline>(FW_TIMED(kHudLayerEvents, on_bind_pipeline));
-    reshade::unregister_event<reshade::addon_event::destroy_pipeline>(FW_TIMED(kResourceEvents, on_destroy_pipeline));
-    reshade::unregister_event<reshade::addon_event::init_pipeline>(FW_TIMED(kResourceEvents, on_init_pipeline));
+    Events::remove();
     g_take = nullptr;
     g_take_hudless = nullptr;
     g_take_vk = nullptr;
@@ -862,10 +814,11 @@ void shutdown() {
     g_take_hudless_vk = nullptr;
 }
 
-void on_present(swapchain* chain, bool adapter_gives_hud) {
+void on_present(swapchain* chain, bool adapter_gives_hud, std::uint32_t inner_w, std::uint32_t inner_h) {
     if (!chain) return;
     device* dev = chain->get_device();
     std::lock_guard<std::mutex> lock(g_mutex);
+    g_inner_w = inner_w; g_inner_h = inner_h;
     // (the back buffers' size looked up only when they change - a new swapchain)
     const uint32_t count = chain->get_back_buffer_count();
     bool same = count == g_back_buffers.size();
@@ -885,12 +838,12 @@ void on_present(swapchain* chain, bool adapter_gives_hud) {
     case Aside::Change::kEnter:
         g_aside.store(true, std::memory_order_relaxed);
         if (g_aside_gate.entered <= 20)
-            fw::diag_log(reshade::log::level::info, "XPAR: HUD discovery (Direct3D 11) stands aside - the game adapter gives the HUD (HudDiscoveryAside=0 keeps it)");
+            fw::diag_log(reshade::log::level::info, "XPAR: HUD discovery (Direct3D 11) stands aside - the game adapter gives the HUD");
         break;
     case Aside::Change::kLeave:
         g_aside.store(false, std::memory_order_relaxed);
         g_rt.clear(); g_bound_blend.clear(); g_bound_ps.clear();
-        g_cleared.clear(); g_with_depth.clear(); g_inverted.clear(); g_last_state.clear(); g_order = 0; g_taken = false;
+        start_over();
         g_end_pending = false; g_triggered = false;
         if (g_aside_gate.left <= 20)
             fw::diag_log(reshade::log::level::info, "XPAR: HUD discovery (Direct3D 11) resumes - the game adapter no longer gives the HUD");
@@ -902,30 +855,11 @@ void on_present(swapchain* chain, bool adapter_gives_hud) {
     g_given_up.clear();
     g_bb11.clear();
     g_third_frame = false;
-    if (g_presents % 300 == 0) {  // (dev key D3D11BackBufferHud: on unless =0)
-        wchar_t v[4]{};
-        g_bb11_on = !(GetEnvironmentVariableW(L"FW_D3D11_BB_HUD", v, 4) && v[0] == L'0');
-        wchar_t u[4]{};
-        g_final_unarmed_on = !(GetEnvironmentVariableW(L"FW_FINAL_UNARMED", u, 4) && u[0] == L'0');
-    }
     g_vk_finished = 0;
     g_vk_layer_frame = false;
     if (g_end_pending && ++g_pending_presents >= 2) {  // (never made readable: not taken)
         g_end_pending = false;
-        ++g_frames; ++g_not_read;
-        g_cleared.clear(); g_with_depth.clear(); g_inverted.clear(); g_last_state.clear(); g_order = 0; g_taken = false;
-    }
-    // (every 600 frames, how often the layer could not be taken)
-    if (g_frames >= 600) {
-        char text[384];
-        std::snprintf(text, sizeof(text), "XPAR: HUD layer over %u frames: state from the final list %u, from earlier this frame %u, none readable %u, "
-                      "not taken %u; at a copy onto the back buffer %u, drawn with depth %u, waited to become readable %u; layers cleared to "
-                      "opaque black known %zu, turned down for their draws %u (last: %u of %u alpha-blended); textures drawn with others "
-                      "(not a layer) %zu",
-                      g_frames, g_same_list, g_elsewhere, g_not_read, g_skipped, g_at_copy, g_with_depth_n, g_waited, g_inverted_seen.size(),
-                      g_inv_turned_down, g_inv_alpha, g_inv_draws, g_multi.size());
-        fw::diag_log(reshade::log::level::info, text);
-        g_frames = g_same_list = g_elsewhere = g_not_read = g_skipped = g_at_copy = g_with_depth_n = g_waited = g_inv_turned_down = 0;
+        start_over();
     }
     // (final pictures not copied onto a back buffer for 300 presents are forgotten)
     ++g_serial;
@@ -933,23 +867,9 @@ void on_present(swapchain* chain, bool adapter_gives_hud) {
         it = g_serial - it->second.seen > 300 ? g_finals.erase(it) : std::next(it);
     for (auto it = g_rt_bound.begin(); it != g_rt_bound.end();)
         it = g_serial - it->second > 2 ? g_rt_bound.erase(it) : std::next(it);
-    if (++g_presents >= 600) {
-        if (g_copies_out) {
-            char text[256];
-            std::snprintf(text, sizeof(text), "XPAR: final pictures over %u presents: %zu known, copied onto the back buffer %u, pictures copied into them %u, "
-                          "drawn into %u times (%u without a picture copied in first), HUD-less copies taken %u, skipped for an unknown state %u",
-                          g_presents, g_finals.size(), g_copies_out, g_copies_in, g_final_binds, g_unarmed, g_hudless_taken_n, g_hudless_unknown);
-            fw::diag_log(reshade::log::level::info, text);
-        }
-        g_presents = g_copies_out = g_copies_in = g_final_binds = g_unarmed = g_hudless_taken_n = g_hudless_unknown = 0;
-    }
     // (the frame's layers start over at its end - end_of_frame; here only when no end was seen since the last present)
     if (!g_triggered && !g_end_pending) {
-        g_cleared.clear();
-        g_with_depth.clear(); g_inverted.clear();
-        g_last_state.clear();
-        g_order = 0;
-        g_taken = false;
+        start_over();
     }
     g_triggered = false;
 }

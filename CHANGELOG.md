@@ -16,14 +16,57 @@ reprojection off and on).
   a game adapter's exact viewmodel coverage (`kCapFirstPerson`), Latewarp receives that R8 coverage as `NoWarpMask`;
   without trusted HUD layers, FrameWarp falls back to the generic no-warp mask (HUD detection/learning, follow share,
   character rules, and sight-window search).
+* **The weapon found by its motion in games that hand over their HUD** (off by default, `HandsByMotion=1`, or the switch in the panel): without
+  a game adapter nothing kept the weapon still there. Costs up to about 0.7 ms of graphics time more per game frame at 3440x1440.
+* **Fixed: a Direct3D 11 game that exits without letting go of its device could crash on the way out** (after the picture was gone).
 * **Remember the scenery behind the weapon** is automatic in every game now: it starts by itself where the game gives what it
-  takes, also with the game's own HUD layer, and the panel says why where it does not. `FillBehindWeapon=0` switches it off.
+  takes, also with the game's own HUD layer, and the panel says why where it does not. `FillBehindWeapon=0` switches it off. A HUD beside the weapon no longer tints it.
+* **Timed captures:** with detailed diagnostics on, *Advanced > Debug views and recording* takes captures 5 seconds after a click and
+  then every 3 seconds, so no keys have to be held while moving. `sources.csv` also records the turn per count an adapter tells.
+* **Games without an adapter: the mouse timing is learned.** From the camera and the mouse FrameWarp learns when the game reads the mouse
+  and how far it turns, and uses it once it is sure. Much less lag in Newest. Not with the game's frame generation. `LearnedFrameTime=0`, or
+  the switch in the panel, goes back to timing each image by when it comes. The view passes the end of a turn less, and looking up and down no
+  longer jumps before its own timing is learned.
+* **Direct3D 12 games where ReShade has nothing to draw showed an old picture:** with no effect on, the game's picture was no longer copied
+  once ReShade's banner had gone, and FrameWarp warped the last one it had. The copy now always runs (the same for Vulkan, by reading only).
+* **Fixed: an old picture for a moment on coming back** from another window, a minimised game or a loading screen, or on switching FrameWarp on
+  again: the one from before it went, however long ago. It comes back with the first new picture now.
+* **Prevent GPU queueing holds no rate any more.** While the GPU is the limit, each frame of the game starts just late enough to be ready 2 ms
+  before the GPU gets to it. In a test game at 62 fps the pictures are 13 ms fresher at the same frame rate; the rate held before cost 3 to
+  8 % of it, or stood aside and left a whole frame waiting. `QueueTrim=0` in `[FrameWarp]` brings the old way back.
+* **Fixed: after one frame of more than a tenth of a second** (a loading screen) *Prevent GPU queueing* could take every later frame for done
+  one frame too early, for the rest of the session.
+* **Automatic present lead made anew:** it aims at the refresh itself and never at more than one refresh ahead. On displays above
+  about 210 Hz it went to 8 ms after a heavy moment and stayed there, and a few pictures in a hundred came a refresh late.
+  Switch *Automatic present lead* off and set 3.8 ms for what 240 Hz displays mostly had before.
+  A display that shows every picture a refresh late gets a longer lead, tried once and given up where it does not help; under a GPU
+  too slow for one refresh no refresh is skipped for it any more.
+* **Steadier Balanced** (Feel tab, Balanced with the view turned ahead; off by default, `SteadyBalanced=1` in `[FrameWarp]`): the turn is shown
+  a steady, shorter time behind the mouse. In replays of S.T.A.L.K.E.R. 2 about 14 ms less lag, less than half the unevenness and
+  overshoot, and a little more uncovered at the screen's edge.
+* **Fixed: the camera search in Direct3D 12 games** no longer stops reading an upload buffer that the game destroyed and made again at
+  the same address (after a level load or a resolution change).
+* **Fixed: FSR 3.0 games that upscale through `ffx_fsr3_x64.dll`** give their depth and motion vectors: a diagnostic detour hid that call.
+* Less code in the presenter, with the same picture: `CameraDump` and `LayerCheckMotion` are ignored in an old `ReShade.ini`,
+  `logs\share.csv` is no longer written, and comparison switches read from the environment (`FW_SKIP`, `FW_HUD_*`, `FW_DEV_OFF`) are gone.
+* Removed development switches, ignored in an old `ReShade.ini`: `MotionProbe`, `HudlessFloat`, `FinalUnarmedEnd`,
+  `D3D11BackBufferHud`, `FeedGridKey`, `AdapterFastEvents`, `HudDiscoveryAside`, `HudLearnAside`.
+* **Black bars, in any game:** where the game's picture does not fill the screen (16:9 on a 21:9 display, a letterbox), only the picture
+  between the bars is turned, by the right amount, and the bars stay put. Found from the camera's shape and the black beside it; not sure:
+  as before. `BlackBars=0`, or *Find black bars* in the panel, switches it off.
+* **Trial, off by default: people and vehicles at every refresh.** What moves in the scene by itself used to step at the game's frame
+  rate while the view turned at the display's. It is moved on between the game's frames by its own motion, where the game gives motion
+  vectors, its own camera and the weapon's exact outline. *Move people and vehicles at every refresh* in the panel, `CarryMovingThings=1`.
 * Removed with XPAR's own warp engine, their saved values in `ReShade.ini` ignored: Warp engine, Forward-splat warp,
   XPAR Frame Generation, Background memory and its resolution, Uncovered screen edges, Whole pixels, Overscan, Stretch
   around character/weapon, Fill behind the HUD, Let the ground around the character move with the orbit, Weapon outline
   view.
 * **Menus and loading screens held in any game:** where the camera ignores the mouse, the game's own picture is shown instead of a
   turned one. On by default; `HoldMenus=0` in `[FrameWarp]` switches it off.
+* **Fixed: after ReShade reloads its add-ons** (its own reload, or a game that makes its graphics device anew) the predictive view stayed off
+  in S.T.A.L.K.E.R. 2 and X-Ray games until the game was restarted.
+* **Fixed, Direct3D 11:** a game could fail to change its resolution from a menu, and a game that made its graphics device anew could go on
+  with old pictures. **Direct3D 12:** a texture replaced at a change of resolution could be freed while the GPU was still to use it.
 * **New panel layout:** five tabs - *Overview*, *Feel*, *Picture*, *Adapter* and *Advanced*. Everything that only works with
   a game adapter is in *Adapter*: whether it is used, the predictive view, and a switch for each thing it provides (applied
   when the game is restarted). `ShowAllSettings` is gone: the settings it showed are in *Advanced*. Saved settings keep

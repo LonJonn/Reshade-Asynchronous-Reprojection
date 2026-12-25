@@ -67,6 +67,8 @@ bool LoopState::take_in_start(int newest, const Settings& settings) {
         if (want && early.has_depth && early.has_motion) intake.sampled = renderer.record_motion_samples(early, 80, 45);
     });
     held.push_back({newest, renderer.intake_submitted() + 1});
+    const PictureArea picture = renderer.bars().has_bars() ? renderer.bars().area() : PictureArea{};
+    sh.presenter.picture_w = picture.w; sh.presenter.picture_h = picture.h;  // (the add-on then takes HUD layers of that size too)
     return true;
 }
 
@@ -155,8 +157,8 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                     const float measured_x = f.scale_x, measured_y = f.scale_y;
                     MotionSearch::to_units(f, s.depth_rect.w, s.depth_rect.h);
                     sh.motion_candidate = f.candidate; sh.motion_channel_x = std::uint32_t(f.channel_x); sh.motion_channel_y = std::uint32_t(f.channel_y);
-                    sh.motion_scale_x = f.scale_x; sh.motion_scale_y = f.scale_y; sh.motion_quality = f.quality;
-                    sh.motion_partial = f.partial ? 1 : 0; sh.motion_full = f.full ? 1 : 0; sh.motion_clear_x = f.clear_x; sh.motion_clear_y = f.clear_y;
+                    sh.motion_scale_x = f.scale_x; sh.motion_scale_y = f.scale_y;
+                    sh.motion_partial = f.partial ? 1 : 0; sh.motion_clear_x = f.clear_x; sh.motion_clear_y = f.clear_y;
                     InterlockedExchange(&sh.motion_found, 1);
                     logf("the game's own motion vectors found: candidate %u, channels %d and %d, scale %g x %g (measured %g x %g), quality %.2f", f.candidate, f.channel_x, f.channel_y, f.scale_x, f.scale_y, measured_x, measured_y, f.quality);
                     if (f.partial)
@@ -242,10 +244,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                 const double t0 = now_seconds();
                 // The camera search (camera_search.hpp). What moved is compared with the motion measured, before CameraUse puts anything in its place: judged against
                 // what it predicts itself, it scored 1.00 whatever it was. On its own thread: over 20 ms a frame in the intake was a shake when running in Cyberpunk.
-                const std::uint32_t camera_all = std::min(m.matrices, kMatrixCandidates);
-                // (CameraDump=2: the objects' matrices come after the camera's values - flags 4 - for the dump alone)
-                std::uint32_t camera_count = camera_all;
-                while (camera_count && (m.matrix[camera_count - 1].flags & 4)) --camera_count;
+                std::uint32_t camera_count = std::min(m.matrices, kMatrixCandidates);
                 // (E030: the direct camera's block leads the values - never one of the search's)
                 const std::uint32_t camera_first = direct_camera::leading(m.matrix, camera_count);
                 const MatrixCandidate* const camera_at = m.matrix + camera_first;
@@ -277,23 +276,6 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                     camera_worker.points = camera_some;
                     camera_worker.w = rw; camera_worker.h = rh;
                     camera_worker.start();
-                }
-                // (CameraDump=1: every candidate of each frame and the motion measured, for dev/camera_dump.py: what pairs with what can be tried on it without the game)
-                // (only frames that moved, with the motion to judge by: started at once, the dumps of Cyberpunk and Requiem were their loading and menus,
-                // 320 MB without a point. The last word: 1 when the motion is XPAR's estimate, not the game's vectors)
-                if (camera_dump && camera_all && !camera_dumped && camera_some.size() >= 32 && camera_moving_now) {
-                    const std::uint32_t head[4] = {0x4D414358u, camera_all, static_cast<std::uint32_t>(camera_some.size()), s.motion_estimated ? 1u : 0u};
-                    const double place[3] = {double(m.frame_id), rw, rh};
-                    const auto put = [&](const void* data, std::size_t bytes) { const auto* b = static_cast<const std::uint8_t*>(data); camera_bytes.insert(camera_bytes.end(), b, b + bytes); };
-                    put(head, sizeof(head)); put(place, sizeof(place));
-                    put(camera_some.data(), camera_some.size() * sizeof(CameraSearch::Point));
-                    put(m.matrix, camera_all * sizeof(MatrixCandidate));
-                    if (camera_bytes.size() > 320u * 1024 * 1024) {
-                        camera_dumped = true;
-                        if (FILE* f = _wfsopen((g_app.data_dir / L"logs" / L"camera_dump.bin").c_str(), L"wb", _SH_DENYNO)) { std::fwrite(camera_bytes.data(), 1, camera_bytes.size(), f); std::fclose(f); }
-                        logf("camera search: dump written, %zu MB", camera_bytes.size() / (1024 * 1024));
-                        std::vector<std::uint8_t>().swap(camera_bytes);
-                    }
                 }
                 // A camera found (CameraUse=1): the estimate is given the motion that camera alone makes, not what the pictures or the game's vectors show - the value
                 // that agrees best with the motion measured, this frame's values or the frame before's (CameraSearch::pick), and none if none agrees.
@@ -387,7 +369,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                         estimate_was_trusted = reliable;
                     }
                 }
-                flush_ms_sum += renderer.last_flush_ms() + intake_wait_ms;
+                flush_ms_sum += intake_wait_ms;
                 intake_wait_ms = 0;
                 if (estimator_runs >= 300) {
                     const double by_consensus = estimator.consensus_fraction(), counted = estimator.valid_fraction();
@@ -455,8 +437,6 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             InterlockedExchange64(&sh.direct.disagreed, static_cast<LONG64>(direct_gate.disagreed()));
             InterlockedExchange64(&sh.direct.presenter_fallback, static_cast<LONG64>(direct_gate.fallback()));
             InterlockedExchange64(&sh.direct.cuts, static_cast<LONG64>(direct_gate.cuts()));
-            for (std::uint32_t r = 0; r < direct_camera::kReasonCount; ++r)
-                InterlockedExchange64(&sh.direct.presenter_by_reason[r], static_cast<LONG64>(direct_gate.by_reason(r)));
             if (verdict_before != sh.direct.verdict)
                 logf("direct camera: %s (agreed on %llu frames, disagreed on %llu; last error %.2f px of %.2f px of motion)",
                      sh.direct.verdict == kDirectProven ? "proven against the frames' motion - followed without the camera search or the fit"
@@ -495,7 +475,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             mv_scale.locked[1] = sh.motion_scale_y / s.depth_rect.h;
         }
         const CameraBasis basis = to_basis(cam);
-        const CameraUpdate update = told(m.update, settings.exact_frame_time != 0);
+        const CameraUpdate update = learned_times(told(m.update, settings.exact_frame_time != 0), m, cam, basis, settings);
         // Frames that come without a simulation time and with an estimated camera (the ReShade path, its motion estimated or found;
         // an upscaler's data alone): timed at the game's steady pace instead of when they were presented (see FrameClock).
         const double presented = seconds(m.qpc_sim_start ? m.qpc_sim_start : m.qpc_constants);
@@ -529,16 +509,19 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             for (float v : c.clip_to_prev_clip) wr(g_app.csv_sources, ",%.7g", v);
             const auto& u = update;
             // (fed_x, fed_y: the retired legacy mouse input's columns, kept for the recordings' layout - always 0 since E020)
-            wr(g_app.csv_sources, ",0,0,%llu,%s,%s,%ld,%lld,%lld,%lld,%.0f,%.0f,%.0f,%.0f,%.8f,%.8f,%u,%.6f,%lld,%.0f\n",
+            wr(g_app.csv_sources, ",0,0,%llu,%s,%s,%ld,%lld,%lld,%lld,%.0f,%.0f,%.0f,%.0f,%.8f,%.8f,%u,%.6f,%lld,%.0f,%.7g,%.7g\n",
                static_cast<unsigned long long>(sh.session),
                camera_mode_name(u.requested), camera_mode_name(u.active), u.reason, u.read_qpc, u.render_qpc, u.report_qpc,
                u.unread[0], u.unread[1], u.forecast[0], u.forecast[1], u.applied[0], u.applied[1], u.report_times, 0.0,
-               u.aim_qpc, source_time * double(g_qpc_frequency));
+               times_learned ? 0 : u.aim_qpc, source_time * double(g_qpc_frequency),  // (aim_qpc and told_: only what the engine told)
+               times_learned ? 0 : u.turn_per_count[0], times_learned ? 0 : u.turn_per_count[1]);
         }
         game_has_hud_layers = s.has_hudless && s.has_ui && settings.use_ui_tags;
-        // With trusted HUD layers the NVIDIA path routes the exact viewmodel mask directly to
+        // With trusted HUD layers the presenter routes the exact viewmodel mask directly to
         // Latewarp.NoWarpMask and HUD via HudlessColor/UIColorAlpha, avoiding redundant generic mask work.
-        const bool hybrid_skip_generic = !frame_generation && game_has_hud_layers;
+        // (E082: but for the hands where no adapter tells them, Settings::hands_by_motion)
+        const bool hands_by_motion = settings.hands_by_motion != 0 && settings.keep_attached != 0 && settings.viewmodel_mask == 0;
+        const bool hybrid_skip_generic = !frame_generation && game_has_hud_layers && !hands_by_motion;
         // Two independent parts of the no-warp mask: the HUD (only games without HUD layers) and
         // what moves with the camera (every game: third-person character, first-person weapon).
         const bool hud_mask = settings.no_warp_mask && !game_has_hud_layers && s.has_depth;
@@ -549,7 +532,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         const bool analyze_fit_only = hybrid_skip_generic && session.hybrid_module_logged && !mask &&
                                       !dump_requested && dump_stage == 0 && !g_rec.active && !settings.show_mask;
         // Every frame with depth and motion vectors is analysed, whatever is kept still: besides the masks
-        // (and the shelved object interpolation) the analysis gives the per-frame fit that locks the motion
+        // the analysis gives the per-frame fit that locks the motion
         // vector scale and checks the game's camera (camera_check.hpp), which every game needs. (It does
         // nothing without depth or motion vectors.)
         renderer.pass_stamp(Renderer::kPassStart);
@@ -599,6 +582,17 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                           why != FillRule::kFailed || renderer.fill_note().empty() ? "" : (": " + renderer.fill_note()).c_str());
             }
         }
+        // What moves by itself (Settings::carry_objects, E077): the game's own vectors and camera only, and the hands' exact outline.
+        if (settings.carry_objects && !settings.show_mask && !frame_generation && memory_guard.level == 0 && s.has_motion && !s.motion_estimated && mv_scale.valid &&
+            settings.use_ui_tags && (direct_used || (!source_was_estimated && camera_check.verdict == CameraCheck::kTrusted))) {
+            const std::size_t n = frame_times.size();
+            const double last = n > 2 ? frame_times[n - 2].second - frame_times[n - 3].second : 0;
+            objects_interval = n > 1 ? frame_times[n - 1].second - frame_times[n - 2].second : 0;
+            const bool follows = m.frame_id == objects_frame + 1 && last > 0.001 && objects_interval > 0.001;
+            if (renderer.find_objects(s, cam.clip_to_prev_clip, mv_scale.scale(0, s.depth_rect.w), mv_scale.scale(1, s.depth_rect.h),
+                                      follows ? objects_interval / last : 1.0, cam.depth_inverted != 0, cam.reset != 0 || !follows)) objects_frame = m.frame_id;
+        } else if (settings.carry_objects && memory_guard.level == 0) renderer.forget_objects();
+        else renderer.release_objects();
         // (2: the viewmodel mask's first-person depth slice - Renderer::viewmodel_character, with the mask on and its coverage in)
         sh.presenter.character_source = renderer.character_source();
         {
@@ -646,12 +640,10 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                     share_mode = g_app.model.input_active(prev_t - PoseModel::kInputLately, source_time) ? 1 : 2;
                 }
                 rec_share_mode = share_mode; rec_orbit = orbit_warp;
-                renderer.set_share_diag(rec(g_app.csv_share) != nullptr, m.frame_id);
                 // (the share measured against the camera's whole motion - its matrix explains the scenery, turn and movement
-                // alike; see Renderer::set_share_whole. An estimated camera too: measured against the turn alone, the scenery
+                // alike; see share_measure_at. An estimated camera too: measured against the turn alone, the scenery
                 // of a camera moving as it turns came out 0.7 and followed that much of the turn, a fast turn's scenery 41 px
                 // off in RE2. Recordings: Enshrouded's error -68%, RE2 -25%, AC6 -17%; synthetic orbit_est -58..63%)
-                renderer.set_share_whole(true);
                 // (the projection against the frame before - a zoom, aiming's field of view: see Renderer::set_projection_changed)
                 static float prev_sx = 0.0f, prev_sy = 0.0f;
                 const float sx = cam.view_to_clip[0], sy = cam.view_to_clip[5];
@@ -659,15 +651,6 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                                                                      std::fabs(sy - prev_sy) > 1e-5f * std::fabs(prev_sy)));
                 prev_sx = sx; prev_sy = sy;
                 renderer.follow_share(s, cam.clip_to_prev_clip, mv_scale.valid, cam.depth_inverted != 0, orbit_warp, share_mode);
-            }
-            // (diagnostics read back from earlier game frames)
-            for (const auto& d : renderer.take_share_diags()) {
-                if (!rec(g_app.csv_share)) continue;
-                wr(g_app.csv_share, "%llu,%d", static_cast<unsigned long long>(d.frame), d.mode);
-                for (int k = 0; k < 12; ++k) wr(g_app.csv_share, ",%d", d.v[k]);
-                for (int b = 0; b < 12; ++b) wr(g_app.csv_share, ",%.4f", d.band_a[b]);
-                for (int b = 0; b < 12; ++b) wr(g_app.csv_share, ",%.4f", d.band_b[b]);
-                wr(g_app.csv_share, "\n");
             }
             was_sharing = sharing;
             const bool holding = !sharing && settings.hold_characters != 0 && attached_mask && mv_scale.valid;
@@ -759,6 +742,8 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                 logf("HUD: taken from the game's own HUD layer (the add-on found it where the game blends it onto the picture)");
                 layer_hud_logged = true;
             }
+        } else if (game_has_hud_layers) {
+            sh.presenter.hud_source = 1;  // (no mask to build: the panel still says so, and offers hands_by_motion by it)
         }
         // Sequence recording: this frame, as taken in, and its line in frames.txt.
         if (g_rec.active && renderer.record_frame(m.frame_id, s.has_ui)) {
@@ -782,6 +767,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         render_history.advance(source_basis, source_update, shown_frame, update, source_frame,
                                cam.reset || cam.position_epoch != source_camera.position_epoch);
         source_update = update;
+        turned_images.image(update);
         sh.presenter.update = source_update;
         source_camera = cam;
         source_basis = basis;
@@ -805,19 +791,61 @@ bool LoopState::take_in(int newest, const Settings& settings) {
     return true;
 }
 
-// The frame's time from its engine's own mouse read, where that is told (EngineClock): source_time, and the model's past with it when the
+// E066, E071: what an adapter tells (CameraUpdate::aim_qpc and the turn per count) for a game without that, learned from its own camera
+// (MouseClock). A game that marks its simulation's start is learned by that mark: some read the mouse there (X-Ray), others a frame or more
+// before it (S.T.A.L.K.E.R. 2). Not for an estimated camera (its noise is no turn), not with the game's frame generation (its images come in
+// another rhythm: found badly or not at all), and never again once an adapter told.
+CameraUpdate LoopState::learned_times(CameraUpdate update, const SlotMeta& m, const Camera& cam, const CameraBasis& basis, const Settings& settings) {
+    engine_tells = engine_tells || m.update.aim_qpc != 0;
+    const bool had = times_learned;
+    times_learned = false;
+    const bool marked = m.qpc_sim_start != 0;
+    if (mouse_clock_frame && marked != mouse_clock_marked) { mouse_clock.reset(); mouse_clock_frame = 0; }  // (another line of stamps)
+    if (settings.learned_frame_time && !engine_tells && !frame_generation && !cam.estimated && !source.motion_estimated) {
+        mouse_clock_marked = marked;
+        const double stamp = seconds(marked ? m.qpc_sim_start : m.qpc_constants);
+        const Vec3 up = g_app.model.world_up();
+        const CameraBasis game = game_basis(basis, update);
+        const bool follows = mouse_clock_frame && m.frame_id > mouse_clock_frame && m.frame_id < mouse_clock_frame + 8 && !cam.reset;
+        if (mouse_clock_frame) mouse_clock_yaw += yaw_between(mouse_clock_camera.fwd, game.fwd, up);
+        const int frames = mouse_clock_frame && m.frame_id > mouse_clock_frame ? static_cast<int>(std::min<std::uint64_t>(m.frame_id - mouse_clock_frame, 9)) : 1;
+        MouseClock::Told t = mouse_clock.add(stamp, mouse_clock_yaw, elevation(game.fwd, up), follows && g_app.model.mouse_gate(), g_app.model.mouse, frames);
+        mouse_clock_camera = game;
+        mouse_clock_frame = m.frame_id;
+        if (t.read > 0) {
+            times_learned = true;
+            t.read = marked && mouse_clock.at_stamp() ? stamp - 1e-6 : read_in_use(t.read, stamp);  // (the mark is the read: exact, where the learned one is within milliseconds)
+            update.aim_qpc = static_cast<std::int64_t>(t.read * double(g_qpc_frequency));
+            for (int k = 0; k < 2; ++k) update.turn_per_count[k] = static_cast<float>(t.gain[k]);
+            update.pending_pitch = static_cast<float>(t.pending_pitch);
+            update = told(update, true);
+        }
+    } else if (mouse_clock_frame) {
+        mouse_clock.reset();
+        mouse_clock_frame = 0;
+    }
+    if (had && !times_learned) times_given_up = true;  // (from here exactly as without: take_engine_time)
+    return update;
+}
+
+// The frame's time from its engine's own mouse read, where that is told (EngineClock) or learned (MouseClock): source_time, and the model's past with it when the
 // engine's times are taken up or given up, so that the camera shown does not jump.
 void LoopState::take_engine_time(const CameraUpdate& update, const Settings& settings) {
     double back = 0;
-    if (settings.exact_frame_time) source_time = engine_clock.next(source_time, seconds(update.aim_qpc), back);
+    if ((settings.exact_frame_time || times_learned) && !times_given_up) source_time = engine_clock.next(source_time, seconds(update.aim_qpc), back);
     else if (engine_clock.known()) { back = -g_app.model.moved_back(); engine_clock.reset(); }
+    times_given_up = false;
     if (back != 0) {
         g_app.model.move_times_back(back);
         zero_offset -= back;
         for (auto& f : frame_times) f.second -= back;
-        logf(back > 0 ? "frame times: by the engine's own mouse read, %.1f ms before the images come" : "frame times: by when the images come (%.1f ms later)", std::fabs(back) * 1000.0);
+        logf(back <= 0 ? "frame times: by when the images come (%.1f ms later)" : times_learned ? "frame times: by the mouse read learned from the camera, %.1f ms before the images come"
+                      : "frame times: by the engine's own mouse read, %.1f ms before the images come", std::fabs(back) * 1000.0);
     }
-    g_app.model.set_exact_gain(engine_clock.gain(0, update.turn_per_count[0], source_time), engine_clock.gain(1, update.turn_per_count[1], source_time),
+    const double yaw = engine_clock.gain(0, update.turn_per_count[0], source_time);
+    double pitch = engine_clock.gain(1, update.turn_per_count[1], source_time);
+    if (times_learned && pitch == 0) pitch = pitch_until_learned(yaw, g_app.model.params(1).gain);
+    g_app.model.set_exact_gain(yaw, pitch,
                                update.turn_per_count[0] != 0 || update.turn_per_count[1] != 0);
 }
 

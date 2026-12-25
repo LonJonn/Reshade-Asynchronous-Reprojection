@@ -32,7 +32,9 @@ struct FakeDevice final : device {
     uint64_t get_native() const override { return 0; }
     void get_private_data(const uint8_t[16], uint64_t* data) const override { if (data) *data = 0; }
     void set_private_data(const uint8_t[16], const uint64_t) override {}
-    device_api get_api() const override { return device_api::d3d11; }
+    device_api api = device_api::d3d11;
+    std::unordered_map<std::uint64_t, void*> memory;  // (Direct3D 12: what each upload buffer maps to)
+    device_api get_api() const override { return api; }
     bool check_capability(device_caps) const override { return false; }
     bool check_format_support(format, resource_usage) const override { return false; }
     bool create_sampler(const sampler_desc&, sampler*) override { return false; }
@@ -47,7 +49,12 @@ struct FakeDevice final : device {
     void destroy_resource_view(resource_view) override {}
     resource get_resource_from_view(resource_view) const override { return {0}; }
     resource_view_desc get_resource_view_desc(resource_view) const override { return {}; }
-    bool map_buffer_region(resource, uint64_t, uint64_t, map_access, void**) override { return false; }
+    bool map_buffer_region(resource r, uint64_t, uint64_t, map_access, void** data) override {
+        const auto it = memory.find(r.handle);
+        if (it == memory.end()) return false;
+        *data = it->second;
+        return true;
+    }
     void unmap_buffer_region(resource) override { ++unmapped; }
     bool map_texture_region(resource, uint32_t, const subresource_box*, map_access, subresource_data*) override { return false; }
     void unmap_texture_region(resource, uint32_t) override {}
@@ -59,7 +66,7 @@ struct FakeDevice final : device {
     void destroy_pipeline_layout(pipeline_layout) override {}
     bool allocate_descriptor_tables(uint32_t, pipeline_layout, uint32_t, descriptor_table*) override { return false; }
     void free_descriptor_tables(uint32_t, const descriptor_table*) override {}
-    void get_descriptor_heap_offset(descriptor_table, uint32_t, uint32_t, descriptor_heap* heap, uint32_t* offset) const override { if (heap) *heap = {0}; if (offset) *offset = 0; }
+    void get_descriptor_heap_offset(descriptor_table, uint32_t, uint32_t, descriptor_heap* heap, uint32_t* offset) const override { if (heap) *heap = {api == device_api::d3d12 ? 0x10ull : 0ull}; if (offset) *offset = 0; }
     void copy_descriptor_tables(uint32_t, const descriptor_table_copy*) override {}
     void update_descriptor_tables(uint32_t, const descriptor_table_update*) override {}
     bool create_query_heap(query_type, uint32_t, query_heap*) override { return false; }
@@ -303,7 +310,7 @@ Run play(bool verbose) {
     std::vector<std::uint32_t> winners;  // (in the order first found)
     for (int frame = 0; frame < 120; ++frame) {
         play_frame(frame, true);
-        const std::uint32_t n = cs::take(out, kMatrixCandidates, frame >= 12 ? held : nullptr, state, std::uint64_t(frame + 1));
+        const std::uint32_t n = cs::take(out, kMatrixCandidates, frame >= 12 ? held : nullptr, state);
         float truth[16];
         camera(frame, truth);
         bool found = false;
@@ -345,6 +352,47 @@ Run play(bool verbose) {
 // must not change it.
 constexpr std::uint64_t kE028Digest = 0x65ce072f77e4f836ull;
 
+// Direct3D 12: an upload buffer destroyed and another made under its handle - Direct3D gives a freed object's address out again. The new
+// one's camera must be found as the old one's was, bound directly or through a descriptor table (`table`).
+bool camera_found_after(bool table, bool made_again) {
+    static MatrixCandidate out[kMatrixCandidates];
+    static std::vector<std::vector<float>> memories;  // (each buffer's own: never freed under a mapping)
+    const resource buffer{table ? 0x30000ull : 0x30040ull};
+    const int frame = made_again ? 7 : 3;
+    if (made_again) cs::on_destroy(&g_device, buffer);
+    memories.emplace_back(256, 0.0f);
+    camera(frame, memories.back().data());
+    g_device.descs[buffer.handle] = constant_buffer(1024);
+    g_device.memory[buffer.handle] = memories.back().data();
+    const buffer_range range{buffer, 0, 1024};
+    descriptor_table_update u{};
+    u.count = 1;
+    u.type = descriptor_type::constant_buffer;
+    u.descriptors = &range;
+    if (table) {
+        u.table = descriptor_table{0x40};
+        cs::on_update_tables(&g_device, 1, &u);
+        cs::on_bind_tables(&g_context, shader_stage::vertex, kLayout, 0, 1, &u.table, 0, nullptr);
+    } else {
+        cs::on_push_descriptors(&g_context, shader_stage::vertex, kLayout, 0, u);
+    }
+    const std::uint32_t n = cs::take(out, kMatrixCandidates, nullptr, 0);
+    float truth[16];
+    camera(frame, truth);
+    return std::any_of(out, out + n, [&](const MatrixCandidate& c) { return std::memcmp(c.m, truth, sizeof(truth)) == 0; });
+}
+void made_again_cases() {
+    static MatrixCandidate out[kMatrixCandidates];
+    g_device.api = device_api::d3d12;
+    cs::take(out, kMatrixCandidates, nullptr, 0);  // (the script's places let go: every frame searched, from its first read)
+    cs::g_window = 0;
+    for (const bool table : {false, true}) {
+        EXPECT(camera_found_after(table, false), table ? "Direct3D 12: the camera in an upload buffer bound through a table" : "Direct3D 12: the camera in an upload buffer bound directly");
+        EXPECT(camera_found_after(table, true), table ? "...and in one made again under the same handle, through a table" : "...and in one made again under the same handle, bound directly");
+    }
+    g_device.api = device_api::d3d11;
+}
+
 // One configuration of the bench: the median over five rounds of 100 frames of 4700 writes, in us a write.
 double bench_round(std::vector<GameBuffer>& buffers, const long* held, bool cold) {
     static std::vector<std::uint8_t> evict(1u << 20);
@@ -370,7 +418,7 @@ double bench_round(std::vector<GameBuffer>& buffers, const long* held, bool cold
                 ++writes;
                 bind((d & 1) ? shader_stage::pixel : shader_stage::vertex, std::uint32_t(d % 4), {{resource{b.handle}, 0, UINT64_MAX}});
             }
-            cs::take(out, kMatrixCandidates, held, 1, 0);
+            cs::take(out, kMatrixCandidates, held, 1);
         }
         round = hooks * 1e6 / double(f.QuadPart) / double(writes);
     }
@@ -419,6 +467,7 @@ int main(int argc, char** argv) {
         EXPECT(run.spent >= 10, "the budget spent on frames searched: the window moves on");
         EXPECT(g_device.unmapped == 0, "nothing of the game's unmapped by the add-on (Direct3D 11 copies are its own)");
     }
+    if (!print) made_again_cases();
     if (run_bench) bench(run.winners);
     if (failures) { std::printf("%d failure(s)\n", failures); return 1; }
     std::printf("camera search (Direct3D 11): all passed\n");

@@ -4,6 +4,7 @@
 #include "presenter/camera_estimator.hpp"
 #include "presenter/motion_search.hpp"
 #include "presenter/frame_clock.hpp"
+#include "presenter/mouse_clock.hpp"
 #include "presenter/camera_search.hpp"
 #include "presenter/direct_camera_gate.hpp"
 #include "presenter/renderer.hpp"
@@ -57,6 +58,7 @@ struct App {
     std::atomic<bool> running{true};
     std::atomic<bool> visible{false};     // game window in front and reprojection enabled
     std::atomic<bool> has_frames{false};  // presenter has something valid to show
+    std::atomic<bool> overlay_hid{false};  // the overlay was hidden: the picture it holds, and the frame it is of, are not to be shown again
     std::atomic<std::uint32_t> client_w{0}, client_h{0};
     // The refresh rate of the display the game is on, from its current mode (0: not known); read by the window
     // thread (see follow_game_window), used by the render thread's vblank clock.
@@ -78,7 +80,6 @@ struct App {
     FILE* csv_sources = nullptr;  // ingested frames + camera
     FILE* csv_outputs = nullptr;  // presented frames + applied warp
     FILE* csv_probe = nullptr;    // per probed game frame: HUD learning's numbers (hud_learn_rules.hpp; replayed by hud_learn_tests)
-    FILE* csv_share = nullptr;    // per game frame: what the near-camera spots learn their follow share from (Renderer::ShareDiag)
     std::int64_t events_read = 0;
     bool mark_was_down = false, dump_was_down = false, record_was_down = false;
 };
@@ -86,7 +87,7 @@ extern App& g_app;
 
 void logf(const char* format, ...);
 
-// Development (dev key TestBench=1 -> FW_TESTBENCH; src/shared/test_bench.hpp, dev/testgame): every refresh handed to the XPAR
+// Development (dev key TestBench=1 -> FW_TESTBENCH; src/shared/test_bench.hpp; the test game is not in this repository): every refresh handed to the XPAR
 // test game's scorer - the picture presented (a copy of the back buffer into a ring of shared textures, made in finish_frame) and
 // what it was drawn from. Off: nothing of it runs.
 struct BenchDoor {
@@ -137,7 +138,7 @@ struct BenchDoor {
             D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
             D3D12_RESOURCE_DESC d{};
             d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.Width = w; d.Height = hgt; d.DepthOrArraySize = 1; d.MipLevels = 1;
-            d.Format = f; d.SampleDesc.Count = 1;
+            d.Format = f; d.SampleDesc.Count = 1; d.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;  // (or a Direct3D 11 game cannot open it)
             if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_SHARED, &d, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&tex[i]))) ||
                 FAILED(device->CreateSharedHandle(tex[i].Get(), nullptr, GENERIC_ALL,
                                                   (L"Local\\XPAR_Bench_" + std::to_wstring(pid) + L"_tex" + std::to_wstring(i)).c_str(), &tex_handle[i]))) {
@@ -189,7 +190,7 @@ bool game_in_foreground();  // (the game's window is the foreground window - wit
 
 // Sequence recording (development, Ctrl+Shift+F8 with "Record detailed diagnostics" ticked): every game frame the presenter
 // takes in - its picture shrunk to about 1080 lines, depth, motion vectors, the HUD layer's coverage - and per frame the
-// camera and what the presenter decided (frames.txt), for dev/seq_replay.cpp: the pipeline run over the whole clip as in
+// camera and what the presenter decided (frames.txt), for a replay tool outside this repository: the pipeline run over the whole clip as in
 // the game, each frame's warp scored against the game's next real frame. The render thread only queues the GPU's copies
 // (Renderer::record_frame); a collector thread at a low priority takes them into memory as they finish - nothing is
 // written while the game runs the clip (compressing and writing alongside, at the presenter's high priority, took the

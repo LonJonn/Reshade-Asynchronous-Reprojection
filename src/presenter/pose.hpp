@@ -374,7 +374,7 @@ struct AxisParams {
 // real cameras fit it best at times (E33, DOOM, RE2 replays: 5-160% worse turn error without it).
 // kNoSmoothing: no smoothing - the camera moves by the input alone, nothing of its own (the formula's limit as tau goes to 0).
 // Before it, a camera with no smoothing could not be fitted as one: the fit took 30 ms of smoothing and 30 ms of delay instead
-// (the XPAR test game) and the modes that show the camera ahead barely moved it (to-consolidate #13, dev/PLAN_camera_fit.md).
+// (the XPAR test game) and the modes that show the camera ahead barely moved it.
 // (Every input sum takes tau <= 0 as a plain sum: no smoothing on the input either way)
 constexpr double kNoSmoothing = -1.0;
 inline double velocity_term(double tau, double w, double h) {

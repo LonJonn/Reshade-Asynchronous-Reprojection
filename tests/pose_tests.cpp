@@ -1,6 +1,7 @@
 #include "clip_matrices.hpp"
 #include "presenter/camera_update.hpp"
 #include "presenter/frame_clock.hpp"
+#include "presenter/mouse_clock.hpp"
 #include "shared/input_feed.hpp"
 #include <deque>
 #include <memory>
@@ -640,7 +641,7 @@ static void position_across_skipped_frames() {
 
 // A camera with no smoothing and no delay (the XPAR test game): fitted as one (kNoSmoothing). Without that entry the grid's
 // tau 0 is the previous turn carried on with the mouse on top, and this fitted 30 ms of smoothing and 30 ms of delay, gain
-// 3-9% high (to-consolidate #13, dev/PLAN_camera_fit.md). With the glide (PoseModel::glide) a short
+// 3-9% high. With the glide (PoseModel::glide) a short
 // smoothing with the delay as much later is the same camera - the input it has not shown yet glides in - and the gain comes out
 // right: taken too (Anomaly is learned as 5 ms of smoothing and 10 ms of delay).
 // case: 0 every ms (in front), 1 merged into ~8 ms batches (Windows, a listener not in front - XPAR's), 2 an 8 kHz mouse
@@ -664,7 +665,7 @@ static void fit_unsmoothed_camera(int input_case = 0, bool spread = true) {
         double sent[2] = {0, 0};
         for (int i = 0; i < 20000; ++i) {
             const double t = g.t + 0.001;
-            // (the test game's turn, aim and strafe paths - dev/testgame/scene.hpp - the mouse sent every ms as it does)
+            // (the test game's turn, aim and strafe paths - the mouse sent every ms as it does)
             const double yaw = path == 0 ? 0.9 * sn(t, 2.0) + 0.21 * sn(t, 0.9) : path == 1 ? 0.45 * sn(t, 1.8) + 0.12 * sn(t, 0.6) : 0.6 * sn(t, 2.2);
             const double pitch = path == 0 ? 0.05 * sn(t, 1.3) : path == 1 ? 0.04 * sn(t, 1.2) : 0.04 * sn(t, 1.1);
             const long dx = std::lround((yaw - sent[0]) / g.gain_x), dy = std::lround((pitch - sent[1]) / g.gain_y);
@@ -813,6 +814,30 @@ static void view_target_rules() {
         EXPECT(std::fabs(found(0.02, 0.03) - 0.03) < 3e-4, "covered in the middle only: its newest end, not the oldest time (%.4f)", found(0.02, 0.03));
         EXPECT(found(0.06, 0.08) == 0.05, "both rendered ahead of all of it: the newest, the nearest to them (%.4f)", found(0.06, 0.08));
         EXPECT(std::fabs(found(-0.09, -0.07) + 0.05) < 1e-9, "both behind: the oldest");
+    }
+    // The pitch while only the yaw's turn per count is learned (E075: the fit said -0.00259, the game turned -0.00079)
+    EXPECT(pitch_until_learned(0.00106, -0.00259) == -0.00106, "a fit far too large: its direction, the yaw's amount");
+    EXPECT(pitch_until_learned(-0.00106, 0.0008) == 0.0008, "a fit within the yaw's: as it is");
+    EXPECT(pitch_until_learned(0.00106, 0) == 0, "no fit: not known");
+    EXPECT(std::fabs(read_in_use(1.0, 1.04) - 1.002) < 1e-9 && std::fabs(read_in_use(1.0, 1.001) - 1.0009) < 1e-9 && read_in_use(1.0, 0.99) == 1.0,
+           "a learned read: 2 ms late, before the image's stamp, never earlier than learned");
+    {   // Balanced where the images come turned ahead (Settings::steady_balanced)
+        TurnedImages turned;
+        CameraUpdate u{};
+        u.active = kCameraOff; u.reason = kViewStationary;
+        turned.image(u);
+        EXPECT(!turned.on, "a resting view says nothing: not turned yet");
+        u.active = kCameraPredict; u.reason = kFeedOn;
+        turned.image(u);
+        EXPECT(turned.on, "a turned image");
+        u.active = kCameraOff; u.reason = kViewStationary;
+        turned.image(u);
+        EXPECT(turned.on, "the mouse rests: still a game whose images come turned");
+        u.reason = kFeedOff;
+        turned.image(u);
+        EXPECT(!turned.on, "switched off: not turned any more");
+        EXPECT(std::fabs(steady_ahead(0.06, 0, 0.001) - 0.020) < 1e-9, "35%% of the way to now, one report back (%.4f)", steady_ahead(0.06, 0, 0.001));
+        EXPECT(steady_ahead(0.01, 0.005, 0.008) == 0, "never behind the camera of no look-ahead (%.4f)", steady_ahead(0.01, 0.005, 0.008));
     }
     f.ahead_ms = 0;
     view_target(f, s, false, true, now, now - 4 * ms, freq, unread, t, reason, nullptr, false, true);
@@ -1436,6 +1461,105 @@ static void engine_clock_rules() {
     EXPECT(c.gain(0, 0.001, 20) == 0.001 && c.gain(0, 0, 22) == 0.001 && c.gain(0, 0, 23.5) == 0, "the gain is kept a while");
 }
 
+// E066: the same learned for a game that tells nothing. A made-up game reads the mouse every 16.7 ms and its images come 36 to 44 ms later.
+// E071: so many frames later, whatever its frame rate.
+struct MadeUpGame {
+    double gain = 0.001, smoothing = 0, drift = 0;     // rad per count; s; rad/s the camera turns by itself
+    bool menu = false;                                 // the camera stands whatever the mouse does
+    double frame = 1 / 60.0, later = 2.4;              // s; images come so many frames after the read (below 0: stamped at it)
+    MouseHistory mouse;
+    MouseClock clock;
+    std::mt19937 rng{11};
+    double now = 10, next_read = 10, yaw = 0, pitch = 0, target = 0, counts[2] = {};
+    double worst = 0, sum = 0, gain_off = 0;
+    int images = 0, told = 0;
+    std::deque<std::array<double, 4>> coming;          // comes, read, yaw, pitch
+    void run(double seconds, bool judge) {
+        worst = sum = gain_off = 0; images = told = 0;
+        std::uniform_real_distribution<double> uneven(-0.004, 0.004);
+        for (const double end = now + seconds; now < end; now += 0.001) {
+            const long dx = std::lround(9 * std::sin(now * 5.1) + 5 * std::sin(now * 13.7)), dy = std::lround(4 * std::sin(now * 3.3));
+            mouse.add(now, dx, dy);
+            if (!menu) { target += gain * dx; pitch -= 0.00075 * dy; }
+            yaw += smoothing > 0 ? (target - yaw) * 0.001 / smoothing : target - yaw;
+            target += drift * 0.001;
+            if (now >= next_read) { next_read += frame; coming.push_back({now + (later < 0 ? 0.0 : frame * later + uneven(rng)), now, yaw, pitch}); }
+            while (!coming.empty() && coming.front()[0] <= now) {
+                const auto [comes, read, y, p] = coming.front();
+                coming.pop_front();
+                const MouseClock::Told t = clock.add(comes, y, p, true, mouse);
+                ++images;
+                if (t.read == 0) continue;
+                ++told;
+                if (!judge) continue;
+                worst = std::max(worst, std::fabs(t.read - read));
+                sum += std::fabs(t.read - read);
+                if (t.gain[0] != 0) gain_off = std::max(gain_off, std::fabs(t.gain[0] / gain - 1));
+            }
+        }
+    }
+    void rest(double seconds) {                        // the mouse still: only then is anything taken up or given up
+        coming.clear();
+        for (const double end = now + seconds; now < end; now += 0.001)
+            if (now >= next_read) { next_read += frame; yaw = target; clock.add(now + (later < 0 ? 0.0 : frame * later), yaw, pitch, true, mouse); }
+    }
+};
+static void mouse_clock_learns() {
+    MadeUpGame g;
+    g.run(0.9, false);
+    EXPECT(g.told == 0 && !g.clock.proven(), "nothing told at first");
+    g.run(9, false);
+    EXPECT(g.clock.proven() && std::fabs(g.clock.wait() - 0.040) < 0.003, "proven, the wait found (%.1f ms)", g.clock.wait() * 1000);
+    EXPECT(g.told == 0, "not taken up while the mouse moves");
+    g.rest(0.4);
+    g.run(10, true);
+    EXPECT(g.told == g.images && g.images > 500, "then every image is told (%d of %d)", g.told, g.images);
+    EXPECT(g.sum / g.told < 0.0015 && g.worst < 0.006, "nearer its read than it came (mean %.2f, worst %.2f ms; the images come 2 ms unevenly on average)",
+           g.sum / g.told * 1000, g.worst * 1000);
+    EXPECT(g.gain_off < 0.02, "the turn per count (%.1f %% off)", g.gain_off * 100);
+    // A menu: no word against it, and no new gain from it.
+    g.menu = true; g.run(3, false); g.menu = false; g.run(1, false); g.run(3, true);
+    EXPECT(g.clock.proven() && g.gain_off < 0.03, "a menu does no harm (%.1f %%)", g.gain_off * 100);
+    // A scope turns half as much a count, and back.
+    g.gain = 0.0005; g.run(2, false); g.run(3, true);
+    EXPECT(g.clock.proven() && g.gain_off < 0.04, "a scope's turn per count is found (%.1f %% off)", g.gain_off * 100);
+    g.gain = 0.001; g.run(2, false); g.run(3, true);
+    EXPECT(g.clock.proven() && g.gain_off < 0.04, "and the one before again (%.1f %% off)", g.gain_off * 100);
+    // From here the camera is something else's: given up.
+    g.smoothing = 0.15; g.drift = 0.8; g.run(20, false); g.rest(0.4); g.run(5, false);
+    EXPECT(!g.clock.proven() && g.told == 0, "a camera that no longer turns by the counts: dropped (%d of %d told)", g.told, g.images);
+}
+// The wait goes with the game's frames: another frame rate changes nothing that has to be learned again; another latency setting is found.
+static void mouse_clock_keeps_the_rhythm() {
+    MadeUpGame g;
+    g.run(10, false); g.rest(0.4); g.run(5, true);
+    EXPECT(g.told == g.images, "told (%d of %d)", g.told, g.images);
+    g.frame = 1 / 40.0;
+    g.run(1, false); g.run(6, true);
+    EXPECT(g.told == g.images && g.sum / g.told < 0.002 && std::fabs(g.clock.wait() - 0.060) < 0.006,
+           "at 40 frames a second as at 60: %d of %d told, %.2f ms off, %.1f ms before", g.told, g.images, g.sum / g.told * 1000, g.clock.wait() * 1000);
+    EXPECT(!g.clock.at_stamp(), "not at the stamp");
+    g.later = 0.8;
+    g.run(12, false); g.rest(0.4); g.run(5, true);
+    EXPECT(g.told == g.images && g.sum / g.told < 0.002, "0.8 frames instead of 2.4: found (%d of %d told, %.2f ms off)", g.told, g.images, g.sum / std::max(g.told, 1) * 1000);
+}
+// Stamped by a simulation start that is the read itself: seen as such.
+static void mouse_clock_at_the_mark() {
+    MadeUpGame g;
+    g.later = -1;
+    g.run(10, false); g.rest(0.4); g.run(5, true);
+    EXPECT(g.told == g.images && g.clock.at_stamp() && g.gain_off < 0.02, "the marks are the reads (%.2f ms, gain %.1f %% off)", g.clock.wait() * 1000, g.gain_off * 100);
+}
+static void mouse_clock_stays_out() {
+    for (int kind = 0; kind < 2; ++kind) {
+        MadeUpGame g;
+        if (kind == 0) g.smoothing = 0.12;
+        else { g.menu = true; g.drift = 0.6; }
+        for (int i = 0; i < 6; ++i) { g.run(4, false); EXPECT(g.told == 0, "%s: nothing told (%d)", kind ? "a camera turned by a stick" : "a smoothed camera", g.told); g.rest(0.4); }
+        EXPECT(!g.clock.proven(), "not proven (%d)", kind);
+    }
+}
+
 // Taking the engine's times up, and giving them up, moves nothing that is shown.
 static void times_moved_back() {
     PoseModel a, b;
@@ -1536,6 +1660,10 @@ static void told_by_the_engine() {
 
 int main() {
     engine_clock_rules();
+    mouse_clock_learns();
+    mouse_clock_keeps_the_rhythm();
+    mouse_clock_at_the_mark();
+    mouse_clock_stays_out();
     times_moved_back();
     told_by_the_engine();
     glide_after_stop();

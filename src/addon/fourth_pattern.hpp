@@ -2,7 +2,7 @@
 // draw, then the HUD alpha-blended straight onto it. At the first blended draw after the picture a HUD-less copy of the back
 // buffer is taken - the HUD is what differs from it at the present. An overwriting draw after the copy by what drew the picture
 // (the picture drawn again: a post-processing pass) gives the copy up for the frame; by anything else it is an opaque part of
-// the HUD (Hi-Fi Rush draws one among its blended ones). Used by the Direct3D 11 path (dev/PLAN_d3d11_fourth_pattern.md), where
+// the HUD (Hi-Fi Rush draws one among its blended ones). Used by the Direct3D 11 path, where
 // "what drew" is the bound pixel shader - Direct3D 12's own path keeps its pipelines (drawn_back_buffer).
 #pragma once
 #include <cstdint>
