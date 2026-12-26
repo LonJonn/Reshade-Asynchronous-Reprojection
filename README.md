@@ -76,7 +76,8 @@ overlay above the game.
 
 1. Download or build a release package (`LARR-<version>.zip`) and extract it.
 2. Supply NVIDIA Latewarp **310.7** (`nvngx_latewarp.dll`): put it next to `install.bat`, pass
-   `-Latewarp <path>` to `install.ps1`, or set `FW_LATEWARP_DIR`. The installer verifies version 310.7
+   `-Latewarp <path>` to `install.ps1`, or set `FW_LATEWARP_DIR`. A game that has it already, from
+   LARR or FrameWarp, needs nothing. The installer verifies version 310.7
    and the pinned SHA-256 before copying any files and rejects 310.2 with an error.
 3. Close the game and double-click `install.bat`. It lists your Steam games that have ReShade; type
    the number of the game and press Enter. For a non-Steam game, choose **P** and type its folder.

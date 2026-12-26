@@ -103,6 +103,7 @@ function Resolve-LatewarpDll([string]$explicitPath, [string]$targetDir) {
     $rejected = $null
     $adjacentCandidates = @(
         (Join-Path $targetDir "nvngx_latewarp.dll"),
+        (Join-Path (Split-Path $targetDir) "FrameWarp\nvngx_latewarp.dll"),  # (an installed FrameWarp's, which Move-FrameWarp takes along)
         (Join-Path $build "LARR\nvngx_latewarp.dll"),
         (Join-Path $build "nvngx_latewarp.dll"),
         (Join-Path $root "third_party\latewarp\nvngx_latewarp.dll")
@@ -486,6 +487,7 @@ if ($feed -and (Test-Path -PathType Container $shaderDir)) {
     Copy-Item -Force $feed $shaderDir; $feedInstalled = $true
 }
 $latewarpTarget = Join-Path $target "nvngx_latewarp.dll"
+if (-not (Test-Path -LiteralPath $latewarpDll)) { $latewarpDll = $latewarpTarget }  # (it was in FrameWarp's folder, now LARR's)
 if ($latewarpDll -and ((Resolve-Path -LiteralPath $latewarpDll).Path -ine $latewarpTarget)) { Copy-Item -Force -LiteralPath $latewarpDll -Destination $latewarpTarget }
 # The previous prototype's add-on captures every frame through an effect; park it (reversible).
 $old = Join-Path $binDir "ReprojectionDiagnostics.addon64"
