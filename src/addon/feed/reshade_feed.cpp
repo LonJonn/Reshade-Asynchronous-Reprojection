@@ -55,7 +55,7 @@ struct State {
     effect_technique feed{0};
     effect_texture_variable depth{0}, probe{0}, bound{0};
     effect_uniform_variable flip{0}, far_switch{0};
-    bool far_on = false;  // XPAR_Far as last set
+    bool far_on = false;  // LARR_Far as last set
     char status[200] = "";
 } g;
 
@@ -66,20 +66,20 @@ bool named(const char* reported, const char* declared) {
     return n == m || !std::isalnum(static_cast<unsigned char>(reported[n - m - 1]));
 }
 
-// XPAR's technique and its output. (An add-on effect: drawn even while ReShade's effects are switched off, as the add-on does while the
+// LARR's technique and its output. (An add-on effect: drawn even while ReShade's effects are switched off, as the add-on does while the
 // presenter draws them on its own picture - output_effects.hpp)
 void scan(effect_runtime* runtime) {
     g.scanned = true;
-    g.feed = runtime->find_technique(kXparEffect, "XPAR_Feed");
+    g.feed = runtime->find_technique(kLarrEffect, "LARR_Feed");
     g.depth = {0}; g.probe = {0}; g.bound = {0};
-    g.flip = runtime->find_uniform_variable(kXparEffect, "XPAR_Flip");
-    g.far_switch = runtime->find_uniform_variable(kXparEffect, "XPAR_Far");
+    g.flip = runtime->find_uniform_variable(kLarrEffect, "LARR_Flip");
+    g.far_switch = runtime->find_uniform_variable(kLarrEffect, "LARR_Far");
     g.far_on = false;  // (a reloaded effect starts with its default)
-    runtime->enumerate_texture_variables(kXparEffect, [&](effect_runtime* r, effect_texture_variable v) {
+    runtime->enumerate_texture_variables(kLarrEffect, [&](effect_runtime* r, effect_texture_variable v) {
         char name[160] = "";
         r->get_texture_variable_name(v, name);
-        if (named(name, "XPAR_Depth")) g.depth = v;
-        if (named(name, "XPAR_Probe")) g.probe = v;         // (depth_choice.hpp)
+        if (named(name, "LARR_Depth")) g.depth = v;
+        if (named(name, "LARR_Probe")) g.probe = v;         // (depth_choice.hpp)
         if (named(name, "DepthBufferTex")) g.bound = v;     // (ReShade.fxh: what ReShade binds the depth to)
     });
 }
@@ -130,7 +130,7 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
     static unsigned s_said = 0;
     if ((!wanted || g.waited < 600) && ++s_said % 300 == 0) {
         char text[200];
-        std::snprintf(text, sizeof(text), "XPAR: ReShade feed waiting: on %d, the game's depth seen %d, depth buffers bound a frame %.0f, frames of a 3D scene %u of 600, XPAR.addonfx %d",
+        std::snprintf(text, sizeof(text), "LARR: ReShade feed waiting: on %d, the game's depth seen %d, depth buffers bound a frame %.0f, frames of a 3D scene %u of 600, LARR.addonfx %d",
                       int(p->shared()->settings.enabled), int(p->game_depth_seen()), depth_binds_per_frame(), g.waited, int(g.feed.handle != 0));
         fw::diag_log(reshade::log::level::info, text);
     }
@@ -142,7 +142,7 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
         return;
     }
     if (!g.feed.handle || !g.depth.handle) {
-        set_status("No DLSS or FSR data from this game. XPAR.addonfx is not loaded: put it in reshade-shaders\\Shaders "
+        set_status("No DLSS or FSR data from this game. LARR.addonfx is not loaded: put it in reshade-shaders\\Shaders "
                    "(and turn off 'Load only enabled effects' in ReShade's settings).");
         return;
     }
@@ -167,13 +167,13 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
     // exactly all the same (they need no depth), walking and strafing move at the game's frame rate. Better
     // than an unrelated buffer's depth, which moves parts of the picture by distances that are not there.
     const bool usable = depth_usable() && !choosing;
-    // The depth handed over at the size of the game's depth buffer, once the one that belongs to the picture is chosen (XPAR.addonfx's
-    // XPAR_FEED_W/H; the effect is rebuilt with it, from the next frames on): it is the size the game renders at before upscaling.
+    // The depth handed over at the size of the game's depth buffer, once the one that belongs to the picture is chosen (LARR.addonfx's
+    // LARR_FEED_W/H; the effect is rebuilt with it, from the next frames on): it is the size the game renders at before upscaling.
     // Half of a 4K picture before, 1920x1080, for a game rendering at 1280x720 (Cyberpunk, XeSS Ultra Performance): every pass of the
     // presenter's on 2.25 times the pixels the game's depth had - depth and motion 1.3 ms a game frame, 0.11 ms with DLSS's own depth.
-    // Never larger than it was before (XPAR.addonfx's XPAR_FEED_DIV: the picture up to 1440p, half of it above): the depth chosen can be one
+    // Never larger than it was before (LARR.addonfx's LARR_FEED_DIV: the picture up to 1440p, half of it above): the depth chosen can be one
     // the size of the picture - Cyberpunk, XeSS, a 3840x2160 one chosen after a scene change - and at 4K every slot and pass of the
-    // presenter's went with it: 2 GB of an 8 GB card's budget of 1.3, XPAR aside for good, the game freezing.
+    // presenter's went with it: 2 GB of an 8 GB card's budget of 1.3, LARR aside for good, the game freezing.
     // (The cap also before a buffer is chosen: a size saved in the preset larger than it is brought down at once.)
     {
         uint32_t sw = 0, shh = 0;
@@ -195,11 +195,11 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
             asked_w = fw_; asked_h = fh_;
             char v[16];
             std::snprintf(v, sizeof(v), "%u", fw_);
-            runtime->set_preprocessor_definition_for_effect(kXparEffect, "XPAR_FEED_W", v);
+            runtime->set_preprocessor_definition_for_effect(kLarrEffect, "LARR_FEED_W", v);
             std::snprintf(v, sizeof(v), "%u", fh_);
-            runtime->set_preprocessor_definition_for_effect(kXparEffect, "XPAR_FEED_H", v);
+            runtime->set_preprocessor_definition_for_effect(kLarrEffect, "LARR_FEED_H", v);
             char text[200];
-            std::snprintf(text, sizeof(text), "XPAR: ReShade feed: depth handed over at the game's depth buffer's size, %ux%u (was %ux%u, the picture %ux%u)", fw_, fh_, w, h, sw, shh);
+            std::snprintf(text, sizeof(text), "LARR: ReShade feed: depth handed over at the game's depth buffer's size, %ux%u (was %ux%u, the picture %ux%u)", fw_, fh_, w, h, sw, shh);
             fw::diag_log(reshade::log::level::info, text);
         }
     }
@@ -218,7 +218,7 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
         if (g.waited == 600) {
             choose_depth_again(runtime);
             char text[200];
-            std::snprintf(text, sizeof(text), "XPAR: no DLSS or FSR data, a 3D scene drawn (%.0f depth buffers bound a frame, its depth %s): the ReShade feed starts",
+            std::snprintf(text, sizeof(text), "LARR: no DLSS or FSR data, a 3D scene drawn (%.0f depth buffers bound a frame, its depth %s): the ReShade feed starts",
                           depth_binds_per_frame(), oriented ? "read" : "not told apart - handed over as far away");
             fw::diag_log(reshade::log::level::info, text);
         } else {
@@ -245,7 +245,7 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
     Camera cam{};
     cam.valid = 1;
     cam.estimated = 1;
-    cam.depth_inverted = 1;  // (XPAR.addonfx writes near = 1, far = 0)
+    cam.depth_inverted = 1;  // (LARR.addonfx writes near = 1, far = 0)
     // No motion vectors: the presenter estimates them from the picture, in uv; this makes them pixels of the depth.
     cam.mvec_scale[0] = static_cast<float>(w);
     cam.mvec_scale[1] = static_cast<float>(h);
@@ -253,7 +253,7 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
     Shared* sh = p->shared();
     const mv_probe::MotionStep search = mv_probe::motion_step(sh->motion_found != 0, sh->motion_candidate, w, sh->motion_ruled_out);
     if (search.lost) { InterlockedExchange(&sh->motion_found, 0); InterlockedIncrement(&sh->motion_restarts); }
-    // (the motion and the candidates at no more than 1920 wide, whatever the depth's size: the warp needs no more of it, and at 4K four slots of it took XPAR over
+    // (the motion and the candidates at no more than 1920 wide, whatever the depth's size: the warp needs no more of it, and at 4K four slots of it took LARR over
     // an 8 GB card's budget, Cyberpunk with XeSS)
     const std::uint32_t small_w = std::min(w, 1920u), small_h = std::max(1u, static_cast<std::uint32_t>(std::uint64_t(h) * small_w / std::max(w, 1u)));
     if (sh->motion_found) {  // (also while it is not drawn: see Renderer::ingest)
@@ -262,7 +262,7 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
     }
     p->on_constants(frame, cam);
     if (dev->get_api() == device_api::vulkan) {
-        // (XPAR.addonfx's depth, R32F, left readable by shaders as every effect render target is - see copy_probe)
+        // (LARR.addonfx's depth, R32F, left readable by shaders as every effect render target is - see copy_probe)
         if (desc.texture.format != format::r32_float) return;
         constexpr std::uint32_t kVkR32Float = 100, kVkColour = 1, kVkShaderReadOnly = 5;  // (VK_FORMAT_R32_SFLOAT, VK_IMAGE_ASPECT_COLOR_BIT,
                                                                                            // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
@@ -298,9 +298,9 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
     if (far_only)
         std::snprintf(text, sizeof(text), "%s", choosing && depth_usable()
             ? "No DLSS or FSR data from this game: checking the depth buffer (camera turns only meanwhile)."
-            : "No DLSS or FSR data and no usable depth buffer: XPAR warps camera turns only (walking and strafing move at the game's frame rate).");
+            : "No DLSS or FSR data and no usable depth buffer: LARR warps camera turns only (walking and strafing move at the game's frame rate).");
     else if (depth_restart_needed())
-        std::snprintf(text, sizeof(text), "No DLSS or FSR data from this game. Its depth reads empty: XPAR switched on ReShade's depth copy - restart the game once.");
+        std::snprintf(text, sizeof(text), "No DLSS or FSR data from this game. Its depth reads empty: LARR switched on ReShade's depth copy - restart the game once.");
     else
     {
         char camera[64];
@@ -310,8 +310,8 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
         else std::snprintf(camera, sizeof(camera), "Camera estimated.");
         std::snprintf(text, sizeof(text), "Motion vectors from: %s. %s Depth from ReShade (%ux%u).",
                       search.motion.handle ? "the game's own render targets, found automatically"
-                      : search.probe.handle ? "the picture, estimated by XPAR (looking for the game's own: turn the camera)"
-                                            : "the picture, estimated by XPAR", camera, w, h);
+                      : search.probe.handle ? "the picture, estimated by LARR (looking for the game's own: turn the camera)"
+                                            : "the picture, estimated by LARR", camera, w, h);
     }
     set_status(text);
 }

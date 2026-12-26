@@ -1,4 +1,4 @@
-// A made-up Direct3D 12 (or 11) game for the whole of FrameWarp, without a person (E084): the real add-on under the real ReShade, the shared
+// A made-up Direct3D 12 (or 11) game for the whole of LARR, without a person (E084): the real add-on under the real ReShade, the shared
 // memory, the real presenter and its overlay. A room with pillars, a held weapon and a HUD, at a GPU load that keeps it near 60 fps, turned
 // by a scripted mouse. The script goes to the presenter through the test bench (shared/test_bench.hpp): Windows' mouse is neither read
 // nor moved, no window is sent anything, and the game never takes the focus. Not a CTest: it needs a display. Run it with
@@ -7,7 +7,7 @@
 //   script.csv   the scripted turn, each mouse report
 //   refresh.csv  each refresh the presenter drew (bench::Refresh)
 //   picture.csv  some of the presented pictures against the room drawn exactly for the camera the warp aimed at, and for the game frame's
-// FrameWarpTestGame.exe <seconds> [case=plain|resize|reload|bars|generic|killed|second|splash] [load=<n>] [lists=<n>] [cpu=<ms>] [swing=<percent>] [look=1] [api=d3d12|d3d11] [leave=1] [x=<n> y=<n>]
+// LARRTestGame.exe <seconds> [case=plain|resize|reload|bars|generic|killed|second|splash] [load=<n>] [lists=<n>] [cpu=<ms>] [swing=<percent>] [look=1] [api=d3d12|d3d11] [leave=1] [x=<n> y=<n>]
 //   resize: another window size a third of the way, and back. reload: the device let go half-way and made again, on which ReShade unloads
 //   and loads its add-ons. bars: the room between black bars. generic: nothing handed over as Streamline does (depth and camera are found).
 //   killed: ended from outside at the end, a frame still on the GPU.
@@ -175,13 +175,13 @@ void script(double t, double& yaw, double& pitch) {
 void mouse_thread() {
     FILE* out = csv("script.csv", "qpc,yaw,pitch");
     std::int64_t x = 0, y = 0;
-    const std::wstring name = L"Local\\XPAR_Bench_" + std::to_wstring(GetCurrentProcessId());
+    const std::wstring name = L"Local\\LARR_Bench_" + std::to_wstring(GetCurrentProcessId());
     const HANDLE signal = CreateEventW(nullptr, FALSE, FALSE, (name + L"_input").c_str());
     HWND overlay = nullptr;
     bool seen = false;
     while (!g_stop) {
         Sleep(1);
-        if (!IsWindow(overlay)) overlay = g_bench ? FindWindowW(L"FrameWarpOverlay", nullptr) : nullptr;
+        if (!IsWindow(overlay)) overlay = g_bench ? FindWindowW(L"LARROverlay", nullptr) : nullptr;
         if (const bool visible = overlay && IsWindowVisible(overlay); visible != seen) { seen = visible; std::printf("overlay %d %.4f\n", int(seen), since(now())); }
         if (!g_bench)
             if (const HANDLE map = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name.c_str()))
@@ -247,7 +247,7 @@ ComPtr<IDXGIAdapter1> nvidia(IDXGIFactory1* factory) {
     }
     return nullptr;
 }
-std::wstring bench_name(const wchar_t* what) { return L"Local\\XPAR_Bench_" + std::to_wstring(GetCurrentProcessId()) + what; }
+std::wstring bench_name(const wchar_t* what) { return L"Local\\LARR_Bench_" + std::to_wstring(GetCurrentProcessId()) + what; }
 
 // (Game and Game11: the same frame in Direct3D 12 and 11, for play and drain)
 // Another window of the same process, small, presented to three times.
@@ -780,7 +780,7 @@ bool play(Run& run, HWND window, UINT width, UINT height, double until) {
     const auto set_constants = sl ? reinterpret_cast<SetConstants>(GetProcAddress(sl, "slSetConstants")) : nullptr;
     const auto set_tag = sl ? reinterpret_cast<SetTag>(GetProcAddress(sl, "slSetTagForFrame")) : nullptr;
     if (g_case != "generic" && (!set_constants || !set_tag)) { std::printf("SKIP: sl.interposer.dll is missing\n"); return false; }
-    if (!GetModuleHandleW(L"FrameWarp.addon64")) { std::printf("the add-on is not loaded\n"); return false; }
+    if (!GetModuleHandleW(L"LARR.addon64")) { std::printf("the add-on is not loaded\n"); return false; }
     struct Kept { std::uint32_t frame = 0; std::int64_t read = 0, presented = 0; double yaw = 0, pitch = 0; int slot = -1; UINT look = 0; bench::Refresh e{}; } kept[kFrames];
     Cam before = camera(0, 0, 0, g.w, g.h);
     const bool find = run.load == 0;
@@ -914,7 +914,7 @@ int main(int argc, char** argv) {
     const HMONITOR monitor = MonitorFromPoint(g_at, MONITOR_DEFAULTTONULL);
     if (!monitor || !GetMonitorInfoW(monitor, &on) || (elsewhere && (on.dwFlags & MONITORINFOF_PRIMARY))) { std::printf("no other display at %ld,%ld: not run\n", g_at.x, g_at.y); return 3; }
     const UINT w = UINT(std::min(1920L, on.rcMonitor.right - on.rcMonitor.left)), h = UINT(std::min(1080L, on.rcMonitor.bottom - on.rcMonitor.top));
-    HWND window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wc.lpszClassName, L"FrameWarp test game", WS_POPUP, g_at.x, g_at.y, int(w), int(h), nullptr, nullptr, wc.hInstance, nullptr);
+    HWND window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wc.lpszClassName, L"LARR test game", WS_POPUP, g_at.x, g_at.y, int(w), int(h), nullptr, nullptr, wc.hInstance, nullptr);
     ShowWindow(window, SW_SHOWNOACTIVATE);
     timeBeginPeriod(1);
     SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED);  // (a display that is on stays on for the run)
@@ -923,7 +923,7 @@ int main(int argc, char** argv) {
     const auto game = d3d11 ? &play<Game11> : &play<Game>;
     if (g_case == "reload") {
         ok = game(run, window, w, h, run.seconds / 2.0);
-        std::printf("the device let go at %.1f s, the add-on %s\n", since(now()), GetModuleHandleW(L"FrameWarp.addon64") ? "still in the process" : "gone");
+        std::printf("the device let go at %.1f s, the add-on %s\n", since(now()), GetModuleHandleW(L"LARR.addon64") ? "still in the process" : "gone");
     }
     ok = ok && game(run, window, w, h, run.seconds);
     std::printf("load %u, frames %u\n", run.load, run.frame - 100);

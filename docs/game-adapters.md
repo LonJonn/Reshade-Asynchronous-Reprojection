@@ -1,6 +1,6 @@
 # Game adapters
 
-FrameWarp finds what it needs by itself and checks it before using it. An adapter is for what cannot be found that
+LARR finds what it needs by itself and checks it before using it. An adapter is for what cannot be found that
 way in one engine. It only **classifies** what the game does (this draw is the weapon, the HUD starts here); the
 generic code does every copy, replay and warp. Without a matching adapter, none of its ReShade events are registered,
 so it costs other games nothing.
@@ -13,8 +13,8 @@ Each layer knows only those above it. A second Unreal 5 game should need a new l
 |---|---|---|
 | Core | no game and no engine | `src/addon`, `src/presenter`, `src/shared` |
 | Toolkit | no engine: rules and an observer that an adapter puts to use | `adapters/toolkit` |
-| Engine | one engine, given a description of the game's build | `adapters/unreal5_*`, `adapters/xray_*`, `adapters/creation*` |
-| Game | the exe's name, class names, byte signatures, marks, settings' names | `adapters/stalker2*`, `adapters/fallout4*`; for Anomaly in `adapters/xray*` |
+| Engine | one engine, given a description of the game's build | `adapters/unreal5/unreal5_*`, `adapters/xray/xray_*`, `adapters/creation/creation*` |
+| Game | the exe's name, class names, byte signatures, marks, settings' names | `adapters/unreal5/stalker2*`, `adapters/creation/fallout4*`; for Anomaly in `adapters/xray` |
 
 The core never asks for a game's executable. The adapter table in `host.cpp` is the only place that names games to it. What the core
 does differently for one game is in that adapter's **traits** (`GameTraits`), all off for any other game:
@@ -31,7 +31,7 @@ Traits go by the game alone. `Adapter=off` does not take them away, and an adapt
 | `host_logic.hpp` | Which adapter and traits the game gets, whether the adapter is trusted, which capabilities are on (no ReShade; unit-tested) |
 | `host.cpp` | The adapter table, the ReShade events turned into `AdapterEvent`, the hand-over to the producer |
 | `plane_source.hpp` | The first-person mark on Direct3D 12: copying it, measuring it, asking the adapter to judge |
-| `rtti.hpp` | Finding a C++ class's function table by its name in the exe |
+| `toolkit/rtti.hpp` | Finding a C++ class's function table by its name in the exe |
 | **Toolkit** | |
 | `toolkit/view.hpp` | A view, rotations, the turn of a view (the world's up axis is an argument: `Up::kY` or `Up::kZ`) |
 | `toolkit/aim.hpp` | `ExactGain`, `ZoomGain`, `AimTime`, `Ledger`, the pending pitch and `axis_turn`: the mouse and the aim |
@@ -44,19 +44,19 @@ Traits go by the game alone. `Adapter=off` does not take them away, and an adapt
 | `toolkit/table_hook.hpp` | Replacing one entry of a function table, and putting it back |
 | `toolkit/mouse_capture.hpp` | Whether the engine holds the mouse, from `Evidence` the adapter may give |
 | **Unreal 5** | |
-| `unreal5_engine.hpp` | `Description`, finding the engine by it, reading its view and its components' places |
-| `unreal5_view.*` | The live side: the probe, the exact view and mouse, the view turn |
+| `unreal5/unreal5_engine.hpp` | `Description`, finding the engine by it, reading its view and its components' places |
+| `unreal5/unreal5_view.*` | The live side: the probe, the exact view and mouse, the view turn |
 | **S.T.A.L.K.E.R. 2** | |
-| `stalker2.*` | What it offers, the hands' mark with its evidence, its traits |
-| `stalker2_build.hpp` | The `Description` of its Unreal 5.5.4 build |
+| `unreal5/stalker2.*` | What it offers, the hands' mark with its evidence, its traits |
+| `unreal5/stalker2_build.hpp` | The `Description` of its Unreal 5.5.4 build |
 | **Creation Engine (Fallout 4)** | |
-| `creation.*` | HUD and hands from the draws |
-| `creation_engine.hpp`, `creation_view.*` | Finding the engine; its camera, mouse and view turn |
-| `fallout4.*`, `fallout4_build.hpp` | The game's part and the `Description` of 1.11.240 |
+| `creation/creation.*` | HUD and hands from the draws |
+| `creation/creation_engine.hpp`, `creation/creation_view.*` | Finding the engine; its camera, mouse and view turn |
+| `creation/fallout4.*`, `creation/fallout4_build.hpp` | The game's part and the `Description` of 1.11.240 |
 | **X-Ray (Anomaly)** | |
-| `xray.*` | The adapter: the worked example |
-| `xray_input.*` | Its mouse hook (DirectInput 8), and that as evidence for the mouse observer |
-| `xray_view.*`, `xray_view_math.hpp`, `xray_view_layout.hpp` | Its view turn: hooks on engine virtual functions |
+| `xray/xray.*` | The adapter: the worked example |
+| `xray/xray_input.*` | Its mouse hook (DirectInput 8), and that as evidence for the mouse observer |
+| `xray/xray_view.*`, `xray_view_math.hpp`, `xray_view_layout.hpp` | Its view turn: hooks on engine virtual functions |
 
 ## What needs an adapter, and why
 
@@ -89,7 +89,7 @@ fitted mouse gain, and the warp itself.
 
 What the first two and the view turn are for: [viewmodel mask and predictive view](viewmodel-mask-and-predicted-camera.md).
 
-Each can be switched off in `[FrameWarp]`: `AdapterHud=0`, `AdapterFirstPerson=0`, `AdapterInputFeed=0`, `AdapterViewTurn=0`,
+Each can be switched off in `[LARR]`: `AdapterHud=0`, `AdapterFirstPerson=0`, `AdapterInputFeed=0`, `AdapterViewTurn=0`,
 `AdapterForegroundMouse=0`, `AdapterDirectCamera=0`. The panel's *Adapter* tab has the same switches. They work while the game runs, except
 that what was off at the start comes on after a restart.
 `Adapter=off` disables adapters; `Adapter=<id>` forces one on a game it does not match.
@@ -194,7 +194,7 @@ In a menu, a loading screen or a fixed-camera cutscene the picture must not be t
 - **The adapter**, where its engine tells: `input_feed::set_game_play` with `kPlayOn` or `kPlayNot`. Its word always stands.
 - **The presenter itself** otherwise (`kPlayUnknown`, E065, `presenter/detect/play_judge.hpp`): the mouse went at least 40 counts sideways and the
   camera has neither turned nor moved 0.15 s and 4 images later. The first image whose camera turns or moves ends it.
-  `HoldMenus=0` in `[FrameWarp]` switches it off.
+  `HoldMenus=0` in `[LARR]` switches it off.
 
 What only an adapter can tell: a hidden world whose camera **does follow the mouse** behind an opaque menu (S.T.A.L.K.E.R. 2's main menu and
 first loading screen). To the camera and the mouse that is play. Nor does the presenter tell a menu over a world that goes on moving, or a
@@ -213,7 +213,7 @@ version lays out the view or the scene differently, the live checks keep the tur
 
 Turn on "Record detailed diagnostics" (*Advanced > Recording*) and press Ctrl+Shift+D in game, or
 use "Capture in 5 seconds" below it, which presses it for you while you play.
-`FrameWarp\logs\ui_probe_<n>.txt` lists the frame's draws in order: render targets and sizes, viewport depth ranges,
+`LARR\logs\ui_probe_<n>.txt` lists the frame's draws in order: render targets and sizes, viewport depth ranges,
 depth test and write, pixel shader hashes, copies, clears and where the upscaler ran. Take captures with and without
 a weapon out, with the upscaler on and off, and in a menu. From them, find:
 
@@ -222,23 +222,23 @@ a weapon out, with the upscaler on and off, and in a menu. From them, find:
 - **Order:** whether a full-resolution weapon draw exists. The viewmodel mask only takes draws at the back buffer's
   size.
 
-**The hands' mark, Direct3D 12 (E067).** Many engines write some value only on the hands and weapon. FrameWarp does not look for it by
+**The hands' mark, Direct3D 12 (E067).** Many engines write some value only on the hands and weapon. LARR does not look for it by
 itself: a wrong mask is worse than none, and one game's evidence is no rule. A tool proposes it from captures.
 
-1. In `[FrameWarp]` of `ReShade.ini` set `HandsMarkProbe=1`, turn on "Record detailed diagnostics" and restart the game. The probe works in any
-   Direct3D 12 game whose DLSS or FSR FrameWarp sees. It only reads, but it listens to every draw: set it back to 0 afterwards. It
+1. In `[LARR]` of `ReShade.ini` set `HandsMarkProbe=1`, turn on "Record detailed diagnostics" and restart the game. The probe works in any
+   Direct3D 12 game whose DLSS or FSR LARR sees. It only reads, but it listens to every draw: set it back to 0 afterwards. It
    has not been tried in a game with Direct3D 12's enhanced barriers; if the game crashes on the press, that is the first suspect.
 2. Press Ctrl+Shift+D (or take timed captures) once per shot, always **while turning**, and in at least one in a fast turn:
    - each kind of weapon and tool, aimed and not, and a knife or bare hands (three shots at least);
    - one with nothing in the hands and no hands in view;
    - one with somebody walking in view, one beside a pickup or door, one looking down at your own legs.
-3. Run `python tools/analysis/hands_mark_search.py FrameWarp\captures\fp_probe_1.fwp FrameWarp\captures\fp_probe_2.fwp ...` (needs numpy). It is not told what
+3. Run `python tools/analysis/hands_mark_search.py LARR\captures\fp_probe_1.fwp LARR\captures\fp_probe_2.fwp ...` (needs numpy). It is not told what
    the shots show: it goes by which pixels stay put while the scenery moves.
 
 Reading the result:
 
 - **PROPOSED**: the value was on what the camera carries, and on nothing else, in every shot. `AdapterFirstPersonSignal=` is the signal as text;
-  put it into the adapter's `PlaneSignal` (or `[FrameWarp]`, if the adapter reads that setting). Without an adapter it does nothing.
+  put it into the adapter's `PlaneSignal` (or `[LARR]`, if the adapter reads that setting). Without an adapter it does nothing.
   What the shots do not rule out is listed below it. Judge it with `FirstPersonPlane`, which drops a mark that fails in play.
 - **no proposal**: with the reason. "Fits in two frames" asks for a faster turn. "Nothing the game writes ..." can mean that the game has no such
   mark, that a cockpit or your legs turned along without it, or that the probe did not catch the plane.

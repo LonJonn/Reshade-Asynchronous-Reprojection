@@ -28,7 +28,7 @@ constexpr std::uint32_t kVersion = 1;
 // A judgement older than this is not used (the adapter judges every ~100 ms, on a thread below normal priority).
 constexpr double kFreshSeconds = 0.5;
 
-inline std::wstring map_name(DWORD pid) { return L"Local\\FrameWarpGameInput_" + std::to_wstring(pid); }
+inline std::wstring map_name(DWORD pid) { return L"Local\\LARRGameInput_" + std::to_wstring(pid); }
 
 // The adapter's verdict (State::capture).
 enum Capture : LONG {

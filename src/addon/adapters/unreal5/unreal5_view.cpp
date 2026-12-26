@@ -41,7 +41,7 @@ double milliseconds(std::int64_t ticks) {
 std::atomic<const Description*> g_game{nullptr};  // (start's)
 void say(reshade::log::level level, const char* format, ...) {
     char text[900];
-    const int n = std::snprintf(text, sizeof text, "FrameWarp: %s probe - ", g_game.load()->name);
+    const int n = std::snprintf(text, sizeof text, "LARR: %s probe - ", g_game.load()->name);
     va_list args;
     va_start(args, format);
     std::vsnprintf(text + n, sizeof text - n, format, args);
@@ -748,7 +748,7 @@ std::wstring logs_directory() {
     wchar_t path[MAX_PATH]{};
     GetModuleFileNameW(self, path, MAX_PATH);
     const std::wstring dir = path;
-    return dir.substr(0, dir.find_last_of(L"\\/")) + L"\\FrameWarp\\logs\\";
+    return dir.substr(0, dir.find_last_of(L"\\/")) + L"\\LARR\\logs\\";
 }
 
 const char* find(Probe& p, std::string& why) {

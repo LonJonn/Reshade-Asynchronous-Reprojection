@@ -1,6 +1,6 @@
 // E028 (development, opt-in): the add-on's cost on the game's threads - see game_cost.hpp.
 //
-// Files (FrameWarp\logs, written by this file's own thread only, every window - FW_GAME_COST_MS, default 250 ms):
+// Files (LARR\logs, written by this file's own thread only, every window - FW_GAME_COST_MS, default 250 ms):
 //   game_cost.json          the mode, window, QPC frequency, the calibration (what one Scope costs) and the category table
 //   game_cost_windows.csv   one row per window: QPC span, whether it was timed, the settings at its end (and whether they changed
 //                           within it), presents, Present's wall time (present event to finish_present) and the frame intervals

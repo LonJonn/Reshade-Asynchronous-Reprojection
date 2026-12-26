@@ -51,7 +51,7 @@ void default_settings(Settings& s) {
     s.fps_counter_scale = 1;  // (1 .. 4 times its size)
     s.ui_scale = 1.0f;        // (the panel, 1 .. 4 times)
     s.latency_counter = 0;    // (the latency rows under the frame counter: off by default, user 2026-11-14)
-    s.reshade_on_output = 1;  // the game's ReShade effects on XPAR's picture (user 2026-11-12: on every path, the HUD-less picture's too - at their cost each refresh)
+    s.reshade_on_output = 1;  // the game's ReShade effects on LARR's picture (user 2026-11-12: on every path, the HUD-less picture's too - at their cost each refresh)
     s.hud_from_scene = 2;  // HUD from the upscaler's output + camera-motion check (learned HUD without an upscaler output)
     s.auto_prediction = 6;  // Balanced
     s.manual_gain_x = s.manual_gain_y = 0.0f; s.manual_delay_ms = 0.0f;
@@ -388,7 +388,7 @@ void Producer::time_report(ID3D12CommandQueue* queue) {
     const std::uint32_t presents_now = static_cast<std::uint32_t>(shared_->presents_total);
     const std::uint32_t presents = std::max<std::uint32_t>(presents_now - ts_presents_seen_, ts_presents_);
     ts_presents_seen_ = presents_now;
-    int n = std::snprintf(text, sizeof(text), "XPAR: the add-on's GPU work in the game's frames, ms per present (%u presents, %u with a frame):", presents, ts_presents_);
+    int n = std::snprintf(text, sizeof(text), "LARR: the add-on's GPU work in the game's frames, ms per present (%u presents, %u with a frame):", presents, ts_presents_);
     double total = 0;
     for (int k = 0; k < kTCount; ++k) {
         const double ms = double(ts_ticks_[k]) * 1000.0 / double(frequency) / double(presents);

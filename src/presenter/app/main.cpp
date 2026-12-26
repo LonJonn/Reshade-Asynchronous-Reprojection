@@ -1,4 +1,4 @@
-// FrameWarpPresenter: presents the game's latest frame at display rate, reprojected with NVIDIA
+// LARRPresenter: presents the game's latest frame at display rate, reprojected with NVIDIA
 // Latewarp to the camera predicted from raw mouse input and the game's own camera history.
 #include "presenter/app/loop_state.hpp"
 
@@ -24,7 +24,7 @@ void wr(FILE* f, const char* format, ...) {
 }
 
 // Detailed diagnostics (Settings::record_diagnostics, opt-in - 2026-11-10, user: a shipped build debugs nothing and writes no
-// file unless the option is on; [FrameWarp] DiagnosticsOn=1 turns it on in the test games): presenter.log and every log line,
+// file unless the option is on; [LARR] DiagnosticsOn=1 turns it on in the test games): presenter.log and every log line,
 // and the work done only for them, only while on. The log is opened the first time they are switched on (the add-on hands the
 // option over at launch, FW_DIAG, so a run started with it on logs from its first line); the previous run's logs moved aside then.
 std::atomic<bool> g_diag{false};
@@ -45,8 +45,8 @@ void set_diagnostics(bool on) {
         g_app.log = _wfsopen((g_app.data_dir / L"logs" / L"presenter.log").c_str(), L"w", _SH_DENYNO);
         g_diag.store(true);
         LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
-        logf("FrameWarp presenter " FW_VERSION ", qpc frequency %lld", fq.QuadPart);
-        if (g_app.data_dir != g_app.base_dir) logf("the FrameWarp folder is read-only: logs and calibration are kept in %ls", g_app.data_dir.c_str());
+        logf("LARR presenter " FW_VERSION ", qpc frequency %lld", fq.QuadPart);
+        if (g_app.data_dir != g_app.base_dir) logf("the LARR folder is read-only: logs and calibration are kept in %ls", g_app.data_dir.c_str());
         return;
     }
     g_diag.store(on);
@@ -179,7 +179,7 @@ void record_hooks(const Shared& sh, double now) {
 }
 
 // Detailed diagnostics switched on/off, and the game-side timeline dumped while they are on (also while
-// FrameWarp steps aside for the game's frame generation).
+// LARR steps aside for the game's frame generation).
 void record_timeline(Shared& sh, const Settings& settings) {
     if ((settings.record_diagnostics != 0) != g_recording.load()) {
         if (settings.record_diagnostics) { set_diagnostics(true); open_recordings(); logf("detailed diagnostics: recording to the logs folder"); }
@@ -389,7 +389,7 @@ void LoopState::run() {
     sh.presenter.reshade_state = fx_state;
     {
         const auto env_on = [](const wchar_t* name) { wchar_t v[4]{}; return GetEnvironmentVariableW(name, v, 4) && v[0] == L'1'; };
-        if (env_on(L"FW_TESTBENCH")) { g_bench.on = true; logf("test bench on: every refresh handed to the XPAR test game's scorer (development: TestBench)"); }
+        if (env_on(L"FW_TESTBENCH")) { g_bench.on = true; logf("test bench on: every refresh handed to the LARR test game's scorer (development: TestBench)"); }
     }
     vram.init(sh.adapter);
     vram.poll(now_seconds(), "start");
@@ -421,9 +421,9 @@ void LoopState::run() {
             vram.poll(now_seconds(), "a retry");
         guard_was_enabled = settings.enabled != 0;
         vram.poll(now_seconds(), nullptr, memory_guard.level > 0 || memory_guard.retrying(now_seconds()));
-        // (not inside the game: the budget there is the game's and XPAR's together, and the game's own streaming answers to
+        // (not inside the game: the budget there is the game's and LARR's together, and the game's own streaming answers to
         // it - Cyberpunk 2077 at 4K, 2026-10-27: stepped aside at 98%, then the game alone used 7.1-7.5 GB of a 6.9 GB budget
-        // and XPAR never came back; stepping aside only made room the game took. Pressure is still logged - see VramMonitor)
+        // and LARR never came back; stepping aside only made room the game took. Pressure is still logged - see VramMonitor)
         const fw::GuardReading reading{vram.last_poll, vram.own_mb, vram.budget_mb, VramMonitor::who()};
         if (memory_guard.update(reading, now_seconds())) {
             if (memory_guard.level >= 1) renderer.release_reticle_layers();
@@ -610,10 +610,10 @@ void LoopState::run() {
         if (settings.fps_counter && settings.latency_counter) latency_rows.update(now_seconds());
         {
             // (FT: the game's frame time, from the same half-second figure as the GAME row - user 2026-11-18: the whole input to
-            // screen latency shown before read as what XPAR adds)
+            // screen latency shown before read as what LARR adds)
             const float game_fps = sh.presenter.source_fps;
             renderer.set_latency_rows(settings.latency_counter != 0, game_fps >= 1.0f, game_fps >= 1.0f ? 1000.0f / game_fps : 0.0f,
-                                      latency_rows.known, latency_rows.xpar);
+                                      latency_rows.known, latency_rows.larr);
         }
         const bool as_is = !warped && !settings.overlay_debug && !settings.show_mask && has_frames && !g_rec.busy &&
                            !renderer.fps_counter_dirty();
@@ -738,7 +738,7 @@ void follow_game_window() {
     POINT origin{0, 0};
     bool show = alive && !IsIconic(game) && g_app.shared->settings.enabled && GetClientRect(game, &rc) && ClientToScreen(game, &origin);
     const HWND fg = GetForegroundWindow();
-    // (TestBench - only the XPAR test game has it: shown with the game behind other windows too, from the start - a bench runs in
+    // (TestBench - only the LARR test game has it: shown with the game behind other windows too, from the start - a bench runs in
     // the background, and a game started by a background batch never gets the focus; click-through and never activated as always)
     show = show && (fg == game || fg == g_app.overlay || g_bench.on);
     g_app.visible = show;
@@ -758,7 +758,7 @@ void take_mouse(std::int64_t q, long dx, long dy, int source);
 std::mutex g_mouse_mutex;  // (the one writer of the pose's mouse and PredictFeed::raw: the arbiter's emit and the test bench, under it)
 // (TestBench: the test game's scripted mouse moves, from the bench header - see shared/test_bench.hpp; not from Windows)
 void bench_input_thread() {
-    const std::wstring base = L"Local\\XPAR_Bench_" + std::to_wstring(g_app.pid);
+    const std::wstring base = L"Local\\LARR_Bench_" + std::to_wstring(g_app.pid);
     HANDLE signal = CreateEventW(nullptr, FALSE, FALSE, (base + L"_input").c_str());
     HANDLE map = nullptr;
     const bench::Header* h = nullptr;
@@ -1035,16 +1035,16 @@ static int presenter_main(HINSTANCE instance, DWORD pid, const std::filesystem::
         else {
             wchar_t local[MAX_PATH]{};
             if (GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH))
-                g_app.data_dir = std::filesystem::path(local) / L"FrameWarp" / g_app.base_dir.parent_path().filename();
+                g_app.data_dir = std::filesystem::path(local) / L"LARR" / g_app.base_dir.parent_path().filename();
             std::filesystem::create_directories(g_app.data_dir, ec);
         }
     }
     g_files.start();
     { wchar_t v[4]{}; if (GetEnvironmentVariableW(L"FW_DIAG", v, 4) && v[0] == L'1') set_diagnostics(true); }  // (see set_diagnostics)
-    if (!g_app.pid) { logf("usage: FrameWarpPresenter --pid <game pid>"); return 1; }
+    if (!g_app.pid) { logf("usage: LARRPresenter --pid <game pid>"); return 1; }
 
     // One presenter per game.
-    const std::wstring mutex_name = L"Local\\FrameWarpPresenter_" + std::to_wstring(g_app.pid);
+    const std::wstring mutex_name = L"Local\\LARRPresenter_" + std::to_wstring(g_app.pid);
     HANDLE single = CreateMutexW(nullptr, TRUE, mutex_name.c_str());
     if (single && GetLastError() == ERROR_ALREADY_EXISTS) { logf("presenter already running"); g_files.stop(); return 0; }
 
@@ -1082,13 +1082,13 @@ static int presenter_main(HINSTANCE instance, DWORD pid, const std::filesystem::
     // top-left part of the frame, enlarged.
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     WNDCLASSW wc{};
-    wc.lpfnWndProc = window_proc; wc.hInstance = instance; wc.lpszClassName = L"FrameWarpOverlay";
+    wc.lpfnWndProc = window_proc; wc.hInstance = instance; wc.lpszClassName = L"LARROverlay";
     wc.hCursor = nullptr;
     RegisterClassW(&wc);
     // Click-through, never activated, no redirection surface (content comes from DirectComposition).
     g_app.overlay = CreateWindowExW(WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW |
                                         WS_EX_NOREDIRECTIONBITMAP,
-                                    wc.lpszClassName, L"FrameWarp", WS_POPUP, 0, 0, 16, 16, nullptr, nullptr, instance, nullptr);
+                                    wc.lpszClassName, L"LARR", WS_POPUP, 0, 0, 16, 16, nullptr, nullptr, instance, nullptr);
     SetLayeredWindowAttributes(g_app.overlay, 0, 255, LWA_ALPHA);
     // (not inside the game: raw input is one registration per process and usage - ours would take the game's mouse; there
     // a helper process reads it - see MouseRing)

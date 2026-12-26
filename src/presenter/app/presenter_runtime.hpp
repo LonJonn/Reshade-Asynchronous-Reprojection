@@ -67,7 +67,7 @@ struct App {
     double display_checked = 0;
     PoseModel model;
     std::filesystem::path base_dir, profile_path;
-    std::filesystem::path data_dir;  // logs, calibration, captures: base_dir, or %LOCALAPPDATA%\FrameWarp\<game folder> when that is read-only
+    std::filesystem::path data_dir;  // logs, calibration, captures: base_dir, or %LOCALAPPDATA%\LARR\<game folder> when that is read-only
     FILE* log = nullptr;
     // Analysis logs (all times are raw QPC ticks, same clock in both processes).
     FILE* csv_events = nullptr;   // game-side timeline
@@ -87,7 +87,7 @@ extern App& g_app;
 
 void logf(const char* format, ...);
 
-// Development (dev key TestBench=1 -> FW_TESTBENCH; src/shared/test_bench.hpp; the test game is not in this repository): every refresh handed to the XPAR
+// Development (dev key TestBench=1 -> FW_TESTBENCH; src/shared/test_bench.hpp; the test game is not in this repository): every refresh handed to the LARR
 // test game's scorer - the picture presented (a copy of the back buffer into a ring of shared textures, made in finish_frame) and
 // what it was drawn from. Off: nothing of it runs.
 struct BenchDoor {
@@ -119,7 +119,7 @@ struct BenchDoor {
     }
     bool ensure(DWORD pid, Renderer& r) {
         if (!h) {
-            const std::wstring name = L"Local\\XPAR_Bench_" + std::to_wstring(pid);
+            const std::wstring name = L"Local\\LARR_Bench_" + std::to_wstring(pid);
             mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(bench::Header), name.c_str());
             if (!mapping) { on = false; return false; }
             h = static_cast<bench::Header*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(bench::Header)));
@@ -141,7 +141,7 @@ struct BenchDoor {
             d.Format = f; d.SampleDesc.Count = 1; d.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;  // (or a Direct3D 11 game cannot open it)
             if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_SHARED, &d, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&tex[i]))) ||
                 FAILED(device->CreateSharedHandle(tex[i].Get(), nullptr, GENERIC_ALL,
-                                                  (L"Local\\XPAR_Bench_" + std::to_wstring(pid) + L"_tex" + std::to_wstring(i)).c_str(), &tex_handle[i]))) {
+                                                  (L"Local\\LARR_Bench_" + std::to_wstring(pid) + L"_tex" + std::to_wstring(i)).c_str(), &tex_handle[i]))) {
                 logf("test bench: shared texture %d failed", i);
                 tex[0].Reset();
                 return false;
@@ -149,7 +149,7 @@ struct BenchDoor {
         }
         if (!fence) {
             if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fence))) ||
-                FAILED(device->CreateSharedHandle(fence.Get(), nullptr, GENERIC_ALL, (L"Local\\XPAR_Bench_" + std::to_wstring(pid) + L"_fence").c_str(), &fence_handle))) {
+                FAILED(device->CreateSharedHandle(fence.Get(), nullptr, GENERIC_ALL, (L"Local\\LARR_Bench_" + std::to_wstring(pid) + L"_fence").c_str(), &fence_handle))) {
                 logf("test bench: shared fence failed");
                 tex[0].Reset();
                 return false;
@@ -195,7 +195,7 @@ bool game_in_foreground();  // (the game's window is the foreground window - wit
 // (Renderer::record_frame); a collector thread at a low priority takes them into memory as they finish - nothing is
 // written while the game runs the clip (compressing and writing alongside, at the presenter's high priority, took the
 // game's CPU: Armored Core VI at 9 fps) - and once the clip ends, writes them out at the lowest priority, uncompressed
-// (XPRESS saved 17%), to %LOCALAPPDATA%\FrameWarp\recordings\<game exe>\seq_N. A clip ends when the key is pressed
+// (XPRESS saved 17%), to %LOCALAPPDATA%\LARR\recordings\<game exe>\seq_N. A clip ends when the key is pressed
 // again, after kRecMaxSeconds, or when kRecMaxBytes are held (~27 MB a frame: ~4 s at 50 fps).
 struct SequenceRecorder {
     static constexpr double kRecMaxSeconds = 10.0;

@@ -107,7 +107,7 @@ int main() {
         const auto root = std::filesystem::temp_directory_path() / L"fw_e033_layout_test";
         std::error_code ec;
         std::filesystem::remove_all(root, ec);
-        const auto pres_dir = root / L"Games" / L"Anomaly" / L"bin" / L"FrameWarp";
+        const auto pres_dir = root / L"Games" / L"Anomaly" / L"bin" / L"LARR";
         const auto dir_310_7 = root / L"Data" / L"dependencies" / L"latewarp" / L"310.7";
         std::filesystem::create_directories(pres_dir, ec);
         std::filesystem::create_directories(dir_310_7, ec);
@@ -119,7 +119,7 @@ int main() {
         }
         const auto found = find_permanent_latewarp_310_7_dir(pres_dir);
         EXPECT(!found.empty() && std::filesystem::equivalent(found, dir_310_7, ec),
-               "find_permanent_latewarp_310_7_dir resolves Lab 310.7 from Games/Anomaly/bin/FrameWarp");
+               "find_permanent_latewarp_310_7_dir resolves Lab 310.7 from Games/Anomaly/bin/LARR");
 
         LatewarpModuleInfo shadowed_info{};
         shadowed_info.loaded = true;
@@ -141,7 +141,7 @@ int main() {
         const auto root = std::filesystem::temp_directory_path() / L"fw_e038_choice_test";
         std::error_code ec;
         std::filesystem::remove_all(root, ec);
-        const auto pres_dir = root / L"Games" / L"Anomaly" / L"bin" / L"FrameWarp";
+        const auto pres_dir = root / L"Games" / L"Anomaly" / L"bin" / L"LARR";
         const auto perm_dir = root / L"Data" / L"dependencies" / L"latewarp" / L"310.7";
         const auto env_dir = root / L"elsewhere";
         for (const auto& d : {pres_dir, perm_dir, env_dir}) std::filesystem::create_directories(d, ec);
@@ -279,7 +279,7 @@ int main() {
         const auto root = std::filesystem::temp_directory_path() / L"fw_e035_submit_test";
         std::error_code ec;
         std::filesystem::remove_all(root, ec);
-        const auto pres_dir = root / L"FrameWarp";
+        const auto pres_dir = root / L"LARR";
         const auto dir_310_7 = root / L"310.7";
         std::filesystem::create_directories(pres_dir, ec);
         std::filesystem::create_directories(dir_310_7, ec);

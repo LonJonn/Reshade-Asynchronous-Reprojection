@@ -225,7 +225,7 @@ public:
         vc::set_device(g_.device.Get());
         WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"FwWarpBench";
         RegisterClassW(&wc);
-        window_ = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"FrameWarp bench", WS_POPUP, 0, 0, int(w), int(h), nullptr, nullptr, wc.hInstance, nullptr);
+        window_ = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"LARR bench", WS_POPUP, 0, 0, int(w), int(h), nullptr, nullptr, wc.hInstance, nullptr);
         need(window_ && producer_.attach(g_.device.Get()), "the producer");
         producer_.set_swapchain(window_, w, h, DXGI_FORMAT_R10G10B10A2_UNORM, 0);
         Shared& sh = *producer_.shared();

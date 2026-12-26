@@ -61,7 +61,7 @@ std::uint32_t take(MatrixCandidate* out, std::uint32_t capacity, Shared* shared,
         if (verdict != g_verdict) {
             g_verdict = verdict;
             char text[160];
-            std::snprintf(text, sizeof text, "FrameWarp: direct camera - the presenter's verdict: %s",
+            std::snprintf(text, sizeof text, "LARR: direct camera - the presenter's verdict: %s",
                           verdict == kDirectProven ? "proven" : verdict == kDirectRejected ? "rejected (the camera search and fit meanwhile)" : "being checked");
             diag_log(reshade::log::level::info, text);
         }
@@ -75,7 +75,7 @@ std::uint32_t take(MatrixCandidate* out, std::uint32_t capacity, Shared* shared,
     if (now - window > 10000) { window = now; lines = 0; }
     if ((t.reason != reason_before || t.pause_search != paused_before) && ++lines <= 20) {  // (at most 20 lines in 10 s: a loading screen flips it every frame)
         char text[200];
-        std::snprintf(text, sizeof text, "FrameWarp: direct camera - %s%s", t.reason == kOk ? "sent with the frame" : "none: ",
+        std::snprintf(text, sizeof text, "LARR: direct camera - %s%s", t.reason == kOk ? "sent with the frame" : "none: ",
                       t.reason == kOk ? (t.pause_search ? ", the camera search sits out the next frame" : ", the camera search runs") : reason_text(t.reason));
         diag_log(reshade::log::level::info, text);
     }

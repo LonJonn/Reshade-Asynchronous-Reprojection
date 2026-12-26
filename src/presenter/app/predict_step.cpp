@@ -12,7 +12,7 @@ void LoopState::configure_pose(const Settings& settings) {
     ps.prediction = 0;  // (7: none - see predict_camera_time)
     // 5 and 6 start from half a game frame, or a quarter when the game sends no HUD layers - the HUD/weapon mask
     // misses some pixels (semi-transparent HUD), and a shorter warp moves them less. A whole game frame
-    // when XPAR estimates the motion from the picture itself (no DLSS or FSR): its camera cannot be
+    // when LARR estimates the motion from the picture itself (no DLSS or FSR): its camera cannot be
     // carried ahead of the newest frame as well (RE2: raw mouse input, ~100 mouse events a second to go
     // by), and showing the moment between the last two frames instead held the view on the camera
     // (slow wander in a replay: 11 px with a quarter, 3 px with a whole frame).
@@ -159,7 +159,7 @@ Prediction LoopState::predict_target_camera(const Settings& settings, double now
             now_ahead = std::clamp(now_ahead + std::clamp(allowed - now_ahead, -1.5e-3, turning ? 0.25e-3 : 0.0), oldest, ahead);
         if (now_ahead != 0) p = predict(t_camera + now_ahead);
     } else if (settings.auto_prediction == 7) {
-        // XPAR adds no latency: the turn shown as of the present less the game's own latency - the median the XPAR row
+        // LARR adds no latency: the turn shown as of the present less the game's own latency - the median the LARR row
         // under the frame counter counts against (LatencyRows), which then reads 0. Not ahead of the game's latency (5,
         // camera as of now), not behind it (the fractions; 6 in turns), whatever the frame time does: in a turn the view
         // runs past the newest frame by its age (the edge fill covers what that uncovers), and past a late frame it runs on

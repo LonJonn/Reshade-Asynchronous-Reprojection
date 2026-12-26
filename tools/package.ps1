@@ -1,10 +1,10 @@
-# Builds the release package: dist\FrameWarp-<version>\ and dist\FrameWarp-<version>.zip.
+# Builds the release package: dist\LARR-<version>\ and dist\LARR-<version>.zip.
 #   powershell -ExecutionPolicy Bypass -File tools\package.ps1
 # nvngx_latewarp.dll (NVIDIA Reflex 2 Frame Warp, version 310.7) is required at runtime, not redistributable,
 # and never bundled in the package; users supply it when running install.ps1 / install.bat.
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$version = [regex]::Match((Get-Content -Raw (Join-Path $root "CMakeLists.txt")), 'project\(FrameWarp VERSION ([0-9.]+)').Groups[1].Value
+$version = [regex]::Match((Get-Content -Raw (Join-Path $root "CMakeLists.txt")), 'project\(LARR VERSION ([0-9.]+)').Groups[1].Value
 if (-not $version) { throw "Version not found in CMakeLists.txt" }
 
 $env:FW_RELEASE = "1"  # (the panel says the version alone: cmake\build_id.cmake)
@@ -14,14 +14,14 @@ ctest --test-dir (Join-Path $root "build") -C Release --output-on-failure
 if ($LASTEXITCODE) { throw "Tests failed" }
 
 $build = Join-Path $root "build\Release"
-$name = "FrameWarp-$version"
+$name = "LARR-$version"
 $dist = Join-Path $root "dist"
 $out = Join-Path $dist $name
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $out, "$out.zip"
-New-Item -ItemType Directory -Force (Join-Path $out "FrameWarp") | Out-Null
-Copy-Item (Join-Path $build "FrameWarp.addon64") $out
-Copy-Item (Join-Path $build "FrameWarp\FrameWarpPresenter.exe") (Join-Path $out "FrameWarp")
-Copy-Item (Join-Path $root "shaders\XPAR.addonfx") $out
+New-Item -ItemType Directory -Force (Join-Path $out "LARR") | Out-Null
+Copy-Item (Join-Path $build "LARR.addon64") $out
+Copy-Item (Join-Path $build "LARR\LARRPresenter.exe") (Join-Path $out "LARR")
+Copy-Item (Join-Path $root "shaders\LARR.addonfx") $out
 Copy-Item (Join-Path $root "tools\install.ps1") $out
 Copy-Item (Join-Path $root "tools\release\install.bat") $out
 Copy-Item (Join-Path $root "tools\release\uninstall.bat") $out

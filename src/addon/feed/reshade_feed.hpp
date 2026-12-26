@@ -3,8 +3,8 @@
 #include <reshade_api.hpp>
 
 namespace fw {
-// Games without DLSS or FSR (D3D12): depth from ReShade's depth buffer, through XPAR.addonfx (an effect the
-// add-on enables itself; its one output is the depth as XPAR wants it). Published as the frame's depth,
+// Games without DLSS or FSR (D3D12): depth from ReShade's depth buffer, through LARR.addonfx (an effect the
+// add-on enables itself; its one output is the depth as LARR wants it). Published as the frame's depth,
 // without motion vectors and with a camera to estimate: the presenter estimates the motion from the
 // picture (Renderer::estimate_motion) and the camera from that. Only while nothing else gives depth and
 // motion vectors: a frame an upscaler gives them (a DLSS or FSR call, Streamline depth) ends the feed
@@ -16,5 +16,5 @@ void on_reshade_finish_effects(reshade::api::effect_runtime* runtime, reshade::a
 void on_reshade_reloaded_effects(reshade::api::effect_runtime* runtime);
 // For the panel: what the feed is doing, or what it is missing ("" while the game's own data is used).
 const char* reshade_feed_status();
-inline constexpr const char* kXparEffect = "XPAR.addonfx";  // (XPAR's effect file)
+inline constexpr const char* kLarrEffect = "LARR.addonfx";  // (LARR's effect file)
 }

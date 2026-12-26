@@ -293,7 +293,7 @@ bool place_of(device* dev, descriptor_table table, uint32_t binding, uint32_t ar
         if (mine != offset) {
             if (base.state.exchange(-1) == 0) {
                 char text[400];
-                std::snprintf(text, sizeof(text), "XPAR: camera search: Direct3D 12 heap %llx, a base left to ReShade: table %llx binding %u + %u at %u by ReShade, %u by us; base %llx, %llu descriptors of %llu bytes",
+                std::snprintf(text, sizeof(text), "LARR: camera search: Direct3D 12 heap %llx, a base left to ReShade: table %llx binding %u + %u at %u by ReShade, %u by us; base %llx, %llu descriptors of %llu bytes",
                               static_cast<unsigned long long>(k.handle), static_cast<unsigned long long>(table.handle), binding, array_offset, offset, mine, static_cast<unsigned long long>(base.value),
                               static_cast<unsigned long long>(k.count), static_cast<unsigned long long>(k.step));
                 fw::diag_log(reshade::log::level::warning, text);
@@ -827,7 +827,7 @@ std::uint32_t take(MatrixCandidate* out, std::uint32_t capacity, const volatile 
         char text[1400];
         std::size_t readable = 0;
         for (const auto& [handle, m] : g_mapped) readable += m.data ? 1 : 0;
-        std::snprintf(text, sizeof(text), "XPAR: camera search: this frame %llu KB in %llu ranges, %zu matrices, %zu under their slots, %zu from %u places held; of 300 frames %u searched whole, the budget spent on %u; searched from read %u of %u; buffers known %zu, readable %zu",
+        std::snprintf(text, sizeof(text), "LARR: camera search: this frame %llu KB in %llu ranges, %zu matrices, %zu under their slots, %zu from %u places held; of 300 frames %u searched whole, the budget spent on %u; searched from read %u of %u; buffers known %zu, readable %zu",
                       static_cast<unsigned long long>(g_bytes / 1024), static_cast<unsigned long long>(g_ranges), g_found.size(), g_raw.size(), g_held_found.size(), g_held_count.load(),
                       g_search_frames, g_spent_frames, g_window, g_reads_last, g_mapped.size(), readable);
         g_search_frames = g_spent_frames = 0;
@@ -836,7 +836,7 @@ std::uint32_t take(MatrixCandidate* out, std::uint32_t capacity, const volatile 
             std::size_t mapped_now = 0, buffers_readable = 0;
             for (const auto& [handle, m] : vk::g_memory) mapped_now += m.data ? 1 : 0;
             for (const auto& [handle, b] : vk::g_buffers) { const auto at = g_mapped.find(handle); buffers_readable += at != g_mapped.end() && at->second.data ? 1 : 0; }
-            std::snprintf(text, sizeof(text), "XPAR: camera search (Vulkan): hooks%s; memory mapped now %zu of %zu known, buffers bound %zu, readable %zu; since the last line: maps %llu, unmaps %llu, frees %llu, binds %llu, dynamic offsets %llu",
+            std::snprintf(text, sizeof(text), "LARR: camera search (Vulkan): hooks%s; memory mapped now %zu of %zu known, buffers bound %zu, readable %zu; since the last line: maps %llu, unmaps %llu, frees %llu, binds %llu, dynamic offsets %llu",
                           vk::g_hooked.c_str(), mapped_now, vk::g_memory.size(), vk::g_buffers.size(), buffers_readable, static_cast<unsigned long long>(vk::g_maps.exchange(0)),
                           static_cast<unsigned long long>(vk::g_unmaps.exchange(0)), static_cast<unsigned long long>(vk::g_frees.exchange(0)), static_cast<unsigned long long>(vk::g_binds.exchange(0)),
                           static_cast<unsigned long long>(vk::g_dynamic.exchange(0)));

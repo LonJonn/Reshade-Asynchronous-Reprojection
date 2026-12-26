@@ -153,7 +153,7 @@ ContextState& context_state(std::uint64_t native) {
 std::string config(const std::string& key) {
     char value[64]{};
     size_t size = sizeof(value);
-    if (!reshade::get_config_value(nullptr, "FrameWarp", key.c_str(), value, &size)) return {};
+    if (!reshade::get_config_value(nullptr, "LARR", key.c_str(), value, &size)) return {};
     return value;
 }
 
@@ -186,7 +186,7 @@ void log_health() {
                      : now == Health::kDetached ? "contradicted by the game - let go for this run"
                                                 : "being checked again before use";
     char text[200];
-    std::snprintf(text, sizeof(text), "FrameWarp: game adapter %s HUD %s", g_core.name() ? g_core.name() : "?", what);
+    std::snprintf(text, sizeof(text), "LARR: game adapter %s HUD %s", g_core.name() ? g_core.name() : "?", what);
     diag_log(now == Health::kDetached ? reshade::log::level::warning : reshade::log::level::info, text);
 }
 
@@ -215,7 +215,7 @@ bool dispatch(AdapterEvent& event, ContextState* context = nullptr) {
             input_feed::set_view_allowed(false);
             direct_camera::set_allowed(false);
             char text[160];
-            std::snprintf(text, sizeof(text), "FrameWarp: the game adapter %s faulted - let go for this run, FrameWarp carries on without it",
+            std::snprintf(text, sizeof(text), "LARR: the game adapter %s faulted - let go for this run, LARR carries on without it",
                           g_core.name() ? g_core.name() : "?");
             diag_log(reshade::log::level::warning, text);
             g_logged_health = Health::kDetached;
@@ -260,7 +260,7 @@ bool run_locked(const std::function<void()>& call) {
     if (guarded([](void* f) { (*static_cast<const std::function<void()>*>(f))(); }, const_cast<std::function<void()>*>(&call))) return true;
     g_core.detach();
     g_logged_health = Health::kDetached;
-    diag_log(reshade::log::level::warning, "FrameWarp: the game adapter faulted judging its first-person plane - let go for this run");
+    diag_log(reshade::log::level::warning, "LARR: the game adapter faulted judging its first-person plane - let go for this run");
     return false;
 }
 // (kTarget only: registered with such a signal alone. The producer's own copies of a tag: not the game's)
@@ -394,7 +394,7 @@ void viewmodel_present(command_queue* queue, swapchain* chain) {
         std::lock_guard lock(g_mutex);
         if (!g_vm_wanted || !g_vm_wanted()) why_not = "off";
         else if (!(g_core.offered() & kCapFirstPerson)) why_not = "the game adapter does not tell first-person draws";
-        else if (!(g_core.enabled() & kCapFirstPerson)) why_not = "switched off ([FrameWarp] AdapterFirstPerson=0)";
+        else if (!(g_core.enabled() & kCapFirstPerson)) why_not = "switched off ([LARR] AdapterFirstPerson=0)";
         else if (g_core.first_health() == Health::kDetached) why_not = "first-person detection disabled for this run";
         else if (!g_core.first_person_depth(lo, hi)) why_not = "the game adapter is still being checked";
     }
@@ -409,10 +409,10 @@ void viewmodel_present(command_queue* queue, swapchain* chain) {
         const viewmodel_cover::Stats st = viewmodel_cover::stats();
         char text[300];
         if (in_use)
-            std::snprintf(text, sizeof(text), "FrameWarp: viewmodel mask - coverage handed over: %u draw(s) again at %ux%u, %ux samples, GPU %.3f ms (p95 %.3f)",
+            std::snprintf(text, sizeof(text), "LARR: viewmodel mask - coverage handed over: %u draw(s) again at %ux%u, %ux samples, GPU %.3f ms (p95 %.3f)",
                           st.draws, st.width, st.height, st.samples, st.gpu_ms_med, st.gpu_ms_p95);
         else
-            std::snprintf(text, sizeof(text), "FrameWarp: viewmodel mask - no coverage: %s (%u first-person draw(s) at another size)", st.reason, st.skipped);
+            std::snprintf(text, sizeof(text), "LARR: viewmodel mask - no coverage: %s (%u first-person draw(s) at another size)", st.reason, st.skipped);
         diag_log(reshade::log::level::info, text);
         was_in_use = in_use;
         logged_at = now;
@@ -443,7 +443,7 @@ void plane_present(command_queue* queue) {
         note = g_core.first_person_note();
     }
     char text[500];
-    std::snprintf(text, sizeof(text), "FrameWarp: viewmodel mask (Direct3D 12) - %s; signal %s; planes taken %u at %ux%u, coverages %u at %ux%u; GPU copy %.3f, measure %.3f, cover %.3f ms%s%s%s%s",
+    std::snprintf(text, sizeof(text), "LARR: viewmodel mask (Direct3D 12) - %s; signal %s; planes taken %u at %ux%u, coverages %u at %ux%u; GPU copy %.3f, measure %.3f, cover %.3f ms%s%s%s%s",
                   in_use ? "coverage handed over" : "no coverage", health_name(health), st.taken, st.plane_w, st.plane_h, st.covered, st.width, st.height,
                   st.take_ms, st.measure_ms, st.cover_ms, *st.reason ? "; last: " : "", st.reason, note.empty() ? "" : "; ", note.c_str());
     diag_log(reshade::log::level::info, text);
@@ -452,7 +452,7 @@ void plane_present(command_queue* queue) {
 }
 void log_hook(const Hook& hook, const char* what, const char* done, const char* more = "") {
     char text[200];
-    std::snprintf(text, sizeof(text), "FrameWarp: %s %s%s%s%s", what, hook.error ? "not " : "", done, hook.error ? ": " : more, hook.error ? hook.error : "");
+    std::snprintf(text, sizeof(text), "LARR: %s %s%s%s%s", what, hook.error ? "not " : "", done, hook.error ? ": " : more, hook.error ? hook.error : "");
     diag_log(hook.error ? reshade::log::level::warning : reshade::log::level::info, text);
 }
 // The first explicit request installs the hooks. They verify the device
@@ -498,7 +498,7 @@ void foreground_mouse_present() {
         remove();
         hook = {};  // (put in again when it is given again)
         hook.error = "given up with the game adapter";
-        diag_log(reshade::log::level::info, "FrameWarp: foreground mouse - observer removed (the game adapter no longer gives it)");
+        diag_log(reshade::log::level::info, "LARR: foreground mouse - observer removed (the game adapter no longer gives it)");
     }
 }
 
@@ -682,11 +682,11 @@ void init(HudSink hud_sink, ViewmodelWanted viewmodel_wanted, ViewmodelSink view
     if (g_plane_signal.source != PlaneSignal::kNone) g_plane = std::make_unique<PlaneSource>(g_core, run_locked, g_vm_wanted);
     char text[200];
     if (g_core.active())
-        std::snprintf(text, sizeof(text), "FrameWarp: game adapter %s (capabilities 0x%x, switched on 0x%x; draw events %s) - checking it before use",
+        std::snprintf(text, sizeof(text), "LARR: game adapter %s (capabilities 0x%x, switched on 0x%x; draw events %s) - checking it before use",
                       g_core.name(), g_core.offered(), g_core.enabled(),
                       g_draw_events ? "on" : "not needed");
     else
-        std::snprintf(text, sizeof(text), "FrameWarp: no game adapter for this game - nothing registered for one");
+        std::snprintf(text, sizeof(text), "LARR: no game adapter for this game - nothing registered for one");
     diag_log(reshade::log::level::info, text);
     if (g_core.active() && g_core.descriptor() && g_core.descriptor()->start_probe) g_core.descriptor()->start_probe();
 }
@@ -744,8 +744,8 @@ bool hud_aside() {
     static bool said = false;
     static int changes = 0;
     if (now != said && ++changes <= 40)
-        diag_log(reshade::log::level::info, now ? "FrameWarp: game adapter gives the HUD - generic HUD discovery stands aside, HUD learning paused"
-                                                : "FrameWarp: game adapter no longer gives the HUD - generic HUD discovery runs, HUD learning as set");
+        diag_log(reshade::log::level::info, now ? "LARR: game adapter gives the HUD - generic HUD discovery stands aside, HUD learning paused"
+                                                : "LARR: game adapter no longer gives the HUD - generic HUD discovery runs, HUD learning as set");
     said = now;
     return now;
 }
@@ -787,14 +787,14 @@ bool set_off(std::uint32_t off) {
         on = g_core.enabled();
     }
     char text[120];
-    std::snprintf(text, sizeof(text), "FrameWarp: game adapter switched in the panel - on now: 0x%x", on);
+    std::snprintf(text, sizeof(text), "LARR: game adapter switched in the panel - on now: 0x%x", on);
     diag_log(reshade::log::level::info, text);
     return true;
 }
 
 void reset_switches() {
     auto reset = [](const std::string& key, const char* value) {
-        if (!config(key).empty()) reshade::set_config_value(nullptr, "FrameWarp", key.c_str(), value);
+        if (!config(key).empty()) reshade::set_config_value(nullptr, "LARR", key.c_str(), value);
     };
     reset("Adapter", "auto");
     for (int bit = 0; bit < kCapabilityCount; ++bit) reset(std::string("Adapter") + capability_name(bit), "1");

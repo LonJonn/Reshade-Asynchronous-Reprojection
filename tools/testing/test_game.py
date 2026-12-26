@@ -1,4 +1,4 @@
-"""The whole of FrameWarp without a person (E084): a made-up game under the real ReShade and add-on, with the real presenter and its
+"""The whole of LARR without a person (E084): a made-up game under the real ReShade and add-on, with the real presenter and its
 overlay, turned by a scripted mouse (Windows' own mouse is never touched), then judged by what they recorded.
 
   python -I tools/testing/test_game.py [--case plain resize reload bars generic killed second splash switches window cycles] [--build build/Release] [--api d3d12 d3d11] [--seconds n] [--load n] [--keep folder] [--display virtual|main]
@@ -117,29 +117,29 @@ def events_of(args, case): return sorted(EVENTS.get(case, []) + [(float(t), what
 
 def run(args, case, folder):
     build = Path(args.build).resolve()
-    (folder / "FrameWarp").mkdir(parents=True)
-    copies = [(SOURCE / "build/test_game/Release/FrameWarpTestGame.exe", "FrameWarpTestGame.exe"), (args.reshade, "dxgi.dll"),
-              (SOURCE / "build/exit_harness/Release/sl.interposer.dll", "sl.interposer.dll"), (build / "FrameWarp.addon64", "FrameWarp.addon64"),
-              (build / "FrameWarp/FrameWarpPresenter.exe", "FrameWarp/FrameWarpPresenter.exe"), (args.latewarp, "FrameWarp/nvngx_latewarp.dll")]
+    (folder / "LARR").mkdir(parents=True)
+    copies = [(SOURCE / "build/test_game/Release/LARRTestGame.exe", "LARRTestGame.exe"), (args.reshade, "dxgi.dll"),
+              (SOURCE / "build/exit_harness/Release/sl.interposer.dll", "sl.interposer.dll"), (build / "LARR.addon64", "LARR.addon64"),
+              (build / "LARR/LARRPresenter.exe", "LARR/LARRPresenter.exe"), (args.latewarp, "LARR/nvngx_latewarp.dll")]
     for source, name in copies:
         if not Path(source).exists():
             print(f"cannot run: {source} is missing"); return None
         shutil.copyfile(source, folder / name)
-    shaders = next((p for p in (build / "reshade-shaders/Shaders/XPAR.addonfx", build.parent.parent / "shaders/XPAR.addonfx") if p.exists()), None)
+    shaders = next((p for p in (build / "reshade-shaders/Shaders/LARR.addonfx", build.parent.parent / "shaders/LARR.addonfx") if p.exists()), None)
     (folder / "reshade-shaders/Shaders").mkdir(parents=True)
-    if shaders: shutil.copyfile(shaders, folder / "reshade-shaders/Shaders/XPAR.addonfx")
+    if shaders: shutil.copyfile(shaders, folder / "reshade-shaders/Shaders/LARR.addonfx")
     include = Path(args.reshade).parent / "reshade-shaders/Shaders/ReShade.fxh"
     if case == "generic" and include.exists(): shutil.copyfile(include, folder / "reshade-shaders/Shaders/ReShade.fxh")  # (else no effect at all: ReShade draws nothing)
     # (FrameCap, "prevent GPU queueing", off unless asked for: it tries again now and then, which moves the game's own delay by a frame in
     # mid-run, which no one delay fits)
-    addon = (folder / "FrameWarp.addon64").read_bytes()  # (settings count only under the mark of the build that saved them: see addon_build)
+    addon = (folder / "LARR.addon64").read_bytes()  # (settings count only under the mark of the build that saved them: see addon_build)
     version = re.search(rb"\0(\d+\.\d+\.\d+)\0", addon)[1].decode()
     stamp = int.from_bytes(addon[(pe := int.from_bytes(addon[60:64], "little")) + 8:pe + 12], "little")
     settings = [f"SettingsVersion={version}+{stamp:08x}"] + ([] if any(s.startswith("FrameCap=") for s in args.set) else ["FrameCap=0"]) + args.set
     (folder / "ReShade.ini").write_text("[GENERAL]\nEffectSearchPaths=.\\reshade-shaders\\Shaders\\**\nTextureSearchPaths=\n[OVERLAY]\nTutorialProgress=4\n"
-                                        "[FrameWarp]\nTestBench=1\nDiagnosticsOn=1\nRecordDiagnostics=1\n" + "".join(s + "\n" for s in settings))
-    command = [str(folder / "FrameWarpTestGame.exe"), str(args.seconds), f"case={case}"] + ([f"load={args.load}"] if args.load else []) + [f"api={args.api}"] + ([f"x={args.at_xy[0]}", f"y={args.at_xy[1]}"] if args.at_xy else []) + args.game + [f"at={t:.3f}:{what}" for t, what in events_of(args, case)]
-    presenter, seen = folder / "FrameWarp/FrameWarpPresenter.exe", {}
+                                        "[LARR]\nTestBench=1\nDiagnosticsOn=1\nRecordDiagnostics=1\n" + "".join(s + "\n" for s in settings))
+    command = [str(folder / "LARRTestGame.exe"), str(args.seconds), f"case={case}"] + ([f"load={args.load}"] if args.load else []) + [f"api={args.api}"] + ([f"x={args.at_xy[0]}", f"y={args.at_xy[1]}"] if args.at_xy else []) + args.game + [f"at={t:.3f}:{what}" for t, what in events_of(args, case)]
+    presenter, seen = folder / "LARR/LARRPresenter.exe", {}
     began, watch, seconds = time.time(), Watch(), args.seconds or LENGTH.get(case, 15)
     command[1] = str(seconds)
     with open(folder / "game.log", "w") as log:
@@ -182,7 +182,7 @@ def grown(folder, first, last):
 
 
 def judge(folder, case, seconds, res):
-    logs, checks, notes = folder / "FrameWarp/logs", [], []
+    logs, checks, notes = folder / "LARR/logs", [], []
     def check(name, ok, text): checks.append((name, None if ok is None else bool(ok), text))  # (None: not judged)
     said = (folder / "game.log").read_text(errors="replace")
     m = re.search(r"qpc (\d+) from (\d+)", said)
@@ -371,7 +371,7 @@ def main():
     p.add_argument("--reshade", default=root / "Games/Anomaly/bin/dxgi.dll"); p.add_argument("--latewarp", default=root / "Data/dependencies/latewarp/310.7/nvngx_latewarp.dll")
     p.add_argument("--game", action="append", default=[], help="passed to the game: look=1 saves pictures, lists=<n> how it submits its load")
     p.add_argument("--at", action="append", default=[], metavar="seconds:what", help="something to happen, as in EVENTS")
-    p.add_argument("--set", action="append", default=[], metavar="Key=value", help="a [FrameWarp] setting of ReShade.ini"); p.add_argument("--keep", help="keep the recordings in this new folder")
+    p.add_argument("--set", action="append", default=[], metavar="Key=value", help="a [LARR] setting of ReShade.ini"); p.add_argument("--keep", help="keep the recordings in this new folder")
     p.add_argument("--display", default="virtual", choices=["virtual", "main"]); p.add_argument("--hz", type=int, default=120, help="the virtual display's rate: the nearest it has")
     args, args.at_xy = p.parse_args(), None
     if args.display == "main": return cases(args)

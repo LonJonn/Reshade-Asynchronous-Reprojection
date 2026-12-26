@@ -136,7 +136,7 @@ static void one_way_is_not_enough() {
     EXPECT(!search.decide().found, "a drift taken for motion");
 }
 
-// Motion that reaches XPAR a frame late follows the turn of the frame before: told, and not taken (the picture's own motion is better).
+// Motion that reaches LARR a frame late follows the turn of the frame before: told, and not taken (the picture's own motion is better).
 static void late_motion_is_told_and_found() {
     MotionSearch search;
     Scene scene;

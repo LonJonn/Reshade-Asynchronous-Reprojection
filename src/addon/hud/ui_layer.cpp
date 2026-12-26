@@ -256,7 +256,7 @@ void on_barrier(command_list* cmd, uint32_t count, const resource* resources, co
         if (!g_vk_hudless_logged) {
             g_vk_hudless_logged = true;
             char text[192];
-            std::snprintf(text, sizeof(text), "XPAR: the game draws its HUD onto the back buffer after finishing it with compute shaders (%ux%u, format %u) - "
+            std::snprintf(text, sizeof(text), "LARR: the game draws its HUD onto the back buffer after finishing it with compute shaders (%ux%u, format %u) - "
                           "a HUD-less copy taken before", d.texture.width, d.texture.height, static_cast<unsigned>(d.texture.format));
             fw::diag_log(reshade::log::level::info, text);
         }
@@ -314,7 +314,7 @@ bool pick(device* dev, command_list* cmd, const char* at, std::uint64_t& layer, 
     if (layer != g_logged) {
         g_logged = layer;
         char text[224];
-        std::snprintf(text, sizeof(text), "XPAR: the game's HUD layer found (%ux%u, format %u, state 0x%x%s%s, at %s) - taken as the frame's UI layer",
+        std::snprintf(text, sizeof(text), "LARR: the game's HUD layer found (%ux%u, format %u, state 0x%x%s%s, at %s) - taken as the frame's UI layer",
                       g_width, g_height, static_cast<unsigned>(dev->get_resource_desc(resource{layer}).texture.format), state,
                       with_depth ? ", drawn with depth" : "", g_inverted.count(layer) ? ", cleared to opaque black: alpha inverted" : "", at);
         fw::diag_log(reshade::log::level::info, text);
@@ -398,7 +398,7 @@ void target(command_list* cmd, resource_view first, bool depth) {
                     if (g_logged_finals < 4) {  // (each final picture's first copy, a few)
                         ++g_logged_finals;
                         char text[160];
-                        std::snprintf(text, sizeof(text), "XPAR: the game draws its HUD onto its final picture (%ux%u, format %u, state 0x%x) - a HUD-less copy taken before",
+                        std::snprintf(text, sizeof(text), "LARR: the game draws its HUD onto its final picture (%ux%u, format %u, state 0x%x) - a HUD-less copy taken before",
                                       g_width, g_height, static_cast<unsigned>(dev->get_resource_desc(r).texture.format), hstate);
                         fw::diag_log(reshade::log::level::info, text);
                     }
@@ -428,7 +428,7 @@ void target(command_list* cmd, resource_view first, bool depth) {
         if ((!is_back_buffer(r.handle) && !final_unarmed) || !g_order || g_taken) return;
         if (final_unarmed && !g_final_unarmed_logged) {
             g_final_unarmed_logged = true;
-            fw::diag_log(reshade::log::level::info, "XPAR: the final draw goes into a final picture copied onto the back buffer - taken as the frame's end");
+            fw::diag_log(reshade::log::level::info, "LARR: the final draw goes into a final picture copied onto the back buffer - taken as the frame's end");
         }
     }
     // The final draw (a back buffer bound as the render target - or a final picture drawn whole).
@@ -585,7 +585,7 @@ bool drawn_final_d3d11(command_list* cmd) {
         }
         if (!g_logged_final11) {
             g_logged_final11 = true;
-            std::string text = "XPAR: the final draw (Direct3D 11) reads:";
+            std::string text = "LARR: the final draw (Direct3D 11) reads:";
             device* dev = cmd->get_device();
             for (UINT i = 0; i < D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT; ++i) {
                 if (!read[i] || !dev) continue;
@@ -605,7 +605,7 @@ bool drawn_final_d3d11(command_list* cmd) {
         if (layer != g_logged) {
             g_logged = layer;
             char text[200];
-            std::snprintf(text, sizeof(text), "XPAR: the game's HUD layer found (Direct3D 11: %ux%u, format %u%s, read by the final draw) - taken as the frame's UI layer",
+            std::snprintf(text, sizeof(text), "LARR: the game's HUD layer found (Direct3D 11: %ux%u, format %u%s, read by the final draw) - taken as the frame's UI layer",
                           g_width, g_height, static_cast<unsigned>(cmd->get_device()->get_resource_desc(resource{layer}).texture.format),
                           g_with_depth.count(layer) ? ", drawn with depth" : "");
             fw::diag_log(reshade::log::level::info, text);
@@ -651,7 +651,7 @@ void drawn_back_buffer(command_list* cmd) {
             if (!g_bb_seen) {
                 g_bb_seen = true;
                 fw::diag_log(reshade::log::level::info,
-                                      "XPAR: the game draws its HUD straight onto the back buffer after the picture - a HUD-less copy taken before it");
+                                      "LARR: the game draws its HUD straight onto the back buffer after the picture - a HUD-less copy taken before it");
             }
         }
     }
@@ -695,7 +695,7 @@ void drawn(command_list* cmd) {
             if (act == fw::fourth::Act::Take) {
                 if (!g_bb11_logged) {
                     g_bb11_logged = true;
-                    fw::diag_log(reshade::log::level::info, "XPAR: the game draws its HUD straight onto the back buffer after the picture (Direct3D 11) - a HUD-less copy taken before it");
+                    fw::diag_log(reshade::log::level::info, "LARR: the game draws its HUD straight onto the back buffer after the picture (Direct3D 11) - a HUD-less copy taken before it");
                 }
                 g_take_before(bb, 0, cmd->get_native());  // (the copy, before this draw)
                 g_take_before(bb, 2, cmd->get_native());  // (confirmed: it is the picture on the screen)
@@ -722,7 +722,7 @@ void drawn(command_list* cmd) {
                 if (picture != g_logged_before) {
                     g_logged_before = picture;
                     fw::diag_log(reshade::log::level::info,
-                                          "XPAR: the game draws its HUD into its picture after the post-processing (Direct3D 11) - a copy taken before it");
+                                          "LARR: the game draws its HUD into its picture after the post-processing (Direct3D 11) - a copy taken before it");
                 }
             } else {
                 // (the picture the HUD went into reaching the screen with no HUD drawn into it since its post-processing:
@@ -838,7 +838,7 @@ void on_present(swapchain* chain, bool adapter_gives_hud, std::uint32_t inner_w,
     case Aside::Change::kEnter:
         g_aside.store(true, std::memory_order_relaxed);
         if (g_aside_gate.entered <= 20)
-            fw::diag_log(reshade::log::level::info, "XPAR: HUD discovery (Direct3D 11) stands aside - the game adapter gives the HUD");
+            fw::diag_log(reshade::log::level::info, "LARR: HUD discovery (Direct3D 11) stands aside - the game adapter gives the HUD");
         break;
     case Aside::Change::kLeave:
         g_aside.store(false, std::memory_order_relaxed);
@@ -846,7 +846,7 @@ void on_present(swapchain* chain, bool adapter_gives_hud, std::uint32_t inner_w,
         start_over();
         g_end_pending = false; g_triggered = false;
         if (g_aside_gate.left <= 20)
-            fw::diag_log(reshade::log::level::info, "XPAR: HUD discovery (Direct3D 11) resumes - the game adapter no longer gives the HUD");
+            fw::diag_log(reshade::log::level::info, "LARR: HUD discovery (Direct3D 11) resumes - the game adapter no longer gives the HUD");
         break;
     case Aside::Change::kNone: break;
     }

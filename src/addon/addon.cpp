@@ -1,5 +1,5 @@
-// FrameWarp ReShade add-on: captures Streamline camera/depth/HUD-less/UI data and the backbuffer
-// into shared slots, launches FrameWarpPresenter, and exposes settings/status in the ReShade overlay.
+// LARR ReShade add-on: captures Streamline camera/depth/HUD-less/UI data and the backbuffer
+// into shared slots, launches LARRPresenter, and exposes settings/status in the ReShade overlay.
 #define ImTextureID ImU64
 #include <imgui.h>
 #include "addon/support/event_list.hpp"
@@ -171,8 +171,8 @@ void launch_presenter() {
         if (!refused && GetTickCount64() - g_explorer_tick < 10000) return;
         g_explorer_tick = 0;
         g_explorer_failed = true;
-        if (g_producer) g_producer->log_line(refused ? "FrameWarp: Explorer did not start the presenter - started by the game instead"
-                                                     : "FrameWarp: the presenter started through Explorer did not come up - started by the game instead");
+        if (g_producer) g_producer->log_line(refused ? "LARR: Explorer did not start the presenter - started by the game instead"
+                                                     : "LARR: the presenter started through Explorer did not come up - started by the game instead");
     }
     g_presenter_launched = true;
     // Next to the add-on first. Some games (e.g. RE9's launcher) copy the DLLs from the game folder into a
@@ -181,12 +181,12 @@ void launch_presenter() {
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     std::wstring exe_dir = exe;
     exe_dir = exe_dir.substr(0, exe_dir.find_last_of(L"\\/"));
-    const std::wstring candidates[] = {g_presenter_path, exe_dir + L"\\FrameWarp\\FrameWarpPresenter.exe"};
+    const std::wstring candidates[] = {g_presenter_path, exe_dir + L"\\LARR\\LARRPresenter.exe"};
     const std::wstring args = L" --pid " + std::to_wstring(GetCurrentProcessId());
-    // ([FrameWarp] TestBench=1, development: every refresh handed to the test game's scorer - src/shared/test_bench.hpp)
+    // ([LARR] TestBench=1, development: every refresh handed to the test game's scorer - src/shared/test_bench.hpp)
     char bench[4] = {};
     size_t bench_size = sizeof(bench);
-    const bool test_bench = reshade::get_config_value(nullptr, "FrameWarp", "TestBench", bench, &bench_size) && bench[0] == '1';
+    const bool test_bench = reshade::get_config_value(nullptr, "LARR", "TestBench", bench, &bench_size) && bench[0] == '1';
     SetEnvironmentVariableW(L"FW_TESTBENCH", test_bench ? L"1" : nullptr);
     // (detailed diagnostics on at launch: the presenter's log from its first line - see its set_diagnostics)
     SetEnvironmentVariableW(L"FW_DIAG", g_producer && g_producer->shared() && g_producer->shared()->settings.record_diagnostics ? L"1" : nullptr);
@@ -238,7 +238,7 @@ bool presenter_running() {
     return false;
 }
 
-// More settings remembered per game (ReShade.ini, [FrameWarp]), as they are set in the panel: written when they
+// More settings remembered per game (ReShade.ini, [LARR]), as they are set in the panel: written when they
 // change, read when the game starts, back to the defaults after an update (as the options above). Not
 // remembered: Enabled and the comparison/debug switches (Show original, Debug strip,
 // Show the mask) - those never stick.
@@ -290,7 +290,7 @@ void write_persisted(const Persisted& p, double v) {
     char text[32];
     if (p.u) std::snprintf(text, sizeof(text), "%u", static_cast<unsigned>(v));
     else std::snprintf(text, sizeof(text), "%.9g", v);
-    reshade::set_config_value(nullptr, "FrameWarp", p.key, static_cast<const char*>(text));
+    reshade::set_config_value(nullptr, "LARR", p.key, static_cast<const char*>(text));
 }
 // The settings with keys of their own in ReShade.ini (read where the add-on starts, written by the panel), and their
 // defaults. GameCameraCheck is no setting: what the presenter found out about the game's own camera.
@@ -304,7 +304,7 @@ void load_persisted(fw::Settings& s, bool reset) {
         const Persisted& p = kPersisted[i];
         char text[32] = "";
         size_t size = sizeof(text);
-        if ((!reset || p.keep) && reshade::get_config_value(nullptr, "FrameWarp", p.key, text, &size) && text[0]) {
+        if ((!reset || p.keep) && reshade::get_config_value(nullptr, "LARR", p.key, text, &size) && text[0]) {
             char* end = nullptr;
             const double v = std::strtod(text, &end);
             if (end != text && std::isfinite(v)) {
@@ -335,10 +335,10 @@ void reset_all_settings(fw::Settings& s) {
         if (std::strcmp(k.key, "GameCameraCheck") == 0) continue;
         char value[8];
         std::snprintf(value, sizeof(value), "%d", k.default_value);
-        reshade::set_config_value(nullptr, "FrameWarp", k.key, static_cast<const char*>(value));
+        reshade::set_config_value(nullptr, "LARR", k.key, static_cast<const char*>(value));
     }
     fw::adapters::host::reset_switches();
-    fw::diag_log(reshade::log::level::info, "XPAR: all settings reset to the defaults (panel)");
+    fw::diag_log(reshade::log::level::info, "LARR: all settings reset to the defaults (panel)");
 }
 // Every panel frame: what changed since the last write is written.
 void save_persisted(const fw::Settings& s) {
@@ -359,7 +359,7 @@ void save_persisted(const fw::Settings& s) {
 // the process, and pass everything else through unchanged.
 bool force_borderless() {
     int value = 0;
-    reshade::get_config_value(nullptr, "FrameWarp", "ForceBorderless", value);
+    reshade::get_config_value(nullptr, "LARR", "ForceBorderless", value);
     return value != 0;
 }
 
@@ -478,7 +478,7 @@ void log_refusal() {
     const int n = ++g_refusals;
     if (n == 1 || n % 100 == 0) {
         char text[160];
-        std::snprintf(text, sizeof(text), "XPAR: exclusive fullscreen refused (%d so far): the game stays in a window and is told it is fullscreen", n);
+        std::snprintf(text, sizeof(text), "LARR: exclusive fullscreen refused (%d so far): the game stays in a window and is told it is fullscreen", n);
         fw::diag_log(reshade::log::level::info, text);
     }
 }
@@ -540,7 +540,7 @@ void attach_swapchain(swapchain* sc) {
     const auto desc = dev->get_resource_desc(sc->get_current_back_buffer());
     g_producer->set_swapchain(static_cast<HWND>(sc->get_hwnd()), desc.texture.width, desc.texture.height,
                               static_cast<DXGI_FORMAT>(desc.texture.format), to_dxgi_color_space(sc->get_color_space()));
-    fw::diag_log(reshade::log::level::info, (std::string("FrameWarp ") + fw::build_name()).c_str());
+    fw::diag_log(reshade::log::level::info, (std::string("LARR ") + fw::build_name()).c_str());
     fw::install_ngx_hooks(g_producer.get());
     if (dev->get_api() == device_api::d3d12) {  // (Streamline and FSR: D3D12 only for now)
         fw::install_streamline_hooks(g_producer.get());
@@ -548,7 +548,7 @@ void attach_swapchain(swapchain* sc) {
     }
     if (dev->get_api() == device_api::d3d12 || dev->get_api() == device_api::d3d11 || dev->get_api() == device_api::vulkan)
         fw::install_reshade_feed(g_producer.get());
-    // The settings remembered per game (ReShade.ini, [FrameWarp]). They belong to the build that saved them:
+    // The settings remembered per game (ReShade.ini, [LARR]). They belong to the build that saved them:
     // after an update - any new build, a test build of the same version too - they go back to the defaults,
     // so the improved defaults apply right after installing it. The build: the version and the add-on's own
     // link time stamp (PE header).
@@ -556,7 +556,7 @@ void attach_swapchain(swapchain* sc) {
     char saved_version[48] = "";
     size_t size = sizeof(saved_version);
     bool settings_reset = false;
-    if (!reshade::get_config_value(nullptr, "FrameWarp", "SettingsVersion", saved_version, &size) ||
+    if (!reshade::get_config_value(nullptr, "LARR", "SettingsVersion", saved_version, &size) ||
         std::strcmp(saved_version, build) != 0) {
         settings_reset = true;
         for (const auto& k : kSaved) {
@@ -564,19 +564,19 @@ void attach_swapchain(swapchain* sc) {
             if (std::strcmp(k.key, "RecordDiagnostics") == 0) continue;
             char value[8];
             std::snprintf(value, sizeof(value), "%d", k.default_value);
-            reshade::set_config_value(nullptr, "FrameWarp", k.key, static_cast<const char*>(value));
+            reshade::set_config_value(nullptr, "LARR", k.key, static_cast<const char*>(value));
         }
-        reshade::set_config_value(nullptr, "FrameWarp", "SettingsVersion", static_cast<const char*>(build));
+        reshade::set_config_value(nullptr, "LARR", "SettingsVersion", static_cast<const char*>(build));
         if (saved_version[0]) {
             char text[160];
-            std::snprintf(text, sizeof(text), "XPAR updated from %s to %s: settings reset to the defaults", saved_version, build);
+            std::snprintf(text, sizeof(text), "LARR updated from %s to %s: settings reset to the defaults", saved_version, build);
             fw::diag_log(reshade::log::level::info, text);
         }
     }
     auto saved = [&](const char* key) {
         int value = 0;
         for (const auto& k : kSaved) if (std::strcmp(k.key, key) == 0) value = k.default_value;
-        reshade::get_config_value(nullptr, "FrameWarp", key, value);
+        reshade::get_config_value(nullptr, "LARR", key, value);
         return value;
     };
     if (auto* shared = g_producer->shared()) {
@@ -584,10 +584,10 @@ void attach_swapchain(swapchain* sc) {
         shared->settings.hud_from_scene = from_scene == 2 ? 2 : (from_scene != 0 ? 1 : 0);
         shared->settings.turn_rule = saved("HoldOrbitedCharacter") != 0;
         shared->settings.near_camera_rule = saved("NearCameraRule") != 0;
-        // ([FrameWarp] DiagnosticsOn=1, development: detailed diagnostics on in every run - the test games; never in a shipped ini)
+        // ([LARR] DiagnosticsOn=1, development: detailed diagnostics on in every run - the test games; never in a shipped ini)
         char dev_diag[4] = {};
         size_t dev_diag_size = sizeof(dev_diag);
-        const bool diag_forced = reshade::get_config_value(nullptr, "FrameWarp", "DiagnosticsOn", dev_diag, &dev_diag_size) && dev_diag[0] == '1';
+        const bool diag_forced = reshade::get_config_value(nullptr, "LARR", "DiagnosticsOn", dev_diag, &dev_diag_size) && dev_diag[0] == '1';
         shared->settings.record_diagnostics = saved("RecordDiagnostics") != 0 || diag_forced;
         fw::g_diag = shared->settings.record_diagnostics != 0;  // (see diag.hpp)
         shared->settings.gpu_priority = static_cast<std::uint32_t>(std::clamp(saved("GpuPriority"), 0, 2));
@@ -608,7 +608,7 @@ void on_init_swapchain(swapchain* sc, bool) {
         g_waiting_chain = sc;
         const auto desc = sc->get_device()->get_resource_desc(sc->get_current_back_buffer());
         char text[128];
-        std::snprintf(text, sizeof(text), "XPAR: another swap chain (%ux%u): followed once it presents", desc.texture.width, desc.texture.height);
+        std::snprintf(text, sizeof(text), "LARR: another swap chain (%ux%u): followed once it presents", desc.texture.width, desc.texture.height);
         fw::diag_log(reshade::log::level::info, text);
         return;
     }
@@ -627,12 +627,12 @@ void on_destroy_swapchain(swapchain* sc, bool resize) {
 // writes where the windows are only when one of its own settings changes or the game takes its device down in an
 // orderly way - Dark Souls Remastered never does, so a panel docked by hand was loose again on every launch. So
 // before ReShade reads its window layout: the panel's saved entry gets Home's dock node, unless it has one of its
-// own; where the user pulled the panel out of the bar ([FrameWarp] PanelDocked=0, see draw_overlay) it loses it.
+// own; where the user pulled the panel out of the bar ([LARR] PanelDocked=0, see draw_overlay) it loses it.
 // The layout is the list ReShade keeps under [OVERLAY] Window: "[Window][name]" followed by that window's lines.
 void dock_panel_by_default() {
     char choice[8] = "";
     size_t choice_size = sizeof(choice);
-    const bool loose = reshade::get_config_value(nullptr, "FrameWarp", "PanelDocked", choice, &choice_size) && choice[0] == '0';
+    const bool loose = reshade::get_config_value(nullptr, "LARR", "PanelDocked", choice, &choice_size) && choice[0] == '0';
     std::vector<std::string> lines;
     size_t size = 0;
     if (reshade::get_config_value(nullptr, "OVERLAY", "Window", nullptr, &size) && size > 1) {
@@ -655,7 +655,7 @@ void dock_panel_by_default() {
         // panel was pulled out and never since) - without its dock node the panel comes up as a loose window.
         bool in_panel = false, changed = false;
         for (size_t i = 0; i < lines.size();) {
-            if (!lines[i].empty() && lines[i][0] == '[') in_panel = lines[i] == "[Window][XPAR]";
+            if (!lines[i].empty() && lines[i][0] == '[') in_panel = lines[i] == "[Window][LARR]";
             if (in_panel && lines[i].rfind("DockId=", 0) == 0) {
                 lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(i));
                 changed = true;
@@ -674,7 +674,7 @@ void dock_panel_by_default() {
         const std::string& line = lines[i];
         if (!line.empty() && line[0] == '[') {
             in_home = line == "[Window][###home]";
-            in_panel = line == "[Window][XPAR]";
+            in_panel = line == "[Window][LARR]";
         } else if (line.rfind("DockId=", 0) == 0) {
             if (in_panel) return;  // docked where the user put it
             if (in_home) dock = line.substr(0, line.find(','));  // (without Home's place in the tab order)
@@ -685,7 +685,7 @@ void dock_panel_by_default() {
     if (panel_end) {
         lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(panel_end), dock);
     } else {
-        lines.insert(lines.end(), {"[Window][XPAR]", "Collapsed=0", dock});
+        lines.insert(lines.end(), {"[Window][LARR]", "Collapsed=0", dock});
     }
     save();
 }
@@ -736,7 +736,7 @@ void on_init_device(device* dev) {
     native->AddRef();
     g_kept_devices.push_back(id);
     char text[160];
-    std::snprintf(text, sizeof(text), "FrameWarp: a second Direct3D 12 device (adapter %08lx) is kept: destroying it while shaders compile can hang the game", id.LowPart);
+    std::snprintf(text, sizeof(text), "LARR: a second Direct3D 12 device (adapter %08lx) is kept: destroying it while shaders compile can hang the game", id.LowPart);
     fw::diag_log(reshade::log::level::info, text);
 }
 
@@ -800,7 +800,7 @@ void on_execute_command_list(command_queue*, command_list* cmd) {
 void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*, uint32_t, const rect*) {
     // (a swap chain made after the followed one presents: it is the game's now - see g_waiting_chain)
     if (chain && chain == g_waiting_chain.load()) {
-        fw::diag_log(reshade::log::level::info, "XPAR: the newer swap chain presents: followed from now on");
+        fw::diag_log(reshade::log::level::info, "LARR: the newer swap chain presents: followed from now on");
         attach_swapchain(chain);
     }
     // (and one that took over and then presents no more, or is gone - a splash screen: the game goes back to the one that does.
@@ -812,7 +812,7 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
         const auto size = chain->get_device()->get_resource_desc(chain->get_current_back_buffer()).texture;
         const fw::Shared& followed = *g_producer->shared();
         if (std::uint64_t(size.width) * size.height >= std::uint64_t(followed.backbuffer_width) * followed.backbuffer_height) {
-            fw::diag_log(reshade::log::level::info, "XPAR: the swap chain followed presents no more: another one that does is followed");
+            fw::diag_log(reshade::log::level::info, "LARR: the swap chain followed presents no more: another one that does is followed");
             attach_swapchain(chain);
         }
     }
@@ -859,7 +859,7 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
                     relearn_seen = relearn;
                     fw::ui_layer::forget();
                     g_producer->forget_hud();
-                    fw::diag_log(reshade::log::level::info, "XPAR: Relearn - how the game draws its HUD forgotten, found again as on a fresh start");
+                    fw::diag_log(reshade::log::level::info, "LARR: Relearn - how the game draws its HUD forgotten, found again as on a fresh start");
                 }
             }
             // (and while a trusted game adapter gives the HUD that is used - the HUD layers on: nothing learned would be)
@@ -878,7 +878,7 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
         if (read_color_space(chain, cs) && g_producer->shared()->color_space != cs) {
             g_producer->shared()->color_space = cs;
             char text[96];
-            std::snprintf(text, sizeof(text), "XPAR: the game's colour space is now %u", cs);
+            std::snprintf(text, sizeof(text), "LARR: the game's colour space is now %u", cs);
             fw::diag_log(reshade::log::level::info, text);
         }
     }
@@ -965,7 +965,7 @@ void on_reshade_present(effect_runtime* runtime) {
     const LONG check = g_producer->shared()->game_camera_check;
     if (remembered_check >= 0 && check != remembered_check) {
         const char value[2] = {static_cast<char>('0' + std::clamp<LONG>(check, 0, 2)), 0};
-        reshade::set_config_value(nullptr, "FrameWarp", "GameCameraCheck", static_cast<const char*>(value));
+        reshade::set_config_value(nullptr, "LARR", "GameCameraCheck", static_cast<const char*>(value));
     }
     remembered_check = check;
     auto* bb = reinterpret_cast<ID3D12Resource*>(runtime->get_current_back_buffer().handle);
@@ -1005,8 +1005,8 @@ void register_callbacks() {
     fw::ui_probe::init();
     // (what this game's adapter asks of the core, whether or not it is in use)
     const fw::adapters::GameTraits traits = fw::adapters::host::game_traits();
-    int probe = 0;  // (any Direct3D 12 game, only with [FrameWarp] HandsMarkProbe=1 - nothing is registered otherwise: it listens to every
-    reshade::get_config_value(nullptr, "FrameWarp", "HandsMarkProbe", probe);  // draw and writes up to 290 MB a capture)
+    int probe = 0;  // (any Direct3D 12 game, only with [LARR] HandsMarkProbe=1 - nothing is registered otherwise: it listens to every
+    reshade::get_config_value(nullptr, "LARR", "HandsMarkProbe", probe);  // draw and writes up to 290 MB a capture)
     fw::fp_probe::init(probe == 1, g_producer.get());
     g_keep_extra_devices = traits.keeps_extra_devices;
     fw::mv_probe::init();
@@ -1056,7 +1056,7 @@ void register_callbacks() {
         });
     g_d3d12_devices = 0;  // (ReShade loads the add-on with the first device, before its init event)
     GameEvents::add();
-    reshade::register_overlay("XPAR", FW_TIMED(kOverlay, draw_overlay));
+    reshade::register_overlay("LARR", FW_TIMED(kOverlay, draw_overlay));
     // (last: registers nothing unless the game has an adapter - adapters/host.cpp; its present event then runs after the
     // add-on's own. What it says about the HUD goes where ui_layer's Direct3D 11 copies go, under the same setting)
     fw::adapters::host::init(
@@ -1081,7 +1081,7 @@ void register_callbacks() {
 void unregister_callbacks() {
     if (g_producer) g_producer->set_frame_tap(0, nullptr);
     fw::adapters::host::shutdown();
-    reshade::unregister_overlay("XPAR", FW_TIMED(kOverlay, draw_overlay));
+    reshade::unregister_overlay("LARR", FW_TIMED(kOverlay, draw_overlay));
     GameEvents::remove();
     fw::frame_cap_shutdown();
     fw::unregister_depth_choice_events();
@@ -1098,16 +1098,16 @@ void unregister_callbacks() {
 }  // namespace
 
 extern "C" {
-__declspec(dllexport) const char* NAME = "XPAR";
-__declspec(dllexport) const char* DESCRIPTION = "xPoiler's Asynchronous Reprojection: camera reprojection at the display's refresh rate, fed by DLSS or FSR data.";
+__declspec(dllexport) const char* NAME = "LARR";
+__declspec(dllexport) const char* DESCRIPTION = "LonJonn's Asynchronous Reprojection ReShade: camera reprojection at the display's refresh rate, fed by DLSS or FSR data. Based on FrameWarp by xPoiler.";
 
 __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE reshade_module) noexcept {
     if (!reshade::register_addon(addon_module, reshade_module)) {
         // ReShade does not always log why it refused: note what we can see in
-        // %LOCALAPPDATA%\FrameWarp\addon-init.log so a failure to load can be diagnosed.
+        // %LOCALAPPDATA%\LARR\addon-init.log so a failure to load can be diagnosed.
         wchar_t local[MAX_PATH]{};
         if (GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH)) {
-            const std::wstring dir = std::wstring(local) + L"\\FrameWarp";
+            const std::wstring dir = std::wstring(local) + L"\\LARR";
             CreateDirectoryW(dir.c_str(), nullptr);
             FILE* f = nullptr;
             if (_wfopen_s(&f, (dir + L"\\addon-init.log").c_str(), L"a") == 0 && f) {
@@ -1117,7 +1117,7 @@ __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE reshade_modul
                 const auto reg = reshade_module ? GetProcAddress(reshade_module, "ReShadeRegisterAddon") : nullptr;
                 using ImGuiTableFn = const void* (*)(std::uint32_t);
                 const auto imgui = reshade_module ? reinterpret_cast<ImGuiTableFn>(GetProcAddress(reshade_module, "ReShadeGetImGuiFunctionTable")) : nullptr;
-                std::fprintf(f, "FrameWarp " FW_VERSION " could not register with ReShade in %ls\n", exe);
+                std::fprintf(f, "LARR " FW_VERSION " could not register with ReShade in %ls\n", exe);
                 std::fprintf(f, "  ReShade module %p (%ls): ReShadeRegisterAddon %p, ImGui table for version %d: %p\n",
                              static_cast<void*>(reshade_module), rs, reinterpret_cast<void*>(reg), IMGUI_VERSION_NUM,
                              imgui ? imgui(IMGUI_VERSION_NUM) : nullptr);
@@ -1136,19 +1136,19 @@ __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE reshade_modul
     GetModuleFileNameW(addon_module, path, MAX_PATH);
     std::wstring dir = path;
     dir = dir.substr(0, dir.find_last_of(L"\\/"));
-    g_presenter_path = dir + L"\\FrameWarp\\FrameWarpPresenter.exe";
-    fw::install_fault_log(dir + L"\\FrameWarp\\logs");  // (faults recorded - see fault_log.cpp)
+    g_presenter_path = dir + L"\\LARR\\LARRPresenter.exe";
+    fw::install_fault_log(dir + L"\\LARR\\logs");  // (faults recorded - see fault_log.cpp)
     // (E028, development: FW_GAME_COST=1 or ab in the game's environment - the add-on's cost on the game's threads, by category,
-    // in FrameWarp\\logs\\game_cost*.csv; nothing changes without it - see game_cost.hpp)
-    fw::game_cost::start(dir + L"\\FrameWarp\\logs", [](fw::game_cost::SettingsView& v) {
+    // in LARR\\logs\\game_cost*.csv; nothing changes without it - see game_cost.hpp)
+    fw::game_cost::start(dir + L"\\LARR\\logs", [](fw::game_cost::SettingsView& v) {
         const fw::Shared* sh = g_producer ? g_producer->shared() : nullptr;
         if (!sh) return;
         const fw::Settings& s = sh->settings;
         v = {1, s.enabled, s.show_original, s.frame_cap, s.predict_camera, s.game_hud_layers, s.hud_learn,
              s.record_diagnostics, static_cast<std::uint32_t>(sh->overlay_open)};
     });
-    CreateDirectoryW((dir + L"\\FrameWarp\\profiles").c_str(), nullptr);
-    fw::hud_learn::set_profile(dir + L"\\FrameWarp\\profiles\\hud_point.txt", addon_build());
+    CreateDirectoryW((dir + L"\\LARR\\profiles").c_str(), nullptr);
+    fw::hud_learn::set_profile(dir + L"\\LARR\\profiles\\hud_point.txt", addon_build());
     if (!g_producer) {
         g_producer = std::make_unique<fw::Producer>();
         g_producer->log_line = [](const char* text) { fw::diag_log(reshade::log::level::info, text); };

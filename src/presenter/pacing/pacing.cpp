@@ -22,7 +22,7 @@ bool LoopState::wait_for_refresh(const Settings& settings, bool generation_aside
         // (the manual lead counts from 2.5 ms after a vblank, as the setting always has)
         const std::int64_t compose = settings.present_lead_auto ? 0 : static_cast<std::int64_t>(2.5e-3 * f);
         const std::int64_t now_q = qpc_now();
-        // (Pacing to the screen's own refreshes, VRR or not: XPAR's window is always composed by Windows, so a VRR
+        // (Pacing to the screen's own refreshes, VRR or not: LARR's window is always composed by Windows, so a VRR
         // screen runs at its maximum with it - a pace below that, Blur Busters' VRR rule, only repeated frames;
         // tried 2026-10-07, the TV stayed at 119 Hz with NVIDIA's windowed G-SYNC on, for the presenter as well.)
         std::int64_t v = vblank.next_after(now_q - compose + lead);  // first vblank whose deadline - lead is ahead

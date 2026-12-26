@@ -1,7 +1,7 @@
 // Fault recorder: a game that installs its own crash handler (id Tech's DOOM Eternal) closes without a word when something
 // goes wrong - no Windows error report, no dump, nothing in ReShade's log. What ends the process goes to
-// FrameWarp\logs\crash.txt, with the call stack (module + offset per frame - the add-on's resolve
-// against the build folder's FrameWarp.pdb):
+// LARR\logs\crash.txt, with the call stack (module + offset per frame - the add-on's resolve
+// against the build folder's LARR.pdb):
 //  - faults (access violations, illegal instructions, stack overruns...), seen first by a vectored handler, then passed on
 //    to whoever handles them, as before - at most 8 per run;
 //  - every other exception raised (C++ exceptions, the driver's own), one short line each - at most 32: what was going on;
@@ -73,7 +73,7 @@ bool stack(FILE* f, CONTEXT c) {
         std::fprintf(f, "  %2d %s\n", i, at);
         driver |= _strnicmp(at, "nvwgf2umx", 9) == 0;
         cache |= !driver && (_strnicmp(at, "D3DSCache", 9) == 0 || _strnicmp(at, "D3D12Core", 9) == 0);
-        ours |= !driver && (_strnicmp(at, "FrameWarp", 9) == 0 || _strnicmp(at, "dxgi.dll", 8) == 0);
+        ours |= !driver && (_strnicmp(at, "LARR", 4) == 0 || _strnicmp(at, "dxgi.dll", 8) == 0);
         DWORD64 image = 0;
         PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(c.Rip, &image, nullptr);
         if (fn) {
@@ -205,7 +205,7 @@ LONG CALLBACK on_exception(EXCEPTION_POINTERS* e) {
     std::fprintf(f, "\n");
     // (a breakpoint too: id Tech's engine stops itself with one when a check fails - DOOM Eternal - its stack shows which call)
     if ((is_fatal || r.ExceptionCode == EXCEPTION_BREAKPOINT) && stack(f, *e->ContextRecord) && is_fatal)
-        std::fprintf(f, "  => the graphics driver failed while compiling a shader (its shader cache), not FrameWarp or ReShade. If the game stays black, "
+        std::fprintf(f, "  => the graphics driver failed while compiling a shader (its shader cache), not LARR or ReShade. If the game stays black, "
                         "end it and start it again.\n");
     if (r.ExceptionCode == EXCEPTION_BREAKPOINT) { texts(f, *e->ContextRecord); modules(f); all_threads(f); }
     std::fclose(f);

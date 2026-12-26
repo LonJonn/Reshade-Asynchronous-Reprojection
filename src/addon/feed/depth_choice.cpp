@@ -98,7 +98,7 @@ constexpr double kMinScore = 0.5;   // brightness changes 1.5x stronger across t
 // scored 0.32-0.49 and was never taken, the warp had no depth); buffers unrelated to the picture score near 0 (0.00-0.08)
 constexpr double kAcceptScore = 0.25;
 
-// Reads XPAR.addonfx's probe back to the CPU (a few frames after the copy).
+// Reads LARR.addonfx's probe back to the CPU (a few frames after the copy).
 struct ProbeReader {
     ComPtr<ID3D12Resource> readback;
     ComPtr<ID3D11Texture2D> staging;  // (Direct3D 11)
@@ -301,7 +301,7 @@ bool read_probe(ProbeReader& r, std::vector<float>& px, std::uint32_t& w, std::u
     return true;
 }
 
-// Which way round the game stores its depth (depth_orientation_ready). The depth XPAR.addonfx hands over is
+// Which way round the game stores its depth (depth_orientation_ready). The depth LARR.addonfx hands over is
 // near = 1 and proportional to 1 / distance, so nearly everything in a picture - and the sky, 0 - lies
 // close to zero; the wrong way round, it all bunches up near 1. Three readings in a row decide.
 struct Orientation {
@@ -312,7 +312,7 @@ struct Orientation {
 } g_orient;
 
 // The game draws a 3D scene into its depth buffers, yet by the end of the frame (when ReShade's effects and
-// XPAR read it) every one of them is empty: the game clears or reuses them before that. ReShade's Generic
+// LARR read it) every one of them is empty: the game clears or reuses them before that. ReShade's Generic
 // Depth can keep a copy from before the clear ("Copy depth buffer before clear operations"), a setting it
 // reads when the game starts. Only on firm evidence, so that a menu, a loading screen or an intro never
 // sets it: every candidate flat, a 3D scene being drawn (the buffers bound 20 times a frame or more - a menu
@@ -340,13 +340,13 @@ void empty_depth_verdict(std::uint64_t frame) {
     reshade::get_config_value(nullptr, "DEPTH", "DepthCopyBeforeClears", copy);
     char text[260];
     if (copy >= 2) {
-        say("XPAR: the game's depth buffers still read empty with ReShade copying them before clears and full-screen draws: "
+        say("LARR: the game's depth buffers still read empty with ReShade copying them before clears and full-screen draws: "
             "the depth has to be set up by hand for this game (ReShade's Add-ons tab, Generic Depth)");
         c.empty_verdicts = -1000000;  // (said once)
         return;
     }
     reshade::set_config_value(nullptr, "DEPTH", "DepthCopyBeforeClears", copy + 1);
-    std::snprintf(text, sizeof(text), "XPAR: the game draws into its depth buffers but they read empty by the end of the frame: ReShade's "
+    std::snprintf(text, sizeof(text), "LARR: the game draws into its depth buffers but they read empty by the end of the frame: ReShade's "
                   "'Copy depth buffer before %s' switched on - restart the game once", copy == 0 ? "clear operations" : "full-screen draw calls");
     say(text);
     c.restart_needed = true;
@@ -401,7 +401,7 @@ void settle(generic_depth_data* gd, std::uint64_t frame) {
         } else if (kept_for_best && kept_w && kept_w < best->w) {
             g_scene_w = kept_w; g_scene_h = kept_h;
         }
-        std::snprintf(text, sizeof(text), "XPAR: depth buffer chosen: %ux%u, format %u (score %.2f%s, of %zu tried)", best->w, best->h,
+        std::snprintf(text, sizeof(text), "LARR: depth buffer chosen: %ux%u, format %u (score %.2f%s, of %zu tried)", best->w, best->h,
                       unsigned(best->fmt), best->sum / best->probes, best->sum / best->probes < kMinScore ? ": faint, the best there is" : "",
                       std::max(c.tried.size(), c.cand.size()));
     } else {
@@ -413,7 +413,7 @@ void settle(generic_depth_data* gd, std::uint64_t frame) {
         // and the gaps had grown to a minute by the time its game began: depth chosen a minute into the game)
         c.retry_at = frame + c.retry_after;
         if (!c.all_flat) c.retry_after = std::min<std::uint64_t>(c.retry_after * 2, 3600);
-        std::snprintf(text, sizeof(text), "XPAR: no depth buffer stands out among %zu (best score %.2f): ReShade's own choice for now", std::max(c.tried.size(), c.cand.size()),
+        std::snprintf(text, sizeof(text), "LARR: no depth buffer stands out among %zu (best score %.2f): ReShade's own choice for now", std::max(c.tried.size(), c.cand.size()),
                       best ? best->sum / best->probes : 0.0);
     }
     say(text);
@@ -426,7 +426,7 @@ void settle(generic_depth_data* gd, std::uint64_t frame) {
 // A game can draw each frame into the next of two depth buffers, the other being last frame's for its temporal passes (Enshrouded). The buffer chosen is then
 // a frame old every other frame: on half of the frames depth and motion disagreed, and the camera fit and the warp with them. Generic Depth stays on the chosen one;
 // its twin - the same size and format, bound the nearest number of times - is copied each frame into a texture of ours, as Generic Depth copies when it
-// cannot read a buffer directly, and XPAR.addonfx sees which of the two changed.
+// cannot read a buffer directly, and LARR.addonfx sees which of the two changed.
 effect_runtime* g_runtime = nullptr;
 resource g_twin_copy{0};
 resource_view g_twin_view{0};
@@ -442,8 +442,8 @@ void drop_twin(effect_runtime* runtime) {
     g_twin_gone = false;
     g_twin_of = 0;
     if (runtime) {
-        if (const auto v = runtime->find_uniform_variable(kXparEffect, "XPAR_Twin"); v.handle) runtime->set_uniform_value_bool(v, false);
-        if (g_twin_view.handle) runtime->update_texture_bindings("XPAR_TWIN_DEPTH", resource_view{0}, resource_view{0});
+        if (const auto v = runtime->find_uniform_variable(kLarrEffect, "LARR_Twin"); v.handle) runtime->set_uniform_value_bool(v, false);
+        if (g_twin_view.handle) runtime->update_texture_bindings("LARR_TWIN_DEPTH", resource_view{0}, resource_view{0});
         if (g_twin_view.handle) runtime->get_device()->destroy_resource_view(g_twin_view);
         if (g_twin_copy.handle) runtime->get_device()->destroy_resource(g_twin_copy);
     }
@@ -455,20 +455,20 @@ bool bind_twin(effect_runtime* runtime, resource res) {
     device* dev = runtime->get_device();
     drop_twin(runtime);
     resource_desc desc = dev->get_resource_desc(res);
-    if ((desc.usage & resource_usage::copy_source) == 0) { why(2, "XPAR: the second depth buffer cannot be copied (made before XPAR could ask for it): restart the game"); return false; }
+    if ((desc.usage & resource_usage::copy_source) == 0) { why(2, "LARR: the second depth buffer cannot be copied (made before LARR could ask for it): restart the game"); return false; }
     const format view_format = format_to_default_typed(desc.texture.format, 0);
     if (dev->get_api() != device_api::vulkan) desc.texture.format = format_to_typeless(desc.texture.format);
     desc.heap = memory_heap::gpu_only;
     desc.usage = resource_usage::shader_resource | resource_usage::copy_dest;
-    if (!dev->create_resource(desc, nullptr, resource_usage::shader_resource, &g_twin_copy)) { g_twin_copy = {0}; why(3, "XPAR: no texture for the second depth buffer"); return false; }
+    if (!dev->create_resource(desc, nullptr, resource_usage::shader_resource, &g_twin_copy)) { g_twin_copy = {0}; why(3, "LARR: no texture for the second depth buffer"); return false; }
     if (!dev->create_resource_view(g_twin_copy, resource_usage::shader_resource, resource_view_desc(view_format), &g_twin_view)) {
         dev->destroy_resource(g_twin_copy); g_twin_copy = {0}; g_twin_view = {0};
-        why(4, "XPAR: no view of the second depth buffer's texture");
+        why(4, "LARR: no view of the second depth buffer's texture");
         return false;
     }
     g_twin = res;
-    runtime->update_texture_bindings("XPAR_TWIN_DEPTH", g_twin_view, g_twin_view);
-    if (const auto v = runtime->find_uniform_variable(kXparEffect, "XPAR_Twin"); v.handle) runtime->set_uniform_value_bool(v, true);
+    runtime->update_texture_bindings("LARR_TWIN_DEPTH", g_twin_view, g_twin_view);
+    if (const auto v = runtime->find_uniform_variable(kLarrEffect, "LARR_Twin"); v.handle) runtime->set_uniform_value_bool(v, true);
     return true;
 }
 void on_present(command_queue*, swapchain*, const rect*, const rect*, uint32_t, const rect*) {
@@ -491,7 +491,7 @@ void on_present(command_queue*, swapchain*, const rect*, const rect*, uint32_t, 
         if (chosen == g_seen.end() || chosen->second.binds < 60) return;
         // (the one of the same size and format in use, bound the nearest number of times - no gate on how near: Enshrouded's pair was bound 111 and 105 times
         // in one session, past the twentieth asked before, and every other frame's depth was the frame before's (seq_4: 100% identical on alternate frames) -
-        // the character held and let go in turn, a shake. Which of the two to read is decided each frame by XPAR.addonfx (XPAR_PickPS): the twin only when the chosen
+        // the character held and let go in turn, a shake. Which of the two to read is decided each frame by LARR.addonfx (LARR_PickPS): the twin only when the chosen
         // one did not change and it did, so a buffer bound beside it that is not its twin is never read while the chosen one is drawn)
         std::uint64_t nearest = ~0ull, twin_binds = 0;
         for (const auto& [handle, k] : g_seen)
@@ -500,7 +500,7 @@ void on_present(command_queue*, swapchain*, const rect*, const rect*, uint32_t, 
                 if (apart < nearest) { nearest = apart; twin = k.res; twin_binds = k.binds; }
             }
         if (!twin.handle) return;
-        std::snprintf(text, sizeof(text), "XPAR: a second depth buffer like the chosen one (%ux%u, bound %llu and %llu times): both are read, the one drawn this frame used",
+        std::snprintf(text, sizeof(text), "LARR: a second depth buffer like the chosen one (%ux%u, bound %llu and %llu times): both are read, the one drawn this frame used",
                       chosen->second.w, chosen->second.h, static_cast<unsigned long long>(chosen->second.binds), static_cast<unsigned long long>(twin_binds));
     }
     // (outside the lock: binding destroys the texture before, and on_destroy takes it)
@@ -552,11 +552,11 @@ DepthChoice choose_depth_buffer(effect_runtime* runtime, command_list* cmd_list,
     if (c.disabled) return DepthChoice::kUnavailable;
     auto* gd = runtime->get_private_data<generic_depth_data>();
     if (!gd) {
-        if (!c.said_missing) { say("XPAR: ReShade's Generic Depth add-on is not active: no depth buffer to choose from"); c.said_missing = true; }
+        if (!c.said_missing) { say("LARR: ReShade's Generic Depth add-on is not active: no depth buffer to choose from"); c.said_missing = true; }
         return DepthChoice::kUnavailable;
     }
     if (bound_depth.handle && gd->selected_shader_resource.handle && bound_depth.handle != gd->selected_shader_resource.handle) {
-        say("XPAR: this ReShade's Generic Depth is not the one XPAR knows: the depth buffer is left to its own choice");
+        say("LARR: this ReShade's Generic Depth is not the one LARR knows: the depth buffer is left to its own choice");
         c.disabled = true;
         return DepthChoice::kUnavailable;
     }
@@ -596,7 +596,7 @@ DepthChoice choose_depth_buffer(effect_runtime* runtime, command_list* cmd_list,
                         fresh_smaller = true;
                 }
             if (fresh_smaller) {
-                say("XPAR: a smaller depth buffer of the chosen one's shape came into use: choosing again among both");
+                say("LARR: a smaller depth buffer of the chosen one's shape came into use: choosing again among both");
                 gd->override_depth_stencil = {0};
                 c.chosen = {0}; c.ours = false; c.retry_after = 120; c.phase = Chooser::kIdle;
                 return DepthChoice::kSettled;
@@ -605,7 +605,7 @@ DepthChoice choose_depth_buffer(effect_runtime* runtime, command_list* cmd_list,
                 if (c.chosen.handle) {
                     c.verifying = true; c.verify_copied = false; c.verify_wait = 1; c.verify_fails = 0;
                 } else {
-                    say("XPAR: another depth buffer came into use: choosing again");
+                    say("LARR: another depth buffer came into use: choosing again");
                     gd->override_depth_stencil = {0};
                     c.retry_after = 120; c.phase = Chooser::kIdle;
                     return DepthChoice::kSettled;
@@ -624,13 +624,13 @@ DepthChoice choose_depth_buffer(effect_runtime* runtime, command_list* cmd_list,
                 const DepthProbeScore s = read_probe(c.reader, px, w, h) ? score_depth_probe(px.data(), w, h) : DepthProbeScore{};
                 char text[200];
                 if (s.score >= kAcceptScore) {
-                    std::snprintf(text, sizeof(text), "XPAR: another depth buffer came into use; the chosen one still fits the picture (score %.2f)", s.score);
+                    std::snprintf(text, sizeof(text), "LARR: another depth buffer came into use; the chosen one still fits the picture (score %.2f)", s.score);
                     say(text);
                     c.verifying = false;
                 } else if (++c.verify_fails < 2) {
                     c.verify_copied = false; c.verify_wait = 30;  // (a dark or blurred moment: once more, half a second later)
                 } else {
-                    std::snprintf(text, sizeof(text), "XPAR: another depth buffer came into use and the chosen one no longer fits the picture (score %.2f): choosing again", s.score);
+                    std::snprintf(text, sizeof(text), "LARR: another depth buffer came into use and the chosen one no longer fits the picture (score %.2f): choosing again", s.score);
                     say(text);
                     c.verifying = false;
                     gd->override_depth_stencil = {0};
@@ -642,7 +642,7 @@ DepthChoice choose_depth_buffer(effect_runtime* runtime, command_list* cmd_list,
         if (c.chosen.handle) {
             // Another one ticked in ReShade's list meanwhile: the user's word stands.
             if (!c.users && gd->override_depth_stencil.handle != c.chosen.handle) {
-                say("XPAR: another depth buffer was ticked in ReShade's list: that one is used");
+                say("LARR: another depth buffer was ticked in ReShade's list: that one is used");
                 c.users = true; c.ours = false;
             }
             if (c.users) return DepthChoice::kSettled;
@@ -653,7 +653,7 @@ DepthChoice choose_depth_buffer(effect_runtime* runtime, command_list* cmd_list,
                 if (const auto it = g_seen.find(c.chosen.handle); it != g_seen.end()) last = it->second.last_frame;
             }
             if (frame > last + 120) {
-                say("XPAR: the chosen depth buffer is no longer in use: choosing again");
+                say("LARR: the chosen depth buffer is no longer in use: choosing again");
                 gd->override_depth_stencil = {0};
                 c.chosen = {0}; c.ours = false; c.phase = Chooser::kIdle;
             }
@@ -663,8 +663,8 @@ DepthChoice choose_depth_buffer(effect_runtime* runtime, command_list* cmd_list,
         return DepthChoice::kSettled;
     }
     case Chooser::kIdle: {
-        if (gd->override_depth_stencil.handle) {  // ticked by the user before XPAR got to it
-            say("XPAR: a depth buffer is ticked in ReShade's list: that one is used");
+        if (gd->override_depth_stencil.handle) {  // ticked by the user before LARR got to it
+            say("LARR: a depth buffer is ticked in ReShade's list: that one is used");
             c.chosen = gd->override_depth_stencil; c.users = true; c.ours = false; c.phase = Chooser::kSettled;
             return DepthChoice::kSettled;
         }
@@ -673,12 +673,12 @@ DepthChoice choose_depth_buffer(effect_runtime* runtime, command_list* cmd_list,
         if (c.cand.size() > 16) c.cand.resize(16);
         for (auto& k : c.cand) { k.sum = 0; k.probes = 0; }
         if (c.cand.empty() || !probe.handle) {
-            // None (nothing to choose), or an XPAR.addonfx without the probe: ReShade's own choice until another
+            // None (nothing to choose), or a LARR.addonfx without the probe: ReShade's own choice until another
             // comes into use. (A single one is still probed: whether it holds any depth at all.)
             if (c.said_candidates != c.cand.size()) {
                 char text[200];
-                std::snprintf(text, sizeof(text), "XPAR: %zu depth buffer(s) of the picture's shape in use (of %zu the game binds)%s: ReShade's own choice",
-                              c.cand.size(), seen, probe.handle ? "" : ", and XPAR.addonfx has no probe");
+                std::snprintf(text, sizeof(text), "LARR: %zu depth buffer(s) of the picture's shape in use (of %zu the game binds)%s: ReShade's own choice",
+                              c.cand.size(), seen, probe.handle ? "" : ", and LARR.addonfx has no probe");
                 say(text);
                 c.said_candidates = c.cand.size();
                 // (what the game binds, for the log: the twelve bound most recently)
@@ -690,7 +690,7 @@ DepthChoice choose_depth_buffer(effect_runtime* runtime, command_list* cmd_list,
                 std::sort(all.begin(), all.end(), [](const Candidate& a, const Candidate& b) { return a.last_frame != b.last_frame ? a.last_frame > b.last_frame : a.binds > b.binds; });
                 for (std::size_t i = 0; i < all.size() && i < 12; ++i) {
                     const Candidate& k = all[i];
-                    std::snprintf(text, sizeof(text), "XPAR:   %ux%u format %u%s, bound %llu times, first %llu frames ago, last %llu frames ago (picture %ux%u)",
+                    std::snprintf(text, sizeof(text), "LARR:   %ux%u format %u%s, bound %llu times, first %llu frames ago, last %llu frames ago (picture %ux%u)",
                                   k.w, k.h, unsigned(k.fmt), k.multisampled ? " multisampled" : "", static_cast<unsigned long long>(k.binds),
                                   static_cast<unsigned long long>(frame - k.first_frame), static_cast<unsigned long long>(frame - k.last_frame), fw_, fh);
                     say(text);
@@ -728,7 +728,7 @@ DepthChoice choose_depth_buffer(effect_runtime* runtime, command_list* cmd_list,
             if (s.unlit) {
                 // (no picture yet where the depth has edges - fading in from black: nothing judged, the choice starts over a little later)
                 char text[160];
-                std::snprintf(text, sizeof(text), "XPAR: depth buffer %ux%u probed on a picture without any brightness across its edges (fading in?): choosing again later", k.w, k.h);
+                std::snprintf(text, sizeof(text), "LARR: depth buffer %ux%u probed on a picture without any brightness across its edges (fading in?): choosing again later", k.w, k.h);
                 say(text);
                 gd->override_depth_stencil = {0};
                 c.chosen = {0}; c.ours = false; c.retry_at = frame + 120; c.phase = Chooser::kSettled;
@@ -740,7 +740,7 @@ DepthChoice choose_depth_buffer(effect_runtime* runtime, command_list* cmd_list,
             c.luma.resize(std::size_t(w) * h);
             for (std::size_t i = 0; i < c.luma.size(); ++i) c.luma[i] = px[i * 2 + 1];
             char text[240];
-            std::snprintf(text, sizeof(text), "XPAR: depth buffer %zu/%zu: %ux%u format %u, bound %llu times: covers %.0f%% of the picture, edges %.1f%%, "
+            std::snprintf(text, sizeof(text), "LARR: depth buffer %zu/%zu: %ux%u format %u, bound %llu times: covers %.0f%% of the picture, edges %.1f%%, "
                           "brightness changes %.2fx across them (score %.2f)", c.at + 1, c.cand.size(), k.w, k.h, unsigned(k.fmt),
                           static_cast<unsigned long long>(k.binds), s.coverage * 100.0, s.edges * 100.0, s.lift, s.score);
             say(text);
@@ -802,13 +802,13 @@ bool depth_orientation_ready(effect_runtime* runtime, command_list* cmd_list, re
         o.decided = false; o.wait = 3;  // (the next readings see it turned)
         runtime->set_uniform_value_bool(flip_variable, o.flip);
         char text[200];
-        std::snprintf(text, sizeof(text), "XPAR: the depth comes the other way round (half of it above %.2f): turned%s", median,
+        std::snprintf(text, sizeof(text), "LARR: the depth comes the other way round (half of it above %.2f): turned%s", median,
                       o.flip ? " (ReShade's 'reversed' setting does not match the game)" : "");
         say(text);
     } else if (o.right >= 3 && !o.decided) {
         o.decided = true;
         char text[160];
-        std::snprintf(text, sizeof(text), "XPAR: the depth is the right way round%s (half of it below %.2f)", o.flip ? " once turned" : "", median);
+        std::snprintf(text, sizeof(text), "LARR: the depth is the right way round%s (half of it below %.2f)", o.flip ? " once turned" : "", median);
         say(text);
     }
     return o.decided;
@@ -837,7 +837,7 @@ double depth_binds_per_frame() { return g_track ? g_rate : 0.0; }
 
 void choose_depth_again(effect_runtime* runtime) {
     if (c.disabled || c.users || !c.ours || c.phase != Chooser::kSettled) return;
-    say("XPAR: the 3D scene is on: the depth buffer chosen again (the choice before it was made while the scene was not shown yet)");
+    say("LARR: the 3D scene is on: the depth buffer chosen again (the choice before it was made while the scene was not shown yet)");
     if (auto* gd = runtime ? runtime->get_private_data<generic_depth_data>() : nullptr) gd->override_depth_stencil = {0};
     c.chosen = {0}; c.ours = false; c.verifying = false; c.retry_after = 120; c.phase = Chooser::kIdle;
 }

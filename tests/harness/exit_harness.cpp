@@ -2,9 +2,9 @@
 // was being destroyed, made ReShade destroy it once more. A small Direct3D 12 app under a real ReShade and the real add-on: frames with
 // depth, motion and a camera handed over as Streamline does, so that the hands mask is measured, then everything let go. Not a CTest.
 // Put into a scratch folder: this program named Stalker2-Win64-Shipping.exe (the adapter goes by the name), its sl.interposer.dll, the
-// game's dxgi.dll (ReShade with add-on support) and FrameWarp.addon64. Never into a game's folder.
+// game's dxgi.dll (ReShade with add-on support) and LARR.addon64. Never into a game's folder.
 //   [main|exit]   the device's last reference goes in main, or while the process exits (sl.interposer.dll's, as nvngx_dlss.dll's)
-// Good: exit code 0 and no "fault" in FrameWarp\logs\crash.txt.
+// Good: exit code 0 and no "fault" in LARR\logs\crash.txt.
 #include <windows.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
@@ -28,7 +28,7 @@ void put(std::uint8_t* raw, int at, float v) { std::memcpy(raw + at, &v, 4); }
 int run(bool at_exit) {
     WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"FwExit";
     RegisterClassW(&wc);
-    HWND window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wc.lpszClassName, L"FrameWarp exit harness", WS_POPUP, 0, 0, W, H, nullptr, nullptr, wc.hInstance, nullptr);
+    HWND window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wc.lpszClassName, L"LARR exit harness", WS_POPUP, 0, 0, W, H, nullptr, nullptr, wc.hInstance, nullptr);
     ComPtr<IDXGIFactory4> factory;
     if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)))) return 2;
     ComPtr<ID3D12Device> device;
@@ -45,7 +45,7 @@ int run(bool at_exit) {
     const auto constants = reinterpret_cast<int (*)(const void*, const void*, const void*)>(GetProcAddress(sl, "slSetConstants"));
     const auto tag = reinterpret_cast<int (*)(const void*, const void*, const void*, std::uint32_t, void*)>(GetProcAddress(sl, "slSetTagForFrame"));
     const auto keep = reinterpret_cast<int (*)(void*)>(GetProcAddress(sl, "slSetD3DDevice"));
-    if (!constants || !tag || !keep || !GetModuleHandleW(L"FrameWarp.addon64")) { std::printf("SKIP: sl.interposer.dll, ReShade or the add-on is missing\n"); return 2; }
+    if (!constants || !tag || !keep || !GetModuleHandleW(L"LARR.addon64")) { std::printf("SKIP: sl.interposer.dll, ReShade or the add-on is missing\n"); return 2; }
     if (at_exit) keep(device.Get());
 
     const D3D12_COMMAND_QUEUE_DESC qd{};

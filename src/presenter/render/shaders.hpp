@@ -51,9 +51,9 @@ static const uint kFpsGlyph[25 * 7] = {  // 5x7, a row a value, the leftmost pix
     31, 16, 16, 30, 16, 16, 16  // 'F'
 };
 // The frame counter (marker bits 4-6 the corner, 1-4; 7-8 the text's brightness; 9-18 the game's frames a second, 19-28 the
-// refreshes shown; extra: bits 0-1 its size - 1, bit 2 the latency rows, bit 3 XPAR known, 4-13 FT (the game's frame time),
-// 14-23 XPAR's size, 24 XPAR negative, 25 FT known - see Renderer::set_fps_counter, set_latency_rows): "GAME nnn" over
-// "OUT  nnn" (and "FT   nnn" over "XPAR-nnn"), light grey with a one-pixel shadow and no box - out of sight unless looked at
+// refreshes shown; extra: bits 0-1 its size - 1, bit 2 the latency rows, bit 3 LARR known, 4-13 FT (the game's frame time),
+// 14-23 LARR's size, 24 LARR negative, 25 FT known - see Renderer::set_fps_counter, set_latency_rows): "GAME nnn" over
+// "OUT  nnn" (and "FT   nnn" over "LARR-nnn"), light grey with a one-pixel shadow and no box - out of sight unless looked at
 // (user 2026-11-11: the first, boxed at 3x, was too big and too noticeable). 8 characters wide, 6 units a character and 9 a row, of size.y / 2160 px times its size (1 up to 4K at 1x: 5 x 7 px characters), 6 units
 // from the corner.
 uint fps_rows() { return 2u + ((extra & 4u) ? 2u : 0u); }
@@ -65,20 +65,20 @@ bool fps_lit(int2 u, uint game, uint shown) {  // (u: units from the text's top-
     if (any(u < 0)) return false;
     const uint row = uint(u.y) / 9u, col = uint(u.x) / 6u, gx = uint(u.x) % 6u, gy = uint(u.y) % 9u;
     if (row >= fps_rows() || col > 7u || gx > 4u || gy > 6u) return false;
-    uint glyph = 17u;  // (row: 0 GAME, 1 OUT, 2 FT, 3 XPAR)
+    uint glyph = 17u;  // (row: 0 GAME, 1 OUT, 2 FT, 3 LARR)
     if (row < 2u) {
         const uint value = row == 0u ? game : shown;
         if (col < 4u) glyph = row == 0u ? 10u + col : (col < 3u ? 14u + col : 17u);
         else if (col >= 5u) glyph = fps_digit_glyph(value, col - 5u);
     } else {
-        // FT / XPAR (blank numbers while not known)
-        static const uint kFt[4] = {24u, 16u, 17u, 17u}, kXpar[4] = {19u, 20u, 11u, 21u};
+        // FT / LARR (blank numbers while not known)
+        static const uint kFt[4] = {24u, 16u, 17u, 17u}, kLarr[4] = {18u, 11u, 21u, 21u};
         const bool known = (extra & (row == 2u ? (1u << 25) : 8u)) != 0u;
         const uint value = row == 2u ? (extra >> 4) & 1023u : (extra >> 14) & 1023u;
-        if (col < 4u) glyph = row == 2u ? kFt[col] : kXpar[col];
+        if (col < 4u) glyph = row == 2u ? kFt[col] : kLarr[col];
         else if (known) {
             if (col >= 5u) glyph = fps_digit_glyph(value, col - 5u);
-            // (XPAR's sign right before its first digit; none at 0)
+            // (LARR's sign right before its first digit; none at 0)
             const uint first = value >= 100u ? 5u : value >= 10u ? 6u : 7u;
             if (row == 3u && value > 0u && col + 1u == first) glyph = (extra & (1u << 24)) ? 22u : 23u;
         }
@@ -160,7 +160,7 @@ float3 seen(float3 c) {
 
 Texture2D<float> depth_t : register(t0);
 Texture2D<float2> motion_t : register(t1);
-Texture2D<float4> analyze_flow_t : register(t2);  // (flag 2: XPAR's own motion, z = trusted)
+Texture2D<float4> analyze_flow_t : register(t2);  // (flag 2: LARR's own motion, z = trusted)
 RWTexture2D<float4> object_u : register(u0);        // xy: own motion (render px, to previous frame), z: depth, w: 1 moving, 2 attached to camera
 RWStructuredBuffer<float4> partial_u : register(u1);
 groupshared float4 gs_a[64], gs_b[64];
@@ -203,7 +203,7 @@ bool floor_at(int2 p, int k) {
                 const float2 own = (g * mv_scale - cam) * float2(rect.zw);
                 const float2 cam_px = cam * float2(rect.zw);
                 const float limit = max(threshold, 0.15 * length(cam_px));  // camera-model error grows with camera speed
-                // XPAR's own motion (flag 2), estimated from the picture: only where it is trusted can a pixel be
+                // LARR's own motion (flag 2), estimated from the picture: only where it is trusted can a pixel be
                 // seen moving on its own. Elsewhere (flat or dark areas, a soft TAA picture) the motion is filled
                 // in from around it and its error would pass for movement: up to a quarter of the picture, warped
                 // along with that error, shook (RE2 with TAA).
@@ -230,14 +230,14 @@ bool floor_at(int2 p, int k) {
                                                      : float2(0, 0);
                     // Part of the camera rig (flag 2048): what stays on screen because it moves with the camera, not because
                     // the player keeps it there (a car or a person followed by turning the camera stays on screen too, and
-                    // must warp - held, it split from the scenery, worse still with XPAR frame generation). Two ways of being
+                    // must warp - held, it split from the scenery, worse still with LARR frame generation). Two ways of being
                     // carried by the camera: where the camera's motion at this spot comes mostly from its moving, not its
                     // turning (walking with a third-person character: the scenery shifts by its distance), or where the turn
                     // is cancelled at this distance (the centre an orbiting camera turns around: the character). A followed
                     // object far from both stays on screen against a turn that is not cancelled there.
                     const float cam_len = length(cam_px), turn_len = length(turn_px);
                     const bool carried = !(flags & 2048) || length(cam_px - turn_px) >= 0.5 * cam_len;
-                    // (XPAR's own motion, flag 2: a camera estimated without any movement of its own here - the estimate found none,
+                    // (LARR's own motion, flag 2: a camera estimated without any movement of its own here - the estimate found none,
                     // with only distant scenery to measure it on - can not tell an orbit's centre from a followed object: what stays
                     // on the screen while it turns is taken as the orbit's centre. Dark Souls: its character moved 3-32 px against a
                     // turn of 40-426 and was never held - warped with the turn, it snapped back every frame)
@@ -263,7 +263,7 @@ bool floor_at(int2 p, int k) {
                         }
                     }
                     // (near the camera - the first-person weapon and hands - the rig needs no proof. Stuck to the screen only
-                    // where the motion is known: XPAR's own estimate, filled in where the picture has no detail, can come out
+                    // where the motion is known: LARR's own estimate, filled in where the picture has no detail, can come out
                     // near zero there - a dark floor or a flat wall was held, up to 29% of the screen in RE2)
                     const bool attached = (flags & 1) &&
                                           ((!(flags & 64) && n > 1.0 / 64.0 && moving) ||
@@ -322,7 +322,7 @@ cbuffer W : register(b1) {
 // between what partly does (the ground around an orbited character). The least-squares fit of a spot's motion on screen
 // against the turn's there over its recent frames, carried along with the spot (back along its motion to where it was a
 // frame ago), this frame's added, capped by information, not time: a character on screen while the camera rests keeps its
-// share until the camera turns again. XPAR's own warp (gone since E038) moved each spot by its share; now the shares go
+// share until the camera turns again. LARR's own warp (gone since E038) moved each spot by its share; now the shares go
 // into the no-warp mask only (cs_mask, flag 512).
 // Two shares (Settings::share_from_input, flag 32): how a spot follows the camera's turn in frames with input (I) and in
 // frames without (X: a car's steering, a camera turning by itself) - each frame's whole turn, the game's own, goes to one
@@ -333,7 +333,7 @@ cbuffer W : register(b1) {
 // Either way a frame counts less the more it disagrees with what the spot has followed so far (a gun's own animation while
 // turning, its bob while walking).
 // A frame counts less where the motion is mostly across the turn (one share: something moving on its own); not at all where
-// the motion is unknown (XPAR's own motion: its untrusted spots), far away (the sky) or without a turn.
+// the motion is unknown (LARR's own motion: its untrusted spots), far away (the sky) or without a turn.
 // flags: 1 scale known, 2 own motion (t2 its trust, out_size its size), 8 start over, 16 depth inverted, 32 two shares (above). Units: 1080p px.
 // The scenery's shares are then taken by distance alone (bands of depth, see cs_share_bins): measured spot by spot they came
 // out in blotches where the motion estimate has few confident spots (RE2: 19-34%), and each blotch moved by its own share -
@@ -716,7 +716,7 @@ RWTexture2D<float> ah_u : register(u0);
     // walking past turns with the world. The measured share has the last word: the analysis' attached alone took in the floor
     // around an orbited character - just past its near-camera distance, up to a third of the screen in the synthetic orbit -
     // and held it, scenery +6%; the floor follows its band's share, kept near 1. Only with the game's motion vectors: with
-    // XPAR's own estimate the character's false edges grew by 5-9%, synthetic)
+    // LARR's own estimate the character's false edges grew by 5-9%, synthetic)
     // (what the analysis finds scenery, and neither attached nor moving now or in the last
     // frames (cs_att_hist), follows whatever was learned at the spot: a share left over on a flat wall - 0.2-0.4 next to 1 where
     // the rifle had just wiped it, RE Requiem seq_2 - moved the two sides apart and opened a strip at each step, filled from
@@ -1155,7 +1155,7 @@ groupshared float gate_gs[64];
 }
 
 // Motion/depth samples on a grid (mv_size = grid size) over the render rect, for camera estimation.
-// flags bit 1: the motion vectors are XPAR's own (see cs_flow_lk) - a sample counts only where they are
+// flags bit 1: the motion vectors are LARR's own (see cs_flow_lk) - a sample counts only where they are
 // confident (t2: the displacements, out_size: their size).
 // flags bit 2: after the grid, the same spots of the motion search's candidate (t3).
 Texture2D<float4> sample_flow_t : register(t2);
@@ -2216,7 +2216,7 @@ void sh_tile_ab(uint2 id, out float3 a, out float3 b) {
 SamplerState ow_linear : register(s0);  // bilinear, clamped to the edge
 
 
-// XPAR's own motion estimation, for games that give depth but no motion vectors (no DLSS or FSR: depth
+// LARR's own motion estimation, for games that give depth but no motion vectors (no DLSS or FSR: depth
 // from ReShade). From the picture of this game frame and of the one before: for every pixel of a grid
 // half the render grid's size, where that pixel was in the previous frame.
 //  - Both pictures as brightness, in a pyramid of 5 levels (each half the one before; all in one texture,
@@ -2348,7 +2348,7 @@ float fl_prev(uint k, float2 pos) {
 }
 // ...the same search, a group per pixel (the coarsest level, reach 12: 625 shifts). One thread a pixel left most of the GPU
 // idle - ~500 pixels at a 960x540 render, 8 groups - each thread through all 625 shifts in turn: 0.77 ms a game frame,
-// the costliest pass of XPAR's own motion estimate. Here the 64 threads take every 64th shift each, and the group keeps the
+// the costliest pass of LARR's own motion estimate. Here the 64 threads take every 64th shift each, and the group keeps the
 // smallest error, the earlier shift on a tie: each shift's error summed as above, in the same order - the same result.
 groupshared float fs_err[64];
 groupshared int fs_at[64];
@@ -2494,7 +2494,7 @@ groupshared int fs_at[64];
 // previous frame yet - no motion.
 // flags bit 16: the game's vectors drawn only on what moves on its own (t3, its channels x and y as they come; clip_to_prev[0].xy:
 // the value where nothing is drawn, mv_scale: its units in px of this grid). Where it drew, its own; elsewhere this, in its units. And
-// what it drew counts as known (u1: level 0 of the confident displacements, z) - where XPAR's own is not trusted, a character's
+// what it drew counts as known (u1: level 0 of the confident displacements, z) - where LARR's own is not trusted, a character's
 // motion would not be seen as its own (cs_analyze), nor sampled for the camera.
 RWTexture2D<float2> fl_motion_u : register(u0);
 Texture2D<float2> fl_game_t : register(t3);
@@ -2543,7 +2543,7 @@ RWTexture2D<float2> cf_motion_u : register(u0);
     const float4 prev = mul(float4(uv.x * 2 - 1, 1 - uv.y * 2, cf_depth_t.Load(int3(id.xy, 0)), 1), clip_to_prev);
     if (prev.w <= 0) return;
     const float2 cam = (float2(prev.x / prev.w * 0.5 + 0.5, 0.5 - prev.y / prev.w * 0.5) - uv) / mv_scale;
-    // (flag 1: no game vectors, the motion here is XPAR's own estimate, filled. It stays where it
+    // (flag 1: no game vectors, the motion here is LARR's own estimate, filled. It stays where it
     // differs from the camera's by more than its own resolution - one pixel of its grid, two of the render grid: that pixel
     // moves on its own. Elsewhere the camera's, exact at the render grid)
     if (flags & 1) {

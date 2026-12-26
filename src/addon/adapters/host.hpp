@@ -60,10 +60,10 @@ struct Status {
     const char* direct_error = nullptr;  // kCapDirectCamera: why the engine's camera is not hooked (nullptr: hooked)
 };
 Status status();
-// E096: what [FrameWarp] Adapter and Adapter<Name> switch off, as Settings::adapter_off; and that taken up, once a present (true: changed).
+// E096: what [LARR] Adapter and Adapter<Name> switch off, as Settings::adapter_off; and that taken up, once a present (true: changed).
 std::uint32_t switched_off();
 bool set_off(std::uint32_t off);
-// The adapter's switches in [FrameWarp] (Adapter, Adapter<Name>) back to their defaults.
+// The adapter's switches in [LARR] (Adapter, Adapter<Name>) back to their defaults.
 void reset_switches();
 
 }  // namespace fw::adapters::host

@@ -14,7 +14,7 @@
 
 namespace fw::adapters {
 
-// What marks the hands: the setting ([FrameWarp] AdapterFirstPersonSignal names another signal, alone, without a build - "depth": as before
+// What marks the hands: the setting ([LARR] AdapterFirstPersonSignal names another signal, alone, without a build - "depth": as before
 // E052), given before the adapter is made, else the game's own mark.
 void stalker2_set_signal(const std::string& text);
 PlaneSignal stalker2_hands();

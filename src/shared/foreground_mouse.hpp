@@ -25,8 +25,8 @@ constexpr std::uint32_t kMagic = 0x4D474657;  // 'FWGM'
 constexpr std::uint32_t kVersion = 1;
 constexpr int kRing = 4096;  // (an 8 kHz mouse: 0.5 s; the reader wakes at each report)
 
-inline std::wstring map_name(DWORD pid) { return L"Local\\FrameWarpForegroundMouse_" + std::to_wstring(pid); }
-inline std::wstring signal_name(DWORD pid) { return L"Local\\FrameWarpForegroundMouseSignal_" + std::to_wstring(pid); }
+inline std::wstring map_name(DWORD pid) { return L"Local\\LARRForegroundMouse_" + std::to_wstring(pid); }
+inline std::wstring signal_name(DWORD pid) { return L"Local\\LARRForegroundMouseSignal_" + std::to_wstring(pid); }
 
 // The observer's state (Channel::state).
 enum ObserverState : LONG {

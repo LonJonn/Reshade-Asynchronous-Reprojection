@@ -58,7 +58,7 @@ struct Game11 {
         adapter->GetDesc(&ad);
         reshade.native = device.Get();
         reshade.luid = ad.AdapterLuid;
-        window = CreateWindowExW(0, L"STATIC", L"FrameWarp test", WS_POPUP, 0, 0, int(size), int(size), nullptr, nullptr, nullptr, nullptr);
+        window = CreateWindowExW(0, L"STATIC", L"LARR test", WS_POPUP, 0, 0, int(size), int(size), nullptr, nullptr, nullptr, nullptr);
         DXGI_SWAP_CHAIN_DESC1 sc{};
         sc.Width = sc.Height = size; sc.Format = DXGI_FORMAT_R8G8B8A8_UNORM; sc.SampleDesc.Count = 1;
         sc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT | DXGI_USAGE_SHADER_INPUT; sc.BufferCount = 2; sc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;

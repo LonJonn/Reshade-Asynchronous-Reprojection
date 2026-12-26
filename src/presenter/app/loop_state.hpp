@@ -40,8 +40,8 @@ struct VramMonitor {
             if (_wcsnicmp(items[i].szName, luid_tag, wcslen(luid_tag)) == 0) total += items[i].FmtValue.doubleValue;
         return total / (1024.0 * 1024.0);
     }
-    // (inside the game the process's use and budget are the game's and XPAR's together - the right ones for the guard:
-    // its steps free XPAR's part of them)
+    // (inside the game the process's use and budget are the game's and LARR's together - the right ones for the guard:
+    // its steps free LARR's part of them)
     static const char* who() { return "presenter"; }
     // (fast: every 0.25 s instead of 2 - while the memory guard has let something go, so it comes back as soon as there is room)
     void poll(double now, const char* reason = nullptr, bool fast = false) {
@@ -52,9 +52,9 @@ struct VramMonitor {
         if (adapter) adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &own);
         total_mb = total; own_mb = own.CurrentUsage / 1048576.0; budget_mb = own.Budget / 1048576.0;
         // Windows shrinks a process's budget when the GPU's memory runs out: less than a quarter of headroom
-        // left means the game and XPAR together no longer fit (they start to stutter and drop frames). So does
-        // the card itself being 95% full, whatever XPAR's own budget says (DOOM Eternal at 4K on an 8 GB card:
-        // 7.7 of 8 GB in use, XPAR's budget briefly tight and then roomier again - the warning came and went
+        // left means the game and LARR together no longer fit (they start to stutter and drop frames). So does
+        // the card itself being 95% full, whatever LARR's own budget says (DOOM Eternal at 4K on an 8 GB card:
+        // 7.7 of 8 GB in use, LARR's budget briefly tight and then roomier again - the warning came and went
         // within 10 s while both kept stuttering, at 10 game fps).
         const bool own_tight = own.Budget && double(own.Budget) < double(own.CurrentUsage) * 1.25;
         const bool card_full = size_mb > 0 && total > 0 && total >= 0.95 * size_mb;
@@ -370,19 +370,19 @@ struct LoopState {
     struct ShownPresent { UINT count = 0; double present_t = 0, camera_t = 0; bool done = true; std::int64_t target = 0; };
     ShownPresent shown_presents[64];
     std::vector<double> lat_behind, lat_display, lat_age, lat_queued;
-    // The XPAR row under the frame counter (Settings::latency_counter; the FT row above it is the game's frame time), per
+    // The LARR row under the frame counter (Settings::latency_counter; the FT row above it is the game's frame time), per
     // picture shown that was warped and whose time on screen the swap chain's statistics give: the shown camera's age on
     // screen minus what the game's frame alone would take - the game's input to finished frame (PoseModel::latency_median)
-    // and the present to the screen (taken the same as XPAR's). That is present_t - camera_t - game latency: the wait before
-    // XPAR presents, less how far ahead of the game's frame the camera is shown. Median of the last second, every half
+    // and the present to the screen (taken the same as LARR's). That is present_t - camera_t - game latency: the wait before
+    // LARR presents, less how far ahead of the game's frame the camera is shown. Median of the last second, every half
     // second (a picture is presented for the counter when it changes); blank with none.
     struct LatencyRows {
-        std::deque<std::array<double, 2>> samples;  // (time, XPAR in ms)
+        std::deque<std::array<double, 2>> samples;  // (time, LARR in ms)
         double next = 0;
         bool known = false;
-        float xpar = 0;
-        void add(double t, double xpar_ms) {
-            samples.push_back({t, xpar_ms});
+        float larr = 0;
+        void add(double t, double larr_ms) {
+            samples.push_back({t, larr_ms});
             while (samples.size() > 2048) samples.pop_front();
         }
         void update(double now) {
@@ -395,7 +395,7 @@ struct LoopState {
             v.reserve(samples.size());
             for (const auto& e : samples) v.push_back(e[1]);
             std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
-            xpar = float(v[v.size() / 2]);
+            larr = float(v[v.size() / 2]);
         }
     } latency_rows;
     PresentLead auto_lead;  // (the automatic present lead: present_lead.hpp)
@@ -417,8 +417,8 @@ struct LoopState {
     FeedHorizon feed_ahead;  // (the same without the learned delay: PredictFeed::ahead_ms)
     double feed_logged = 0;
     LONG feed_reason_was = -1;
-    // Auto latency 7 (XPAR adds no latency): the shown camera's time against the planned wake-up (s, followed gently), and the
-    // wait from the planned wake-up to the present - the XPAR row counts from the present (the last 120 warped presents).
+    // Auto latency 7 (LARR adds no latency): the shown camera's time against the planned wake-up (s, followed gently), and the
+    // wait from the planned wake-up to the present - the LARR row counts from the present (the last 120 warped presents).
     double zero_offset = 0;
     bool zero_offset_set = false;
     double planned_camera_t = 0;

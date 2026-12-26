@@ -1,6 +1,6 @@
 #pragma once
 // Detailed diagnostics on the add-on's side (Settings::record_diagnostics - 2026-11-10, user: a shipped build debugs nothing and
-// writes nothing unless "Record detailed diagnostics" is on; [FrameWarp] DiagnosticsOn=1 turns it on in the test games): every
+// writes nothing unless "Record detailed diagnostics" is on; [LARR] DiagnosticsOn=1 turns it on in the test games): every
 // line the add-on writes to ReShade.log goes through diag_log, written only while it is on. Crashes are logged always
 // (fault_log.cpp). Set from the shared settings at load and on every present (addon.cpp).
 #include <atomic>

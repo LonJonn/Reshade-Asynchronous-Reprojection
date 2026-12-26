@@ -8,7 +8,7 @@ Two features for first-person games. Each needs hints that only a [game adapter]
 | How | Passes the weapon's exact R8 coverage to NVIDIA Latewarp as `NoWarpMask` | Makes the game render closer to the camera that will be shown |
 | Default | On wherever the adapter supports it | Off |
 | Panel (*Adapter* tab) | *Exact weapon outline* under *What the adapter provides* | *Turn the view ahead of the game*, then *Strength*, *Look ahead* and *Exact mouse timing* |
-| `[FrameWarp]` keys | `AdapterFirstPerson` | `CameraUpdate`, `PredictStrength`, `PredictHorizon`, `ExactFrameTime` (kept on an update) |
+| `[LARR]` keys | `AdapterFirstPerson` | `CameraUpdate`, `PredictStrength`, `PredictHorizon`, `ExactFrameTime` (kept on an update) |
 | Needs from the adapter | `kCapFirstPerson` | `kCapInputFeed` (observing the reads) and `kCapViewTurn` |
 
 Either works without the other. A good forecast leaves less background to uncover; the mask cleans the weapon's edge for whatever warp is left,
@@ -53,7 +53,7 @@ Distance stands in for a frame without a copy, and once the marks are given up. 
 (against a wall, tall grass), when the weapon reaches past 28.5 cm and no turn has yet shown that it stands with the camera, or when near
 pixels move with the scenery. The choice rests on numbers two or three frames old, so each frame also checks itself on the GPU.
 
-To look for such a mark in another game or version: [Game adapters](game-adapters.md#1-look-at-a-frame). `AdapterFirstPersonSignal` in `[FrameWarp]` names
+To look for such a mark in another game or version: [Game adapters](game-adapters.md#1-look-at-a-frame). `AdapterFirstPersonSignal` in `[LARR]` names
 another signal, `depth` for distance.
 
 ## Predictive view

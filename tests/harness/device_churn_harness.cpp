@@ -1,6 +1,6 @@
 // A game's start, without the game: threads compile many Direct3D 12 pipelines on the main device while the main thread creates and
 // releases extra devices, as S.T.A.L.K.E.R. 2 does about 3 s after its first frame (E050: driver threads faulted in D3DSCache.dll then).
-// Not a CTest. Alone it tests Windows and the driver; with ReShade's dxgi.dll beside it, ReShade; with FrameWarp.addon64 too, the add-on.
+// Not a CTest. Alone it tests Windows and the driver; with ReShade's dxgi.dll beside it, ReShade; with LARR.addon64 too, the add-on.
 //   device_churn_harness.exe [seconds] [threads] [adapters] [hold]
 // adapters: the ones the extra devices are made on, by number ("1", "12"), or "none" (the main device: the first NVIDIA one). hold: one
 // reference to each extra device is kept, so that none is ever destroyed.

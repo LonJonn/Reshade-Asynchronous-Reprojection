@@ -316,7 +316,7 @@ void write_file() {
     wchar_t exe[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     std::wstring dir = exe;
-    dir = dir.substr(0, dir.find_last_of(L"\\/")) + L"\\FrameWarp\\logs\\";
+    dir = dir.substr(0, dir.find_last_of(L"\\/")) + L"\\LARR\\logs\\";
     std::wstring path;
     for (int i = 1; i < 1000; ++i) {
         path = dir + L"ui_probe_" + std::to_wstring(i) + L".txt";
@@ -392,7 +392,7 @@ void write_file() {
     for (const std::uint64_t key : recorded)
         if (!done[key]) dump(key, "recorded, not submitted in the frame", ++index, 2);
     std::fclose(f);
-    fw::diag_log(reshade::log::level::info, "XPAR: UI probe written (FrameWarp\\logs\\ui_probe_N.txt)");
+    fw::diag_log(reshade::log::level::info, "LARR: UI probe written (LARR\\logs\\ui_probe_N.txt)");
 }
 }  // namespace
 

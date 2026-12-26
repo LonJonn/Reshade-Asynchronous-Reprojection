@@ -1,5 +1,5 @@
 #pragma once
-// Shared D3D12 scaffolding for FrameWarp GPU tests (adapter lookup, command queue/fence/upload/readback, RAII window, fp16).
+// Shared D3D12 scaffolding for LARR GPU tests (adapter lookup, command queue/fence/upload/readback, RAII window, fp16).
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>

@@ -1,5 +1,5 @@
 // UI probe (diagnostics): on Ctrl+Shift+D (with detailed diagnostics on), the next game frame's draws are recorded and
-// written to FrameWarp\logs\ui_probe_<n>.txt - per command list in the order they were submitted: which render target each
+// written to LARR\logs\ui_probe_<n>.txt - per command list in the order they were submitted: which render target each
 // group of draws went to (size, format, the swapchain's back buffer or not, with or without a depth buffer), the
 // dispatches, copies and clears between them, and where the upscaler ran. To find where a game starts drawing its HUD,
 // so that a HUD-less copy of the picture could be taken there. Also each viewport's depth range, depth test and write, the

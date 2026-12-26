@@ -25,7 +25,7 @@
 
 namespace fw::adapters::toolkit {
 
-// A signal as text ([FrameWarp] AdapterFirstPersonSignal): "depth", "stencil:<mask>:<value>[:<jitter sign>]" or "target<n>.<r|g|b|a>:<mask>:<value>[:<jitter sign>[:<frames late>]]"; numbers as
+// A signal as text ([LARR] AdapterFirstPersonSignal): "depth", "stencil:<mask>:<value>[:<jitter sign>]" or "target<n>.<r|g|b|a>:<mask>:<value>[:<jitter sign>[:<frames late>]]"; numbers as
 // C writes them. min_targets: how many targets the game's base pass binds at once. false: not such a text (signal is left alone).
 bool parse_plane_signal(const std::string& text, PlaneSignal& signal, std::uint8_t min_targets);
 

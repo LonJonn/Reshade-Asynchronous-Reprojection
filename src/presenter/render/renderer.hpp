@@ -43,7 +43,7 @@ struct IngestedSource {
     std::uint32_t color_w = 0, color_h = 0;
     Rect2 color_rect, depth_rect;
     bool has_motion = false;  // game motion vectors converted into the private motion texture
-    bool motion_estimated = false;  // ...or none from the game: XPAR's own, estimated from the picture
+    bool motion_estimated = false;  // ...or none from the game: LARR's own, estimated from the picture
     std::uint32_t motion_candidate = 0;  // the motion search: the candidate in kPMotionProbe (0: none)
     // HUD learning (the add-on's hud_learn): where the final picture differs from a copy taken at a candidate point.
     bool has_probe = false;
@@ -160,15 +160,15 @@ public:
         fps_word_ = corner ? (std::min(corner, 4u) << 4) | (std::min(game, 999u) << 9) | (std::min(out, 999u) << 19) : 0u;
         fps_extra_ = (fps_extra_ & ~3u) | (std::clamp(scale, 1u, 4u) - 1u);
     }
-    // The latency rows under it (Settings::latency_counter): FT, the game's frame time, and XPAR, what the warp adds or takes
+    // The latency rows under it (Settings::latency_counter): FT, the game's frame time, and LARR, what the warp adds or takes
     // off against the game's own latency (ms, rounded; each shown blank while not known).
-    void set_latency_rows(bool on, bool ft_known, float ft_ms, bool xpar_known, float xpar_ms) {
+    void set_latency_rows(bool on, bool ft_known, float ft_ms, bool larr_known, float larr_ms) {
         std::uint32_t e = fps_extra_ & 3u;
         if (on) {
             e |= 4u;
             const auto ms = [](float v) { return std::min(999u, static_cast<std::uint32_t>(std::fabs(v) + 0.5f)); };
             if (ft_known) e |= (1u << 25) | (ms(ft_ms) << 4);
-            if (xpar_known) e |= 8u | (ms(xpar_ms) << 14) | (xpar_ms < 0.0f && ms(xpar_ms) ? 1u << 24 : 0u);
+            if (larr_known) e |= 8u | (ms(larr_ms) << 14) | (larr_ms < 0.0f && ms(larr_ms) ? 1u << 24 : 0u);
         }
         fps_extra_ = e;
     }
@@ -234,7 +234,7 @@ public:
     // near_rule: pixels near the camera that move against the camera model count as attached; turn_rule:
     // so do pixels nearly still on screen while the camera turns (third-person orbit cameras). See cs_analyze.
     // The game's vectors drawn only on what moves on its own (ingest's partial motion): the rest, the scenery, from depth and the camera found
-    // (clip_to_prev_clip of the game's own camera, followed this frame) instead of XPAR's estimate. scale: the analysis' (raw -> uv).
+    // (clip_to_prev_clip of the game's own camera, followed this frame) instead of LARR's estimate. scale: the analysis' (raw -> uv).
     void fill_from_camera(const float clip_to_prev_clip[16], float scale_x, float scale_y);
     void analyze_motion(const IngestedSource& src, const float clip_to_prev_clip[16], float scale_x, float scale_y, bool scale_valid,
                         bool depth_inverted = true, bool near_rule = true, bool turn_rule = false, std::uint64_t frame = 0,
@@ -286,7 +286,7 @@ public:
     // (for the log while it runs: frames checked, the share of the screen the layer covers on them, of it drawn over)
     std::uint64_t layer_frames_checked() const { return layer_frames_; }
     double layer_cover_share() const { return layer_frames_ && layer_frame_samples_ > 0 ? double(layer_covered_) / (double(layer_frames_) * layer_frame_samples_) : 0.0; }
-    // The motion seen in the picture between the previous game frame and this one (XPAR's own motion estimation,
+    // The motion seen in the picture between the previous game frame and this one (LARR's own motion estimation,
     // without replacing the game's motion vectors). False: none this frame (no previous picture).
     // HUD learning: this game frame's probe scored against the previous one of the same candidate (tiles of 16 px:
     // the same spot on the screen, and where the camera's motion brings the scenery from); the scores so far, per
@@ -299,7 +299,7 @@ public:
     const fw::hudlearn::Rules& hud_learn_rules() const { return hud_rules_; }  // (pipeline test)
     // The panel's Relearn: everything learned about the candidates starts over (scores, points set aside, the point in use) - and
     // all else learned of the game's HUD, as on a fresh start: the layer's check and trust, its colour fit and blend space, the
-    // detected HUD map (user 2026-11-26: "relearn button should make xpar forget everything as if it was a fresh start").
+    // detected HUD map (user 2026-11-26: "relearn button should make it forget everything as if it was a fresh start").
     void hud_learn_forget();
     void set_probe_csv(std::FILE* f) { probe_csv_ = f; }  // (diagnostics: one row per probed game frame - see hud_learn_rules.hpp)
     // Keep a copy of the previous game frame's colour at each ingest (background for uncovered areas).
@@ -430,8 +430,8 @@ private:
     PrivateId flow_from_ = kPBackbuffer;  // (the picture the brightness pyramid of the frame before was read from)
     int flow_luma_ = 0;            // which brightness pyramid holds the previous frame
     bool flow_previous_ = false;   // ...and whether it does (false: no motion this frame)
-    bool own_motion_ = false;      // the current frame's motion vectors are XPAR's own (samples: confident ones only)
-    bool partial_motion_ = false;  // ...the game's where it drew them, XPAR's own elsewhere (kPMotionGame: the game's as drawn)
+    bool own_motion_ = false;      // the current frame's motion vectors are LARR's own (samples: confident ones only)
+    bool partial_motion_ = false;  // ...the game's where it drew them, LARR's own elsewhere (kPMotionGame: the game's as drawn)
     float partial_clear_[2] = {};  // (the game's value where nothing is drawn)
     Rect2 last_depth_rect_{};      // (its depth's valid region)
     ComPtr<IDXGIFactory4> factory_;
@@ -445,7 +445,7 @@ private:
     const char* priority_name_ = "normal";
 
     ComPtr<ID3D12RootSignature> root_, root_x_, root_w_;
-    // Passes with the second constant block and 10 SRVs (the XPAR warp and the moving objects).
+    // Passes with the second constant block and 10 SRVs (the LARR warp and the moving objects).
     void w_dispatch(ID3D12PipelineState* pso, const void* constants, const float w[kWConstants], UINT table, UINT groups_x, UINT groups_y);
     ComPtr<ID3D12PipelineState> cs_hudless_clear_, cs_hudless_trust_, cs_hudless_count_, cs_hudless_score_, cs_layer_hud_, cs_layer_check_clear_, cs_layer_check_;
     bool viewmodel_ = false;  // set_viewmodel

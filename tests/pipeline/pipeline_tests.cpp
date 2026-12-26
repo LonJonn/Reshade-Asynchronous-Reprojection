@@ -57,7 +57,7 @@ int main(int argc, char** argv) {
 
     WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"FwTest";
     RegisterClassW(&wc);
-    HWND window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"FrameWarp test", WS_POPUP, 0, 0, W, H, nullptr, nullptr, wc.hInstance, nullptr);
+    HWND window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"LARR test", WS_POPUP, 0, 0, W, H, nullptr, nullptr, wc.hInstance, nullptr);
 
     Producer producer;
     EXPECT(producer.attach(game.Get()), "producer attach");
@@ -1103,7 +1103,7 @@ int main(int argc, char** argv) {
         EXPECT(std::fabs(bar_x1 - bar_x0) > 20.0, "the scene under the HUD mask is still warped");
     }
 
-    // XPAR's own motion estimation: a frame with depth but without motion vectors, and a camera to estimate
+    // LARR's own motion estimation: a frame with depth but without motion vectors, and a camera to estimate
     // (ReShade's depth, no DLSS or FSR). A textured picture displaced between two frames: the motion
     // texture must say where every pixel came from, and say so with confidence.
     {
@@ -1390,7 +1390,7 @@ int main(int argc, char** argv) {
     // (4) lost and recovered eligibility (full -> fit-only -> return to full) keeps kPObject allocated (no churn),
     //     blocks stale kPObject reads while fit-only, and cleanly restores generic mask/read_back on return to full.
     {
-        HWND fit_window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"FrameWarp fit test", WS_POPUP, 0, 0, W, H, nullptr, nullptr, wc.hInstance, nullptr);
+        HWND fit_window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"LARR fit test", WS_POPUP, 0, 0, W, H, nullptr, nullptr, wc.hInstance, nullptr);
         Renderer fit_r;
         std::string fit_err;
         EXPECT(fit_r.init(sh.adapter, fit_window, W, H, kColour, 0, fit_err), "E036B fit_r init: %s", fit_err.c_str());

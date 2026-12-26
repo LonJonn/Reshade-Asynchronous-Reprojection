@@ -185,7 +185,7 @@ inline bool read_camera(const void* ni_camera, const Description& d, CameraData&
 }
 
 // The camera as the direct camera has it (shared/direct_camera.hpp): left-handed axes, so the world is mirrored in y (as yaw_right_of's sign);
-// depth as XPAR.addonfx hands it on, near = 1 and far = 0, whatever the game's own.
+// depth as LARR.addonfx hands it on, near = 1 and far = 0, whatever the game's own.
 inline direct_camera::M4 view_of(const float* r, const float* at) {
     direct_camera::M4 v{};
     const int rows[3] = {8, 4, 0};  // right, up, forward

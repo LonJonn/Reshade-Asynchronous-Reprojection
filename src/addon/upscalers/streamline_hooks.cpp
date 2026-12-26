@@ -191,7 +191,7 @@ ID3D11DeviceContext* immediate_context(void* command_buffer) {
     return c;
 }
 
-// What XPAR takes a tag as (both APIs): kTexCount when not taken. Only the buffer types whose numbers are certain; UI colour was
+// What LARR takes a tag as (both APIs): kTexCount when not taken. Only the buffer types whose numbers are certain; UI colour was
 // identified from the logged list first. The upscaler's output (kSlScalingOutputColor) is handled apart (handle_tags).
 // (the HUD-less picture in R11G11B10_FLOAT too: Cyberpunk tags it so with HDR on - refused, frame generation + HDR had no HUD layer)
 bool picture_wide(std::uint64_t width) {

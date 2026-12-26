@@ -113,7 +113,7 @@ int LoopState::handle_capture_keys(const Settings& settings) {
             const std::wstring game = g_app.game_process && QueryFullProcessImageNameW(g_app.game_process, 0, exe, &len)
                                           ? std::filesystem::path(exe).stem().wstring() : g_app.base_dir.parent_path().filename().wstring();
             std::filesystem::path root = g_app.data_dir / L"recordings";
-            if (GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH)) root = std::filesystem::path(local) / L"FrameWarp" / L"recordings" / game;
+            if (GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH)) root = std::filesystem::path(local) / L"LARR" / L"recordings" / game;
             char header[512];
             std::snprintf(header, sizeof(header),
                           "settings follow_share %d share_from_input %d keep_attached %d no_warp_mask %d game_hud_layers %d use_ui_tags %d "

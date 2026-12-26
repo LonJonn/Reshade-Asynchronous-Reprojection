@@ -20,26 +20,26 @@ file(WRITE "${CMAKE_BINARY_DIR}/shaders.rc" "FW_SHADERS RCDATA \"${FW_SHADER_PAC
 set_source_files_properties("${CMAKE_BINARY_DIR}/shaders.rc" PROPERTIES OBJECT_DEPENDS "${FW_SHADER_PACK}")
 add_custom_target(shader_pack DEPENDS "${FW_SHADER_PACK}")  # (one target: two would run the bake at once on the same file)
 
-add_executable(FrameWarpPresenter WIN32 app/main.cpp
+add_executable(LARRPresenter WIN32 app/main.cpp
                app/intake.cpp
                pacing/pacing.cpp
                app/predict_step.cpp
                app/status_log.cpp
                app/capture_keys.cpp
                latewarp/latewarp_session.cpp "${CMAKE_BINARY_DIR}/shaders.rc")
-target_link_libraries(FrameWarpPresenter PRIVATE fw_presenter_core user32 pdh xinput cabinet)
-add_dependencies(FrameWarpPresenter shader_pack)
-set_target_properties(FrameWarpPresenter PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL"
-                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/FrameWarp")
+target_link_libraries(LARRPresenter PRIVATE fw_presenter_core user32 pdh xinput cabinet)
+add_dependencies(LARRPresenter shader_pack)
+set_target_properties(LARRPresenter PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL"
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/LARR")
 # Every build ends by checking the presenter it leaves is the one the sources make (a fresh exe, freshly baked
 # shaders built into it) - see cmake/verify_presenter.cmake. Runs on every build, also when nothing was rebuilt.
 add_custom_target(verify_presenter ALL
-                  COMMAND ${CMAKE_COMMAND} -DPACK=${FW_SHADER_PACK} -DEXE=$<TARGET_FILE:FrameWarpPresenter>
+                  COMMAND ${CMAKE_COMMAND} -DPACK=${FW_SHADER_PACK} -DEXE=$<TARGET_FILE:LARRPresenter>
                           -DSRC=${CMAKE_CURRENT_SOURCE_DIR}
                           -P ${CMAKE_SOURCE_DIR}/cmake/verify_presenter.cmake
                   COMMENT "Checking the presenter is fresh and carries the current shaders")
-add_dependencies(verify_presenter FrameWarpPresenter)
+add_dependencies(verify_presenter LARRPresenter)
 if(EXISTS "${LATEWARP_DLL}")
-  add_custom_command(TARGET FrameWarpPresenter POST_BUILD
-                     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${LATEWARP_DLL}" "$<TARGET_FILE_DIR:FrameWarpPresenter>")
+  add_custom_command(TARGET LARRPresenter POST_BUILD
+                     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${LATEWARP_DLL}" "$<TARGET_FILE_DIR:LARRPresenter>")
 endif()

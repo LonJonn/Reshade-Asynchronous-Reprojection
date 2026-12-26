@@ -77,7 +77,7 @@ struct GameThread {
             WNDCLASSW wc{};
             wc.lpfnWndProc = game_proc;
             wc.hInstance = GetModuleHandleW(nullptr);
-            wc.lpszClassName = L"FrameWarpForegroundMouseTest";
+            wc.lpszClassName = L"LARRForegroundMouseTest";
             RegisterClassW(&wc);
             HWND w = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"fg mouse test", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr,
                                      wc.hInstance, nullptr);

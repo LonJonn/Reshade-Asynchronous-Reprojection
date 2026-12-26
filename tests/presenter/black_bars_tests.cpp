@@ -325,7 +325,7 @@ int main(int argc, char** argv) {
     // 21:9 and 16:9 screens; 16:9 and 21:9 pictures
     const Setup pillar{1720, 720, 220, 0, 1280, 720, 640, 360}, letter{1280, 720, 0, 92, 1280, 536, 640, 268},
                 plain{1280, 720, 0, 0, 1280, 720, 640, 360}, wide{1720, 720, 0, 0, 1720, 720, 860, 360};
-    t.window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"FrameWarp black bars test", WS_POPUP, 0, 0, 1720, 720, nullptr, nullptr, wc.hInstance, nullptr);
+    t.window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"LARR black bars test", WS_POPUP, 0, 0, 1720, 720, nullptr, nullptr, wc.hInstance, nullptr);
     EXPECT(t.producer.attach(device.Get()), "producer attach");
     t.producer.set_swapchain(t.window, pillar.w, pillar.h, pillar.format, 0);
     const Shared& sh = *t.producer.shared();

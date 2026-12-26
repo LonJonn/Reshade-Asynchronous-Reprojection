@@ -1,5 +1,5 @@
 #pragma once
-// Game adapters: what FrameWarp can be told about one engine, as evidence for the paths that find things by themselves.
+// Game adapters: what LARR can be told about one engine, as evidence for the paths that find things by themselves.
 // An adapter only classifies what the game does (which draws are the first-person ones, where its 2D UI starts, which
 // targets hold its G-buffer); everything it says goes into the existing entry points and is checked there like any other
 // source (a HUD by layer_trust, a camera by game_camera_check, a character mask by character_source). The producer does
@@ -13,7 +13,7 @@
 namespace fw::adapters {
 
 // What an adapter can tell. Each one is used only while the adapter is healthy (host_logic.hpp) and its switch is on
-// ([FrameWarp] Adapter<Name>=0 turns one off).
+// ([LARR] Adapter<Name>=0 turns one off).
 enum Capability : std::uint32_t {
     kCapHud = 1u << 0,          // where the game starts drawing its 2D UI
     kCapFirstPerson = 1u << 1,  // which draws are the first-person hands / weapon
@@ -169,7 +169,7 @@ struct GameTraits {
 };
 
 struct AdapterDescriptor {
-    const char* id;    // the value of [FrameWarp] Adapter=<id>
+    const char* id;    // the value of [LARR] Adapter=<id>
     const char* name;  // for the panel and the log
     bool (*matches)(const GameInfo& game);  // a cheap static check (the exe's name, files next to it)
     std::unique_ptr<GameAdapter> (*create)();
@@ -196,7 +196,7 @@ struct AdapterDescriptor {
     // key and detailed diagnostics are on.
     void (*start_probe)() = nullptr;
     void (*stop_probe)() = nullptr;
-    // kCapFirstPerson on Direct3D 12: takes [FrameWarp] AdapterFirstPersonSignal (empty: not set), before create.
+    // kCapFirstPerson on Direct3D 12: takes [LARR] AdapterFirstPersonSignal (empty: not set), before create.
     void (*set_first_person_signal)(const std::string& text) = nullptr;
     GameTraits traits;
 };

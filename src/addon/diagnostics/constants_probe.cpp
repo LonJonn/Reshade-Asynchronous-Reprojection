@@ -65,7 +65,7 @@ bool write(ID3D11DeviceContext* ctx, const std::wstring& folder, std::string& sa
     if (n < 1000) _wfopen_s(&f, path.c_str(), L"wb");
     const bool ok = f && fwrite(out.data(), 1, out.size(), f) == out.size();
     if (f) fclose(f);
-    said = std::string("FrameWarp: constants probe ") + (ok ? "written" : "NOT written") + ": constants_" + std::to_string(n) + ".bin (" +
+    said = std::string("LARR: constants probe ") + (ok ? "written" : "NOT written") + ": constants_" + std::to_string(n) + ".bin (" +
            std::to_string(g_records.size()) + " draws, " + std::to_string(g_cameras.size()) + " cameras)";
     return ok;
 }

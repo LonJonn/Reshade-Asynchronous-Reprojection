@@ -4,7 +4,7 @@
   python tools/analysis/fp_probe_report.py <shot.fwp>=<look> ... [--out FOLDER]
   python tools/analysis/fp_probe_report.py --self-test
 
-Reads the captures of the first-person probe (Ctrl+Shift+D with detailed diagnostics on: FrameWarp\\captures\\fp_probe_<n>.fwp).
+Reads the captures of the first-person probe (Ctrl+Shift+D with detailed diagnostics on: LARR\\captures\\fp_probe_<n>.fwp).
 look says what was on screen: "hands" (hands or a weapon in view), "none" (first person, nothing in view), "third" (third person).
 --first-person-only: the game has no third person, so no such shot is asked for (S.T.A.L.K.E.R. 2).
 
@@ -328,7 +328,7 @@ def report(shots, log, out=None, third=True):
     late = source.endswith('-late')
     line = f'AdapterFirstPersonSignal={source.removesuffix("-late")}:0x{mask:X}:0x{value:X}' + (f':{sign}' if sign or late else '') + (':1' if late else '')
     log(f'  jitter sign: {sign if sign else "not decided (the edge is then placed without it)"}')
-    log(('  PROVISIONAL (see what is missing) - ' if missing else '  DECIDED - ') + f'in ReShade.ini:\n[FrameWarp]\n{line}')
+    log(('  PROVISIONAL (see what is missing) - ' if missing else '  DECIDED - ') + f'in ReShade.ini:\n[LARR]\n{line}')
     if out:
         for s in hands:
             m = marked_of(s, source, mask, value)

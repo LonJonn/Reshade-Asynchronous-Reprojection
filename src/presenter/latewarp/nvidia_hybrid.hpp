@@ -86,7 +86,7 @@ inline std::filesystem::path find_permanent_latewarp_310_7_dir(const std::filesy
     return {};
 }
 
-// Returns true when NGX loaded the default nvngx_latewarp.dll sitting next to FrameWarpPresenter.exe (e.g. 310.2)
+// Returns true when NGX loaded the default nvngx_latewarp.dll sitting next to LARRPresenter.exe (e.g. 310.2)
 // instead of the expected 310.7 runtime path.
 inline bool is_shadowed_by_adjacent_dll(const LatewarpModuleInfo& loaded, const std::filesystem::path& presenter_dir,
                                         const std::filesystem::path& expected_dll) {

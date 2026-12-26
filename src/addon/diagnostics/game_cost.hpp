@@ -14,7 +14,7 @@
 // the thread actually ran (the rest it was blocked: in a wait, a driver call that blocks, or preempted).
 //
 // Counters live in one slot per thread, written only by that thread with plain atomic stores (no locked instructions, no
-// allocation, no lock); a writer thread reads them every window and writes FrameWarp\logs\game_cost_*.csv. See game_cost.cpp for the files.
+// allocation, no lock); a writer thread reads them every window and writes LARR\logs\game_cost_*.csv. See game_cost.cpp for the files.
 #include <atomic>
 #include <cstdint>
 #include <cstdio>

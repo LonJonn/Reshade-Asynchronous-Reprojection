@@ -3,15 +3,15 @@
 // src/addon/effects/output_effects.hpp (why, and what it hands over).
 //
 // The game's ReShade, copied next to the presenter as ReShade64.dll, is loaded here as a library: its graphics and input hooks off
-// (RESHADE_DISABLE_*_HOOK), its base path and config the presenter's folder (FrameWarp\ReShade.ini, written by the add-on with the game's
-// effect folders and FrameWarp\ReShadePreset.ini as the preset). An effect runtime of its own on the presenter's swap chain
+// (RESHADE_DISABLE_*_HOOK), its base path and config the presenter's folder (LARR\ReShade.ini, written by the add-on with the game's
+// effect folders and LARR\ReShadePreset.ini as the preset). An effect runtime of its own on the presenter's swap chain
 // (ReShadeCreateEffectRuntime, ReShade 6.0 on) is driven from the renderer's last pass:
 //  - before the final pass: ReShade's own work for the picture (loading effects, uniforms - update_and_present), with this picture's
 //    effects marked drawn first, so it draws none - only its splash, on the back buffer the final pass then covers whole;
 //  - after the final pass: the effects on the finished back buffer (render_effects with the back buffer itself: ReShade's own
 //    permutation, its size, format and colour space), when wanted - then the present.
 // The presenter's exe registers itself as a ReShade add-on for the effects' begin/finish events: when they were last drawn (the add-on
-// switches the game's own off only while they are) and their GPU time. XPAR's own effect is never on here (the depth feed is the game's).
+// switches the game's own off only while they are) and their GPU time. LARR's own effect is never on here (the depth feed is the game's).
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>

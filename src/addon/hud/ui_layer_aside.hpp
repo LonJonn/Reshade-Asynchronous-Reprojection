@@ -14,7 +14,7 @@ struct Aside {
     enum class Change { kNone, kEnter, kLeave };
     bool on = false;
     std::uint32_t entered = 0, left = 0;
-    // wanted: the adapter gives the HUD now (and [FrameWarp] HudDiscoveryAside is not 0); d3d11: the game's device.
+    // wanted: the adapter gives the HUD now (and [LARR] HudDiscoveryAside is not 0); d3d11: the game's device.
     Change update(bool wanted, bool d3d11) {
         const bool now = wanted && d3d11;
         if (now == on) return Change::kNone;

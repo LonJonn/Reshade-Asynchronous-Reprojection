@@ -6,7 +6,7 @@
 // Within a frame a plain turn shows nothing: the whole picture moves alike, and the offset takes all of it. So each axis is also fitted across frames, on the
 // frames' medians: a motion channel follows the turn, both ways, through one scale and one offset.
 // A game can keep last frame's motion too, for its temporal passes: that follows the turn as well, a frame behind, and warps everything a frame off. Fitted against
-// the turn of the frame before as well: a target shown to follow that one better reaches XPAR a frame late, and is not taken - the picture's own motion is
+// the turn of the frame before as well: a target shown to follow that one better reaches LARR a frame late, and is not taken - the picture's own motion is
 // better. Enshrouded's only target (Vulkan) followed the frame before 0.85-0.93 against its own 0.69-0.76; taken, the frame before's camera fitted its vectors
 // on 189-268 frames of 300 and the pictures' motion on 0-3, and the scenery juddered; on the picture's motion it was smooth (2026-11-04). Until the timing is
 // known - turns both ways - nothing changes: Armored Core, Dark Souls and both Resident Evils were taken before, on time.

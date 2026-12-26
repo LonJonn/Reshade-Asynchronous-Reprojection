@@ -45,7 +45,7 @@ void shutdown();
 // (inner: the size of the picture between black bars, where the presenter found some - layers of that size are taken too)
 void on_present(reshade::api::swapchain* chain, bool adapter_gives_hud = false, std::uint32_t inner_w = 0, std::uint32_t inner_h = 0);
 // Relearn (the panel's, or the test bench's): everything learned about how the game draws its HUD forgotten - the patterns seen,
-// the final pictures, the layers known over frames - as on a fresh start (user 2026-11-26: "relearn button should make xpar forget
+// the final pictures, the layers known over frames - as on a fresh start (user 2026-11-26: "relearn button should make it forget
 // everything as if it was a fresh start"; a game draws its HUD one way, so nothing is forgotten on its own).
 void forget();
 }

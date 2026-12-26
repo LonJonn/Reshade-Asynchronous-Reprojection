@@ -4,7 +4,7 @@ How the current source works. Settings and details are defined by the linked fil
 
 ## Processes and frame transport
 
-FrameWarp runs a ReShade add-on (`FrameWarp.addon64`) in the game and renders through a separate presenter process (`FrameWarpPresenter.exe`). The presenter uses D3D12 on the game's adapter and draws into a DirectComposition overlay.
+LARR runs a ReShade add-on (`LARR.addon64`) in the game and renders through a separate presenter process (`LARRPresenter.exe`). The presenter uses D3D12 on the game's adapter and draws into a DirectComposition overlay.
 
 ```text
 Game / ReShade add-on
@@ -22,6 +22,16 @@ The shared contract is [protocol.hpp](../src/shared/protocol.hpp) (`kVersion`, r
 
 D3D12 resources use shared handles. The D3D11 transport opens compatible D3D12 textures and shared fences on the game's adapter. Vulkan uses the interop implementation in [vk_transport.cpp](../src/addon/transport/vk_transport.cpp). The overlay can appear on a display driven by another adapter through Windows composition, with extra copy cost.
 
+## Where the code is
+
+| Folder | What is in it |
+|---|---|
+| `src/addon` | Runs in the game. `upscalers` (Streamline, DLSS, FSR), `feed` (games without them), `camera`, `hud`, `viewmodel` (hands and weapon), `transport` (to the presenter), `pacing`, `effects`, `panel`, `diagnostics`, `support`, `adapters` (one folder an engine, its games in it) |
+| `src/presenter` | The separate process. `app` (the loop, taking frames in, logs), `render`, `latewarp`, `camera`, `detect` (bars, HUD, motion, whether in play), `input`, `pacing` |
+| `src/shared` | What both sides agree on. Neither includes the other's files |
+| `tests` | Laid out as `src`; `pipeline` both sides together, `support` what tests share, `harness` programs run by hand |
+| `tools` | The installer and the package; `testing`, `analysis` |
+
 ## Data acquisition
 
 | Source | Current role |
@@ -29,7 +39,7 @@ D3D12 resources use shared handles. The D3D11 transport opens compatible D3D12 t
 | [streamline_hooks.cpp](../src/addon/upscalers/streamline_hooks.cpp) | Camera constants, tagged depth/motion/HUD resources and PCL/Reflex markers where the game supplies them. |
 | [ngx_hooks.cpp](../src/addon/upscalers/ngx_hooks.cpp) | DLSS inputs/output and frame-generation detection (generated images are not captured), including games without Streamline camera data. |
 | [ffx_hooks.cpp](../src/addon/upscalers/ffx_hooks.cpp) | Supported FSR upscaler interfaces and frame-generation detection (generated images are not captured). |
-| [reshade_feed.cpp](../src/addon/feed/reshade_feed.cpp), [depth_choice.cpp](../src/addon/feed/depth_choice.cpp), [XPAR.addonfx](../shaders/XPAR.addonfx) | Depth selection, orientation and frame feed when no hooked upscaler supplies the needed data. |
+| [reshade_feed.cpp](../src/addon/feed/reshade_feed.cpp), [depth_choice.cpp](../src/addon/feed/depth_choice.cpp), [LARR.addonfx](../shaders/LARR.addonfx) | Depth selection, orientation and frame feed when no hooked upscaler supplies the needed data. |
 | [mv_probe.cpp](../src/addon/feed/mv_probe.cpp), [motion_search.hpp](../src/presenter/detect/motion_search.hpp) | Find and validate game motion-vector targets on D3D11/D3D12. Vulkan targets are not searched; Vulkan upscaler-provided vectors are a separate path. |
 | [camera_search.cpp](../src/addon/camera/camera_search.cpp), [camera_search.hpp](../src/presenter/camera/camera_search.hpp) | Collect candidate matrices and check their predicted motion against observed motion on D3D11, D3D12 and Vulkan. |
 | [direct_camera.cpp](../src/addon/camera/direct_camera.cpp) | Capture the game engine's own camera when an adapter offers `kCapDirectCamera`, verified against motion before use. |
@@ -70,7 +80,7 @@ Defaults come from `default_settings` in [producer.cpp](../src/addon/transport/p
 
 [nvidia_hybrid.hpp](../src/presenter/latewarp/nvidia_hybrid.hpp) selects and verifies `nvngx_latewarp.dll` in `choose_latewarp()`:
 1. `FW_LATEWARP_DIR` (if set, it alone is checked).
-2. `nvngx_latewarp.dll` beside `FrameWarpPresenter.exe` (only if version >= 310.7 and SHA-256 matches `kLatewarp310_7Sha256`; another version there is passed over).
+2. `nvngx_latewarp.dll` beside `LARRPresenter.exe` (only if version >= 310.7 and SHA-256 matches `kLatewarp310_7Sha256`; another version there is passed over).
 3. Bounded ancestor search (`find_permanent_latewarp_310_7_dir`, up to 6 parent folders) for `Data/dependencies/latewarp/310.7/nvngx_latewarp.dll`.
 
 The loaded module is verified again after NGX initialization and first evaluation (`verify_latewarp_module`, `is_shadowed_by_adjacent_dll`).

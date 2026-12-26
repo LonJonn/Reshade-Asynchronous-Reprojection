@@ -58,7 +58,7 @@ bool OutputEffects::load(const std::wstring& dir) {
         return false;
     }
     if (!GetProcAddress(module, "ReShadeCreateEffectRuntime")) { note_ = "the game's ReShade has no add-on support"; return false; }
-    if (!reshade::register_addon(GetModuleHandleW(nullptr), module)) { note_ = "the game's ReShade refused the presenter as an add-on (older than XPAR's API)"; return false; }
+    if (!reshade::register_addon(GetModuleHandleW(nullptr), module)) { note_ = "the game's ReShade refused the presenter as an add-on (older than LARR's API)"; return false; }
     module_ = module;
     g_self = this;
     reshade::register_event<reshade::addon_event::reshade_begin_effects>(on_begin_effects);
@@ -119,10 +119,8 @@ void OutputEffects::detach() {
 }
 
 void OutputEffects::keep_feed_off() {
-    for (const char* effect : {"XPAR.addonfx", "XPAR.fx"}) {
-        const effect_technique t = runtime_->find_technique(effect, "XPAR_Feed");
-        if (t.handle && runtime_->get_technique_state(t)) runtime_->set_technique_state(t, false);
-    }
+    const effect_technique t = runtime_->find_technique("LARR.addonfx", "LARR_Feed");
+    if (t.handle && runtime_->get_technique_state(t)) runtime_->set_technique_state(t, false);
 }
 
 void OutputEffects::before_final_pass() {

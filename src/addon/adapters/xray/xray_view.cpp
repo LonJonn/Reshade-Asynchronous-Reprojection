@@ -82,7 +82,7 @@ bool find_layout(CameraUpdate* u) {
     char text[280];
     if (!check.failure) {
         g_layout = check.layout;
-        std::snprintf(text, sizeof text, "FrameWarp: camera layout verified after %d checks (saved +%d, inverse view +%d, "
+        std::snprintf(text, sizeof text, "LARR: camera layout verified after %d checks (saved +%d, inverse view +%d, "
                       "inverse full +%d, projection inverse %s)", g_layout_tries, g_layout.view_saved,
                       g_layout.inverse_view, g_layout.inverse_full(), check.affine ? "4x3" : "4x4");
         diag_log(reshade::log::level::info, text);
@@ -90,7 +90,7 @@ bool find_layout(CameraUpdate* u) {
     }
     const bool failed = g_layout_tries >= limit;
     if (g_layout_tries == 1 || g_layout_tries % 120 == 0 || failed) {
-        std::snprintf(text, sizeof text, "FrameWarp: camera layout check %d/%d failed at %s "
+        std::snprintf(text, sizeof text, "LARR: camera layout check %d/%d failed at %s "
                       "(saved %d, inverse views %d, projections %d, complete groups %d)%s",
                       g_layout_tries, limit, check.failure, check.saved, check.views, check.projections, check.matches,
                       failed ? " - view updates disabled for this run" : "");
@@ -176,7 +176,7 @@ void try_turn(void* self, CameraUpdate& u, const xray_input::Reads& reads) {
     if (g_logged == 0 || reads.qpc - g_logged > 5 * qpc_frequency()) {
         g_logged = reads.qpc;
         char text[240];
-        std::snprintf(text, sizeof(text), "FrameWarp: view turn - yaw %.4f mrad/count (%s), pitch %.4f mrad/count (%s), now %ld, %ld counts",
+        std::snprintf(text, sizeof(text), "LARR: view turn - yaw %.4f mrad/count (%s), pitch %.4f mrad/count (%s), now %ld, %ld counts",
                       g_yaw.gain() * 1000.0, g_yaw.following() ? "following" : "not following", g_pitch.gain() * 1000.0,
                       g_pitch.following() ? "following" : "not following", counts[0], counts[1]);
         diag_log(reshade::log::level::info, text);
@@ -270,7 +270,7 @@ void guarded_capture(void* self) {
         capture_frame(self);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         g_capture_faulted = true;
-        diag_log(reshade::log::level::warning, "FrameWarp: direct camera - the capture faulted, switched off for this run");
+        diag_log(reshade::log::level::warning, "LARR: direct camera - the capture faulted, switched off for this run");
     }
 }
 
@@ -294,7 +294,7 @@ void guarded(void (*fn)(void*), void* self) {
         roll_back(self);
         input_feed::end_view();
         input_feed::set_view_status(kViewFault);
-        diag_log(reshade::log::level::warning, "FrameWarp: view turn - faulted, switched off for this run");
+        diag_log(reshade::log::level::warning, "LARR: view turn - faulted, switched off for this run");
     }
 }
 

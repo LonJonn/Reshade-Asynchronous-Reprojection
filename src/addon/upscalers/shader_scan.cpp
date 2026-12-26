@@ -54,7 +54,7 @@ void on_init_pipeline(device*, pipeline_layout, uint32_t count, const pipeline_s
             if (contains(data, shader->code_size, name)) { if (!found.empty()) found += ", "; found += name; }
         if (found.empty() || g_logged.fetch_add(1) >= 60) continue;
         char text[700];
-        std::snprintf(text, sizeof(text), "XPAR shader scan: compute pipeline %llx (%zu bytes, parts: %s, entry %s) uses %s",
+        std::snprintf(text, sizeof(text), "LARR shader scan: compute pipeline %llx (%zu bytes, parts: %s, entry %s) uses %s",
                       static_cast<unsigned long long>(p.handle), shader->code_size, parts(data, shader->code_size).c_str(),
                       shader->entry_point ? shader->entry_point : "-", found.c_str());
         fw::diag_log(reshade::log::level::info, text);
@@ -63,7 +63,7 @@ void on_init_pipeline(device*, pipeline_layout, uint32_t count, const pipeline_s
 void on_destroy_device(device*) {
     if (g_compute.load()) {
         char text[160];
-        std::snprintf(text, sizeof(text), "XPAR shader scan: %d compute shaders searched, %d with FSR 2 resource names", g_compute.load(), g_logged.load());
+        std::snprintf(text, sizeof(text), "LARR shader scan: %d compute shaders searched, %d with FSR 2 resource names", g_compute.load(), g_logged.load());
         fw::diag_log(reshade::log::level::info, text);
     }
 }

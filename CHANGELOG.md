@@ -2,6 +2,9 @@
 
 ## 3.0.0
 
+**A new name: LARR, LonJonn's Asynchronous Reprojection ReShade.** It goes its own way from here. It is built on FrameWarp (XPAR) by xPoiler up to
+2.5.0, whose changes are below under their old names. The installer takes the place of an installed FrameWarp and keeps its logs, what it learned and the settings any update keeps.
+
 **NVIDIA Latewarp 310.7 is the only warp.** An NVIDIA RTX GPU and a user-supplied `nvngx_latewarp.dll` version 310.7 (checked by version and
 SHA-256) are required; 310.2 is rejected. Where it is missing or fails 3 times in a row, the game's own picture shows unwarped, the panel says
 why, and it is tried again. The installer needs the file too and never bundles it.
@@ -31,7 +34,7 @@ why, and it is tried again. The installer needs the file too and never bundles i
 * **Automatic present lead made anew:** it no longer sticks at 8 ms on displays above about 210 Hz.
 * **An estimated camera finds how far up or down it looks** from the way it turns.
 * **The weapon found by its motion** in games that hand over their HUD and have no adapter (off by default, `HandsByMotion=1`).
-* **The game's own frame generation pauses XPAR**, and the game's own picture shows.
+* **The game's own frame generation pauses LARR**, and the game's own picture shows.
 * **Timed captures:** *Advanced > Recording > Capture in 5 seconds*, with detailed diagnostics on.
 
 ### Panel
@@ -60,7 +63,7 @@ Old values in `ReShade.ini` are ignored.
 * XPAR's own warp engine and its settings: Warp engine, Forward-splat warp, XPAR Frame Generation, Background memory, Uncovered screen edges,
   Whole pixels, Overscan, Stretch around character/weapon, Fill behind the HUD, Let the ground around the character move with the orbit.
 * *Hold the whole character*, a second way to do what *Character/weapon by how much it follows the turn* does, off since that came. And the
-  frame counter's *WITH FG:* row: XPAR pauses while the game generates frames.
+  frame counter's *WITH FG:* row: LARR pauses while the game generates frames.
 * `fw_bench` (development): the logs and the test game measure what it did.
 * The latency modes Auto, 1, 1/2, 1/4 and Off with their slider (saved ones become Balanced), Rotation extrapolation, Max extrapolation, Invert
   warp, Feature test, and all development switches of 2.5.0's experiments.

@@ -425,7 +425,7 @@ void write_file() {
     }
     const bool ok = g_capture.write(path, notes);
     diag_log(ok ? reshade::log::level::info : reshade::log::level::error,
-             text("FrameWarp: first-person probe %s: FrameWarp\\captures\\fp_probe_%d.fwp (frame %llu %s, %.0f MB, %zu draws, %u copies refused)", ok ? "written" : "NOT written",
+             text("LARR: first-person probe %s: LARR\\captures\\fp_probe_%d.fwp (frame %llu %s, %.0f MB, %zu draws, %u copies refused)", ok ? "written" : "NOT written",
                   g_number, ull(g_frame.load()), g_depth_tagged && g_picture ? "complete" : "INCOMPLETE - press again", double(g_capture.used()) / 1048576.0, g_draw_count,
                   g_capture.refused()).c_str());
     g_capture.release();
@@ -437,7 +437,7 @@ std::wstring folder() {
     wchar_t exe[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     std::wstring dir = exe;
-    dir = dir.substr(0, dir.find_last_of(L"\\/")) + L"\\FrameWarp\\captures";
+    dir = dir.substr(0, dir.find_last_of(L"\\/")) + L"\\LARR\\captures";
     CreateDirectoryW(dir.c_str(), nullptr);
     return dir;
 }
@@ -466,7 +466,7 @@ void on_present(command_queue* queue, bool keys_on) {
         g_by_tags = !given || (tagged && (tagged > given + 8 || tagged + 8 < given));
         const std::uint64_t frame = current_frame();
         if (!frame || FAILED(q->GetDevice(IID_PPV_ARGS(&device))) || !g_capture.begin(device.Get(), kBudget)) {
-            diag_log(reshade::log::level::warning, frame ? "FrameWarp: first-person probe - no memory for it" : "FrameWarp: first-person probe - no frame's depth has reached FrameWarp yet (it comes with DLSS or FSR)");
+            diag_log(reshade::log::level::warning, frame ? "LARR: first-person probe - no memory for it" : "LARR: first-person probe - no frame's depth has reached LARR yet (it comes with DLSS or FSR)");
             return;
         }
         g_frame = frame + 3;  // (every list of that frame begins after this present: its bound state is known from its Reset on)

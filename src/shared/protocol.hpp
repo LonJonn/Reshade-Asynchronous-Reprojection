@@ -1,5 +1,5 @@
 #pragma once
-// Shared-memory contract between the in-game add-on (producer) and FrameWarpPresenter (consumer).
+// Shared-memory contract between the in-game add-on (producer) and LARRPresenter (consumer).
 // Everything here is plain data: both sides are x64 MSVC builds of this same header.
 #include <windows.h>
 #include <cstdint>
@@ -129,7 +129,7 @@ struct Settings {
     std::uint32_t auto_prediction; // the latency mode (latency_mode). 5: the camera as of now;
                                    // 6: the lowest latency that uncovers nothing the game has not rendered (now .. one game frame back); where the images come with
                                    // the view turned ahead, a steady time behind the mouse instead (camera_update.hpp, kSteadyShare - E075);
-                                   // 7: XPAR adds no latency - the turn as of the present less the game's own latency (the XPAR row at 0)
+                                   // 7: LARR adds no latency - the turn as of the present less the game's own latency (the LARR row at 0)
     float present_lead_ms;         // render this long before the next vblank (0: right after the previous one)
     std::uint32_t gpu_priority;    // presenter GPU scheduling class: 0 realtime (default), 1 high, 2 normal
     std::uint32_t no_warp_mask;    // games without HUD layers: detect the HUD and keep it unwarped
@@ -156,13 +156,13 @@ struct Settings {
     std::uint32_t fps_counter;         // the presenter's frame counter in a corner of its picture - the game's frames and the
                                        // refreshes shown a second: 0 off, 1 top left, 2 top right (default), 3 bottom left, 4 bottom
                                        // right (saved per game; the Steam overlay's own counter is not drawn on the presenter)
-    std::uint32_t reshade_on_output;   // default on: the game's ReShade effects drawn on XPAR's own picture, every refresh, instead of on the
+    std::uint32_t reshade_on_output;   // default on: the game's ReShade effects drawn on LARR's own picture, every refresh, instead of on the
                                        // game's (output_effects.hpp) - the picture shown then has them whichever way the frame was taken in
                                        // (back buffer or HUD-less picture). Read when the presenter starts (saved per game)
-    float ui_scale;                    // the XPAR panel's text and controls, 1 (default) .. 4 times (add-on only; saved per game)
+    float ui_scale;                    // the LARR panel's text and controls, 1 (default) .. 4 times (add-on only; saved per game)
     std::uint32_t fps_counter_scale;   // the frame counter's size, 1 (default) .. 4 times (saved per game)
     std::uint32_t latency_counter;     // default off: two rows under the frame counter - FT, the game's frame time (ms, 1000 /
-                                       // its frames a second; LAT, the whole latency, until 2026-11-18), and XPAR, what the warp
+                                       // its frames a second; LAT, the whole latency, until 2026-11-18), and LARR, what the warp
                                        // adds (+) or takes off (-) against the game's own latency (the camera's age on screen
                                        // minus the game's input to finished frame) - see main.cpp, LatencyRows (saved per game)
     std::uint32_t even_pacing;         // default on: while the controller's right stick turns the camera, the turn shown goes with the stick,
@@ -199,7 +199,7 @@ struct Settings {
     std::uint32_t hands_by_motion;     // default off (E082): with keep_attached, the weapon and hands found by their motion are held also in games that
                                        // hand over their HUD and have no adapter to tell them (viewmodel_mask 0): without it nothing is (saved per game)
     std::uint32_t adapter_off;         // the game adapter's capabilities switched off now (bits: addon/adapters/adapter.hpp Capability; all of
-                                       // them: the whole adapter), E096: the panel's, from [FrameWarp] Adapter and Adapter<Name>
+                                       // them: the whole adapter), E096: the panel's, from [LARR] Adapter and Adapter<Name>
 };
 constexpr std::uint32_t kAdapterTiming = (1u << 2) | (1u << 3);  // (kCapInputFeed, kCapViewTurn: when the game read the mouse for an image)
 // The latency modes there are: 5 Newest, 6 Balanced (default), 7 Neutral; anything else, from an older ReShade.ini, is Balanced.
@@ -237,15 +237,15 @@ struct PresenterStatus {
     float mv_scale_x;  // fitted game motion vector -> uv scale (0: not fitted)
     std::uint32_t latewarp;        // NVIDIA Latewarp: 0 starting, 1 unavailable (message says why), 2 ready
     // Video memory nearly full (within the last 10 s): Windows left the presenter less than a quarter more than
-    // it uses, as when the game and XPAR together need more than the GPU has. MB: the adapter's total use (all
+    // it uses, as when the game and LARR together need more than the GPU has. MB: the adapter's total use (all
     // processes, -1 unknown) and its size.
     std::uint32_t vram_pressure;
     float vram_adapter_mb, vram_adapter_size_mb;
     // The presenter's video memory guard (memory_guard.hpp): 0 everything in use; close to its budget, let go of -
     // 1 the sight window search and the scenery behind the weapon, 3 steps aside and shows the game as it is.
     std::uint32_t memory_guard;
-    // Output held below the refresh rate by something outside XPAR (fps, 0: not seen): for 3 s the presents
-    // themselves were held back while XPAR had little to do - a frame rate cap of the graphics driver, such as
+    // Output held below the refresh rate by something outside LARR (fps, 0: not seen): for 3 s the presents
+    // themselves were held back while LARR had little to do - a frame rate cap of the graphics driver, such as
     // NVIDIA's "Background Application Max Frame Rate" (the presenter's window is never the focused one).
     std::uint32_t outside_cap_fps;
     // Controller (XInput): 1 connected and read; the learned camera turn rate at full right-stick deflection
@@ -286,7 +286,7 @@ struct PresenterStatus {
     float reshade_gpu_ms;
     volatile LONG64 reshade_drawn_qpc;
     char reshade_note[160];
-    // (development, TestBench: the XPAR test game asks HUD learning to start again - its HUD cycle switches how the HUD is drawn;
+    // (development, TestBench: the LARR test game asks HUD learning to start again - its HUD cycle switches how the HUD is drawn;
     // added to the panel's Relearn counter by the add-on)
     std::uint32_t bench_relearn;
     // The viewmodel mask (Settings::viewmodel_mask): 0 off, 1 in use, 2 asked for but not in use (viewmodel_note says why); the
@@ -485,7 +485,7 @@ struct Shared {
     volatile LONG camera_held[8];  // (the camera search's places that win, by key: the add-on reads them every frame, whatever its budget; 0: none)
     volatile LONG camera_held_state;  // (on the last frame that moved and was judged, the places held: 1 predicted it, 2 did not - the add-on searches whole frames again; 0 not known)
     // The game's ReShade, for the presenter's own (output_effects.hpp), written by the add-on: 1 its effects are on and at least one of the
-    // user's techniques is enabled; the preset as the game has it now, written to FrameWarp\ReShadePreset.ini - +1 each time it is written.
+    // user's techniques is enabled; the preset as the game has it now, written to LARR\ReShadePreset.ini - +1 each time it is written.
     volatile LONG reshade_fx_active;
     volatile LONG reshade_preset_serial;
     PredictFeed feed;  // (the predicted camera - see PredictFeed)
@@ -515,10 +515,10 @@ inline void push_event(Shared* s, EventKind kind, std::uint64_t frame, std::uint
     e.qpc = qpc_now(); e.kind = kind; e.tid = GetCurrentThreadId(); e.frame = frame; e.extra = extra;
 }
 
-inline std::wstring map_name(DWORD pid) { return L"Local\\FrameWarp_" + std::to_wstring(pid); }
+inline std::wstring map_name(DWORD pid) { return L"Local\\LARR_" + std::to_wstring(pid); }
 inline std::wstring object_name(DWORD pid, std::uint64_t session, const wchar_t* what, int slot = -1, int tex = -1,
                                 std::uint32_t generation = 0) {
-    std::wstring s = L"Local\\FrameWarp_" + std::to_wstring(pid) + L"_" + std::to_wstring(session) + L"_" + what;
+    std::wstring s = L"Local\\LARR_" + std::to_wstring(pid) + L"_" + std::to_wstring(session) + L"_" + what;
     if (slot >= 0) s += L"_s" + std::to_wstring(slot);
     if (tex >= 0) s += L"_t" + std::to_wstring(tex) + L"_g" + std::to_wstring(generation);
     return s;

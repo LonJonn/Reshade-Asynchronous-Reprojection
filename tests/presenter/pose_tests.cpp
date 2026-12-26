@@ -316,7 +316,7 @@ static void auto_latency_tracks_frame_interval() {
     EXPECT(worst < 0.02, "auto mode output continuous (worst step %.4f rad)", worst);
 }
 
-// Auto latency 7 (XPAR adds no latency): predict_camera_time(c) shows the camera as of c exactly - whatever the latency
+// Auto latency 7 (LARR adds no latency): predict_camera_time(c) shows the camera as of c exactly - whatever the latency
 // percentile in use, the prediction setting, the frame time swinging or the game's latency wandering - so main.cpp can aim
 // the shown camera at the present less the game's median latency.
 static void camera_time_exact() {
@@ -621,12 +621,12 @@ static void position_across_skipped_frames() {
     }
 }
 
-// A camera with no smoothing and no delay (the XPAR test game): fitted as one (kNoSmoothing). Without that entry the grid's
+// A camera with no smoothing and no delay (the LARR test game): fitted as one (kNoSmoothing). Without that entry the grid's
 // tau 0 is the previous turn carried on with the mouse on top, and this fitted 30 ms of smoothing and 30 ms of delay, gain
 // 3-9% high. With the glide (PoseModel::glide) a short
 // smoothing with the delay as much later is the same camera - the input it has not shown yet glides in - and the gain comes out
 // right: taken too (Anomaly is learned as 5 ms of smoothing and 10 ms of delay).
-// case: 0 every ms (in front), 1 merged into ~8 ms batches (Windows, a listener not in front - XPAR's), 2 an 8 kHz mouse
+// case: 0 every ms (in front), 1 merged into ~8 ms batches (Windows, a listener not in front - LARR's), 2 an 8 kHz mouse
 // in front, 3 every ms with the game reading its input 20 ms before it stamps the frame (DOOM Eternal: fits a -20 ms delay)
 static void fit_unsmoothed_camera(int input_case = 0) {
     const double kPi = 3.14159265358979;

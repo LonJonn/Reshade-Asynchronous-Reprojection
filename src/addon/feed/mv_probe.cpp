@@ -24,7 +24,7 @@ struct Candidate { std::uint64_t res = 0; std::uint32_t w = 0, h = 0; int age = 
 // (age: motion_step calls since it was last seen. The game's lists and the present run on their own threads: a frame's write can land just after the call of its frame,
 // two writes in one call's time and none in the next - each such frame taken for a menu, no motion: Enshrouded's turn went 3.7, 0, 3.9, 0, the camera shook wildly)
 constexpr int kSeenWithin = 8;  // (a stopgap: calls)
-// What was found in an earlier run ([FrameWarp] MotionTarget, format:width in % of the depth's): those are tried first, and judged as any other. A hint, so
+// What was found in an earlier run ([LARR] MotionTarget, format:width in % of the depth's): those are tried first, and judged as any other. A hint, so
 // that the next start does not go through every target: a game changed by an update simply falls through to the search.
 std::uint32_t g_saved_format = 0, g_saved_width = 0;
 std::uint32_t g_saved_id = 0;  // (the candidate already written down)
@@ -97,7 +97,7 @@ void on_bind(command_list* cmd, uint32_t n, const resource_view* rtvs, resource_
     }
     tl_wanted_bound = wanted_bound;
 }
-// Vulkan games are not searched: their motion comes from XPAR's own estimate. Found, a Vulkan game's own made it worse in both games seen (2026-11-04):
+// Vulkan games are not searched: their motion comes from LARR's own estimate. Found, a Vulkan game's own made it worse in both games seen (2026-11-04):
 // Enshrouded's target held the frame before's motion or none on most frames, DOOM Eternal's is drawn only on what moves. Tried again 2026-11-06 with the
 // right depth and camera: refused as late again.
 // Direct3D 12: render targets and what compute shaders write alike show here - the game's own barrier from writing to reading says it is done with it
@@ -176,7 +176,7 @@ MotionStep motion_step(bool found, std::uint32_t found_candidate, std::uint32_t 
                 g_saved_width = min_width ? c.w * 100 / min_width : 0;
                 char text[32];
                 std::snprintf(text, sizeof(text), "%u:%u", g_saved_format, g_saved_width);
-                reshade::set_config_value(nullptr, "FrameWarp", "MotionTarget", static_cast<const char*>(text));
+                reshade::set_config_value(nullptr, "LARR", "MotionTarget", static_cast<const char*>(text));
             }
         }
         // (another resolution, or not drawn for a very long while - never for a menu or a pause, the game comes back to it)
@@ -206,7 +206,7 @@ MotionStep motion_step(bool found, std::uint32_t found_candidate, std::uint32_t 
     if (!found && !g_candidates.empty() && ++g_listed_frames == 1800) {
         // (which candidate is which, for the presenter's "motion search:" lines)
         char item[96];
-        std::string text = "XPAR: motion search candidates (id format WxH, frames since drawn):";
+        std::string text = "LARR: motion search candidates (id format WxH, frames since drawn):";
         for (std::size_t i = 0; i < g_candidates.size() && text.size() < 1800; ++i) {
             const Candidate& c = g_candidates[i];
             if (!c.res || c.age > kHeldFrames) continue;
@@ -242,7 +242,7 @@ void init() {
     g_search = true;
     char target[32] = {};
     size_t size = sizeof(target);
-    if (reshade::get_config_value(nullptr, "FrameWarp", "MotionTarget", target, &size) && std::sscanf(target, "%u:%u", &g_saved_format, &g_saved_width) != 2)
+    if (reshade::get_config_value(nullptr, "LARR", "MotionTarget", target, &size) && std::sscanf(target, "%u:%u", &g_saved_format, &g_saved_width) != 2)
         g_saved_format = g_saved_width = 0;
     Events::add();
 }

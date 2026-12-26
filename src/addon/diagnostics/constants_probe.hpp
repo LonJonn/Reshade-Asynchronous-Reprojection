@@ -4,7 +4,7 @@
 //
 // With each of the panel's timed captures: of the next kFrames game frames, the vertex constant buffers of a few draws of
 // each kind (first-person or not, with a pixel shader or not, by vertex shader), with the frame's camera as the game had it and as it was
-// turned, to FrameWarp\captures\constants_<n>.bin. Reads only: copies into buffers of its own. Costs one flag a draw while nothing is recorded.
+// turned, to LARR\captures\constants_<n>.bin. Reads only: copies into buffers of its own. Costs one flag a draw while nothing is recorded.
 #include <atomic>
 #include <cstdint>
 #include <string>

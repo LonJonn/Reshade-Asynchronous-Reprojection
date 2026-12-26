@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.24)
-project(FrameWarp VERSION 3.0.0 LANGUAGES CXX)
+project(LARR VERSION 3.0.0 LANGUAGES CXX)
 
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-  message(FATAL_ERROR "FrameWarp requires Windows, MSVC and x64.")
+  message(FATAL_ERROR "LARR requires Windows, MSVC and x64.")
 endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -36,10 +36,10 @@ if(BUILD_TESTING)
   add_subdirectory(tests)
 endif()
 
-install(TARGETS FrameWarpAddon RUNTIME DESTINATION .)
-install(TARGETS FrameWarpPresenter RUNTIME DESTINATION FrameWarp)
+install(TARGETS LARRAddon RUNTIME DESTINATION .)
+install(TARGETS LARRPresenter RUNTIME DESTINATION LARR)
 if(EXISTS "${LATEWARP_DLL}")
-  install(FILES "${LATEWARP_DLL}" DESTINATION FrameWarp)
+  install(FILES "${LATEWARP_DLL}" DESTINATION LARR)
 endif()
 
 # Optional local additions (not part of the repository).

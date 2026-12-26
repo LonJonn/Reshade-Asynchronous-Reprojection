@@ -10,7 +10,7 @@
 
 namespace fw::adapters {
 
-// The adapter for the game: -1 none. setting is [FrameWarp] Adapter: empty or "auto" - the first whose matches() says
+// The adapter for the game: -1 none. setting is [LARR] Adapter: empty or "auto" - the first whose matches() says
 // yes; "off" - none; an id - that one, matching or not (to try an adapter on a game it does not know).
 inline int select_adapter(const std::vector<AdapterDescriptor>& table, const GameInfo& game, const std::string& setting) {
     if (setting == "off") return -1;
@@ -38,7 +38,7 @@ inline std::wstring exe_name(const std::wstring& path) {
     return name;
 }
 
-// The capabilities switched on: each one unless [FrameWarp] Adapter<Name> is "0". read(key) gives the setting's first
+// The capabilities switched on: each one unless [LARR] Adapter<Name> is "0". read(key) gives the setting's first
 // character (0: not set).
 inline std::uint32_t enabled_capabilities(std::uint32_t offered, const std::function<char(const std::string& key)>& read) {
     std::uint32_t on = 0;
@@ -110,7 +110,7 @@ public:
     HostCore() = default;
     HostCore(const HostCore&) = delete;  // (its output gate points back at it)
     HostCore& operator=(const HostCore&) = delete;
-    // Picks the game's adapter and, when there is one, registers the events. read: [FrameWarp] values by key (the
+    // Picks the game's adapter and, when there is one, registers the events. read: [LARR] values by key (the
     // whole string; empty when not set).
     void init(const std::vector<AdapterDescriptor>& table, const GameInfo& game, const std::function<std::string(const std::string&)>& read,
               Registrar& registrar) {

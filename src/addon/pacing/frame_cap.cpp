@@ -62,7 +62,7 @@ void log_reflex(int result, bool on) {
     if (key == g_reflex_logged) return;
     g_reflex_logged = key;
     char text[160];
-    std::snprintf(text, sizeof(text), "XPAR frame cap: the game's NVIDIA Reflex is %s (NVAPI sleep status: %d)", on ? "on - the cap stands aside" : "off", result);
+    std::snprintf(text, sizeof(text), "LARR frame cap: the game's NVIDIA Reflex is %s (NVAPI sleep status: %d)", on ? "on - the cap stands aside" : "off", result);
     fw::diag_log(reshade::log::level::info, text);
 }
 
@@ -84,7 +84,7 @@ bool reflex_on_logged(IUnknown* device) {
         }
         if (size) {
             char text[96];
-            std::snprintf(text, sizeof(text), "XPAR frame cap: NVAPI sleep status takes %u bytes", size);
+            std::snprintf(text, sizeof(text), "LARR frame cap: NVAPI sleep status takes %u bytes", size);
             fw::diag_log(reshade::log::level::info, text);
         }
     }
@@ -348,7 +348,7 @@ void frame_cap_after_present(command_queue* queue, bool enabled) {
             g.limit_ms += queue_wait_ms;
             if (++g.limit_frames >= 600) {
                 char text[220];
-                std::snprintf(text, sizeof(text), "XPAR frame cap: the GPU is the limit - one frame queued at most: %d of %d frames held, %.2f ms each on average, the GPU done %.1f ms after a present",
+                std::snprintf(text, sizeof(text), "LARR frame cap: the GPU is the limit - one frame queued at most: %d of %d frames held, %.2f ms each on average, the GPU done %.1f ms after a present",
                               g.limit_held, g.limit_frames, g.limit_ms / g.limit_frames, g.limit_after_present_ms / g.limit_frames);
                 fw::diag_log(reshade::log::level::info, text);
                 g.limit_frames = g.limit_held = 0; g.limit_ms = g.limit_after_present_ms = 0;
@@ -401,7 +401,7 @@ void present_ceiling(void* hwnd) {
         if (!logged) {
             logged = true;
             char text[192];
-            std::snprintf(text, sizeof(text), "XPAR: the game presents faster than twice the display's refresh (%u Hz) - held to %u presents a second "
+            std::snprintf(text, sizeof(text), "LARR: the game presents faster than twice the display's refresh (%u Hz) - held to %u presents a second "
                           "(a menu, splash or loading screen without a frame cap)", hz, 2 * hz);
             fw::diag_log(reshade::log::level::info, text);
         }

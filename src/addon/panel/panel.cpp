@@ -84,7 +84,7 @@ void note(const char* text) {
 std::string config(const char* key) {
     char value[64]{};
     size_t size = sizeof(value);
-    if (!reshade::get_config_value(nullptr, "FrameWarp", key, value, &size)) return {};
+    if (!reshade::get_config_value(nullptr, "LARR", key, value, &size)) return {};
     return value;
 }
 
@@ -140,13 +140,13 @@ void Panel::draw() {
         if (saved < 0) {
             char choice[8] = "";
             size_t choice_size = sizeof(choice);
-            saved = reshade::get_config_value(nullptr, "FrameWarp", "PanelDocked", choice, &choice_size) && choice[0] == '0' ? 0 : 1;
+            saved = reshade::get_config_value(nullptr, "LARR", "PanelDocked", choice, &choice_size) && choice[0] == '0' ? 0 : 1;
         }
         const int docked = ImGui::IsWindowDocked() ? 1 : 0;
         streak = docked == seen ? streak + 1 : 0;
         seen = docked;
         if (streak >= 10 && docked != saved) {
-            reshade::set_config_value(nullptr, "FrameWarp", "PanelDocked", docked ? "1" : "0");
+            reshade::set_config_value(nullptr, "LARR", "PanelDocked", docked ? "1" : "0");
             saved = docked;
         }
     }
@@ -169,10 +169,10 @@ void Panel::draw() {
 }
 
 void Panel::header() {
-    ImGui::TextUnformatted("FrameWarp");
+    ImGui::TextUnformatted("LARR");
     ImGui::SameLine();
     ImGui::TextDisabled("%s", fw::build_name());
-    hint("The version, the newest change in it and its commit. Based on XPAR (xPoiler's Asynchronous Reprojection).");
+    hint("LonJonn's Asynchronous Reprojection ReShade, and its version. Based on FrameWarp (XPAR) by xPoiler.");
     ImGui::SameLine();
     const bool working = alive && s.enabled && !s.show_original && p.latewarp == 2 && p.memory_guard < 3 && p.frame_generation != 1;
     if (working) ImGui::TextColored(kGood, "Working");
@@ -201,38 +201,38 @@ void Panel::warnings() {
                            "Turn it on in Windows Settings > System > Display > Graphics, then restart the PC.");
     if (alive && p.frame_generation == 1)
         ImGui::TextColored(kWarn,
-                           "Frame generation is on in the game: FrameWarp is paused, the game is shown as it is.\n"
-                           "Turn the game's frame generation off to use FrameWarp.");
+                           "Frame generation is on in the game: LARR is paused, the game is shown as it is.\n"
+                           "Turn the game's frame generation off to use LARR.");
     if (alive && p.memory_guard >= 3)
         ImGui::TextColored(kWarn,
-                           "Not enough video memory for FrameWarp next to the game: FrameWarp is paused, the game is shown as it is.\n"
+                           "Not enough video memory for LARR next to the game: LARR is paused, the game is shown as it is.\n"
                            "It starts again by itself once there is room. Lower the game's texture quality to make room.");
     else if (alive && p.memory_guard)
-        ImGui::TextColored(kWarn, "FrameWarp paused the sight window search and the scenery behind the weapon because video memory is low.");
+        ImGui::TextColored(kWarn, "LARR paused the sight window search and the scenery behind the weapon because video memory is low.");
     if (alive && p.memory_guard) ImGui::TextDisabled("To try again now, turn Enabled (Overview) off and on.");
     if (alive && p.vram_pressure && p.memory_guard < 3) {
         if (p.vram_adapter_mb > 0 && p.vram_adapter_size_mb > 0)
-            ImGui::TextColored(kWarn, "Video memory is nearly full (%.1f of %.1f GB in use): the game and FrameWarp don't both fit,",
+            ImGui::TextColored(kWarn, "Video memory is nearly full (%.1f of %.1f GB in use): the game and LARR don't both fit,",
                                p.vram_adapter_mb / 1024.0f, p.vram_adapter_size_mb / 1024.0f);
         else
-            ImGui::TextColored(kWarn, "Video memory is nearly full: the game and FrameWarp don't both fit,");
+            ImGui::TextColored(kWarn, "Video memory is nearly full: the game and LARR don't both fit,");
         ImGui::TextColored(kWarn, "which makes both stutter. Lower the game's texture quality or resolution, or turn off frame generation.");
     }
     if (alive && p.outside_cap_fps)
         ImGui::TextColored(kWarn,
-                           "FrameWarp's output seems held up at %u fps by a frame rate limiter outside FrameWarp. On NVIDIA GPUs it is usually\n"
-                           "\"Background Application Max Frame Rate\": FrameWarp's window is never the focused one, so it counts as a background\n"
+                           "LARR's output seems held up at %u fps by a frame rate limiter outside LARR. On NVIDIA GPUs it is usually\n"
+                           "\"Background Application Max Frame Rate\": LARR's window is never the focused one, so it counts as a background\n"
                            "application. Turn it off in the NVIDIA Control Panel > Manage 3D settings (for all programs, or for\n"
-                           "FrameWarpPresenter.exe and this game). Other frame rate limiters can do the same.", p.outside_cap_fps);
+                           "LARRPresenter.exe and this game). Other frame rate limiters can do the same.", p.outside_cap_fps);
 }
 
 void Panel::overview() {
-    ImGui::SeparatorText("FrameWarp");
+    ImGui::SeparatorText("LARR");
     bool enabled = s.enabled != 0;
     if (ImGui::Checkbox("Enabled", &enabled)) s.enabled = enabled;
     bool original = s.show_original != 0;
     if (ImGui::Checkbox("Show original picture", &original)) s.show_original = original;
-    note("Compare with and without FrameWarp.");
+    note("Compare with and without LARR.");
 
     ImGui::SeparatorText("On screen");
     {
@@ -240,8 +240,8 @@ void Panel::overview() {
         int corner = static_cast<int>(std::min<std::uint32_t>(s.fps_counter, 4u));
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 9.0f);
         if (ImGui::Combo("Frame counter", &corner, kCorners, 5)) s.fps_counter = static_cast<std::uint32_t>(corner);
-        hint("GAME shows how many frames FrameWarp receives from the game each second. OUT shows how many refreshes FrameWarp displays "
-             "each second. The counter pauses with FrameWarp when the game's frame generation is on. FrameWarp covers counters drawn "
+        hint("GAME shows how many frames LARR receives from the game each second. OUT shows how many refreshes LARR displays "
+             "each second. The counter pauses with LARR when the game's frame generation is on. LARR covers counters drawn "
              "in the game, including the Steam overlay. Remembered per game.");
         ImGui::BeginDisabled(s.fps_counter == 0);
         static const char* const kSizes[] = {"1x", "2x", "3x", "4x"};
@@ -255,7 +255,7 @@ void Panel::overview() {
         ImGui::EndDisabled();
         hint("Two more rows under the frame counter (ms, the medians of the last second):\n"
              "FT - the game's frame time: how long the game takes for one frame (1000 / GAME).\n"
-             "XPAR - what FrameWarp adds (+) or takes off (-) against the game's own latency. Negative: the warp shows a newer "
+             "LARR - what it adds (+) or takes off (-) against the game's own latency. Negative: the warp shows a newer "
              "camera than the game's frame has. Blank while nothing is warped or the display's timing is not measured.\n"
              "Off by default; remembered per game.");
         float ui = std::clamp(s.ui_scale, 1.0f, 4.0f);
@@ -356,7 +356,7 @@ void Panel::feel() {
     bool controller = s.use_controller != 0;
     if (ImGui::Checkbox("Controller moves the view between frames", &controller)) {
         s.use_controller = controller;
-        reshade::set_config_value(nullptr, "FrameWarp", "Controller", controller ? "1" : "0");
+        reshade::set_config_value(nullptr, "LARR", "Controller", controller ? "1" : "0");
     }
     {
         int movement = static_cast<int>(std::min<std::uint32_t>(s.movement_frames, fw::kMovementNoLimit));
@@ -439,11 +439,11 @@ void Panel::picture() {
     ImGui::SeparatorText("Display");
     {
         bool on = s.reshade_on_output != 0;
-        if (ImGui::Checkbox("ReShade effects on FrameWarp's picture", &on)) s.reshade_on_output = on;
-        hint("The game's ReShade effects drawn on the picture FrameWarp shows, every refresh, and switched off in the game meanwhile. Without "
-             "it they are missing whenever FrameWarp takes the game's picture before ReShade draws them: the game's picture without its "
+        if (ImGui::Checkbox("ReShade effects on LARR's picture", &on)) s.reshade_on_output = on;
+        hint("The game's ReShade effects drawn on the picture LARR shows, every refresh, and switched off in the game meanwhile. Without "
+             "it they are missing whenever LARR takes the game's picture before ReShade draws them: the game's picture without its "
              "HUD. Costs the effects' GPU time once a refresh instead of once a game frame. While the ReShade "
-             "menu is open the game draws them as usual. Depth-based effects get no depth on FrameWarp's picture. Takes effect when the "
+             "menu is open the game draws them as usual. Depth-based effects get no depth on LARR's picture. Takes effect when the "
              "presenter starts. Remembered per game.");
         if (on && alive) {
             const char* note = p.reshade_note[0] ? p.reshade_note : "";
@@ -463,12 +463,12 @@ void Panel::picture() {
     {
         bool borderless = host.force_borderless();
         if (ImGui::Checkbox("Force borderless window", &borderless))
-            reshade::set_config_value(nullptr, "FrameWarp", "ForceBorderless", borderless ? "1" : "0");
+            reshade::set_config_value(nullptr, "LARR", "ForceBorderless", borderless ? "1" : "0");
         note("For games that only run in exclusive fullscreen. Applies when the game is restarted.");
     }
 }
 
-// The adapter's parts with a switch of their own ([FrameWarp] Adapter<Name>).
+// The adapter's parts with a switch of their own ([LARR] Adapter<Name>).
 struct AdapterPart { fw::adapters::Capability cap; const char* name; const char* off; };
 constexpr AdapterPart kAdapterParts[] = {
     {fw::adapters::kCapDirectCamera, "Camera from the engine", "Off: the camera is estimated."},
@@ -491,13 +491,13 @@ void Panel::adapter_tab() {
     const auto learned_timing = [&] {
         bool learned = s.learned_frame_time != 0;
         if (ImGui::Checkbox("Learn the mouse timing", &learned)) s.learned_frame_time = learned ? 1 : 0;
-        hint("On: from the camera and your mouse FrameWarp learns when the game reads the mouse and how far it turns, and uses it once it is sure "
+        hint("On: from the camera and your mouse LARR learns when the game reads the mouse and how far it turns, and uses it once it is sure "
              "(after some seconds of looking around, when the mouse rests). Less lag in Newest. Off: each image is timed by when it comes. "
              "Not used with the game's frame generation. Remembered per game.");
     };
     if (!name) {
         ImGui::SeparatorText("No adapter for this game");
-        ImGui::TextWrapped("FrameWarp finds the camera, the weapon and the HUD by itself.");
+        ImGui::TextWrapped("LARR finds the camera, the weapon and the HUD by itself.");
         learned_timing();
         note("Predictive view needs an adapter, so it is not available here.");
         return;
@@ -507,7 +507,7 @@ void Panel::adapter_tab() {
     ImGui::SeparatorText(name);
     bool use = config("Adapter") != "off";
     if (ImGui::Checkbox("Use this adapter", &use)) {
-        reshade::set_config_value(nullptr, "FrameWarp", "Adapter",
+        reshade::set_config_value(nullptr, "LARR", "Adapter",
                                   !use ? "off" : started_with.empty() || started_with == "off" ? "auto" : started_with.c_str());
         s.adapter_off = fw::adapters::host::switched_off();
     }
@@ -515,7 +515,7 @@ void Panel::adapter_tab() {
     if (use && !adapter.name) {
         ImGui::TextColored(kWarn, "On after the game is restarted.");
     } else if (!use && adapter.name) {
-        ImGui::TextColored(kWarn, "Switched off. Close the menu and look around for some seconds: FrameWarp has to find things by itself first.");
+        ImGui::TextColored(kWarn, "Switched off. Close the menu and look around for some seconds: LARR has to find things by itself first.");
     } else if (use) {
         using fw::adapters::Health;
         if (adapter.health == Health::kHealthy) ImGui::TextColored(kGood, "Working.");
@@ -523,7 +523,7 @@ void Panel::adapter_tab() {
         else ImGui::TextDisabled("Checking the game (start playing).");
     }
     ImGui::Unindent(ImGui::GetFrameHeight());
-    note("Off: FrameWarp treats this game like any other. Switches at once, unless it was off when the game started.");
+    note("Off: LARR treats this game like any other. Switches at once, unless it was off when the game started.");
     if (!adapter.name || !use) { learned_timing(); return; }
 
     if (adapter.offered & fw::adapters::kCapInputFeed) {
@@ -577,7 +577,7 @@ void Panel::adapter_tab() {
         bool on = part_on(part.cap);
         const bool running = (adapter.started & part.cap) != 0;
         if (ImGui::Checkbox(part.name, &on)) {
-            reshade::set_config_value(nullptr, "FrameWarp", part_key(part.cap).c_str(), on ? "1" : "0");
+            reshade::set_config_value(nullptr, "LARR", part_key(part.cap).c_str(), on ? "1" : "0");
             s.adapter_off = fw::adapters::host::switched_off();
         }
         std::string text;
@@ -693,7 +693,7 @@ void Panel::detection() {
         ImGui::BeginDisabled(why != nullptr);
         if (ImGui::Combo("Find the HUD", &find, kHudFind, 3)) {
             s.hud_from_scene = find;
-            reshade::set_config_value(nullptr, "FrameWarp", "HudFromDlssOutput", find);
+            reshade::set_config_value(nullptr, "LARR", "HudFromDlssOutput", find);
         }
         ImGui::EndDisabled();
         hint(find == 0 ? "Learns what stays put while the camera moves; the only choice without an upscaler output."
@@ -719,7 +719,7 @@ void Panel::detection() {
             ImGui::BeginDisabled(why_character != nullptr);
             if (ImGui::Checkbox("Keep near-camera motion still (weapon animations, hands)", &near_rule)) {
                 s.near_camera_rule = near_rule;
-                reshade::set_config_value(nullptr, "FrameWarp", "NearCameraRule", near_rule ? "1" : "0");
+                reshade::set_config_value(nullptr, "LARR", "NearCameraRule", near_rule ? "1" : "0");
             }
             ImGui::EndDisabled();
             hint("Turn off if the floor near the camera is kept still while strafing.", why_character);
@@ -748,7 +748,7 @@ void Panel::detection() {
             ImGui::BeginDisabled(why_character != nullptr);
             if (ImGui::Checkbox("Keep still what the camera turns around (third-person)", &orbited)) {
                 s.turn_rule = orbited;
-                reshade::set_config_value(nullptr, "FrameWarp", "HoldOrbitedCharacter", orbited ? "1" : "0");
+                reshade::set_config_value(nullptr, "LARR", "HoldOrbitedCharacter", orbited ? "1" : "0");
             }
             ImGui::EndDisabled();
             hint("For over-the-shoulder cameras that circle the character: what barely moves on screen while turning is held.", why_character);
@@ -760,7 +760,7 @@ void Panel::detection() {
             ImGui::BeginDisabled(why != nullptr);
             if (ImGui::Checkbox("Hold sight reticles", &reticles)) s.hold_reticles = reticles;
             ImGui::EndDisabled();
-            hint("If a red dot or holographic reticle skips while you turn, FrameWarp can search for the sight window and keep "
+            hint("If a red dot or holographic reticle skips while you turn, LARR can search for the sight window and keep "
                  "the reticle still in the warp mask. Sights drawn with their own depth are already held. Remembered per game.", why);
         }
     }
@@ -787,7 +787,7 @@ void Panel::hud_status() {
         if (ImGui::SmallButton("Relearn")) fw::hud_learn::forget_saved();
         hint("Forgets the saved point: the HUD point is learned again once HUD learning is on.");
     }
-    // Where the HUD comes from right now, and the game's own HUD layer if XPAR found one.
+    // Where the HUD comes from right now, and the game's own HUD layer if LARR found one.
     if (hud_kept && g_producer && g_producer->shared()) {
         const auto& ps = g_producer->shared()->presenter;
         const auto& hs = g_producer->shared()->hooks;
@@ -876,7 +876,7 @@ void Panel::timing() {
     int priority = s.gpu_priority <= 2 ? static_cast<int>(s.gpu_priority) : 0;
     if (ImGui::Combo("Presenter GPU priority", &priority, kPriorities, 3)) {
         s.gpu_priority = static_cast<std::uint32_t>(priority);
-        reshade::set_config_value(nullptr, "FrameWarp", "GpuPriority", priority);
+        reshade::set_config_value(nullptr, "LARR", "GpuPriority", priority);
     }
 
     ImGui::SeparatorText("Mouse and controller");
@@ -909,9 +909,9 @@ void Panel::recording() {
     bool record = s.record_diagnostics != 0;
     if (ImGui::Checkbox("Record detailed diagnostics (for troubleshooting)", &record)) {
         s.record_diagnostics = record;
-        reshade::set_config_value(nullptr, "FrameWarp", "RecordDiagnostics", record ? "1" : "0");
+        reshade::set_config_value(nullptr, "LARR", "RecordDiagnostics", record ? "1" : "0");
     }
-    hint("Frame-by-frame recordings in the FrameWarp\\logs folder; remembered for this game.");
+    hint("Frame-by-frame recordings in the LARR\\logs folder; remembered for this game.");
     if (!record) return;
     static int count = 3;
     const double now = double(GetTickCount64()) / 1000.0;

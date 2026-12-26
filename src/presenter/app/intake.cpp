@@ -94,7 +94,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         for (auto& bits : sh.motion_ruled_out) bits = 0;
         logf("motion search: nothing found so far, trying every target again");
     }
-    // The ReShade menu is drawn on the frames XPAR takes in: nothing is learned from them - the camera model, the motion search -
+    // The ReShade menu is drawn on the frames LARR takes in: nothing is learned from them - the camera model, the motion search -
     // nor from the first frames after it closes, measured against a frame with the menu on it. EDF6 (2026-11-18): the camera
     // estimate turned 150-180 degrees in half a second with the menu open and the stick still, the camera model learned from it
     // and the warp shook until it had learned again.
@@ -171,7 +171,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         // A switch between the game's own camera and one estimated from motion vectors (e.g. the
         // player changed DLSS <-> FSR in a game that sends Streamline data only with DLSS): nothing
         // learned from one carries over to the other except the input calibration.
-        // The same between an upscaler's motion vectors and XPAR's own, estimated from the picture (a
+        // The same between an upscaler's motion vectors and LARR's own, estimated from the picture (a
         // game whose upscaler starts after its intro): a field of view, a motion vector scale or a HUD
         // learned from the one must not be kept for the other.
         if (have_source_kind && ((cam.estimated != 0) != source_was_estimated || s.motion_estimated != source_motion_estimated)) {
@@ -186,7 +186,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             // (the motion estimated from the picture is not needed with the game's own: its textures go)
             if (!s.motion_estimated) renderer.release_own_motion();
             logf("camera source switched to %s", !cam.estimated ? "the game's own camera data" :
-                 s.motion_estimated ? "XPAR's own motion vectors (estimated from the picture)" : "the upscaler's motion vectors (estimated)");
+                 s.motion_estimated ? "LARR's own motion vectors (estimated from the picture)" : "the upscaler's motion vectors (estimated)");
         }
         have_source_kind = true; source_was_estimated = cam.estimated != 0; source_motion_estimated = s.motion_estimated;
         // E030: the engine's own camera (direct_camera_gate.hpp) - judged against the frame's motion where it is sampled, followed where
@@ -389,7 +389,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                     // The game's camera was found unusable: the estimate has to do better. When it explains
                     // less than half of the frames for two such stretches in a row, the game's camera stays
                     // (and is not checked again).
-                    // (judged on an upscaler's motion vectors only: XPAR's own, estimated from the picture,
+                    // (judged on an upscaler's motion vectors only: LARR's own, estimated from the picture,
                     // are harder to explain and say nothing about the game's camera)
                     if (sh.game_camera_check == 1 && !s.motion_estimated) {
                         poor_estimate_windows = unexplained > 0.6 ? poor_estimate_windows + 1 : 0;
@@ -454,7 +454,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                      direct_camera::reason_text(static_cast<std::uint32_t>(sh.direct.addon_reason)));
             }
         }
-        // XPAR's own motion vectors (estimated from the picture) are in uv by construction: nothing to
+        // LARR's own motion vectors (estimated from the picture) are in uv by construction: nothing to
         // learn, and their noise must not teach a scale.
         if (s.motion_estimated && !(mv_scale.valid && !mv_scale.pixel_units && mv_scale.locked[0] == 1.0 && mv_scale.locked[1] == 1.0)) {
             mv_scale = MotionVectorScale{};
@@ -629,7 +629,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                 if (!was_sharing) renderer.reset_share();
                 // (two shares, Settings::share_from_input: this frame's turn the input's if there was any input since a
                 // little before the frame the motion is measured from - the game's previous frame for its own motion
-                // vectors, the previous one taken for XPAR's estimate - otherwise the rest's: a car's steering, a camera
+                // vectors, the previous one taken for LARR's estimate - otherwise the rest's: a car's steering, a camera
                 // turning by itself)
                 int share_mode = 0;
                 if (settings.share_from_input && frame_times.size() >= 2) {

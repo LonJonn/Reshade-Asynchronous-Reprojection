@@ -232,7 +232,7 @@ void capture_pass(mouse_capture::CaptureJudge& judge, CaptureLog& cl, bool regis
     // change held back is logged at a later pass if it lasts)
     const bool claim_changed = (r.capture == gameinput::kCaptureEngine) != (cl.capture == gameinput::kCaptureEngine);
     if ((r.capture != cl.capture || r.why != cl.why) && (claim_changed || tick - cl.logged_at >= 500)) {
-        std::snprintf(text, sizeof text, "FrameWarp: %s input capture - %s%s | %s", engine_name(),
+        std::snprintf(text, sizeof text, "LARR: %s input capture - %s%s | %s", engine_name(),
                       r.capture == gameinput::kCaptureEngine ? "the engine holds the mouse: a visible Windows cursor does not close the "
                                                                "mouse gate"
                                                              : "not claimed, the Windows cursor decides: ",
@@ -245,7 +245,7 @@ void capture_pass(mouse_capture::CaptureJudge& judge, CaptureLog& cl, bool regis
     // the engine's activation (hide, clip to the window) is in effect)
     const LONG showing = cursor < 0 ? -1 : (cursor & CURSOR_SHOWING) ? 1 : 0;
     if (p.foreground && showing != cl.cursor && tick - cl.cursor_at >= 1000) {
-        std::snprintf(text, sizeof text, "FrameWarp: %s input capture - Windows cursor %s with the game in the foreground (clip %ld,%ld-%ld,%ld, "
+        std::snprintf(text, sizeof text, "LARR: %s input capture - Windows cursor %s with the game in the foreground (clip %ld,%ld-%ld,%ld, "
                       "game client area %ld,%ld-%ld,%ld) | %s | %s",
                       engine_name(), showing < 0 ? "unknown" : showing ? "SHOWING" : "hidden", clip.left, clip.top, clip.right, clip.bottom, client.left,
                       client.top, client.right, client.bottom,
@@ -258,7 +258,7 @@ void capture_pass(mouse_capture::CaptureJudge& judge, CaptureLog& cl, bool regis
     }
     if (tick - cl.summary_at >= 30000) {
         if (cl.summary_at) {
-            std::snprintf(text, sizeof text, "FrameWarp: %s input capture - %lld of %lld passes claimed in the last 30 s | %s", engine_name(),
+            std::snprintf(text, sizeof text, "LARR: %s input capture - %lld of %lld passes claimed in the last 30 s | %s", engine_name(),
                           static_cast<long long>(cl.captured), static_cast<long long>(cl.passes), evidence);
             capture_log(text);
         }
@@ -369,10 +369,10 @@ void bind_capture(const mouse_capture::Evidence* b) {
     else g_capture_hook = b->install_reads();
     char text[240];
     if (g_capture_hook)
-        std::snprintf(text, sizeof text, "FrameWarp: %s input capture - the engine's mouse reads not observed (%s): nothing claimed, "
+        std::snprintf(text, sizeof text, "LARR: %s input capture - the engine's mouse reads not observed (%s): nothing claimed, "
                       "the Windows cursor decides", engine_name(), g_capture_hook);
     else
-        std::snprintf(text, sizeof text, "FrameWarp: %s input capture - the engine's mouse reads observed (passed on unchanged), "
+        std::snprintf(text, sizeof text, "LARR: %s input capture - the engine's mouse reads observed (passed on unchanged), "
                       "judged every %u ms with the foreground and the game's raw mouse", engine_name(), kMaintainMs);
     capture_log(text, g_capture_hook != nullptr);
 }

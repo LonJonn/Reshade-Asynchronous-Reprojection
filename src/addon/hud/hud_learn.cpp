@@ -473,12 +473,12 @@ void on_present(swapchain* chain, bool learning, bool paused, std::uint32_t pick
         it = g_presents - it->second.last > 600 ? g_cands.erase(it) : std::next(it);
     // (every 600 presents, what the frame drawn last looked like)
     if (g_presents % 600 == 0 && g_final) {
-        const std::string text = "XPAR HUD learning: " + describe(pic, "final picture") + " | " + describe(g_bb_frame, "back buffer") +
+        const std::string text = "LARR HUD learning: " + describe(pic, "final picture") + " | " + describe(g_bb_frame, "back buffer") +
                                  " | candidates " + std::to_string(g_cands.size());
         fw::diag_log(reshade::log::level::info, text.c_str());
     }
     g_feeders.erase(std::remove_if(g_feeders.begin(), g_feeders.end(), [](const Final& f) { return g_presents - f.seen > 300; }), g_feeders.end());
-    // The saved point (FrameWarp\profiles\hud_point.txt), once: locked from the start - no learning on every launch.
+    // The saved point (LARR\profiles\hud_point.txt), once: locked from the start - no learning on every launch.
     if (!g_profile_read && !g_profile.empty()) {
         g_profile_read = true;
         FILE* f = nullptr;
@@ -492,7 +492,7 @@ void on_present(swapchain* chain, bool learning, bool paused, std::uint32_t pick
                 f = nullptr;
                 _wremove(g_profile.c_str());
                 char text[160];
-                std::snprintf(text, sizeof(text), "XPAR HUD learning: the saved point is from another build (%s) - deleted, learned again",
+                std::snprintf(text, sizeof(text), "LARR HUD learning: the saved point is from another build (%s) - deleted, learned again",
                               saved_build[0] ? saved_build : "before 2.1");
                 fw::diag_log(reshade::log::level::info, text);
             }
@@ -503,7 +503,7 @@ void on_present(swapchain* chain, bool learning, bool paused, std::uint32_t pick
                 g_cands[fp].role = g_locked_role;
                 g_cands[fp].last = g_presents;
                 char text[128];
-                std::snprintf(text, sizeof(text), "XPAR HUD learning: %08x from the profile (in the %s)", fp, g_locked_role ? "back buffer" : "final picture");
+                std::snprintf(text, sizeof(text), "LARR HUD learning: %08x from the profile (in the %s)", fp, g_locked_role ? "back buffer" : "final picture");
                 fw::diag_log(reshade::log::level::info, text);
             }
             if (f) std::fclose(f);
@@ -524,7 +524,7 @@ void on_present(swapchain* chain, bool learning, bool paused, std::uint32_t pick
         if (forget || (g_locked && !g_saved && g_since_drawn > 600) || !learning) {
             if (g_locked && learning) {
                 char text[128];
-                std::snprintf(text, sizeof(text), "XPAR HUD learning: %08x dropped (%s) - learning again", g_locked,
+                std::snprintf(text, sizeof(text), "LARR HUD learning: %08x dropped (%s) - learning again", g_locked,
                               relearn != g_relearn_seen ? "Relearn" : fail == g_locked ? "it no longer behaves like a HUD" : "it has not drawn lately");
                 fw::diag_log(reshade::log::level::info, text);
             }
@@ -551,7 +551,7 @@ void on_present(swapchain* chain, bool learning, bool paused, std::uint32_t pick
             g_used = 0;
             forget_drew();
             char text[128];
-            std::snprintf(text, sizeof(text), "XPAR HUD learning: %08x learned (in the %s) - the HUD taken from there", pick,
+            std::snprintf(text, sizeof(text), "LARR HUD learning: %08x learned (in the %s) - the HUD taken from there", pick,
                           g_locked_role ? "back buffer" : "final picture");
             fw::diag_log(reshade::log::level::info, text);
         }
@@ -574,7 +574,7 @@ void on_present(swapchain* chain, bool learning, bool paused, std::uint32_t pick
                         std::fprintf(f, "build %s\n%08x %u\n", g_profile_build.c_str(), g_locked, unsigned(g_locked_role));
                         std::fclose(f);
                         char text[128];
-                        std::snprintf(text, sizeof(text), "XPAR HUD learning: %08x saved to the profile", g_locked);
+                        std::snprintf(text, sizeof(text), "LARR HUD learning: %08x saved to the profile", g_locked);
                         fw::diag_log(reshade::log::level::info, text);
                     }
                 }
@@ -646,6 +646,6 @@ void forget_saved() {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_profile.empty() || _wremove(g_profile.c_str()) != 0) return;
     g_saved = false;
-    fw::diag_log(reshade::log::level::info, "XPAR HUD learning: the saved point forgotten (Relearn, learning off)");
+    fw::diag_log(reshade::log::level::info, "LARR HUD learning: the saved point forgotten (Relearn, learning off)");
 }
 }  // namespace fw::hud_learn

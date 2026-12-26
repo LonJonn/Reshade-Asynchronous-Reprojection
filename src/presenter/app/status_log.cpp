@@ -60,7 +60,7 @@ void LoopState::write_output_csv(const Settings& settings, bool same_picture, bo
                      static_cast<unsigned long long>(sh.session), static_cast<unsigned long long>(shown_frame),
                      camera_mode_name(source_update.requested), camera_mode_name(source_update.active), source_update.reason,
                      source_update.applied[0], source_update.applied[1], warped ? int(settings.auto_prediction) : -1,
-                     engine_label, 0);  // (overscan_on: XPAR's own warp only - retired)
+                     engine_label, 0);  // (overscan_on: LARR's own warp only - retired)
     }
 }
 
@@ -210,9 +210,9 @@ void LoopState::publish_periodic_status(const Settings& settings, bool warped, c
             const std::uint32_t before = st.outside_cap_fps;
             st.outside_cap_fps = capped_windows >= 6 ? std::max(1u, std::uint32_t(st.output_fps + 0.5f)) : 0u;
             if (!before && st.outside_cap_fps)
-                logf("output held at %u fps from outside XPAR (the presents themselves are held: a frame rate cap of the graphics driver?)", st.outside_cap_fps);
+                logf("output held at %u fps from outside LARR (the presents themselves are held: a frame rate cap of the graphics driver?)", st.outside_cap_fps);
             else if (before && !st.outside_cap_fps)
-                logf("output no longer held from outside XPAR");
+                logf("output no longer held from outside LARR");
             log_swap_wait_ms += swap_wait_ms; log_present_call_ms += present_call_ms; log_presents += stat_frames;
             swap_wait_ms = present_call_ms = 0;
             if (now - log_since >= 5.0) {

@@ -95,7 +95,7 @@ inline CameraBasis apply_rotation(const CameraBasis& c, Vec3 world_up, double ya
 // Raw mouse history (thread-safe: input thread appends, render thread queries).
 // Each event's move counts as spread evenly over the time since the event before it (a steady rate over that gap), not as
 // all at its own instant. Windows merges the mouse for raw-input listeners that are not in front (since Windows 11
-// KB5028185): XPAR's reader - the overlay, or the --mouse-for helper inside the game - gets ~125 messages a second, each the
+// KB5028185): LARR's reader - the overlay, or the --mouse-for helper inside the game - gets ~125 messages a second, each the
 // sum of the moves since the last, stamped at the newest (measured: 8.0 ms apart in every installed game with a 1000 Hz
 // mouse; to-consolidate #13). Counted at their stamps, the moves come up to 8 ms late in steps, and the camera fit lands on
 // smoothing and a delay the game does not have. Nothing here assumes a polling rate: a report every 0.125 ms (8 kHz, in
@@ -374,7 +374,7 @@ struct AxisParams {
 // real cameras fit it best at times (E33, DOOM, RE2 replays: 5-160% worse turn error without it).
 // kNoSmoothing: no smoothing - the camera moves by the input alone, nothing of its own (the formula's limit as tau goes to 0).
 // Before it, a camera with no smoothing could not be fitted as one: the fit took 30 ms of smoothing and 30 ms of delay instead
-// (the XPAR test game) and the modes that show the camera ahead barely moved it.
+// (the LARR test game) and the modes that show the camera ahead barely moved it.
 // (Every input sum takes tau <= 0 as a plain sum: no smoothing on the input either way)
 constexpr double kNoSmoothing = -1.0;
 inline double velocity_term(double tau, double w, double h) {
@@ -736,7 +736,7 @@ public:
     }
 
     // Camera for display at wall time `now`, relative to the newest source.
-    // The camera as of camera_t (Auto latency 7, XPAR adds no latency - main.cpp): predict asked for the time that shows it,
+    // The camera as of camera_t (Auto latency 7, LARR adds no latency - main.cpp): predict asked for the time that shows it,
     // whatever the latency percentile in use and the prediction setting (predict(t) shows t - (latency_ - prediction)).
     Prediction predict_camera_time(double camera_t) const { return predict(camera_t + latency_ - effective_prediction()); }
     Prediction predict(double now) const {
@@ -1312,8 +1312,8 @@ private:
                         }
                     }
             // No smoothing taken only when it explains the camera clearly better than every smoothed model: under 0.5x the best
-            // one's error (a stopgap). The XPAR test game's camera, which has none: 0.29x offline. Taken whenever it fits best,
-            // the installed games' sessions (replay.exe on their FrameWarp\logs, 2026-11-25/26) traded: Cyberpunk's pitch error
+            // one's error (a stopgap). The LARR test game's camera, which has none: 0.29x offline. Taken whenever it fits best,
+            // the installed games' sessions (replay.exe on their LARR\logs, 2026-11-25/26) traded: Cyberpunk's pitch error
             // -48%, DOOM's yaw -7%, but AC6's yaw +20%, DOOM's pitch +15% - their fits then sat on the delay grid's lowest step.
             // At 0.5x all eight come out as before (to-consolidate #13)
             if (ns.rms < no_smoothing_gate * best_rms) {

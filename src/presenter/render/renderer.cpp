@@ -221,7 +221,7 @@ std::string precompile(std::vector<ShaderJob>& jobs) {
             if ((j.code = load_cached(j.entry, j.target, key))) { j.cached = true; continue; }
             ComPtr<ID3DBlob> messages;
             const auto t0 = std::chrono::steady_clock::now();
-            const bool ok = SUCCEEDED(D3DCompile(j.source, std::strlen(j.source), "framewarp.hlsl", nullptr, nullptr, j.entry.c_str(), j.target,
+            const bool ok = SUCCEEDED(D3DCompile(j.source, std::strlen(j.source), "larr.hlsl", nullptr, nullptr, j.entry.c_str(), j.target,
                                      kCompileFlags, 0, &j.code, &messages));
             j.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             if (ok)
@@ -267,7 +267,7 @@ ComPtr<ID3DBlob> compile(const char* entry, const char* target, std::string& err
         if (const auto it = g_compiled.find({source, entry}); it != g_compiled.end()) return it->second;
     }
     ComPtr<ID3DBlob> code, messages;
-    if (FAILED(D3DCompile(source, std::strlen(source), "framewarp.hlsl", nullptr, nullptr, entry, target,
+    if (FAILED(D3DCompile(source, std::strlen(source), "larr.hlsl", nullptr, nullptr, entry, target,
                           kCompileFlags, 0, &code, &messages))) {
         error = std::string("shader ") + entry + ": " + (messages ? static_cast<const char*>(messages->GetBufferPointer()) : "?");
         return nullptr;
@@ -661,7 +661,7 @@ bool Renderer::create_pipelines(std::string& error) {
         {"cs_ret_cells", &cs_ret_cells_}, {"cs_ret_cells_flat", &cs_ret_cells_flat_}, {"cs_ret_enclose", &cs_ret_enclose_},
         {"cs_ret_args", &cs_ret_args_}, {"cs_ret_connect", &cs_ret_connect_}};
     for (auto& x : xs) if (!pipeline(x.entry, *x.pso, root_x_, kShadersX)) return false;
-    // The XPAR warp and the moving objects: the same 32 constants (b0), 20 more (b1), 14 SRVs, 2 UAVs.
+    // The LARR warp and the moving objects: the same 32 constants (b0), 20 more (b1), 14 SRVs, 2 UAVs.
     D3D12_DESCRIPTOR_RANGE wsrv{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kWSrvCount, 0, 0, 0};
     D3D12_ROOT_PARAMETER wp[4]{};
     wp[0] = xp[0];
@@ -819,7 +819,7 @@ XConstants Renderer::depth_constants(const IngestedSource& src, const float clip
 }
 
 void Renderer::fill_from_camera(const float clip_to_prev_clip[16], float scale_x, float scale_y) {
-    const bool own = own_motion_ && !partial_motion_;  // (no vectors from the game: XPAR's own estimate)
+    const bool own = own_motion_ && !partial_motion_;  // (no vectors from the game: LARR's own estimate)
     if ((!partial_motion_ && !own) || (!own && !private_[kPMotionGame].texture) || !private_[kPMotion].texture || !private_[kPDepth].texture || scale_x == 0 || scale_y == 0) return;
     const UINT w = private_[kPMotion].width, h = private_[kPMotion].height;
     XConstants c{};
@@ -861,7 +861,7 @@ void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_pre
     // Descriptors are rewritten each time; the resources behind them only change after wait_idle.
     set_x_srv(kXAnalyzeSrv + 0, kPDepth);
     set_x_srv(kXAnalyzeSrv + 1, kPMotion);
-    set_x_srv(kXAnalyzeSrv + 2, own_motion_ ? kPFlowB : kPDepth);  // (XPAR's own motion: which of it is trusted)
+    set_x_srv(kXAnalyzeSrv + 2, own_motion_ ? kPFlowB : kPDepth);  // (LARR's own motion: which of it is trusted)
     for (UINT i = 3; i < kXSrvCount; ++i) set_x_srv(kXAnalyzeSrv + i, kPDepth);
     if (skip_object) {
         D3D12_UNORDERED_ACCESS_VIEW_DESC null_uav{};
@@ -1006,7 +1006,7 @@ void Renderer::follow_share(const IngestedSource& src, const float clip_to_prev_
         }
         b.flags |= 8192u;
     }
-    if (game_vectors_) b.flags |= 1024u;  // (not on XPAR's own estimate: it does not find the gun, synthetic attached +57-89%)
+    if (game_vectors_) b.flags |= 1024u;  // (not on LARR's own estimate: it does not find the gun, synthetic attached +57-89%)
     att_hist_valid_ = att_hist;
     transition(private_[kPShare], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     w_dispatch(cs_share_up_.Get(), &b, wc, kWShareUp, (c.rect[2] + 7) / 8, (c.rect[3] + 7) / 8);
@@ -2483,7 +2483,7 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
         const auto& mv = m.tex[kMotion];
         motion_channels_ = m.motion_channels;
         if (sources[kMotion] && shared.motion_partial && ensure_private(kPMotionGame, dp.width, dp.height, DXGI_FORMAT_R16G16_FLOAT)) {
-            // The game's vectors only on what moves on its own (motion_search.hpp): the rest, the scenery, from the picture - XPAR's own estimate, as
+            // The game's vectors only on what moves on its own (motion_search.hpp): the rest, the scenery, from the picture - LARR's own estimate, as
             // for a game without any. (Its TAA takes the scenery's motion from depth and its camera)
             convert(sources[kMotion], static_cast<DXGI_FORMAT>(mv.format), slot, kMotion, kPMotionGame, dp.width, dp.height, mv.width, mv.height);
             take_colour();
@@ -2491,7 +2491,7 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
             const bool clean = take_hudless();
             if (estimate_motion(clean ? private_[kPHudless].format : colour, &game, clean ? kPHudless : kPBackbuffer) >= 0) {
                 out.has_motion = true;
-                own_motion_ = true;  // (its confidence: what XPAR's own is trusted on, and what the game drew)
+                own_motion_ = true;  // (its confidence: what LARR's own is trusted on, and what the game drew)
                 partial_motion_ = true;
                 partial_clear_[0] = shared.motion_clear_x; partial_clear_[1] = shared.motion_clear_y;
                 last_depth_rect_ = {dp.ext_x, dp.ext_y, dp.ext_w, dp.ext_h};

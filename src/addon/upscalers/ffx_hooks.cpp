@@ -270,7 +270,7 @@ ffxReturnCode_t hk_create(ffxContext* context, ffxApiHeader* desc, const void* m
     return result;
 }
 
-// (FSR 3.0's frame generation is not taken, but counts: XPAR steps aside while it is on)
+// (FSR 3.0's frame generation is not taken, but counts: LARR steps aside while it is on)
 std::int32_t hk_fg(void* a, void* b) {
     if (g_producer && g_producer->shared()) InterlockedIncrement(&g_producer->shared()->generation_calls);
     return reinterpret_cast<PassFn>(g_fg_hook.original())(a, b);

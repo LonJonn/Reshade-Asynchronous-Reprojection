@@ -1,24 +1,19 @@
-If you like the addon, you can support me at https://ko-fi.com/xpoiler
+# LARR
 
+**LonJonn's Asynchronous Reprojection ReShade**
 
-**IMPORTANT: Disable global frame limiters, including background frame limiters (check NVIDIA Control Panel) or the reprojection won't work.**
+Built on [FrameWarp (XPAR)](https://github.com/xPoiler/Reshade-Asynchronous-Reprojection) by **xPoiler**: see [Credits](#credits).
 
+**Asynchronous camera reprojection for PC games.** LARR shows camera motion at your display's
+refresh rate, whatever frame rate the game renders at.
 
-# FrameWarp
-
-This README describes the current source checkout. Documentation bundled with a release describes that release.
-
-**Asynchronous camera reprojection for PC games.** FrameWarp shows camera motion at your display's
-refresh rate, whatever frame rate the game renders at. In ReShade it appears as **XPAR** (xPoiler's
-Asynchronous Reprojection).
-
-On every display refresh, FrameWarp takes the game's newest frame and re-projects it to where the
+On every display refresh, LARR takes the game's newest frame and re-projects it to where the
 camera is *now* using **NVIDIA Latewarp** (NVIDIA Reflex 2 Frame Warp, version **310.7**, required;
 an **NVIDIA RTX** GPU is required). It is the only warp engine. If Latewarp cannot initialize, fails
 verification, or fails to evaluate, the presenter hides its overlay so the game's own picture shows
-unwarped, and the XPAR panel says why.
+unwarped, and the LARR panel says why.
 
-FrameWarp is **game-agnostic first**. It runs as a ReShade add-on and reads what it needs from the
+LARR is **game-agnostic first**. It runs as a ReShade add-on and reads what it needs from the
 game's upscaler, or, in games without one, from ReShade and the picture itself. Optional
 [game adapters](docs/game-adapters.md) can add engine-specific hints (HUD start, exact first-person
 viewmodel mask, predictive view, foreground raw mouse, direct engine camera) without affecting other
@@ -29,27 +24,29 @@ games:
 * **AMD FSR**: depth and motion vectors from supported FidelityFX / FSR DLLs (FSR 2, 3.0, 3.1, and 4
   through the same interface).
 * **No DLSS or FSR** (DirectX 12, DirectX 11 and Vulkan): depth from ReShade's depth buffer (picked
-  automatically via `XPAR.addonfx`), the game's own motion vectors found among its render targets
+  automatically via `LARR.addonfx`), the game's own motion vectors found among its render targets
   (DirectX 12 and 11), or motion estimated from the picture itself. Without a usable depth buffer,
   only camera turns are reprojected.
 
 **HDR** (HDR10 and scRGB) is supported, including switching HDR on or off in the game's menus.
 
-**Frame generation**: while the game's own frame generation (DLSS, FSR or XeSS) is on, FrameWarp
-pauses and shows the game's own picture. Turn the game's frame generation off to use FrameWarp.
+**Frame generation**: while the game's own frame generation (DLSS, FSR or XeSS) is on, LARR
+pauses and shows the game's own picture. Turn the game's frame generation off to use LARR.
 
-**Your ReShade preset stays on**: FrameWarp draws the game's ReShade effects on its own picture every
+**Your ReShade preset stays on**: LARR draws the game's ReShade effects on its own picture every
 refresh and switches the game's effects off meanwhile.
 
 **HUD and character/weapon handling**: where the game supplies trusted HUD layers (or an adapter
 supplies them), Latewarp receives them directly; with an adapter's exact viewmodel mask, Latewarp
-holds the first-person weapon by its exact outline. Otherwise FrameWarp builds a generic no-warp mask
+holds the first-person weapon by its exact outline. Otherwise LARR builds a generic no-warp mask
 from HUD detection/learning, follow-share motion analysis, and character/reticle rules.
 
-When the game does not hand its camera over, FrameWarp searches the game's constant buffers for camera
+When the game does not hand its camera over, LARR searches the game's constant buffers for camera
 matrices (DirectX 12, DirectX 11 and Vulkan), checks them against motion, or estimates camera motion
 from motion vectors or the picture. It draws the warped result in a click-through DirectComposition
 overlay above the game.
+
+**IMPORTANT: Disable global frame limiters, including background frame limiters (check NVIDIA Control Panel) or the reprojection won't work.**
 
 ## Requirements
 
@@ -62,33 +59,33 @@ overlay above the game.
   * Lookup order (`choose_latewarp()` in `src/presenter/latewarp/nvidia_hybrid.hpp`):
     1. `FW_LATEWARP_DIR` (if set, it alone is checked; note that an Explorer-launched presenter does
        not inherit `FW_LATEWARP_DIR`).
-    2. `nvngx_latewarp.dll` beside `FrameWarpPresenter.exe` (only if version and SHA-256 verify as
+    2. `nvngx_latewarp.dll` beside `LARRPresenter.exe` (only if version and SHA-256 verify as
        310.7; another version there is passed over).
     3. `Data\dependencies\latewarp\310.7\nvngx_latewarp.dll` in up to 6 parent folders above the
        presenter.
 * A DirectX 12, DirectX 11 (Windows 10 1703 or later), or Vulkan game. Without DLSS or FSR, ReShade
   must be able to access the game's depth buffer.
 * Windows with **Hardware-accelerated GPU scheduling** turned on (Settings > System > Display >
-  Graphics, then restart). Without it, output may not reach the refresh rate; the XPAR panel warns
+  Graphics, then restart). Without it, output may not reach the refresh rate; the LARR panel warns
   if it is off.
 * [ReShade](https://reshade.me) 6.x **with full add-on support**, installed for the game.
 * The [Microsoft Visual C++ Redistributable 2015–2022 (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe).
-* Free video memory alongside the game; the XPAR panel warns when video memory is nearly full.
+* Free video memory alongside the game; the LARR panel warns when video memory is nearly full.
 
 ## Install
 
-1. Download or build a release package (`FrameWarp-<version>.zip`) and extract it.
+1. Download or build a release package (`LARR-<version>.zip`) and extract it.
 2. Supply NVIDIA Latewarp **310.7** (`nvngx_latewarp.dll`): put it next to `install.bat`, pass
    `-Latewarp <path>` to `install.ps1`, or set `FW_LATEWARP_DIR`. The installer verifies version 310.7
    and the pinned SHA-256 before copying any files and rejects 310.2 with an error.
 3. Close the game and double-click `install.bat`. It lists your Steam games that have ReShade; type
    the number of the game and press Enter. For a non-Steam game, choose **P** and type its folder.
-   To update every older FrameWarp found in your Steam libraries and previously installed folders,
-   choose **A** (recorded in `%LOCALAPPDATA%\FrameWarp\installs.txt`).
-   The installer copies `FrameWarp.addon64` next to the game's ReShade, `FrameWarpPresenter.exe` and
-   the verified `nvngx_latewarp.dll` into `FrameWarp\`, and `XPAR.addonfx` into the game's ReShade
+   To update every older LARR found in your Steam libraries and previously installed folders,
+   choose **A** (recorded in `%LOCALAPPDATA%\LARR\installs.txt`).
+   The installer copies `LARR.addon64` next to the game's ReShade, `LARRPresenter.exe` and
+   the verified `nvngx_latewarp.dll` into `LARR\`, and `LARR.addonfx` into the game's ReShade
    shader folder. For Unreal Engine games, it also adds `r.Streamline.ForceTagging=1` to `Engine.ini`,
-   keeping a `.framewarp-backup` copy.
+   keeping a `.larr-backup` copy.
    **Vulkan games**: install ReShade for Vulkan (system-wide layer) so `ReShade.ini` sits next to the
    game executable; the installer finds the game by that file.
 4. **Unreal Engine games with DLSS**: add these launch options (Steam > game > Properties > Launch
@@ -101,8 +98,11 @@ After an update, per-game settings in `ReShade.ini` reset to defaults on first l
 *Record detailed diagnostics*, *Panel size*, frame counter size, and the predictive view with its
 strength, look ahead and exact mouse timing; the learned camera model is kept).
 
+An installed FrameWarp (LARR's name up to 2.5.0) is replaced. Its logs, what it learned and the settings any update keeps
+stay.
+
 To uninstall, double-click `uninstall.bat` and choose the game. It reverts everything recorded in
-`FrameWarp\install.json`.
+`LARR\install.json`.
 
 Advanced: `install.bat` and `uninstall.bat` accept a game name or folder directly, and `install.ps1`
 accepts `-Game`, `-GameDir`, `-Latewarp <dll-or-dir>`, `-EngineIni <path>`, `-NoCvar`, `-Uninstall`,
@@ -112,12 +112,12 @@ accepts `-Game`, `-GameDir`, `-Latewarp <dll-or-dir>`, `-EngineIni <path>`, `-No
 
 1. Run the game in **borderless** mode, with the game's frame generation turned off. For a game that
    only runs in exclusive fullscreen, tick **Force borderless window** (Picture tab) and restart the game.
-2. Open the ReShade overlay (Home key) and go to **Add-ons > XPAR**. The presenter starts
+2. Open the ReShade overlay (Home key) and go to **Add-ons > LARR**. The presenter starts
    automatically with the game. Until Latewarp is ready, the header shows `Starting NVIDIA warp...`. If it
    cannot be used, the header shows `Paused`, with the reason in orange below it.
 
 The panel has five tabs. Rest the mouse on an option to see its tooltip. Settings are remembered per game in
-`ReShade.ini` (`[FrameWarp]`), except **Enabled** and the comparison/debug switches (**Show original picture**,
+`ReShade.ini` (`[LARR]`), except **Enabled** and the comparison/debug switches (**Show original picture**,
 **Debug strip**, **Show the mask**). **Reset all settings** in Overview restores the defaults,
 the adapter's included.
 
@@ -125,10 +125,10 @@ the adapter's included.
 
 | Setting | What it does |
 |---|---|
-| **Enabled** | Turns FrameWarp on or off. |
+| **Enabled** | Turns LARR on or off. |
 | **Show original picture** | Shows the game's own frames without warping, for comparison. |
-| **Frame counter** | On by default (top right). Shows **GAME** (game fps taken in) and **OUT** (refreshes shown per second). Pick the corner or turn it off, and pick its size (1x to 4x, kept over updates). Counters drawn into the game (such as the Steam overlay's) sit under FrameWarp's overlay. |
-| **Show latency** | Off by default. Adds **FT** (game frame time in ms) and **XPAR** (ms added `+` or removed `-` relative to the game's own latency, median of the last second; blank while nothing is warped) under the frame counter. |
+| **Frame counter** | On by default (top right). Shows **GAME** (game fps taken in) and **OUT** (refreshes shown per second). Pick the corner or turn it off, and pick its size (1x to 4x, kept over updates). Counters drawn into the game (such as the Steam overlay's) sit under LARR's overlay. |
+| **Show latency** | Off by default. Adds **FT** (game frame time in ms) and **LARR** (ms added `+` or removed `-` relative to the game's own latency, median of the last second; blank while nothing is warped) under the frame counter. |
 | **Panel size** | Scales the panel 1x to 4x (applied on slider release; kept over updates). |
 | **Start presenter** | Shown when the presenter is not running; launches it again. |
 
@@ -149,7 +149,7 @@ the adapter's included.
 | **Take the HUD from** | **Automatic (default)**: the game's own HUD layer or HUD-less picture where available, else the learned HUD point, else detected. Can also force one of them. **Find the HUD again** forgets what was learned. |
 | **Keep still while turning** | On by default. The weapon and the character stay in place while the view turns. |
 | **Remember the scenery behind the weapon** | On by default; shown where a game adapter provides the exact weapon outline. Fills what a turn uncovers beside the weapon with the scenery from earlier frames. The panel says why when it is not in use. |
-| **ReShade effects on FrameWarp's picture** | On by default; takes effect when the presenter starts. Draws the game's ReShade preset on FrameWarp's picture every refresh and disables the game's effects meanwhile. Depth-based effects get no depth on FrameWarp's picture. |
+| **ReShade effects on LARR's picture** | On by default; takes effect when the presenter starts. Draws the game's ReShade preset on LARR's picture every refresh and disables the game's effects meanwhile. Depth-based effects get no depth on LARR's picture. |
 | **Force borderless window** | Off by default; applies on restart. Forces a fullscreen borderless window for games that only run in exclusive fullscreen. |
 
 **Adapter** (named after the game, such as *Adapter: Anomaly*) holds everything that only works with a game adapter.
@@ -157,7 +157,7 @@ Without one for the game, the tab says so. See [docs/game-adapters.md](docs/game
 
 | Setting | What it does |
 |---|---|
-| **Use this adapter** | On by default. Off: FrameWarp treats the game like any other. Switches at once, to compare in play: give it some seconds of looking around, as the HUD and the mouse timing are learned first. An adapter that was off when the game started comes on after a restart. |
+| **Use this adapter** | On by default. Off: LARR treats the game like any other. Switches at once, to compare in play: give it some seconds of looking around, as the HUD and the mouse timing are learned first. An adapter that was off when the game started comes on after a restart. |
 | **Turn the view ahead of the game** | Predictive view. Off by default (kept over updates). Renders each game frame turned by unread mouse input plus a forecast; only the rendered view turns, not what the game reads. **Strength** and **Look ahead** tune the forecast; **Exact mouse timing** (on by default) uses the game's own mouse read and turn per count where the adapter tells them. See [docs/viewmodel-mask-and-predicted-camera.md](docs/viewmodel-mask-and-predicted-camera.md). |
 | **Move people and vehicles at every refresh** | Trial, off by default; shown where the adapter gives the exact weapon outline. What moves in the scene by itself is moved on between the game's frames by its own motion. The panel says why when it is not in use. |
 | **What the adapter provides** | One switch for each thing the adapter gives (camera, mouse input, weapon outline, HUD), with whether it is in use now. They switch at once, except that one that was off when the game started comes on after a restart. |
@@ -205,11 +205,11 @@ Old `ReShade.ini` keys of removed settings are ignored harmlessly.
 
 * Requires an NVIDIA RTX GPU and NVIDIA Latewarp **310.7**. Without them, no warp runs and the game
   is shown unwarped.
-* The game's own frame generation pauses FrameWarp; turn it off in the game to reproject.
+* The game's own frame generation pauses LARR; turn it off in the game to reproject.
 * Large frame-rate swings degrade prediction because the camera model assumes a steady cadence.
 * Overlays drawn into the game (such as the Steam overlay and its FPS counter) are covered while
-  FrameWarp's overlay is active; use FrameWarp's **Frame counter** instead.
-* VRR (G-SYNC, FreeSync): FrameWarp's DirectComposition overlay is composited by Windows and paced to
+  LARR's overlay is active; use LARR's **Frame counter** instead.
+* VRR (G-SYNC, FreeSync): LARR's DirectComposition overlay is composited by Windows and paced to
   the display's refresh rate.
 * Where the game provides no camera and camera search does not find one, camera motion is estimated
   from motion vectors or the picture, which is less exact.
@@ -228,20 +228,20 @@ presenter-adjacent wrong DLL shadowing 310.7. If Latewarp stops working after 3 
 automatically (after 1, 2, 5, 10, then 30 seconds, or immediately on resize or toggling reprojection
 off and on).
 
-**Panel says frame generation is on and XPAR is paused**: turn off the game's frame generation in its
-graphics settings; FrameWarp resumes automatically.
+**Panel says frame generation is on and LARR is paused**: turn off the game's frame generation in its
+graphics settings; LARR resumes automatically.
 
 **Panel warns that video memory is nearly full**: lower the game's texture quality or resolution (for
 HDR, prefer HDR10/PQ over scRGB if available). When video memory runs short, the memory guard first
-releases the sight window search and the remembered scenery behind the weapon, then pauses FrameWarp
+releases the sight window search and the remembered scenery behind the weapon, then pauses LARR
 until there is room; turning **Enabled** off and on retries immediately.
 
 **Output stuck at a low frame rate**: check **Background Application Max Frame Rate** in NVIDIA
-Control Panel (Manage 3D settings). Because FrameWarp's overlay window is never focused, the driver
-treats it as a background application. Turn the cap off globally or for `FrameWarpPresenter.exe` and
+Control Panel (Manage 3D settings). Because LARR's overlay window is never focused, the driver
+treats it as a background application. Turn the cap off globally or for `LARRPresenter.exe` and
 the game.
 
-**Presenter launch and watchdog**: FrameWarp asks Windows Explorer to start `FrameWarpPresenter.exe`
+**Presenter launch and watchdog**: LARR asks Windows Explorer to start `LARRPresenter.exe`
 so overlays such as Steam's do not hook it; if that fails or the game runs as administrator, the game
 starts it directly. If the presenter stalls or loses the device, it exits so the game continues
 unwarped.
@@ -251,10 +251,10 @@ Depth** add-on (`DisabledAddons=Generic Depth` under `[ADDON]` in `ReShade.ini`)
 FSR do not need Generic Depth.
 
 **Diagnostics**: tick **Record detailed diagnostics** before reproducing an issue. Routine logs write
-to `FrameWarp\logs\` next to the presenter (previous run rotated to `logs\previous\`), or
-`%LOCALAPPDATA%\FrameWarp\<game-folder>\` if the install folder is read-only. Press **Ctrl+Shift+M**
+to `LARR\logs\` next to the presenter (previous run rotated to `logs\previous\`), or
+`%LOCALAPPDATA%\LARR\<game-folder>\` if the install folder is read-only. Press **Ctrl+Shift+M**
 to mark a moment, then include current/previous logs and `ReShade.log`. Developer installs can force
-diagnostics with `DiagnosticsOn=1` under `[FrameWarp]`.
+diagnostics with `DiagnosticsOn=1` under `[LARR]`.
 
 ## Building from source
 
@@ -277,16 +277,23 @@ the recordings. It runs on a virtual display (the [Virtual Display Driver](https
 beforehand), joined to the desktop for the run; `tools/testing/virtual_display.py on` and `off` keep it there over several runs. `--display main` takes the
 monitor instead, and only there are missed refreshes judged. Nothing else may use the GPU, so it is not one of the ctest tests.
 
-To run FrameWarp, supply a verified `nvngx_latewarp.dll` (version 310.7) via `third_party\latewarp\`
+To run LARR, supply a verified `nvngx_latewarp.dll` (version 310.7) via `third_party\latewarp\`
 (or `-DLATEWARP_DLL=<path>`), `FW_LATEWARP_DIR`, or the installer. `tools\package.ps1` builds, tests,
 and writes the release zip to `dist\` without bundling `nvngx_latewarp.dll`. See
 [docs/architecture.md](docs/architecture.md) for how the add-on and presenter work.
 
+## Credits
+
+* **xPoiler** made [FrameWarp (XPAR)](https://github.com/xPoiler/Reshade-Asynchronous-Reprojection), which LARR is built on: the add-on and the presenter,
+  the transport between them, and the hooks and searches for camera, depth, motion and HUD. LARR takes over from its version 2.5.0 and
+  goes its own way. xPoiler's commits are kept in this repository's history. You can support xPoiler at https://ko-fi.com/xpoiler.
+* **ReShade** is by Patrick Mours (crosire). What else LARR uses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 ## License
 
-FrameWarp is licensed under the GNU General Public License v3.0; see [LICENSE](LICENSE). Third-party
+LARR is licensed under the GNU General Public License v3.0; see [LICENSE](LICENSE). Third-party
 components keep their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 NVIDIA, RTX, DLSS and Reflex are trademarks of NVIDIA Corporation. AMD, FidelityFX and FSR are
-trademarks of Advanced Micro Devices, Inc. FrameWarp is an independent project and is not affiliated
+trademarks of Advanced Micro Devices, Inc. LARR is an independent project and is not affiliated
 with or endorsed by NVIDIA, AMD, the ReShade project, or any game developer.

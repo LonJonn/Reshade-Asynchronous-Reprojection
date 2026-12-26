@@ -219,7 +219,7 @@ void fail_fault(const char* what) {
     input_feed::set_view_status(kViewFault);
     input_feed::set_game_play(kPlayUnknown);
     char text[220];
-    std::snprintf(text, sizeof(text), "FrameWarp: Creation Engine view hook faulted (%s) - disabled for this run", what);
+    std::snprintf(text, sizeof(text), "LARR: Creation Engine view hook faulted (%s) - disabled for this run", what);
     diag_log(reshade::log::level::warning, text);
 }
 
@@ -392,7 +392,7 @@ void process_world_camera(void* self, const creation::CameraData& cam) {
         g_logged = now;
         char text[240];
         std::snprintf(text, sizeof(text),
-                      "FrameWarp: %s view turn - yaw %.4f mrad/count (%s), pitch %.4f mrad/count (%s), now %ld, %ld counts",
+                      "LARR: %s view turn - yaw %.4f mrad/count (%s), pitch %.4f mrad/count (%s), now %ld, %ld counts",
                       g_desc ? g_desc->name : "Creation", gain[0] * 1000.0, g_gain[0].listening() ? "listening" : "not listening",
                       gain[1] * 1000.0, g_gain[1].listening() ? "listening" : "not listening", counts[0], counts[1]);
         diag_log(reshade::log::level::info, text);
@@ -576,7 +576,7 @@ void on_point(frame_points::Point point, std::uint32_t, const Camera*) {
     if (g_hands_seen && now - g_hands_said > 10 * qpc_frequency()) {
         g_hands_said = now;
         char text[160];
-        std::snprintf(text, sizeof(text), "FrameWarp: hands' camera - the turn taken out %u times, of %u camera constants written while the view turned", g_hands_turned, g_hands_seen);
+        std::snprintf(text, sizeof(text), "LARR: hands' camera - the turn taken out %u times, of %u camera constants written while the view turned", g_hands_turned, g_hands_seen);
         diag_log(reshade::log::level::info, text);
         g_hands_turned = g_hands_seen = 0;
     }
@@ -597,7 +597,7 @@ void find_hooks_locked(const creation::Description& d) {
     if (!g_find_error_storage.empty()) {
         g_find_error = g_find_error_storage.c_str();
         char text[300];
-        std::snprintf(text, sizeof(text), "FrameWarp: %s engine hooks skipped (%s) - generic path in use", d.name, g_find_error);
+        std::snprintf(text, sizeof(text), "LARR: %s engine hooks skipped (%s) - generic path in use", d.name, g_find_error);
         diag_log(reshade::log::level::warning, text);
         return;
     }
@@ -606,7 +606,7 @@ void find_hooks_locked(const creation::Description& d) {
     g_rebuild = reinterpret_cast<RebuildFn>(const_cast<std::uint8_t*>(base + layout.rebuild));
     g_find_error = nullptr;
     char text[240];
-    std::snprintf(text, sizeof(text), "FrameWarp: %s engine verified (NiCamera vtable +0x%x, rebuild +0x%x, GetRawInputData IAT +0x%x)",
+    std::snprintf(text, sizeof(text), "LARR: %s engine verified (NiCamera vtable +0x%x, rebuild +0x%x, GetRawInputData IAT +0x%x)",
                   d.name, layout.vtable, layout.rebuild, layout.raw_input_iat);
     diag_log(reshade::log::level::info, text);
 }

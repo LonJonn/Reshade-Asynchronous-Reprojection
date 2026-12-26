@@ -24,7 +24,7 @@ struct State {
     bool counted = false, counted_user_on = true;  // (active counted again for the current change / toggle)
     std::int64_t last_export = 0;
     unsigned counter = 0;
-    std::string preset_path;  // FrameWarp\ReShadePreset.ini (UTF-8)
+    std::string preset_path;  // LARR\ReShadePreset.ini (UTF-8)
 } g;
 
 std::string utf8(const std::wstring& w) {
@@ -74,7 +74,7 @@ std::string joined(const std::vector<std::string>& list, const std::string& base
     return out;
 }
 
-bool from_xpar(const char* effect_name) { return std::strncmp(effect_name, "XPAR.", 5) == 0; }
+bool from_larr(const char* effect_name) { return std::strncmp(effect_name, "LARR.", 5) == 0; }
 
 bool any_user_technique_on(effect_runtime* runtime) {
     struct Found { bool on = false; } found;
@@ -84,19 +84,19 @@ bool any_user_technique_on(effect_runtime* runtime) {
         char effect[128] = "";
         size_t size = sizeof(effect);
         r->get_technique_effect_name(t, effect, &size);
-        if (!from_xpar(effect)) f->on = true;
+        if (!from_larr(effect)) f->on = true;
     }, &found);
     return found.on;
 }
 
 // Changes the user makes to the preset (the ReShade menu, its keys): written for the presenter at the next present. Not the
-// values ReShade sets itself every frame (a uniform with a "source": timers, frame counts), not XPAR's own effect.
+// values ReShade sets itself every frame (a uniform with a "source": timers, frame counts), not LARR's own effect.
 bool on_set_uniform(effect_runtime* runtime, effect_uniform_variable variable, const void*, size_t) {
     if (runtime != g.runtime || g.dirty) return false;
     char effect[128] = "";
     size_t size = sizeof(effect);
     runtime->get_uniform_variable_effect_name(variable, effect, &size);
-    if (from_xpar(effect)) return false;
+    if (from_larr(effect)) return false;
     char source[32] = "";
     size = sizeof(source);
     if (runtime->get_annotation_string_from_uniform_variable(variable, "source", source, &size)) return false;
@@ -108,7 +108,7 @@ bool on_set_technique(effect_runtime* runtime, effect_technique technique, bool)
     char effect[128] = "";
     size_t size = sizeof(effect);
     runtime->get_technique_effect_name(technique, effect, &size);
-    if (!from_xpar(effect)) g.dirty = true;
+    if (!from_larr(effect)) g.dirty = true;
     return false;
 }
 bool on_reorder(effect_runtime* runtime, size_t, effect_technique*) { if (runtime == g.runtime) g.dirty = true; return false; }
@@ -161,7 +161,7 @@ void prepare(Shared* sh, const std::wstring& dir) {
                           a.nFileSizeHigh == b.nFileSizeHigh && CompareFileTime(&a.ftLastWriteTime, &b.ftLastWriteTime) == 0;
         if (!same && !CopyFileW(src, dll.c_str(), FALSE)) {
             char text[160];
-            std::snprintf(text, sizeof(text), "XPAR: ReShade for the presenter's picture: could not copy the game's ReShade next to it (Windows error %lu)", GetLastError());
+            std::snprintf(text, sizeof(text), "LARR: ReShade for the presenter's picture: could not copy the game's ReShade next to it (Windows error %lu)", GetLastError());
             diag_log(reshade::log::level::warning, text);
         }
     }
@@ -201,7 +201,7 @@ void prepare(Shared* sh, const std::wstring& dir) {
     }
     if (!current.empty()) CopyFileW(wide(current).c_str(), wide(g.preset_path).c_str(), FALSE);
     char text[300];
-    std::snprintf(text, sizeof(text), "XPAR: ReShade for the presenter's picture prepared: %s, preset %s", src[0] ? "the game's ReShade copied" : "the game's ReShade NOT FOUND",
+    std::snprintf(text, sizeof(text), "LARR: ReShade for the presenter's picture prepared: %s, preset %s", src[0] ? "the game's ReShade copied" : "the game's ReShade NOT FOUND",
                   current.empty() ? "(none)" : current.c_str());
     diag_log(reshade::log::level::info, text);
 }
@@ -238,8 +238,8 @@ void after_present(effect_runtime* runtime, Shared* sh, bool presenter_alive) {
     if (off != g.off_by_us) {
         g.off_by_us = off;
         runtime->set_effects_state(off ? false : g.user_on);
-        diag_log(reshade::log::level::info, off ? "XPAR: the game's ReShade effects switched off - the presenter draws them on its picture"
-                                                : "XPAR: the game's ReShade effects back on");
+        diag_log(reshade::log::level::info, off ? "LARR: the game's ReShade effects switched off - the presenter draws them on its picture"
+                                                : "LARR: the game's ReShade effects back on");
     }
 }
 
