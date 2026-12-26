@@ -67,7 +67,7 @@ Traits go by the game alone. `Adapter=off` does not take them away, and an adapt
 | When the game reads the mouse (`kCapInputFeed`) | Only a hook at the engine's own read, or the engine's aim, shows which counts are already in an image. From outside, only the delay as a whole can be fitted. |
 | The view turn (`kCapViewTurn`) | The camera must be turned after gameplay has used it and before culling and drawing. That is one function inside the engine. The hands hang on the camera and must be turned with it, so the engine's objects must be known too. |
 | The exact aim, gain and pending pitch | They are in the engine's memory. The core can only fit the camera's motion to the mouse. |
-| Whether the player is in play, behind an opaque menu | The core holds the picture by itself where the camera ignores the mouse (`presenter/play_judge.hpp`). A hidden world whose camera does follow the mouse looks like play from outside: only the engine shows that the player has no body, or that the aim stands still. |
+| Whether the player is in play, behind an opaque menu | The core holds the picture by itself where the camera ignores the mouse (`presenter/detect/play_judge.hpp`). A hidden world whose camera does follow the mouse looks like play from outside: only the engine shows that the player has no body, or that the aim stands still. |
 | The engine's own camera (`kCapDirectCamera`) | Without Streamline the core searches constant buffers for a camera and fits it. Which matrix is the world's view, before any jitter, is known only at the engine's own function. |
 | The foreground mouse (`kCapForegroundMouse`) | The observer itself knows no engine. It hooks a message thread inside the game's process, though, which an anti-cheat may take for an attack. The core never does that to a game it does not know: an adapter vouches for a single-player game without one. |
 | Who holds the mouse (`mouse_capture::Evidence`) | A visible Windows cursor does not always mean a menu (X-Ray never updates it for its own). Only the engine's reads show who gets the mouse. |
@@ -192,7 +192,7 @@ own. How the turn is checked: [predictive view](viewmodel-mask-and-predicted-cam
 In a menu, a loading screen or a fixed-camera cutscene the picture must not be turned with the mouse. Two sources say so:
 
 - **The adapter**, where its engine tells: `input_feed::set_game_play` with `kPlayOn` or `kPlayNot`. Its word always stands.
-- **The presenter itself** otherwise (`kPlayUnknown`, E065, `presenter/play_judge.hpp`): the mouse went at least 40 counts sideways and the
+- **The presenter itself** otherwise (`kPlayUnknown`, E065, `presenter/detect/play_judge.hpp`): the mouse went at least 40 counts sideways and the
   camera has neither turned nor moved 0.15 s and 4 images later. The first image whose camera turns or moves ends it.
   `HoldMenus=0` in `[FrameWarp]` switches it off.
 
@@ -232,7 +232,7 @@ itself: a wrong mask is worse than none, and one game's evidence is no rule. A t
    - each kind of weapon and tool, aimed and not, and a knife or bare hands (three shots at least);
    - one with nothing in the hands and no hands in view;
    - one with somebody walking in view, one beside a pickup or door, one looking down at your own legs.
-3. Run `python tools/hands_mark_search.py FrameWarp\captures\fp_probe_1.fwp FrameWarp\captures\fp_probe_2.fwp ...` (needs numpy). It is not told what
+3. Run `python tools/analysis/hands_mark_search.py FrameWarp\captures\fp_probe_1.fwp FrameWarp\captures\fp_probe_2.fwp ...` (needs numpy). It is not told what
    the shots show: it goes by which pixels stay put while the scenery moves.
 
 Reading the result:
@@ -243,7 +243,7 @@ Reading the result:
 - **no proposal**: with the reason. "Fits in two frames" asks for a faster turn. "Nothing the game writes ..." can mean that the game has no such
   mark, that a cockpit or your legs turned along without it, or that the probe did not catch the plane.
 
-`tools/fp_probe_report.py` lists the draws of the same files and works out the jitter's sign, given what each shot shows.
+`tools/analysis/fp_probe_report.py` lists the draws of the same files and works out the jitter's sign, given what each shot shows.
 
 ### 2. Implement `GameAdapter`
 
@@ -298,16 +298,16 @@ gets every report. An adapter whose game takes raw input in its own process can 
 `WH_GETMESSAGE` hook on the thread the game's `WM_INPUT` reaches, reads each message as it is removed, and passes it on untouched. It never
 registers or consumes anything, and follows the game's registration when that is remade.
 
-The presenter picks the source (`presenter/mouse_arbiter.hpp`, whose comments and tests hold the rules). It takes the foreground source only at a rest and
+The presenter picks the source (`presenter/input/mouse_arbiter.hpp`, whose comments and tests hold the rules). It takes the foreground source only at a rest and
 only once it delivers sooner than the background's, so a game that pumps its input once a frame keeps the background source. It gives it
 up when the game loses the focus, or the observer goes silent, re-hooks or lags. Neither repeated nor stale counts reach the pose.
-*Advanced > Timing and input* and the presenter's log say which is in use and why. `tests/foreground_mouse_tests.cpp` runs the observer on a real registration;
+*Advanced > Timing and input* and the presenter's log say which is in use and why. `tests/pipeline/foreground_mouse_tests.cpp` runs the observer on a real registration;
 `FW_TEST_MOUSE_MOVES=1` adds injected moves that briefly move the cursor.
 
 ### 5. Test
 
-- `tests/toolkit_tests.cpp`: the toolkit's rules, without an engine.
-- `tests/adapter_tests.cpp`: feed synthetic events; check what is classified, and when trust is given and lost.
+- `tests/adapters/toolkit_tests.cpp`: the toolkit's rules, without an engine.
+- `tests/adapters/adapter_tests.cpp`: feed synthetic events; check what is classified, and when trust is given and lost.
 - In game: *Adapter details* in the panel's *Adapter* tab shows the adapter's name, state, capabilities, and weapon outline counters. Turn
   the camera for a minute before judging the predictive view, so the mouse gain is learned.
 

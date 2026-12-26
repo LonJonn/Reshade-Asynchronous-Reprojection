@@ -19,7 +19,7 @@
 // registration: DirectInput, for one, drops and makes it again when it loses and regains the device (focus, menus), possibly on another
 // thread; a new thread is hooked (a new epoch), and a thread that ended takes its hook with it. Where the game has no raw mouse
 // registration, or reads it another way (GetRawInputBuffer - the hook then sees nothing), the presenter notices the silence and
-// keeps its background source (presenter/mouse_arbiter.hpp).
+// keeps its background source (presenter/input/mouse_arbiter.hpp).
 //
 // Lifetime: the channel's mapping and signal are made once and never released while the process lives; the add-on is pinned
 // (AddonInit), so the hook procedure never points at code that has gone. remove() unhooks on the maintenance thread and ends it.

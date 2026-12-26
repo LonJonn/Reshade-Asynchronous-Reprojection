@@ -17,7 +17,7 @@ namespace fw::adapters {
 enum Capability : std::uint32_t {
     kCapHud = 1u << 0,          // where the game starts drawing its 2D UI
     kCapFirstPerson = 1u << 1,  // which draws are the first-person hands / weapon
-    kCapInputFeed = 1u << 2,    // the game's mouse reads observed, never changed (addon/input_feed.hpp): what each frame read and
+    kCapInputFeed = 1u << 2,    // the game's mouse reads observed, never changed (addon/camera/input_feed.hpp): what each frame read and
                                 // what waits unread; offered only for a game that reads its mouse once a frame and applies it at
                                 // once (no smoothing).
     kCapViewTurn = 1u << 3,     // the rendered camera turned on its own: the predicted camera without moving the game's aim

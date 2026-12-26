@@ -2,33 +2,33 @@
 // into shared slots, launches FrameWarpPresenter, and exposes settings/status in the ReShade overlay.
 #define ImTextureID ImU64
 #include <imgui.h>
-#include "addon/event_list.hpp"
-#include "addon/game_cost.hpp"
+#include "addon/support/event_list.hpp"
+#include "addon/diagnostics/game_cost.hpp"
 #include <reshade.hpp>
-#include "addon/camera_search.hpp"
-#include "addon/capture_timer.hpp"
-#include "addon/producer.hpp"
-#include "addon/fault_log.hpp"
-#include "addon/game_probe.hpp"
-#include "addon/streamline_hooks.hpp"
-#include "addon/ngx_hooks.hpp"
-#include "addon/ffx_hooks.hpp"
-#include "addon/depth_choice.hpp"
-#include "addon/ui_probe.hpp"
-#include "addon/fp_probe.hpp"
-#include "addon/constants_probe.hpp"
-#include "addon/mv_probe.hpp"
-#include "addon/ui_layer.hpp"
-#include "addon/shader_scan.hpp"
-#include "addon/hud_learn.hpp"
-#include "addon/reshade_feed.hpp"
-#include "addon/output_effects.hpp"
-#include "addon/frame_cap.hpp"
-#include "addon/panel.hpp"
+#include "addon/camera/camera_search.hpp"
+#include "addon/panel/capture_timer.hpp"
+#include "addon/transport/producer.hpp"
+#include "addon/diagnostics/fault_log.hpp"
+#include "addon/adapters/unreal5/game_probe.hpp"
+#include "addon/upscalers/streamline_hooks.hpp"
+#include "addon/upscalers/ngx_hooks.hpp"
+#include "addon/upscalers/ffx_hooks.hpp"
+#include "addon/feed/depth_choice.hpp"
+#include "addon/diagnostics/ui_probe.hpp"
+#include "addon/diagnostics/fp_probe.hpp"
+#include "addon/diagnostics/constants_probe.hpp"
+#include "addon/feed/mv_probe.hpp"
+#include "addon/hud/ui_layer.hpp"
+#include "addon/upscalers/shader_scan.hpp"
+#include "addon/hud/hud_learn.hpp"
+#include "addon/feed/reshade_feed.hpp"
+#include "addon/effects/output_effects.hpp"
+#include "addon/pacing/frame_cap.hpp"
+#include "addon/panel/panel.hpp"
 #include "addon/adapters/host.hpp"
-#include "addon/viewmodel_cover.hpp"
-#include "addon/input_feed.hpp"
-#include "addon/direct_camera.hpp"
+#include "addon/viewmodel/viewmodel_cover.hpp"
+#include "addon/camera/input_feed.hpp"
+#include "addon/camera/direct_camera.hpp"
 #include "shared/game_input.hpp"
 #include "shared/input_feed.hpp"
 #include <d3d12.h>
@@ -49,7 +49,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include "addon/diag.hpp"
+#include "addon/diagnostics/diag.hpp"
 
 using namespace reshade::api;
 
@@ -718,7 +718,7 @@ bool g_finish_present_seen = false;
 // S.T.A.L.K.E.R. 2 (E050), black at launch: right after its first frames the game makes a device on every adapter and lets it go again,
 // while its own is compiling shaders. With a graphics card listed twice (a virtual display's driver does that) destroying the one on the
 // second entry breaks the driver's shader cache for the game's device: a fault in D3DSCache.dll or D3D12Core.dll on a driver thread, or a
-// hang. It does so without ReShade and the add-on too (tests/device_churn_harness.cpp). So a device made beside the game's is kept: one
+// hang. It does so without ReShade and the add-on too (tests/harness/device_churn_harness.cpp). So a device made beside the game's is kept: one
 // reference each, never given back. Direct3D has one device per adapter, so the game gets the same one the next time: one per adapter.
 bool g_keep_extra_devices = false;
 std::mutex g_devices_mutex;

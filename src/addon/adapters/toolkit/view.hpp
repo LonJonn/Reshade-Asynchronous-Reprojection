@@ -1,5 +1,5 @@
 #pragma once
-// The adapters' toolkit: what holds for any engine, as plain values so the tests can run it (tests/toolkit_tests.cpp). No engine's or
+// The adapters' toolkit: what holds for any engine, as plain values so the tests can run it (tests/adapters/toolkit_tests.cpp). No engine's or
 // game's names, offsets or hooks in here: an adapter reads its engine and hands the numbers over.
 //
 // This file: the engine's view, and the places of things that hang on it - turned, and seen from the camera.

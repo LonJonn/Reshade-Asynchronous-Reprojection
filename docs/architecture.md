@@ -20,22 +20,22 @@ Presenter (single D3D12 queue)
 
 The shared contract is [protocol.hpp](../src/shared/protocol.hpp) (`kVersion`, raised with every change of layout). Four slots move through `Free -> Writing -> Ready -> Reading -> Free`. Texture generations distinguish recreated resources; frame metadata and fences associate captures with GPU completion.
 
-D3D12 resources use shared handles. The D3D11 transport opens compatible D3D12 textures and shared fences on the game's adapter. Vulkan uses the interop implementation in [vk_transport.cpp](../src/addon/vk_transport.cpp). The overlay can appear on a display driven by another adapter through Windows composition, with extra copy cost.
+D3D12 resources use shared handles. The D3D11 transport opens compatible D3D12 textures and shared fences on the game's adapter. Vulkan uses the interop implementation in [vk_transport.cpp](../src/addon/transport/vk_transport.cpp). The overlay can appear on a display driven by another adapter through Windows composition, with extra copy cost.
 
 ## Data acquisition
 
 | Source | Current role |
 |---|---|
-| [streamline_hooks.cpp](../src/addon/streamline_hooks.cpp) | Camera constants, tagged depth/motion/HUD resources and PCL/Reflex markers where the game supplies them. |
-| [ngx_hooks.cpp](../src/addon/ngx_hooks.cpp) | DLSS inputs/output and frame-generation detection (generated images are not captured), including games without Streamline camera data. |
-| [ffx_hooks.cpp](../src/addon/ffx_hooks.cpp) | Supported FSR upscaler interfaces and frame-generation detection (generated images are not captured). |
-| [reshade_feed.cpp](../src/addon/reshade_feed.cpp), [depth_choice.cpp](../src/addon/depth_choice.cpp), [XPAR.addonfx](../shaders/XPAR.addonfx) | Depth selection, orientation and frame feed when no hooked upscaler supplies the needed data. |
-| [mv_probe.cpp](../src/addon/mv_probe.cpp), [motion_search.hpp](../src/presenter/motion_search.hpp) | Find and validate game motion-vector targets on D3D11/D3D12. Vulkan targets are not searched; Vulkan upscaler-provided vectors are a separate path. |
-| [camera_search.cpp](../src/addon/camera_search.cpp), [camera_search.hpp](../src/presenter/camera_search.hpp) | Collect candidate matrices and check their predicted motion against observed motion on D3D11, D3D12 and Vulkan. |
-| [direct_camera.cpp](../src/addon/direct_camera.cpp) | Capture the game engine's own camera when an adapter offers `kCapDirectCamera`, verified against motion before use. |
-| [ui_layer.cpp](../src/addon/ui_layer.cpp), [hud_learn.cpp](../src/addon/hud_learn.cpp) | Capture a HUD layer or a picture before HUD drawing (including the D3D11 direct-back-buffer pattern, `D3D11BackBufferHud`), and learn suitable drawing points when direct patterns do not suffice. |
+| [streamline_hooks.cpp](../src/addon/upscalers/streamline_hooks.cpp) | Camera constants, tagged depth/motion/HUD resources and PCL/Reflex markers where the game supplies them. |
+| [ngx_hooks.cpp](../src/addon/upscalers/ngx_hooks.cpp) | DLSS inputs/output and frame-generation detection (generated images are not captured), including games without Streamline camera data. |
+| [ffx_hooks.cpp](../src/addon/upscalers/ffx_hooks.cpp) | Supported FSR upscaler interfaces and frame-generation detection (generated images are not captured). |
+| [reshade_feed.cpp](../src/addon/feed/reshade_feed.cpp), [depth_choice.cpp](../src/addon/feed/depth_choice.cpp), [XPAR.addonfx](../shaders/XPAR.addonfx) | Depth selection, orientation and frame feed when no hooked upscaler supplies the needed data. |
+| [mv_probe.cpp](../src/addon/feed/mv_probe.cpp), [motion_search.hpp](../src/presenter/detect/motion_search.hpp) | Find and validate game motion-vector targets on D3D11/D3D12. Vulkan targets are not searched; Vulkan upscaler-provided vectors are a separate path. |
+| [camera_search.cpp](../src/addon/camera/camera_search.cpp), [camera_search.hpp](../src/presenter/camera/camera_search.hpp) | Collect candidate matrices and check their predicted motion against observed motion on D3D11, D3D12 and Vulkan. |
+| [direct_camera.cpp](../src/addon/camera/direct_camera.cpp) | Capture the game engine's own camera when an adapter offers `kCapDirectCamera`, verified against motion before use. |
+| [ui_layer.cpp](../src/addon/hud/ui_layer.cpp), [hud_learn.cpp](../src/addon/hud/hud_learn.cpp) | Capture a HUD layer or a picture before HUD drawing (including the D3D11 direct-back-buffer pattern, `D3D11BackBufferHud`), and learn suitable drawing points when direct patterns do not suffice. |
 
-Game camera data and found camera matrices are checked against motion evidence. A valid found camera is followed directly; otherwise [camera_estimator.hpp](../src/presenter/camera_estimator.hpp) estimates camera motion from usable vectors or picture-derived flow. Camera search can account for constants supplied a frame ahead.
+Game camera data and found camera matrices are checked against motion evidence. A valid found camera is followed directly; otherwise [camera_estimator.hpp](../src/presenter/camera/camera_estimator.hpp) estimates camera motion from usable vectors or picture-derived flow. Camera search can account for constants supplied a frame ahead.
 
 Partial motion-vector targets containing full motion only on drawn objects are supported. Remaining pixels initially use estimated flow; a validated camera can supply camera-plus-depth motion through `Renderer::fill_from_camera`.
 
@@ -43,22 +43,22 @@ With no usable scene depth, only camera rotation can be reprojected. Data source
 
 ## Intake and refresh scheduling
 
-[main.cpp](../src/presenter/main.cpp) coordinates the shown frame, camera model, Latewarp session state, and display clock. [renderer.cpp](../src/presenter/renderer.cpp) implements GPU ingestion, analysis, mask building, and presentation on a single queue.
+[main.cpp](../src/presenter/app/main.cpp) coordinates the shown frame, camera model, Latewarp session state, and display clock. [renderer.cpp](../src/presenter/render/renderer.cpp) implements GPU ingestion, analysis, mask building, and presentation on a single queue.
 
 The display clock uses the active display mode and DXGI statistics. Automatic present lead adjusts when rendering starts to meet refreshes. Neither queue priority nor a fixed amount of GPU work guarantees a particular refresh rate under all game loads.
 
-The D3D11/D3D12 frame cap in [frame_cap.cpp](../src/addon/frame_cap.cpp) keeps a GPU-bound game from queueing frames: after each present it waits for the preceding game frame's fence, with a bounded wait, and then as much longer (`QueueTrim`) as still leaves the next frame ready 2 ms before the GPU gets to it. It does nothing while the game's NVIDIA Reflex is on or the CPU is the limit. The add-on filters present callbacks to those associated with a ReShade game frame.
+The D3D11/D3D12 frame cap in [frame_cap.cpp](../src/addon/pacing/frame_cap.cpp) keeps a GPU-bound game from queueing frames: after each present it waits for the preceding game frame's fence, with a bounded wait, and then as much longer (`QueueTrim`) as still leaves the next frame ready 2 ms before the GPU gets to it. It does nothing while the game's NVIDIA Reflex is on or the CPU is the limit. The add-on filters present callbacks to those associated with a ReShade game frame.
 
 ## Warp and image handling
 
-Defaults come from `default_settings` in [producer.cpp](../src/addon/producer.cpp) and runtime setup in [main.cpp](../src/presenter/main.cpp). Saved per-game settings and developer overrides can change them.
+Defaults come from `default_settings` in [producer.cpp](../src/addon/transport/producer.cpp) and runtime setup in [main.cpp](../src/presenter/app/main.cpp). Saved per-game settings and developer overrides can change them.
 
 | Setting/path | Current default |
 |---|---|
 | Warp engine | NVIDIA Latewarp 310.7 (only warp; NVIDIA RTX GPU required). |
-| Scenery behind the weapon | Automatic (`fill_behind = 1`): remembered from earlier frames where [fill_rule.hpp](../src/shared/fill_rule.hpp) finds all it needs ([fill_behind.hpp](../src/presenter/fill_behind.hpp)). |
-| Things that move by themselves | Off (`carry_objects = 0`, trial): moved on between game frames by the game's vector less the camera's motion, in the picture and depth Latewarp is given ([object_motion.hpp](../src/presenter/object_motion.hpp)). Latewarp itself ignores its motion vectors, and shows the backbuffer unwarped where the view shifts a pixel by less than about 0.4 px. |
-| Menus and loading screens | Shown unwarped (`hold_menus = 1`) where the adapter says the player is not in play, or [play_judge.hpp](../src/presenter/play_judge.hpp) finds that the camera ignores the mouse. |
+| Scenery behind the weapon | Automatic (`fill_behind = 1`): remembered from earlier frames where [fill_rule.hpp](../src/shared/fill_rule.hpp) finds all it needs ([fill_behind.hpp](../src/presenter/render/fill_behind.hpp)). |
+| Things that move by themselves | Off (`carry_objects = 0`, trial): moved on between game frames by the game's vector less the camera's motion, in the picture and depth Latewarp is given ([object_motion.hpp](../src/presenter/render/object_motion.hpp)). Latewarp itself ignores its motion vectors, and shows the backbuffer unwarped where the view shifts a pixel by less than about 0.4 px. |
+| Menus and loading screens | Shown unwarped (`hold_menus = 1`) where the adapter says the player is not in play, or [play_judge.hpp](../src/presenter/detect/play_judge.hpp) finds that the camera ignores the mouse. |
 | Follow share | On; input-driven and other camera motion are distinguished (feeds the generic no-warp mask). |
 | Camera latency | Balanced mode (clean edges) (`auto_prediction = 6`). |
 | Movement interpolation | No limit (`movement_frames = kMovementNoLimit`). Turns are always reprojected; the limit is the most refreshes after a game frame over which the shown position glides to that frame's (`PoseModel::movement_window`), 0 being movement at the game's frame rate. |
@@ -68,20 +68,20 @@ Defaults come from `default_settings` in [producer.cpp](../src/addon/producer.cp
 
 ### NVIDIA Latewarp 310.7 verification and fallback
 
-[nvidia_hybrid.hpp](../src/presenter/nvidia_hybrid.hpp) selects and verifies `nvngx_latewarp.dll` in `choose_latewarp()`:
+[nvidia_hybrid.hpp](../src/presenter/latewarp/nvidia_hybrid.hpp) selects and verifies `nvngx_latewarp.dll` in `choose_latewarp()`:
 1. `FW_LATEWARP_DIR` (if set, it alone is checked).
 2. `nvngx_latewarp.dll` beside `FrameWarpPresenter.exe` (only if version >= 310.7 and SHA-256 matches `kLatewarp310_7Sha256`; another version there is passed over).
 3. Bounded ancestor search (`find_permanent_latewarp_310_7_dir`, up to 6 parent folders) for `Data/dependencies/latewarp/310.7/nvngx_latewarp.dll`.
 
 The loaded module is verified again after NGX initialization and first evaluation (`verify_latewarp_module`, `is_shadowed_by_adjacent_dll`).
 
-[latewarp_state.hpp](../src/presenter/latewarp_state.hpp) manages failure fallback:
+[latewarp_state.hpp](../src/presenter/latewarp/latewarp_state.hpp) manages failure fallback:
 * **`unavailable`** (missing or wrong DLL, version 310.2, SHA-256 mismatch, unsupported GPU, init failure, or rejected module): the presenter hides its overlay so the game's own picture shows unwarped, logs the reason, and publishes it to `PresenterStatus::message` (`latewarp = 1`).
 * **`failed`** (3 consecutive evaluation failures): the overlay hides and retries after 1, 2, 5, 10, then every 30 s, or immediately on resize or toggling reprojection off and on.
 
 ### HUD and mask routing
 
-`decide_nvidia_hybrid()` in [nvidia_hybrid.hpp](../src/presenter/nvidia_hybrid.hpp) chooses what mask Latewarp receives on each frame:
+`decide_nvidia_hybrid()` in [nvidia_hybrid.hpp](../src/presenter/latewarp/nvidia_hybrid.hpp) chooses what mask Latewarp receives on each frame:
 * **`kExactViewmodel`**: trusted HUD layers plus the game adapter's exact R8 viewmodel coverage (`kPVmCover`) as `NoWarpMask`. The generic mask build is skipped.
 * **`kTrustedHudOnly`**: trusted HUD layers with no viewmodel coverage this frame -> null `NoWarpMask`. The generic mask build is skipped. In a game without an adapter the weapon is then warped with the scenery, unless `HandsByMotion=1` (off by default) builds the generic mask for the weapon alone (`kFallbackStandardMask`).
 * **`kFallbackStandardMask`**: no trusted HUD layers -> builds the generic no-warp mask (`Renderer::build_no_warp_mask`) from HUD detection/learning, follow-share motion analysis, character rules, and sight-window search (`hold_reticles`).
@@ -91,7 +91,7 @@ While the game's own frame generation is detected (`presents_total`, `frames_tot
 
 ## Camera prediction and diagnostics
 
-[pose.hpp](../src/presenter/pose.hpp) learns the camera response to mouse/controller input and predicts the display camera. [camera_motion.hpp](../src/shared/camera_motion.hpp) handles matrix-derived motion, and [frame_clock.hpp](../src/presenter/frame_clock.hpp) regularizes frame timing when simulation timestamps are unavailable.
+[pose.hpp](../src/presenter/camera/pose.hpp) learns the camera response to mouse/controller input and predicts the display camera. [camera_motion.hpp](../src/shared/camera_motion.hpp) handles matrix-derived motion, and [frame_clock.hpp](../src/presenter/pacing/frame_clock.hpp) regularizes frame timing when simulation timestamps are unavailable.
 
 Routine diagnostics and log-only measurements are opt-in. Log rotation occurs when diagnostics first open in a run; crash and add-on initialization-failure reports are exceptions.
 

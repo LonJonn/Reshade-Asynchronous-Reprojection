@@ -3,8 +3,8 @@
 // its depth on (or, a G-buffer target, where it finishes writing it), measured at the frame's present, judged by the adapter, and turned
 // into the frame's coverage once it is trusted. Header-only and without ReShade: host.cpp uses it in the game, the tests on their device.
 #include "addon/adapters/host_logic.hpp"
-#include "addon/producer.hpp"
-#include "addon/viewmodel_cover12.hpp"
+#include "addon/transport/producer.hpp"
+#include "addon/viewmodel/viewmodel_cover12.hpp"
 #include <cmath>
 #include <functional>
 #include <mutex>

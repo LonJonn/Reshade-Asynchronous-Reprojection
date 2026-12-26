@@ -56,10 +56,10 @@ overlay above the game.
 * **NVIDIA RTX GPU** supporting NVIDIA Reflex 2 Frame Warp (Latewarp) on DirectX 12.
 * **NVIDIA Latewarp (`nvngx_latewarp.dll`), version 310.7** (required). It is NVIDIA's file and is
   **not included**, downloaded, or bundled; you must supply it.
-  * Pinned SHA-256 (`src/presenter/nvidia_hybrid.hpp`):
+  * Pinned SHA-256 (`src/presenter/latewarp/nvidia_hybrid.hpp`):
     `4CD075C1602458F731480DB39C8C84965FB15C36E77C5ECC3304A6C199A893D2`.
   * Version **310.2** is **rejected** by both the presenter and the installer.
-  * Lookup order (`choose_latewarp()` in `src/presenter/nvidia_hybrid.hpp`):
+  * Lookup order (`choose_latewarp()` in `src/presenter/latewarp/nvidia_hybrid.hpp`):
     1. `FW_LATEWARP_DIR` (if set, it alone is checked; note that an Explorer-launched presenter does
        not inherit `FW_LATEWARP_DIR`).
     2. `nvngx_latewarp.dll` beside `FrameWarpPresenter.exe` (only if version and SHA-256 verify as
@@ -216,7 +216,7 @@ Old `ReShade.ini` keys of removed settings are ignored harmlessly.
 * Without DLSS or FSR, motion-vector target search runs on DirectX 12 and 11 only (disabled on
   Vulkan); otherwise motion is estimated from the picture. Without a usable depth buffer, only camera
   turns are reprojected. DirectX 9, DirectX 10 and OpenGL are not supported.
-* The game-specific hooks for Expedition 33 (`src/addon/game_probe.cpp`) and the game adapters check
+* The game-specific hooks for Expedition 33 (`src/addon/adapters/unreal5/game_probe.cpp`) and the game adapters check
   what they expect and stay off where it does not match, so a game update can switch them off.
 
 ## Troubleshooting
@@ -268,13 +268,13 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-**The whole of it, without playing:** `python -I tools/test_game.py` runs a made-up game for 15 s in Direct3D 12 and again in 11 (`--api d3d11`: only that), in a temporary
+**The whole of it, without playing:** `python -I tools/testing/test_game.py` runs a made-up game for 15 s in Direct3D 12 and again in 11 (`--api d3d11`: only that), in a temporary
 folder, under the real ReShade with the add-on, the presenter and Latewarp, turned by a scripted mouse (yours is not touched).
 It then says pass or fail with numbers: refreshes missed, game frames lost, the shown turn against the script, the shown pictures
 against the scene drawn exactly, GPU time, and whether everything left cleanly. `--case plain resize reload bars generic killed` picks
 what is tried, `--build <folder>` another build, `--reshade` and `--latewarp` where the two DLLs are; `--keep <new folder>` keeps
 the recordings. It runs on a virtual display (the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver), set up
-beforehand), joined to the desktop for the run; `tools/virtual_display.py on` and `off` keep it there over several runs. `--display main` takes the
+beforehand), joined to the desktop for the run; `tools/testing/virtual_display.py on` and `off` keep it there over several runs. `--display main` takes the
 monitor instead, and only there are missed refreshes judged. Nothing else may use the GPU, so it is not one of the ctest tests.
 
 To run FrameWarp, supply a verified `nvngx_latewarp.dll` (version 310.7) via `third_party\latewarp\`

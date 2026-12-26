@@ -9,7 +9,7 @@
 // retrieves it.
 //
 // One writer (the adapter's observer, on the game's input thread), one reader (the presenter's foreground reader thread). The
-// presenter alone decides which source drives its pose and the predictive feed (presenter/mouse_arbiter.hpp: one writer of
+// presenter alone decides which source drives its pose and the predictive feed (presenter/input/mouse_arbiter.hpp: one writer of
 // PredictFeed::raw); its decision and counters come back in the reader half for the add-on's panel and the logs.
 //
 // A named mapping of its own, not part of Shared: it is made once by the observer and never unmapped while the process lives (the

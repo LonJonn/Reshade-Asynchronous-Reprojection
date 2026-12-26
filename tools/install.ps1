@@ -25,7 +25,7 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $build = if (Test-Path (Join-Path $PSScriptRoot "FrameWarp.addon64")) { $PSScriptRoot } else { Join-Path $root "build\Release" }
 $cvar = "r.Streamline.ForceTagging=1"
-# Pinned NVIDIA Latewarp 310.7 runtime requirement (matches src/presenter/nvidia_hybrid.hpp).
+# Pinned NVIDIA Latewarp 310.7 runtime requirement (matches src/presenter/latewarp/nvidia_hybrid.hpp).
 $latewarpMinMajor = 310
 $latewarpMinMinor = 7
 $latewarp310_7Sha256 = "4CD075C1602458F731480DB39C8C84965FB15C36E77C5ECC3304A6C199A893D2"
@@ -64,7 +64,7 @@ function Test-LatewarpDll([string]$path) {
     return [pscustomobject]@{ Ok = $true; Exists = $true; Is310_2 = $false; Path = $resolved; Version = $verStr; Sha256 = $hash; Reason = "verified" }
 }
 
-# Bounded ancestor search matching find_permanent_latewarp_310_7_dir() in src/presenter/nvidia_hybrid.hpp.
+# Bounded ancestor search matching find_permanent_latewarp_310_7_dir() in src/presenter/latewarp/nvidia_hybrid.hpp.
 function Find-PermanentLatewarp310_7([string]$startDir) {
     if (-not $startDir) { return $null }
     $cur = $startDir
@@ -79,7 +79,7 @@ function Find-PermanentLatewarp310_7([string]$startDir) {
     return $null
 }
 
-# Lookup order matching choose_latewarp() in src/presenter/nvidia_hybrid.hpp:
+# Lookup order matching choose_latewarp() in src/presenter/latewarp/nvidia_hybrid.hpp:
 #   1. Explicit -Latewarp argument (if supplied, it alone counts).
 #   2. FW_LATEWARP_DIR environment variable (if set, it alone counts).
 #   3. Beside the presenter/package/target (only if verified as 310.7; another version is passed over).

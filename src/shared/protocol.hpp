@@ -183,19 +183,19 @@ struct Settings {
                                        // aim instead of what is learned (default on; saved; nothing to any other game)
     std::uint32_t fill_behind;         // 0 off, else automatic (default): the scenery behind the
                                        // first-person hands remembered from the frames before and given to Latewarp in place of a hole
-                                       // (presenter/fill_behind.hpp). Only where the game's frames bring what it takes, proven first
+                                       // (presenter/render/fill_behind.hpp). Only where the game's frames bring what it takes, proven first
                                        // (shared/fill_rule.hpp); without it the warp as before (saved per game)
     std::uint32_t hold_menus;          // default on: where no adapter tells whether the player is in play (Shared::game_play), the presenter
-                                       // judges it from the camera and the mouse (presenter/play_judge.hpp) and shows menus and loading
+                                       // judges it from the camera and the mouse (presenter/detect/play_judge.hpp) and shows menus and loading
                                        // screens as the game made them (saved per game)
     std::uint32_t learned_frame_time;  // default on (E071): a game no adapter tells when it read the mouse for an image: that moment and the
                                        // turn per count learned from its camera against the mouse, used once proven
-                                       // (presenter/mouse_clock.hpp; saved per game)
-    std::uint32_t capture_presses;     // counted up by the panel's timed captures (addon/capture_timer.hpp): each one is a Ctrl+Shift+D
-    std::uint32_t black_bars;          // default on (E078): a picture between black bars found, and only it warped (presenter/black_bars.hpp;
+                                       // (presenter/input/mouse_clock.hpp; saved per game)
+    std::uint32_t capture_presses;     // counted up by the panel's timed captures (addon/panel/capture_timer.hpp): each one is a Ctrl+Shift+D
+    std::uint32_t black_bars;          // default on (E078): a picture between black bars found, and only it warped (presenter/detect/black_bars.hpp;
                                        // saved per game)
     std::uint32_t carry_objects;       // default off (E077): people, vehicles and thrown things moved on at every refresh by the motion the
-                                       // game's vectors give them (presenter/object_motion.hpp; saved per game)
+                                       // game's vectors give them (presenter/render/object_motion.hpp; saved per game)
     std::uint32_t hands_by_motion;     // default off (E082): with keep_attached, the weapon and hands found by their motion are held also in games that
                                        // hand over their HUD and have no adapter to tell them (viewmodel_mask 0): without it nothing is (saved per game)
     std::uint32_t adapter_off;         // the game adapter's capabilities switched off now (bits: addon/adapters/adapter.hpp Capability; all of

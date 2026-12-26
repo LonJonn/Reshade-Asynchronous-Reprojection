@@ -1,6 +1,6 @@
 // The foreground mouse observer: see mouse_observer.hpp.
 #include <windows.h>
-#include "addon/game_cost.hpp"
+#include "addon/diagnostics/game_cost.hpp"
 
 #include "addon/adapters/toolkit/mouse_observer.hpp"
 #include "addon/adapters/toolkit/mouse_capture.hpp"

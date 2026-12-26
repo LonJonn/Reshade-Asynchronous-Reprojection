@@ -1,0 +1,648 @@
+#pragma once
+// Presenter-side D3D12: own device + high-priority queue on the game's adapter, a DirectComposition
+// swapchain on the overlay window, conversion of shared captures into typed private textures, and
+// the final blit. Latewarp evaluation is recorded between ingest() and present().
+#include "presenter/detect/black_bars.hpp"
+#include "presenter/detect/hud_learn_rules.hpp"
+#include "presenter/render/fill_behind.hpp"
+#include "presenter/render/object_motion.hpp"
+#include "shared/fill_rule.hpp"
+#include "presenter/latewarp/latewarp12.hpp"
+#include "shared/protocol.hpp"
+#include <d3d12.h>
+#include <dcomp.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <map>
+#include <set>
+#include <string>
+#include <functional>
+#include <vector>
+#include <unordered_map>
+#include <utility>
+#include <mutex>
+#include <atomic>
+#include <cstdio>
+#include <memory>
+
+namespace fw {
+using Microsoft::WRL::ComPtr;
+class OutputEffects;
+
+// The warp passes' second block of root constants (cbuffer W): wmat 16, wproj 4, the claims homography 10.
+constexpr unsigned kWConstants = 30;
+
+struct IngestedSource {
+    bool valid = false;
+    bool has_hudless = false, has_ui = false, has_depth = false, has_scene = false;
+    bool ui_from_hudless = false;  // (the UI layer taken from the frame and the HUD-less picture - see cs_hudless_split)
+    bool scene_derived = false;    // (the scenery under a colour UI layer taken out of the frame, in kPHudless - see cs_layer_unblend)
+    std::uint32_t color_w = 0, color_h = 0;
+    Rect2 color_rect, depth_rect;
+    bool has_motion = false;  // game motion vectors converted into the private motion texture
+    bool motion_estimated = false;  // ...or none from the game: XPAR's own, estimated from the picture
+    std::uint32_t motion_candidate = 0;  // the motion search: the candidate in kPMotionProbe (0: none)
+    // HUD learning (the add-on's hud_learn): where the final picture differs from a copy taken at a candidate point.
+    bool has_probe = false;
+    std::uint32_t hud_candidate = 0;
+    bool has_viewmodel = false;  // the first-person models' coverage, in kPVmCover (the viewmodel mask - see take_viewmodel)
+    std::uint32_t hud_learned = 0;  // the UI coverage is the learned point's (1), or empty: it did not draw (2)
+};
+
+// A recorded frame (Renderer::record_frame), tight rows: the picture shrunk to about 1080 lines (R11G11B10_FLOAT), depth
+// (R32_FLOAT) and motion vectors (R16G16_FLOAT) at render resolution, the HUD layer's coverage (R8, the picture's size; empty
+// without one).
+struct RecordedFrame {
+    std::uint64_t tag = 0;
+    std::uint32_t cw = 0, ch = 0, dw = 0, dh = 0;
+    std::vector<std::uint8_t> colour, depth, motion, ui;
+};
+
+// HUD detection frames: learned from, skipped for too few telling pixels, or held back by the
+// whole-frame guard (too many pixels looked like HUD).
+struct HudStats {
+    int frames = 0, learned = 0, too_little = 0, guarded = 0;
+    double evidence_sum = 0, changed_sum = 0;  // the telling pixels that looked unchanged / changed, summed over frames
+    double share_sum = 0;  // HUD-like share of the telling pixels, over learned frames
+    int scene_frames = 0;  // frames whose HUD came from the upscaler's output instead
+    double scene_share_sum = 0;  // share of the screen found to be HUD, summed over those frames
+    double scene_pass_ms[18] = {};  // GPU time per pass, summed (the last one is the full-resolution final pass)
+};
+
+// Least-squares sums relating the game's motion vectors g to the camera-only motion c (uv per frame,
+// towards the previous frame) over one game frame; the scale that maps g to uv is sum(g*c) / sum(g*g).
+struct MotionFit {
+    double gc[2] = {}, gg[2] = {}, cc[2] = {};
+    double samples = 0, moving = 0;  // pixels used / pixels flagged as moving objects
+    std::uint64_t frame = 0;         // the game frame the sums are from
+};
+
+class Renderer {
+public:
+    ~Renderer();
+    bool init(const LUID& adapter, HWND window, std::uint32_t width, std::uint32_t height, DXGI_FORMAT game_format,
+              std::uint32_t color_space, std::string& error);
+    ID3D12Device* device() const { return device_.Get(); }
+    HANDLE waitable() const { return waitable_; }
+    const char* queue_priority() const { return priority_name_; }
+    // Shaders kept on disk (set before init; empty: none - compiled every time): the compiled code of each, valid for the
+    // same shader source - a shader built into the presenter (bake_shaders) is taken first. What init did with them, for the
+    // log.
+    static void set_shader_cache(const std::wstring& dir);
+    // Every shader compiled into one file, the presenter's built-in pack (src/presenter/render/shader_bake.cpp, at build time).
+    // False: one failed to compile or the file could not be written.
+    static bool bake_shaders(const std::wstring& file, std::string& report);
+    const std::string& shader_report() const { return shader_report_; }
+    bool resize(std::uint32_t width, std::uint32_t height);
+    // The game's picture format and colour space (HDR on/off): swap chain format, final pass and colour space follow.
+    bool set_output(DXGI_FORMAT game_format, std::uint32_t color_space);
+    std::uint32_t color_space() const { return color_space_; }
+    // 1: a frame can only start once the previous one is displayed; 2: one frame may wait in the queue.
+    void set_frame_latency(UINT frames) { if (frames != frame_latency_) { swapchain_->SetMaximumFrameLatency(frames); frame_latency_ = frames; } }
+    std::uint32_t width() const { return width_; }
+    std::uint32_t height() const { return height_; }
+
+    // Shared objects of one producer session.
+    bool open_session(DWORD pid, std::uint64_t session, std::string& error);
+    bool session_open(std::uint64_t session) const { return fence_game_ && session_ == session; }
+    // Last game fence value the GPU has finished: only frames at or below it are taken, so the
+    // presenter never queues behind the game's in-flight GPU work.
+    std::uint64_t game_fence_completed() const { return fence_game_ ? fence_game_->GetCompletedValue() : 0; }
+
+    // Frame recording. begin_frame starts a refresh (warp + present) on the realtime queue.
+    ID3D12GraphicsCommandList* begin_frame();
+    // GPU timestamps and counts read back for the log alone - the passes' times (pass_stamp, take_pass_times) and the HUD
+    // detection's (take_hud_stats): the presenter keeps them on only while diagnostics are recorded; on by default
+    void set_log_stamps(bool on) { log_stamps_ = on; }
+    ID3D12GraphicsCommandList* begin_intake() { return begin_frame(); }
+    std::uint64_t intake_submitted() const { return fence_value_; }
+    bool intake_completed(std::uint64_t value) const { return fence_->GetCompletedValue() >= value; }
+    void wait_for_intake(std::uint64_t value);
+    // Development (FW_D3D_DEBUG=1): prints the debug layer's errors since the last call; returns their number.
+    int print_debug_messages();
+    const BlackBars& bars() const { return bars_; }  // (with them every private picture is the one between them - E078)
+    // Records conversion of slot `slot` into private textures; the queue waits for the game's fence.
+    // after_depth (optional) runs once depth and motion vectors are recorded, before the colour work.
+    IngestedSource ingest(const Shared& shared, int slot, const std::function<void(const IngestedSource&)>& after_depth = {});
+    // Latewarp inputs referring to the private textures of the last ingest.
+    LatewarpInputs latewarp_inputs(const IngestedSource& src, bool use_ui_tags);
+    // E049 (Settings::fill_behind): the scenery behind the first-person hands filled from the frames before, once a game frame, after
+    // ingest - see fill_behind.hpp. false: not for this frame (no exact mask, no HUD-less picture or HUD layer, nothing to do).
+    // tight: the mask ends at the hands' own edge (FillBehind::Frame::tight).
+    bool fill_behind_hands(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool cut, bool tight = false);
+    double fill_megabytes(const IngestedSource& src) const;  // (what its textures take, at this frame's sizes)
+    bool fill_allocated() const { return fill_.allocated(); }
+    // The last frame's in the inputs' place, the no-warp mask left only where nothing is known (the hands are in the UI layer). false: none, `in` as it was.
+    bool use_filled(const IngestedSource& src, LatewarpInputs& in) const;
+    void skip_filled() { filled_ = false; fill_.forget(); }  // (this frame has none)
+    void release_filled();                                   // (switched off)
+    const std::string& fill_note() const { return fill_.note(); }
+    // E077 (Settings::carry_objects): what moves by itself, found once a game frame after fill_behind_hands, and moved on by `t` game frames in
+    // `in`'s picture and depth at each refresh - see object_motion.hpp. false: `in` as it was.
+    bool find_objects(const IngestedSource& src, const float clip_to_prev_clip[16], double mv_x, double mv_y, double interval_ratio, bool depth_inverted, bool cut);
+    bool carry_objects(LatewarpInputs& in, double t);
+    void forget_objects() { objects_.forget(); for (auto& t : objects_in_) t.Reset(); }
+    void release_objects();
+    const ObjectMotion& objects() const { return objects_; }
+    // Blits the warped output (or the unwarped private backbuffer) to the swapchain and presents.
+    // marker: 0 none, 1 green (warped), 2 red (original).
+    // newest: the swapchain shows the newest finished frame at each refresh and drops one still waiting (paced:
+    // the presenter itself presents once per refresh; a frame that misses its refresh is replaced by the next
+    // one instead of holding every frame after it a refresh back). Otherwise each frame waits for a refresh.
+    void finish_frame(bool warped, int marker, bool newest = false);
+    // The frame counter drawn by the final pass (Settings::fps_counter: 0 off, 1-4 the corner) with the game's frames and the
+    // refreshes a second (at most 999 each), scale times its size (1-4); dirty: what it shows changed since the last picture
+    // presented - one is presented for it even when the picture is the same (main.cpp, as_is).
+    void set_fps_counter(std::uint32_t corner, std::uint32_t game, std::uint32_t out, std::uint32_t scale = 1) {
+        fps_word_ = corner ? (std::min(corner, 4u) << 4) | (std::min(game, 999u) << 9) | (std::min(out, 999u) << 19) : 0u;
+        fps_extra_ = (fps_extra_ & ~3u) | (std::clamp(scale, 1u, 4u) - 1u);
+    }
+    // The latency rows under it (Settings::latency_counter): FT, the game's frame time, and XPAR, what the warp adds or takes
+    // off against the game's own latency (ms, rounded; each shown blank while not known).
+    void set_latency_rows(bool on, bool ft_known, float ft_ms, bool xpar_known, float xpar_ms) {
+        std::uint32_t e = fps_extra_ & 3u;
+        if (on) {
+            e |= 4u;
+            const auto ms = [](float v) { return std::min(999u, static_cast<std::uint32_t>(std::fabs(v) + 0.5f)); };
+            if (ft_known) e |= (1u << 25) | (ms(ft_ms) << 4);
+            if (xpar_known) e |= 8u | (ms(xpar_ms) << 14) | (xpar_ms < 0.0f && ms(xpar_ms) ? 1u << 24 : 0u);
+        }
+        fps_extra_ = e;
+    }
+    bool fps_counter_dirty() const {
+        return fps_word_ != fps_word_drawn_ || (fps_word_ && fps_extra_ != fps_extra_drawn_);
+    }
+    // The game's ReShade effects on the presented pictures (output_effects.hpp; Settings::reshade_on_output): attached to the swap chain
+    // here (false: it could not start - fx->note() says why), driven around the final pass, made again when the swap chain's buffers or
+    // colour space change. Set after init; outlives the renderer or is set back to null before it goes.
+    bool set_output_effects(OutputEffects* fx);
+    static void print_dispatch_profile();  // (development, FW_PROFILE: now, for a program that ends without destructors)
+    // Nothing new to show this refresh (the picture presented last is still the right one): no warp, no blit
+    // and no present - the composition keeps showing the last picture. What the refresh recorded so far (a frame taken in,
+    // for one) is submitted; recorded = false: nothing was, and nothing is submitted (an empty submission still costs the
+    // game about 0.3 ms: the GPU switches between the two programs for it).
+    void skip_frame(bool recorded = true);
+    // Submits the work recorded since begin_frame without presenting (a new game frame taken in between
+    // refreshes, so the refresh itself only warps).
+    // continuation: the second half of a frame taken in over two submissions (for the GPU usage log).
+    void submit_work(bool continuation = false);
+    float last_intake_gpu_ms() const { return intake_gpu_ms_; }  // GPU span of the last such submission
+    // GPU time spent by the presenter since the last call, for the log: new game frames taken in (split
+    // into depth/motion incl. the camera-estimation readback, 4K colour copies, and the rest: HUD
+    // detection, masks, motion analysis) and warped refreshes.
+    struct GpuUsage {
+        std::uint32_t intakes = 0, warps = 0, split = 0, skipped = 0;
+        double intake_ms = 0, access_ms = 0, depth_ms = 0, colour_ms = 0, rest_ms = 0, warp_ms = 0;
+    };
+    GpuUsage take_gpu_usage() { const GpuUsage u = usage_; usage_ = {}; return u; }
+    std::uint32_t take_submissions() { const auto s = submissions_; submissions_ = {}; return s; }
+    // The work on each game frame after its textures are taken in, pass by pass (GPU timestamps): pass_stamp(p)
+    // marks the end of pass p (kPassStart its beginning); each pass's time is from the stamp before it.
+    enum IntakePass { kPassStart, kPassAnalyze, kPassHud, kPassCharacter, kPassMask, kPassKinds };
+    struct PassTimes { double ms[kPassKinds] = {}; std::uint32_t frames = 0; };
+    void pass_stamp(IntakePass pass);
+    PassTimes take_pass_times() { const PassTimes t = pass_times_; pass_times_ = {}; return t; }
+    // Debug: tints the no-warp mask and the HUD score onto the warped output (call after Latewarp).
+    void tint_mask();
+    // Reset sight window detection when reticle holding is disabled.
+    void release_reticle_layers();
+    // Signalled value that completes all realtime-queue work recorded so far.
+    HRESULT device_removed_reason() const { return device_ ? device_->GetDeviceRemovedReason() : S_OK; }
+    // Notes about shared buffers opened during ingest (size/format changes), drained for logging.
+    std::vector<std::string> take_notes() { std::vector<std::string> n; n.swap(notes_); return n; }
+    bool wait_idle();  // false: a queue's work had not completed when the wait ran out (2 s)
+    // How often a command allocator was still in use by the GPU when it was to be reset (a wait that ran out): replaced by a new one.
+    std::uint64_t allocators_replaced() const { return allocators_replaced_; }
+    // Descriptor table copies: most one command list used, and how often a list needed more than a bank holds (wrapped around).
+    unsigned bank_peak() const { return bank_peak_; }
+    std::uint64_t bank_overflows() const { return bank_overflows_; }
+    std::uint64_t intakes_unallocated() const { return intakes_unallocated_; }
+    void flush_and_wait();  // submit what is recorded, wait for it, continue recording the same frame
+    float last_gpu_ms() const { return gpu_ms_; }
+    // Timing of the most recently completed presenter frame, all in CPU QPC ticks.
+    struct FrameTiming { std::int64_t submit = 0, gpu_start = 0, gpu_end = 0; bool valid = false; };
+    FrameTiming last_timing() const { return timing_; }
+    // DXGI frame statistics after the latest present (0 when unavailable).
+    struct PresentStats { UINT last_present_count = 0, present_count = 0, present_refresh = 0, sync_refresh = 0; std::int64_t sync_qpc = 0; HRESULT hr = S_OK; };
+    PresentStats present_stats() const { return present_stats_; }
+    // Once per new game frame with depth and motion vectors: per-pixel object motion (scaled game motion
+    // vectors minus the camera-only motion from depth + clipToPrevClip), for the masks, plus the
+    // motion-vector scale fit of `frame` (read back a few frames later, see take_motion_fit).
+    // near_rule: pixels near the camera that move against the camera model count as attached; turn_rule:
+    // so do pixels nearly still on screen while the camera turns (third-person orbit cameras). See cs_analyze.
+    // The game's vectors drawn only on what moves on its own (ingest's partial motion): the rest, the scenery, from depth and the camera found
+    // (clip_to_prev_clip of the game's own camera, followed this frame) instead of XPAR's estimate. scale: the analysis' (raw -> uv).
+    void fill_from_camera(const float clip_to_prev_clip[16], float scale_x, float scale_y);
+    void analyze_motion(const IngestedSource& src, const float clip_to_prev_clip[16], float scale_x, float scale_y, bool scale_valid,
+                        bool depth_inverted = true, bool near_rule = true, bool turn_rule = false, std::uint64_t frame = 0,
+                        float floor_pivot_depth = 0.0f, bool fit_only = false);
+    // (2: the viewmodel mask's first-person depth slice - see viewmodel_character)
+    std::uint32_t character_source() const { return vm_character_ ? 2u : 0u; }
+    // The motion analysis holds what stays on screen only where the camera rig carries it (see cs_analyze, flag 2048):
+    // not objects the player follows by turning.
+    void set_rig_check(bool on) { rig_check_ = on; }
+    // A HUD layer taken from the frame and the HUD-less picture for a game that sends no layer (see cs_hudless_split) - with the
+    // option that splits them ("Keep HUD still"), else the HUD where the two differ, held, as before.
+    void set_ui_from_hudless(bool on) { ui_from_hudless_ = on; }
+    bool blend_linear() const { return blend_linear_; }
+    bool layer_linear() const { return layer_linear_; }
+    bool layer_fits() const { return layer_fits_; }
+    // The game's own marking of its HUD in the picture's alpha has proven itself; a menu over the whole screen kept still (cs_hudless_trust)
+    bool hud_marking() const { return hud_marking_; }
+    bool menu_held() const { return menu_held_; }
+    // (this frame's projection differs from the one before - a zoom: what the camera carries learns nothing from it, see
+    // share_measure_at's flag 1024; history frozen while zooming - Cyberpunk seq_2: the gun leaving aim while walking held whole
+    // instead of torn, error -0.4%, false edges -1.2%)
+    void set_projection_changed(bool on) { projection_changed_ = on; }
+    // The motion estimate's textures released (once the game gives its own motion vectors; made again if needed).
+    void release_own_motion() { for (const PrivateId id : {kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB}) if (private_[id].texture) retire(id); }
+    // The viewmodel mask (Settings::viewmodel_mask): the first-person models by their exact outline - the add-on's coverage
+    // (Tex kViewmodel) and their depth range (SlotMeta::fp_depth), taken in as kPVmCover (take_viewmodel): Latewarp's no-warp mask
+    // (viewmodel_cover_mask). It is also the character source (viewmodel_character, character_source() 2): the motion analysis'
+    // attached pixels near the camera are the first-person depth slice, so what is held and the follow share have their outline.
+    void set_viewmodel(bool on) { viewmodel_ = on; }
+    // Sequence recording (development, see record_frame): queue the frame just taken in; collect finished ones.
+    static constexpr int kRecSlots = 16;  // (with frame generation up to 5 a game frame: the frame, 3 generated images, a display)
+    bool record_frame(std::uint64_t tag, bool ui);
+    bool take_recorded(RecordedFrame& out);
+    bool recording_in_flight() const { for (const auto& r : rec_) if (r.state.load() != 0) return true; return false; }
+    // The character/weapon by how much of the camera's turn each spot follows (Settings::follow_share): measured on every
+    // game frame with depth and motion, before the mask (build_no_warp_mask with share). reset_share: start over.
+    // share_mode: 0 one share; two shares (Settings::share_from_input) - 1 this frame's turn was the input's, 2 the rest's.
+    void follow_share(const IngestedSource& src, const float clip_to_prev_clip[16], bool scale_valid, bool depth_inverted,
+                      int share_mode = 0);
+    void reset_share() { share_reset_ = true; }
+    bool learning_stalled() const { return learning_stalled_; }
+    // The check of the game's HUD layer (see layer_trust_): its verdict, and starting it over (another texture taken as
+    // the layer, or the option turned off).
+    int layer_trust() const { return layer_trust_; }
+    double layer_drawn_over_share() const { return layer_covered_ ? double(layer_drawn_over_) / double(layer_covered_) : 0.0; }
+    void reset_layer_trust() { layer_trust_ = 0; layer_covered_ = layer_drawn_over_ = layer_frames_ = 0; layer_taken_ = false; }
+    // (frames without the layer show no HUD: checked, or taken unchecked - see build_no_warp_mask's hidden)
+    bool layer_hides_hud() const { return !layer_learned_ && (layer_trust_ == 1 || (layer_trust_ == 0 && layer_taken_)); }
+    // (for the log while it runs: frames checked, the share of the screen the layer covers on them, of it drawn over)
+    std::uint64_t layer_frames_checked() const { return layer_frames_; }
+    double layer_cover_share() const { return layer_frames_ && layer_frame_samples_ > 0 ? double(layer_covered_) / (double(layer_frames_) * layer_frame_samples_) : 0.0; }
+    // The motion seen in the picture between the previous game frame and this one (XPAR's own motion estimation,
+    // without replacing the game's motion vectors). False: none this frame (no previous picture).
+    // HUD learning: this game frame's probe scored against the previous one of the same candidate (tiles of 16 px:
+    // the same spot on the screen, and where the camera's motion brings the scenery from); the scores so far, per
+    // candidate, for the log.
+    void score_hud_probe(const IngestedSource& src, const float clip_to_prev_clip[16], bool camera_cut);
+    std::string hud_learn_report() const;
+    // The pick of the candidates scored so far (0: none), and the learned point that stopped behaving like a HUD (0: none).
+    std::uint32_t hud_learn_pick() const;
+    std::uint32_t hud_learn_fail() const { return hud_rules_.fail(); }
+    const fw::hudlearn::Rules& hud_learn_rules() const { return hud_rules_; }  // (pipeline test)
+    // The panel's Relearn: everything learned about the candidates starts over (scores, points set aside, the point in use) - and
+    // all else learned of the game's HUD, as on a fresh start: the layer's check and trust, its colour fit and blend space, the
+    // detected HUD map (user 2026-11-26: "relearn button should make xpar forget everything as if it was a fresh start").
+    void hud_learn_forget();
+    void set_probe_csv(std::FILE* f) { probe_csv_ = f; }  // (diagnostics: one row per probed game frame - see hud_learn_rules.hpp)
+    // Keep a copy of the previous game frame's colour at each ingest (background for uncovered areas).
+    void set_keep_previous_colour(bool on) { keep_previous_ = on; if (!on) previous_valid_ = false; }
+    bool take_motion_fit(MotionFit& fit);
+    // HUD learning per game frame since the last call (read back a few frames later).
+    HudStats take_hud_stats() { const HudStats s = hud_stats_; hud_stats_ = {}; return s; }
+    // Once per new game frame (after analyze_motion): the no-warp mask.
+    // hud: the HUD (games without HUD layers) - pixels that stay unchanged while the camera moves the
+    // scene under them (needs the previous colour, see set_keep_previous_colour), or from the upscaler's
+    // output when the source has it; attached: the motion analysis knows which pixels move with the
+    // camera (the motion-vector scale is known); keep_attached: keep those unwarped (third-person
+    // character, first-person weapon); combined: with the upscaler's output, HUD only where the pixels do
+    // not follow the world while the camera moves. Returns the output-resolution R8 mask.
+    ID3D12Resource* build_no_warp_mask(const IngestedSource& src, const float clip_to_prev_clip[16], bool hud, bool attached,
+                                       bool keep_attached, bool depth_inverted = true, bool combined = false,
+                                       bool reticles = false, bool share = false);  // sight reticles drawn without depth: held inside a sight's window (option, see cs_ret_enclose)
+    // Camera estimation (games without a camera): motion vector (raw) and depth on a grid over the render rect, 4 floats per
+    // sample (mv.x, mv.y, depth, valid). Records the sampling and its readback on the current list; once that work has
+    // completed on the GPU, read_motion_samples returns them.
+    bool record_motion_samples(const IngestedSource& src, std::uint32_t grid_w, std::uint32_t grid_h);
+    bool read_motion_samples(std::vector<float>& out);
+    DXGI_FORMAT swap_format() const { return swap_format_; }
+    // (development, TestBench: the next presented picture copied into `dest` - a shared texture of the back buffer's size and format -
+    // and `fence` signalled to `value` once it is done; one refresh only)
+    void set_bench_copy(ID3D12Resource* dest, ID3D12Fence* fence, UINT64 value) { bench_dest_ = dest; bench_fence_ = fence; bench_value_ = value; }
+    float last_present_call_ms() const { return last_present_call_ms_; }  // how long the last Present call took (CPU)
+    std::int64_t last_submit_qpc() const { return last_submit_qpc_; }   // when the last presented frame's work was submitted (as in last_timing)
+    ID3D12Resource* no_warp_mask() const {
+        return mask_ready_ ? private_[kPMask].texture.Get() : nullptr;
+    }
+    // E033: exact first-person viewmodel coverage (R8_UNORM at output resolution) for the same ingested source.
+    ID3D12Resource* viewmodel_cover_mask(const IngestedSource& src) const {
+        if (!src.has_viewmodel || !private_[kPVmCover].texture) return nullptr;
+        if (private_[kPVmCover].width != src.color_w || private_[kPVmCover].height != src.color_h) return nullptr;
+        return private_[kPVmCover].texture.Get();
+    }
+    // E036B: read-only inspection helpers for motion-analysis kPObject allocation and freshness.
+    bool object_allocated() const { return private_[kPObject].texture != nullptr; }
+    bool object_valid() const { return object_valid_ && private_[kPObject].texture != nullptr; }
+    // E036A: read-only inspection helpers for single-queue previous-colour history rotation.
+    bool previous_colour_allocated() const { return private_[kPPrevious].texture != nullptr; }
+    bool previous_colour_valid() const { return previous_valid_; }
+    bool previous_colour_from_hudless() const { return previous_from_hudless_; }
+    std::uint32_t previous_colour_copies() const { return previous_colour_copies_; }
+    std::uint32_t previous_colour_rotations() const { return previous_colour_rotations_; }
+    bool read_back_previous(std::vector<std::uint16_t>& pixels, std::uint32_t& w, std::uint32_t& h);
+    void reset_hud_detection() { reset_hud_ = true; hud_full_left_ = 16; mask_ready_ = false; flow_previous_ = false; }
+
+    // Test/diagnostic helper: synchronously reads back the warped output (RGBA16F) or private backbuffer.
+    // which: 0 the game's frame, 1 the warped output, 2 the upscaler's output (scene before HUD).
+    // (10-12: the picture, depth and motion vectors kept by stash_source; 13: own motion estimation's displacements;
+    // 14: the HUD-less picture kept; 15-18: the second kept set's picture, HUD-less picture, depth and motion vectors;
+    // 19: HUD-less picture, 26: UI, 52: previous colour. Retired indices stay reserved.
+    bool read_back(int which, std::vector<std::uint16_t>& pixels, std::uint32_t& w, std::uint32_t& h);
+    // Diagnostics: keeps a copy of the current game frame's picture (and HUD-less picture), depth and motion
+    // vectors on the GPU (a few milliseconds, nothing is read back), so a capture taken on a later game frame
+    // holds consecutive ones. Two sets: 0 is read back as 10-14, 1 as 15-18.
+    void stash_source(int set = 0, bool hudless = false);
+    // The capture's copies released once it is written (8 textures at output and render size).
+    void release_stash();
+    // The presenter's textures, largest first (name WxH MB), and their total; for the log.
+    std::string memory_report();
+private:
+    struct Private {
+        ComPtr<ID3D12Resource> texture;
+        std::uint32_t width = 0, height = 0;
+        DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+        D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    };
+    enum PrivateId { kPBackbuffer, kPHudless, kPUi, kPDepth, kPMotion, kPZeroUi, kPOutput, kPObject, kPPrevious, kPHudScore, kPMask, kPScene, kPAttached, kPWorld, kPHudKind, kPStashColor, kPStashDepth, kPStashMotion, kPStashHudless, kPStash2Color, kPStash2Hudless, kPStash2Depth, kPStash2Motion, kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB, kPRetCells, kPRetEncl, kPHudLearned, kPHudTiles, kPProbe, kPProbeTilesA, kPProbeTilesB, kPShareA, kPShareB, kPShareT, kPShare, kPShareT2, kPShareHalf, kPRecColour, kPRecUi, kPAttHist, kPMotionProbe, kPMotionGame, kPProbeFoot, kPVmCover, kPWhole, kPCount };
+
+    static const PrivateId kCapture[];
+    bool create_pipelines(std::string& error);
+    bool make_blit();
+    std::string shader_report_;
+    // The format a private copy of a game colour image is kept in: the game's own 4-byte format when it
+    // holds the values exactly (10-bit, 8-bit, R11G11B10 float), half-float RGBA otherwise or when the GPU
+    // cannot load/store that format in shaders. Half the memory traffic of half-float at the same values.
+    DXGI_FORMAT colour_format(DXGI_FORMAT source);
+    bool ensure_private(PrivateId id, std::uint32_t w, std::uint32_t h, DXGI_FORMAT format);
+    void bind_private_descriptors(PrivateId id);
+    bool rotate_previous_colour(PrivateId from);
+    bool make_buffer(ComPtr<ID3D12Resource>& buffer, UINT64 bytes, bool readback);
+    void raw_uav(UINT index, ID3D12Resource* buffer, UINT values);
+    void uav_barrier(ID3D12Resource* written);
+    void read_later(ID3D12Resource* readback, UINT64 slot_bytes, ID3D12Resource* counts, UINT64 from, UINT64 bytes, UINT64 at = 0);
+    template <class T, class Use> void read_slot(ID3D12Resource* readback, UINT values, Use use);
+    struct XConstants depth_constants(const IngestedSource& src, const float clip_to_prev_clip[16]) const;
+    void execute();  // closes and submits list_ on the queue (with the waits it needs)
+    void signal();   // signals the fence for the frame slot
+    void transition(Private& p, D3D12_RESOURCE_STATES to);
+    ID3D12Resource* shared_texture(int slot, int kind, std::uint32_t generation);
+    D3D12_CPU_DESCRIPTOR_HANDLE cpu(UINT index) const;
+    D3D12_GPU_DESCRIPTOR_HANDLE gpu(UINT index) const;
+    D3D12_GPU_DESCRIPTOR_HANDLE table(UINT index, UINT count);  // a copy of the table at index for this dispatch, in this allocator's bank
+    void convert(ID3D12Resource* source, DXGI_FORMAT source_format, int slot, int kind, PrivateId target, std::uint32_t w, std::uint32_t h,
+                 std::uint32_t source_w = 0, std::uint32_t source_h = 0);
+    void create_swapchain_views();
+    // HUD in this frame from the upscaler's output (into the HUD score texture, 1 = HUD).
+    bool detect_hud_from_scene(const struct XConstants& base, PrivateId out = kPHudScore);
+    bool take_viewmodel(const SlotMeta& m, ID3D12Resource* source, int slot, const Rect2& depth_rect, std::uint32_t w, std::uint32_t h);
+    void viewmodel_character(const struct XConstants& analysis);
+    void set_x_srv(UINT index, PrivateId id);
+    void set_x_srv(UINT index, ID3D12Resource* picture, DXGI_FORMAT format);  // (one of the game's shared pictures, as it is)
+    void set_x_uav(UINT index, PrivateId id);
+    // (args: dispatched from that buffer at args_offset instead, ExecuteIndirect)
+    void x_dispatch(ID3D12PipelineState* pso, const void* constants, UINT srv_table, UINT uav_table, UINT groups_x, UINT groups_y,
+                    ID3D12Resource* args = nullptr, UINT64 args_offset = 0);
+
+    bool log_stamps_ = true;
+    static constexpr int kRing = 3;
+    ComPtr<ID3D12Device> device_;
+    ComPtr<ID3D12CommandQueue> queue_;
+    ComPtr<ID3D12CommandAllocator> allocators_[kRing];
+    ComPtr<ID3D12GraphicsCommandList> list_;
+    ComPtr<ID3D12Fence> fence_;
+    HANDLE fence_event_ = nullptr;
+    std::uint64_t fence_value_ = 0, frame_values_[kRing] = {};
+    // Own motion estimation (games that give depth but no motion vectors): fills the motion texture from
+    // the picture of this game frame and the previous one. Called by ingest, between the depth and the
+    // motion samples.
+    // The game's vectors drawn only on what moves on its own (Shared::motion_partial): the raw value where nothing is drawn, and their units in px of the depth.
+    struct PartialMotion { float clear[2]; float scale[2]; };
+    // 1: estimated; 0: no previous picture yet (motion written as none); -1: its textures could not be made (nothing written)
+    // from: the picture read - the frame, or its HUD-less picture
+    int estimate_motion(DXGI_FORMAT colour, const PartialMotion* game = nullptr, PrivateId from = kPBackbuffer);
+    PrivateId flow_from_ = kPBackbuffer;  // (the picture the brightness pyramid of the frame before was read from)
+    int flow_luma_ = 0;            // which brightness pyramid holds the previous frame
+    bool flow_previous_ = false;   // ...and whether it does (false: no motion this frame)
+    bool own_motion_ = false;      // the current frame's motion vectors are XPAR's own (samples: confident ones only)
+    bool partial_motion_ = false;  // ...the game's where it drew them, XPAR's own elsewhere (kPMotionGame: the game's as drawn)
+    float partial_clear_[2] = {};  // (the game's value where nothing is drawn)
+    Rect2 last_depth_rect_{};      // (its depth's valid region)
+    ComPtr<IDXGIFactory4> factory_;
+    ComPtr<IDXGISwapChain3> swapchain_;
+    ComPtr<IDCompositionDevice> dcomp_;
+    ComPtr<IDCompositionTarget> target_;
+    ComPtr<IDCompositionVisual> visual_;
+    HANDLE waitable_ = nullptr;
+    DXGI_FORMAT swap_format_ = DXGI_FORMAT_R8G8B8A8_UNORM;
+    std::uint32_t width_ = 0, height_ = 0, frame_index_ = 0;
+    const char* priority_name_ = "normal";
+
+    ComPtr<ID3D12RootSignature> root_, root_x_, root_w_;
+    // Passes with the second constant block and 10 SRVs (the XPAR warp and the moving objects).
+    void w_dispatch(ID3D12PipelineState* pso, const void* constants, const float w[kWConstants], UINT table, UINT groups_x, UINT groups_y);
+    ComPtr<ID3D12PipelineState> cs_hudless_clear_, cs_hudless_trust_, cs_hudless_count_, cs_hudless_score_, cs_layer_hud_, cs_layer_check_clear_, cs_layer_check_;
+    bool viewmodel_ = false;  // set_viewmodel
+    FillBehind fill_;
+    // Black bars (E078)
+    const SlotMeta& between_bars(const Shared& shared, const SlotMeta& m, SlotMeta& inner);
+    void look_for_bars(std::uint32_t w, std::uint32_t h);
+    BlackBars bars_;
+    std::uint32_t cropped_ = 0;  // (a bit a shared texture kind: of the back buffer's size, read from the picture's corner on)
+    ComPtr<ID3D12PipelineState> cs_bars_;
+    ComPtr<ID3D12Resource> bars_counts_, bars_readback_;
+    bool bars_pending_[3] = {};
+    std::uint32_t bars_id_[3] = {}, bars_seen_[BlackBars::kCounts] = {};
+    double bars_strip_ = 0, bars_deep_ = 0;
+    ObjectMotion objects_;
+    ComPtr<ID3D12Resource> objects_in_[4];  // (what it reads at each refresh, kept while it may: a resize between two game frames makes others)
+    bool filled_ = false;     // (fill_ holds the frame last taken in)
+    float vm_range_[2] = {0, 0};  // (the first-person depth range of the frame last taken in - take_viewmodel)
+    bool vm_character_ = false;   // (the last analysis took the viewmodel mask as the character - viewmodel_character)
+    bool object_valid_ = false;   // (E036B: kPObject was written by the last analyze_motion; false on fit-only)
+    bool rig_check_ = false;   // set_rig_check
+    // The learned HUD detection learning here (combined detection's confirmation, see build_no_warp_mask): frames learned
+    // from of the last 300; stalled (fewer than a tenth, and before the first 300) - no confirmation.
+    std::uint32_t learn_frames_ = 0, learn_learned_ = 0;
+    bool flow_ui_ = false, flow_ui_masked_ = false;  // (the motion estimate this frame: the HUD layer given / left out - fl_under_hud)
+    bool ui_synth_last_ = false;  // (kPUi holds the layer cs_hudless_split made from the last frame)
+    bool att_hist_valid_ = false, ui_from_hudless_ = true, game_vectors_ = false;
+    std::uint32_t motion_channels_ = 0, srv_motion_channels_[kSlots] = {};  // (SlotMeta::motion_channels now, and in each slot's view)
+    bool projection_changed_ = false;
+    std::uint32_t hud_sparse_turn_ = 0;
+    bool hud_marks_valid_ = false;  // (see cs_hud_count's flag 4096)
+    int hud_full_left_ = 16;
+    struct RecSlot {
+        ComPtr<ID3D12Resource> buffer[4];  // colour, depth, motion, coverage
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT foot[4] = {};
+        std::uint32_t width[4] = {}, height[4] = {};
+        std::uint64_t tag = 0, fence = 0;
+        bool has_ui = false;
+        std::atomic<int> state{0};  // 0 free, 1 queued on a list, 2 submitted (its fence known) - see take_recorded
+    };
+    RecSlot rec_[kRecSlots];
+    int rec_next_ = 0;
+    bool share_flip_ = false, share_reset_ = false, share_built_ = false, share_measured_ = false;
+    float analyzed_mv_scale_[2] = {0.0f, 0.0f};  // (the game's vector -> uv of the last analyze_motion: the share passes read the vectors too)
+    bool learning_stalled_ = true;
+    std::uint32_t detection_idle_ = 0;  // game frames since the HUD was last detected (build_no_warp_mask)
+    std::uint32_t previous_idle_ = 0;   // game frames since the previous colour was last wanted (ingest)
+    std::uint32_t scene_idle_ = 0;      // game frames since the upscaler's output last came (ingest)
+    ComPtr<ID3D12PipelineState> cs_attached_, cs_analyze_, cs_reduce_, cs_hud_, cs_mask_, cs_clear_score_, cs_hud_count_, cs_clear_counts_, cs_hud_apply_, cs_hud_gate_, cs_sample_, cs_tint_, cs_hud_tiles_, cs_hud_spread_, cs_scene_clear_, cs_scene_accum_, cs_scene_finish_, cs_scene_tiles_, cs_scene_hud_, cs_scene_grey_, cs_scene_grey_finish_, cs_scene_wash_, cs_scene_wash_finish_, cs_hudless_take_, cs_hudless_split_, cs_layer_unblend_, cs_layer_seam_clear_, cs_flow_luma_, cs_flow_feat_, cs_flow_search_, cs_flow_search_par_, cs_flow_lk_, cs_flow_median_, cs_flow_motion_, cs_flow_fill_, cs_camera_fill_, cs_probe_tiles_, cs_probe_clear_, cs_probe_score_, cs_share_measure_, cs_share_blur_, cs_share_bins_, cs_share_final_, cs_share_up_, cs_att_hist_, cs_rec_down_, cs_vm_character_;
+    // Sight reticles (option): where a sight's window is (see cs_ret_enclose).
+    ComPtr<ID3D12PipelineState> cs_ret_cells_, cs_ret_cells_flat_, cs_ret_enclose_, cs_ret_args_, cs_ret_connect_;
+    ComPtr<ID3D12Resource> ret_buf_;  // the window cells counted (cs_ret_enclose)
+    ComPtr<ID3D12Resource> samples_, samples_readback_;
+    UINT samples_count_ = 0;
+    ID3D12Resource* bench_dest_ = nullptr;
+    ID3D12Fence* bench_fence_ = nullptr;
+    UINT64 bench_value_ = 0;
+    float last_present_call_ms_ = 0;
+    std::int64_t last_submit_qpc_ = 0;
+    ComPtr<ID3D12Resource> hud_counts_, hud_readback_, scene_fit_, scene_stamps_readback_, hud_gate_args_;
+    std::uint32_t hud_count_scale_[kRing] = {};  // (the camera check's counts per pixel counted - see build_no_warp_mask)
+    // The game's HUD layer checked (cs_layer_check): 0 not yet, 1 a HUD (trusted: a frame without it shows no HUD), 2 not
+    // a HUD (ignored, the HUD is detected). Counts every second pixel: covered, and of them drawn over the picture.
+    ComPtr<ID3D12Resource> layer_counts_, layer_readback_, seam_counts_, seam_readback_, marking_counts_, marking_readback_;
+    ComPtr<ID3D12Resource> probe_sums_, probe_readback_;  // (score_hud_probe)
+    bool probe_pending_[kRing] = {};
+    std::uint32_t probe_pending_cand_[kRing] = {}, probe_pending_tiles_[kRing] = {};
+    std::uint32_t probe_prev_ = 0;  // the candidate of the probe the previous game frame brought (0: none)
+    bool probe_flip_ = false;
+    bool probe_pending_locked_[kRing] = {};
+    bool probe_pending_ref_[kRing] = {};  // (the detection's confirmed map compared - see cs_probe_score's flag 1)
+    bool probe_pending_cut_[kRing] = {};  // (a camera cut between the two frames)
+    // The pick, the point in use checked, points set aside: fed one frame at a time (hud_learn_rules.hpp).
+    fw::hudlearn::Rules hud_rules_;
+    std::uint32_t probe_foot_cand_ = 0;  // (the point whose usual tiles kPProbeFoot holds)
+    // The HUD map the detection itself learned, as build_no_warp_mask last left it - the probe's reference: 1 the combined
+    // detection's (kPHudLearned), 2 the plain learned detection's (kPHudScore: a game without the upscaler's output - EDF6),
+    // 0 none (the HUD map is the point's layer, a HUD-less picture's or the upscaler output's guess: never a reference).
+    int hud_ref_ = 0;
+    int probe_ref_kind_ = 0;  // (the reference the probes last compared with: a switch starts its size over - Rules::reference_reset)
+    std::uint64_t intake_seq_ = 0;  // (game frames taken in - ingest)
+    std::uint64_t probe_pending_seq_[kRing] = {}, hud_pending_seq_[kRing] = {};
+    fw::hudlearn::Pairing probe_pairing_;
+    void drain_probes();  // (each waiting probe with its frame's verdict, to the rules and probe.csv)
+    std::FILE* probe_csv_ = nullptr;
+    std::uint64_t probe_csv_row_ = 0;
+    ComPtr<ID3D12CommandSignature> dispatch_sig_;
+    ComPtr<ID3D12Resource> ret_args_;  // (sight reticles: the count to be read back, cs_ret_args)
+    ComPtr<ID3D12Resource> share_bins_;  // (follow_share: the depth bands, see cs_share_bins)
+    ComPtr<ID3D12Resource> ret_args_readback_;
+    bool ret_args_pending_[kRing] = {};
+    bool ret_window_seen_ = false;
+    // (ret_window_seen_: a window in 12 of the last 16 game frames - a bit each, newest lowest; 4 cells or more: a sight is
+    // aimed with steadily (the synthetic one: 1000 cells every frame); what a third-person character encloses at the centre
+    // comes and goes - RE2 in 2 of 8 frames sampled, Armored Core VI's mech in 10 of 24)
+    std::uint64_t ret_seen_bits_ = 0;
+    bool layer_pending_[kRing] = {};
+    bool seam_pending_[kRing] = {}, marking_pending_[kRing] = {};
+    bool hud_marking_ = false, menu_held_ = false;  // (see cs_hudless_trust)
+    double seam_stored_ = 0, seam_linear_ = 0;  // (the blend space's misfit each way - see cs_layer_unblend)
+    double layer_raw_ = 0, layer_enc_ = 0;      // (the layer's colour against the frame where opaque: as it is, encoded)
+    // Whether a colour layer is laid as it holds it (its opaque pixels, counted as the misfits are): Armored Core VI's frame
+    // matches its layer to 0.001 where opaque, Requiem's to 0.0012 - Cyberpunk 2077's lays its HUD twice as bright in linear
+    // light (0.34 either way), the scenery taken out under its minimap and menus came out wrong and they tinted while
+    // turning. Not fitting, or not measured yet: the layer's coverage alone, as before colour layers (ow_faint)
+    double layer_opaque_ = 0;
+    std::uint64_t layer_fit_frames_ = 0, layer_misfit_frames_ = 0;  // (frames whose opaque pixels fit, and not - see layer_fits_)
+    bool layer_fits_ = false;
+    bool blend_linear_ = false, layer_linear_ = false;
+    int layer_trust_ = 0;
+    bool layer_cover_only_[kRing] = {};  // (that readback: the coverage alone - see build_no_warp_mask)
+    bool layer_full_ = false;            // ...the latest one read back: 90% of the screen or more
+    bool layer_taken_ = false;           // ...one read back with some of it, under 90%: taken as the HUD, unchecked
+    bool layer_learned_ = false;         // the last layer was the add-on's learned HUD point's (its absence: no word on the HUD)
+    std::uint64_t layer_covered_ = 0, layer_drawn_over_ = 0, layer_frames_ = 0;
+    double layer_frame_samples_ = 0;  // samples per frame (every second pixel each way)
+    // Textures released once the GPU is past them (no waiting: no hitch), see retire.
+    struct Retired { ComPtr<ID3D12Resource> texture; std::uint64_t after; };
+    std::vector<Retired> retired_;
+    void retire_texture(ComPtr<ID3D12Resource>& r);
+    void retire(PrivateId id);
+    void collect_retired();
+    // Command allocators the GPU may still be running (a wait that ran out before them): kept until their queue is past `after`.
+    struct RetiredAllocator { ComPtr<ID3D12CommandAllocator> allocator; std::uint64_t after; };
+    std::vector<RetiredAllocator> retired_allocators_;
+    std::uint64_t allocators_replaced_ = 0;
+    void reset_allocator(std::uint64_t needed);  // this frame's allocator reset, or replaced if its queue has not reached `needed`
+    ComPtr<ID3D12QueryHeap> scene_stamps_;
+    bool hud_pending_[kRing] = {}, hud_scene_pending_[kRing] = {}, hud_from_scene_ = false;
+    double hud_scene_pixels_ = 1;
+    HudStats hud_stats_;
+    bool mask_ready_ = false, reset_hud_ = false;
+    ComPtr<ID3D12Resource> partials_, sums_, fit_readback_;
+    UINT partial_groups_ = 0;
+    bool fit_pending_[kRing] = {};
+    std::uint64_t fit_frame_[kRing] = {};
+    bool fit_ready_ = false;
+    bool keep_previous_ = false, previous_valid_ = false, previous_from_hudless_ = false, ingested_ = false, last_had_hudless_ = false;
+    std::uint32_t previous_colour_copies_ = 0, previous_colour_rotations_ = 0;
+    MotionFit fit_latest_;
+    ComPtr<ID3D12PipelineState> cs_color_, cs_depth_, blit_;
+    ComPtr<ID3DBlob> blit_vs_, blit_ps_;  // (the final pass, rebuilt for another output format)
+    std::uint32_t color_space_ = 0;
+    std::uint32_t fps_word_ = 0, fps_word_drawn_ = 0;  // (see set_fps_counter)
+    std::uint32_t fps_extra_ = 0, fps_extra_drawn_ = 0;  // (its size and latency rows - set_fps_counter, set_latency_rows)
+    OutputEffects* fx_ = nullptr;  // (see set_output_effects)
+    void apply_color_space(std::uint32_t color_space);
+    ComPtr<ID3D12DescriptorHeap> heap_, rtv_heap_;
+    ComPtr<ID3D12DescriptorHeap> staging_;  // every descriptor as written; the shaders read copies (see table)
+    std::uint64_t intakes_unallocated_ = 0;  // game frames left out: a texture they need could not be made (see ingest)
+    UINT bank_used_[kRing]{}, bank_peak_ = 0;
+    std::uint64_t bank_overflows_ = 0;
+    UINT descriptor_size_ = 0, rtv_size_ = 0;
+    ComPtr<ID3D12QueryHeap> timestamps_;
+    ComPtr<ID3D12Resource> readback_;
+    std::uint64_t timestamp_frequency_ = 1;
+    std::uint64_t calib_gpu_ = 0, calib_cpu_ = 0;  // GetClockCalibration pair
+    std::int64_t submit_qpc_[kRing] = {};
+    FrameTiming timing_;
+    std::uint64_t present_counter_ = 0;
+    std::vector<std::string> notes_;
+    UINT frame_latency_ = 1;
+    PresentStats present_stats_;
+    float gpu_ms_ = 0, intake_gpu_ms_ = 0;
+    bool intake_slot_[kRing] = {}, continuation_slot_[kRing] = {}, skipped_slot_[kRing] = {};
+    // Three stamps inside an intake (shared textures made readable, after depth/motion, after the colour
+    // copies), one set per frame in flight.
+    UINT samples_pending_bytes_ = 0;  // motion samples recorded, not read yet
+    ComPtr<ID3D12QueryHeap> stage_stamps_;
+    ComPtr<ID3D12Resource> stage_readback_;
+    int stages_marked_ = 0;
+    bool stage_valid_[kRing] = {};
+    GpuUsage usage_;
+    std::uint32_t submissions_{};
+    static constexpr int kPassStamps = 32;
+    ComPtr<ID3D12QueryHeap> pass_stamps_;
+    ComPtr<ID3D12Resource> pass_readback_;
+    std::uint8_t pass_ids_[kRing][kPassStamps] = {};
+    int pass_count_[kRing] = {};
+    PassTimes pass_times_;
+    void mark_stage() {
+        if (stage_stamps_ && stages_marked_ < 3) list_->EndQuery(stage_stamps_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, frame_index_ * 3 + stages_marked_++);
+    }
+
+    Private private_[kPCount];
+    DWORD pid_ = 0;
+    std::uint64_t session_ = 0;
+    ComPtr<ID3D12Fence> fence_game_;
+    std::uint64_t pending_game_wait_ = 0;
+    struct SharedTex { ComPtr<ID3D12Resource> resource; std::uint32_t generation = 0; };
+    SharedTex shared_[kSlots][kTexCount];
+    std::vector<ID3D12Resource*> reading_;  // shared textures transitioned for this frame
+    ID3D12Resource* srv_resource_[kSlots * kTexCount] = {};  // resource currently described at each source SRV index
+};
+
+// The QPC time the refresh entered the swap chain's Present, 0 outside it: the presenter's watchdog (main.cpp, WM_TIMER) -
+// another process's hook there (the Steam overlay's, injected into the presenter) blocked for good, 2026-11-11 AC6 twice.
+extern std::atomic<std::int64_t> g_present_entered;
+
+}  // namespace fw

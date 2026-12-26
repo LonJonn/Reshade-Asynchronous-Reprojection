@@ -1,0 +1,434 @@
+#include "addon/pacing/frame_cap.hpp"
+#include "addon/pacing/fence_wait.hpp"
+#include "addon/pacing/frame_cap_control.hpp"
+#include "addon/diagnostics/game_cost.hpp"
+
+#include <d3d11_4.h>
+#include <d3d12.h>
+#include <windows.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
+#include "addon/diagnostics/diag.hpp"
+
+namespace fw {
+namespace {
+
+using Microsoft::WRL::ComPtr;
+using namespace reshade::api;
+
+std::int64_t qpc() { LARGE_INTEGER q; QueryPerformanceCounter(&q); return q.QuadPart; }
+double qpc_frequency() { static const double f = [] { LARGE_INTEGER q; QueryPerformanceFrequency(&q); return double(q.QuadPart); }(); return f; }
+
+// NVIDIA Reflex: whether the game turned its low-latency mode on for its device (NVAPI, the driver's own state,
+// whether the game sets it directly or through Streamline). No NVAPI (other GPUs): never on.
+// NV_GET_SLEEP_STATUS_PARAMS_V1: the version word, then the low-latency flag (byte 4), then fields and reserved
+// bytes whose total size differs between NVAPI releases - the driver checks the size in the version word. The
+// size it accepts is found once (sizes tried until it stops answering "incompatible struct version", -9).
+struct SleepStatusParams {
+    std::uint32_t version;
+    std::uint8_t low_latency_mode;
+    std::uint8_t rest[507];
+};
+using QueryInterfaceFn = void* (*)(std::uint32_t);
+using InitializeFn = int (*)();
+using GetSleepStatusFn = int (*)(IUnknown*, SleepStatusParams*);
+
+GetSleepStatusFn sleep_status_fn() {
+    static GetSleepStatusFn fn = [] () -> GetSleepStatusFn {
+        HMODULE nvapi = LoadLibraryW(L"nvapi64.dll");
+        if (!nvapi) return nullptr;
+        const auto query = reinterpret_cast<QueryInterfaceFn>(GetProcAddress(nvapi, "nvapi_QueryInterface"));
+        if (!query) return nullptr;
+        const auto initialize = reinterpret_cast<InitializeFn>(query(0x0150E828));    // NvAPI_Initialize
+        const auto status = reinterpret_cast<GetSleepStatusFn>(query(0xAEF96CA1));    // NvAPI_D3D_GetSleepStatus
+        if (!initialize || !status || initialize() != 0) return nullptr;
+        return status;
+    }();
+    return fn;
+}
+
+// The last result of the Reflex query, logged when it changes (the query's result code and the mode).
+int g_reflex_logged = -2;
+
+void log_reflex(int result, bool on) {
+    const int key = result * 2 + (on ? 1 : 0);
+    if (key == g_reflex_logged) return;
+    g_reflex_logged = key;
+    char text[160];
+    std::snprintf(text, sizeof(text), "XPAR frame cap: the game's NVIDIA Reflex is %s (NVAPI sleep status: %d)", on ? "on - the cap stands aside" : "off", result);
+    fw::diag_log(reshade::log::level::info, text);
+}
+
+bool reflex_on_logged(IUnknown* device) {
+    const GetSleepStatusFn fn = sleep_status_fn();
+    if (!fn || !device) { log_reflex(-1000, false); return false; }
+    static std::uint32_t size = 0;  // the accepted size, once found
+    int result = -9;
+    SleepStatusParams p{};
+    if (size) {
+        p.version = size | (1u << 16);
+        result = fn(device, &p);
+    } else {
+        for (std::uint32_t tried = 8; tried <= sizeof(SleepStatusParams) && result == -9; ++tried) {
+            p = {};
+            p.version = tried | (1u << 16);
+            result = fn(device, &p);
+            if (result != -9) size = tried;
+        }
+        if (size) {
+            char text[96];
+            std::snprintf(text, sizeof(text), "XPAR frame cap: NVAPI sleep status takes %u bytes", size);
+            fw::diag_log(reshade::log::level::info, text);
+        }
+    }
+    const bool on = result == 0 && p.low_latency_mode != 0;
+    log_reflex(result, on);
+    return on;
+}
+
+// Per present: when it was presented, when the frame after it was released (the cap's wait over), and when the
+// GPU finished everything submitted up to it (a fence signalled right after the present). Values only grow, across
+// fences too, so an entry is never mistaken for one of an earlier fence.
+constexpr int kRing = 512;
+struct Entry {
+    std::atomic<std::uint64_t> value{0};
+    std::atomic<std::int64_t> present{0}, release{0}, done{0};
+};
+Entry g_ring[kRing];
+
+// One per fence, shared with its thread, which waits for the values in order and notes when each completed. A
+// waiter replaced (another queue presents) or left at unload is told to stop and ends on its own: never joined
+// (unloading may run under the loader lock), and the add-on stays loaded (pinned), so the thread's code does too.
+struct Waiter {
+    ComPtr<ID3D12Fence> fence12;
+    ComPtr<ID3D11Fence> fence11;
+    HANDLE wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    HANDLE completion = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    std::atomic<std::uint64_t> signalled{0};
+    std::atomic<bool> stop{false};
+    std::uint64_t first = 0;  // the first value signalled on this fence
+    ~Waiter() { CloseHandle(wake); CloseHandle(completion); }
+};
+
+void wait_loop(std::shared_ptr<Waiter> w) {
+    std::uint64_t waited = w->first - 1;
+    while (!w->stop.load()) {
+        if (w->signalled.load() <= waited) { WaitForSingleObject(w->wake, 100); continue; }
+        const std::uint64_t v = waited + 1;
+        const HRESULT hr = w->fence12 ? fence_wait(w->fence12.Get(), v, w->completion, 100) : fence_wait(w->fence11.Get(), v, w->completion, 100);
+        if (FAILED(hr)) { waited = v; continue; }
+        if (hr != S_OK) continue;  // (checks stop, then waits again)
+        const std::int64_t t = qpc();
+        Entry& e = g_ring[v % kRing];
+        if (e.value.load() == v) e.done = t;
+        waited = v;
+    }
+}
+
+struct Cap {
+    // The game's present queue (D3D12) or immediate context (D3D11, 11.4 fences) and its device; another queue
+    // presenting 30 times in a row takes over (a game that recreated its device).
+    void* native = nullptr;
+    IUnknown* device = nullptr;
+    bool failed = false;
+    void* candidate = nullptr;
+    int candidate_presents = 0;
+    std::shared_ptr<Waiter> waiter;
+    ComPtr<ID3D12CommandQueue> queue12;
+    ComPtr<ID3D11DeviceContext4> context11;
+    std::uint64_t next = 0;
+    HANDLE timer = nullptr;
+    bool reflex = false;
+    std::int64_t reflex_checked = 0;
+    std::int64_t reflex_off_since = 0;  // (0: Reflex seen on, or not checked yet)
+
+    QueueTrim trim;
+    double trim_ms_sum = 0;
+    int frames = 0;
+    double queue_wait_ms_sum = 0;
+    int queue_held_window = 0;
+    // One frame queued at most. After a present the game goes on once
+    // its frame before has finished on the GPU - the GPU still has this one to work on while the game makes the next, so
+    // a GPU-bound game keeps its rate, and no more of its work piles up in the GPU's queue: Metro 2033 Redux kept 30-47 ms
+    // queued, and the presenter's work waited behind it or cut ahead of all of it (2026-11-07).
+    HANDLE limit_event = nullptr;
+    int limit_frames = 0, limit_held = 0;
+    double limit_ms = 0, limit_after_present_ms = 0;
+
+    std::mutex status_mutex;
+    FrameCapStatus status;
+} g;
+
+void release_queue() {
+    if (g.waiter) { g.waiter->stop = true; SetEvent(g.waiter->wake); g.waiter.reset(); }
+    g.queue12.Reset(); g.context11.Reset();
+    g.native = nullptr; g.device = nullptr; g.failed = false;
+    g.trim.reset(); g.trim_ms_sum = 0;
+    g.frames = 0;
+    g.queue_wait_ms_sum = 0; g.queue_held_window = 0;
+    g.reflex = false; g.reflex_checked = 0; g.reflex_off_since = 0;
+    g.limit_frames = g.limit_held = 0; g.limit_ms = g.limit_after_present_ms = 0;
+    std::lock_guard<std::mutex> lock(g.status_mutex);
+    g.status = {};
+}
+
+bool ensure_fence(command_queue* queue) {
+    void* native = reinterpret_cast<void*>(queue->get_native());
+    if (g.native == native) { g.candidate_presents = 0; return !g.failed; }
+    if (g.native) {
+        if (native != g.candidate) { g.candidate = native; g.candidate_presents = 0; }
+        if (++g.candidate_presents < 30) return false;
+        release_queue();
+    }
+    g.candidate = nullptr; g.candidate_presents = 0;
+    g.native = native;
+    g.device = reinterpret_cast<IUnknown*>(queue->get_device()->get_native());
+    auto w = std::make_shared<Waiter>();
+    const device_api api = queue->get_device()->get_api();
+    if (api == device_api::d3d12) {
+        g.queue12 = reinterpret_cast<ID3D12CommandQueue*>(native);
+        ComPtr<ID3D12Device> device;
+        if (FAILED(g.queue12->GetDevice(IID_PPV_ARGS(&device))) || FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&w->fence12)))) g.failed = true;
+    } else if (api == device_api::d3d11) {
+        auto* context = reinterpret_cast<ID3D11DeviceContext*>(native);
+        ComPtr<ID3D11Device> device;
+        context->GetDevice(&device);
+        ComPtr<ID3D11Device5> device5;
+        if (!device || FAILED(device.As(&device5)) || FAILED(context->QueryInterface(IID_PPV_ARGS(&g.context11))) ||
+            FAILED(device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&w->fence11))))
+            g.failed = true;
+    } else {
+        g.failed = true;  // (Vulkan: not yet)
+    }
+    if (g.failed) { g.queue12.Reset(); g.context11.Reset(); return false; }
+    if (!g.timer) g.timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    w->first = g.next + 1;
+    g.waiter = w;
+    std::thread(wait_loop, w).detach();
+    return true;
+}
+
+void sleep_until(std::int64_t target) {
+    game_cost::Scope cost(game_cost::kWaitSleep);  // (E028)
+    const double f = qpc_frequency();
+    for (;;) {
+        const std::int64_t left = target - qpc();
+        if (left <= 0) return;
+        if (left > static_cast<std::int64_t>(1e-3 * f) && g.timer) {
+            LARGE_INTEGER due;
+            due.QuadPart = -static_cast<LONGLONG>(double(left - static_cast<std::int64_t>(5e-4 * f)) / f * 1e7);
+            if (SetWaitableTimer(g.timer, &due, 0, nullptr, nullptr, FALSE)) { WaitForSingleObject(g.timer, 100); continue; }
+        }
+        YieldProcessor();
+    }
+}
+
+double median(std::vector<double>& v) {
+    std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2), v.end());
+    return v[v.size() / 2];
+}
+
+// Once 60 frames: the window's numbers (frames old enough for their GPU work to be done).
+void control(bool capping) {
+    const double ms = 1000.0 / qpc_frequency();
+    std::vector<double> after_present, after_start, intervals;
+    int queued = 0, pairs = 0;
+    const std::uint64_t newest = g.next;
+    const std::uint64_t oldest = std::max<std::uint64_t>(g.waiter ? g.waiter->first + 1 : 1, newest > 120 ? newest - 120 : 1);
+    for (std::uint64_t v = oldest; v + 2 <= newest; ++v) {
+        const Entry& e = g_ring[v % kRing];
+        const Entry& before = g_ring[(v - 1) % kRing];
+        if (e.value.load() != v) continue;
+        const std::int64_t done = e.done.load(), present = e.present.load();
+        if (before.value.load() == v - 1) {
+            const std::int64_t start = before.release.load();
+            if (start && e.release.load() > start) intervals.push_back(double(e.release.load() - start) * ms);
+            if (start && done > start) after_start.push_back(double(done - start) * ms);
+        }
+        if (done > present) after_present.push_back(double(done - present) * ms);
+        // Queued: the GPU still on this frame when the game had already presented the next one (that one waited).
+        const Entry& after = g_ring[(v + 1) % kRing];
+        if (done && after.value.load() == v + 1 && after.present.load()) { ++pairs; queued += done > after.present.load(); }
+    }
+    if (after_present.size() < 30 || intervals.size() < 30) return;
+    const double l = median(after_present), frame = median(intervals);
+    const double e = after_start.empty() ? 0.0 : median(after_start);
+    const double queued_share = pairs ? double(queued) / pairs : 0.0;
+
+    const double held_share = double(g.queue_held_window) / std::max(g.frames, 1);
+    std::lock_guard<std::mutex> lock(g.status_mutex);
+    g.status.active = capping;
+    g.status.gpu_bound = capping && held_share > 0.25;
+    g.status.game_fps = frame > 0 ? float(1000.0 / frame) : 0.0f;
+    g.status.present_to_done_ms = float(l);
+    g.status.start_to_done_ms = float(e);
+    g.status.wait_ms = float((g.queue_wait_ms_sum + g.trim_ms_sum) / std::max(g.frames, 1));
+    g.status.queued_pct = float(std::max(queued_share, held_share) * 100.0);
+}
+
+}  // namespace
+
+void frame_cap_after_present(command_queue* queue, bool enabled) {
+    if (!queue || !ensure_fence(queue)) return;
+    const std::int64_t now = qpc();
+    const std::uint64_t v = ++g.next;
+    Entry& e = g_ring[v % kRing];
+    e.value = 0;
+    e.present = now; e.release = 0; e.done = 0;
+    e.value = v;
+    if (g.queue12) {
+        g.queue12->Signal(g.waiter->fence12.Get(), v);
+    } else {
+        game_cost::Scope cost(game_cost::kDriverSignal);  // (E028: a signal and a flush of the game's context, every present)
+        g.context11->Signal(g.waiter->fence11.Get(), v);
+        g.context11->Flush();
+    }
+    g.waiter->signalled = v;
+    SetEvent(g.waiter->wake);
+
+    // (the game's Reflex, checked twice a second: it may be switched in the game's menu)
+    if (now - g.reflex_checked > static_cast<std::int64_t>(0.5 * qpc_frequency())) {
+        g.reflex = reflex_on_logged(g.device);
+        g.reflex_checked = now;
+        if (g.reflex) g.reflex_off_since = 0;
+        else if (!g.reflex_off_since) g.reflex_off_since = now;
+        std::lock_guard<std::mutex> lock(g.status_mutex);
+        g.status.reflex = g.reflex;
+        if (g.reflex || !enabled) g.status.active = false;
+    }
+    // (Reflex off for 5 s first: a game switches it on a few seconds after its first frames)
+    const bool reflex_off = g.reflex_off_since && now - g.reflex_off_since > static_cast<std::int64_t>(5.0 * qpc_frequency());
+    const bool capping = enabled && reflex_off;
+    std::int64_t release = now;
+    // (one frame queued at most: see Cap::limit_event)
+    double queue_wait_ms = 0.0;
+    if (capping && v >= g.waiter->first + 1) {
+        if (!g.limit_event) g.limit_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        const std::uint64_t before = v - 1;
+        const bool done = g.waiter->fence12 ? g.waiter->fence12->GetCompletedValue() >= before : g.waiter->fence11->GetCompletedValue() >= before;
+        bool waited = false, reached = true;
+        if (!done && g.limit_event) {
+            const std::int64_t q0 = release;
+            {
+                game_cost::Scope cost(game_cost::kWaitGpuQueue);  // (E028)
+                // (never longer: a lost GPU must not hang the game)
+                reached = (g.waiter->fence12 ? fence_wait(g.waiter->fence12.Get(), before, g.limit_event, 100)
+                                             : fence_wait(g.waiter->fence11.Get(), before, g.limit_event, 100)) == S_OK;
+            }
+            release = qpc();
+            queue_wait_ms = double(release - q0) * 1000.0 / qpc_frequency();
+            ++g.queue_held_window;
+            waited = true;
+        }
+        if (!reached) {
+            g.trim.reset();  // (a stall says nothing about the frames after it, and must not be made longer)
+        } else {
+            const Entry& prev = g_ring[before % kRing];
+            const std::int64_t prev_done = prev.value.load() == before ? prev.done.load() : 0;
+            const double wait = g.trim.update(waited ? queue_wait_ms : prev_done ? std::min(0.0, double(prev_done - now) * 1000.0 / qpc_frequency()) : 0.0);
+            if (wait > 0.05) {
+                const std::int64_t from = release;
+                sleep_until(from + static_cast<std::int64_t>(wait * 1e-3 * qpc_frequency()));
+                release = qpc();
+                g.trim_ms_sum += double(release - from) * 1000.0 / qpc_frequency();
+            }
+        }
+        if (waited) {
+            ++g.limit_held;
+            const Entry& prev = g_ring[before % kRing];
+            if (prev.value.load() == before && prev.done.load() > prev.present.load())
+                g.limit_after_present_ms += double(prev.done.load() - prev.present.load()) * 1000.0 / qpc_frequency();
+            g.limit_ms += queue_wait_ms;
+            if (++g.limit_frames >= 600) {
+                char text[220];
+                std::snprintf(text, sizeof(text), "XPAR frame cap: the GPU is the limit - one frame queued at most: %d of %d frames held, %.2f ms each on average, the GPU done %.1f ms after a present",
+                              g.limit_held, g.limit_frames, g.limit_ms / g.limit_frames, g.limit_after_present_ms / g.limit_frames);
+                fw::diag_log(reshade::log::level::info, text);
+                g.limit_frames = g.limit_held = 0; g.limit_ms = g.limit_after_present_ms = 0;
+            }
+        }
+    } else if (!capping) {
+        g.trim.reset();  // (what it found is old by the time it is needed again)
+    }
+    e.release = release;
+    g.queue_wait_ms_sum += queue_wait_ms;
+    if (++g.frames >= 60) {
+        control(capping);
+        g.frames = 0;
+        g.queue_wait_ms_sum = 0;
+        g.trim_ms_sum = 0;
+        g.queue_held_window = 0;
+    }
+}
+
+void present_ceiling(void* hwnd) {
+    const HWND window = static_cast<HWND>(hwnd);
+    static std::int64_t last_release = 0, checked = 0;
+    static double interval = 0, work = 0;  // (the ceiling's interval; the game's own time per frame, averaged)
+    static bool holding = false, logged = false;
+    static unsigned hz = 0;
+    const std::int64_t now = qpc();
+    const double f = qpc_frequency();
+    // (the refresh rate of the monitor the game's window is on, read again every 2 s: the window may move, the mode change)
+    if (!checked || now - checked > static_cast<std::int64_t>(2.0 * f)) {
+        checked = now;
+        MONITORINFOEXW mi{};
+        mi.cbSize = sizeof(mi);
+        DEVMODEW dm{};
+        dm.dmSize = sizeof(dm);
+        hz = 60;
+        if (window && GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mi) &&
+            EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1)
+            hz = std::max<unsigned>(dm.dmDisplayFrequency, 30);
+        interval = 1.0 / (2.0 * hz);
+    }
+    // (held only while the game on its own runs faster than the ceiling - the time from one release to its next present,
+    // averaged: a fast frame now and then in a game near the ceiling is never delayed)
+    if (last_release) {
+        const double dt = double(now - last_release) / f;
+        work = work > 0 ? work + 0.1 * (dt - work) : dt;
+        if (!holding && work < interval) holding = true;
+        else if (holding && work > 1.1 * interval) holding = false;
+    }
+    if (holding && last_release) {
+        if (!logged) {
+            logged = true;
+            char text[192];
+            std::snprintf(text, sizeof(text), "XPAR: the game presents faster than twice the display's refresh (%u Hz) - held to %u presents a second "
+                          "(a menu, splash or loading screen without a frame cap)", hz, 2 * hz);
+            fw::diag_log(reshade::log::level::info, text);
+        }
+        if (!g.timer) g.timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        const std::int64_t target = last_release + static_cast<std::int64_t>(interval * f);
+        if (target > now) sleep_until(target);
+    }
+    last_release = qpc();
+}
+
+std::uint64_t frame_cap_presents() { return g.next; }
+bool frame_cap_gpu_done(std::uint64_t present) {
+    if (!g.waiter || g.failed) return true;
+    if (g.waiter->fence12) return g.waiter->fence12->GetCompletedValue() >= present;
+    if (g.waiter->fence11) return g.waiter->fence11->GetCompletedValue() >= present;
+    return true;
+}
+
+FrameCapStatus frame_cap_status() {
+    std::lock_guard<std::mutex> lock(g.status_mutex);
+    return g.status;
+}
+
+void frame_cap_shutdown() {
+    // (ReShade unloads the add-on whenever the game's device goes away, and loads it again for the next: everything
+    // starts over then; the add-on itself stays loaded, so this state does too)
+    release_queue();
+}
+
+}  // namespace fw

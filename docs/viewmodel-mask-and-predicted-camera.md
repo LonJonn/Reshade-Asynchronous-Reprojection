@@ -20,9 +20,9 @@ The hands and weapon move with the camera, so the warp must leave them where the
 game's depth, the weapon's edge is only as exact as the rendered resolution, and an upscaler mixes background into its outer pixels.
 
 1. **In the game, Direct3D 11:** every draw the adapter calls first-person is drawn once more into an 8x multisampled coverage target at the
-   screen's size ([viewmodel_cover.cpp](../src/addon/viewmodel_cover.cpp)). Only draws at the back buffer's size can be taken. Direct3D 12: below.
+   screen's size ([viewmodel_cover.cpp](../src/addon/viewmodel/viewmodel_cover.cpp)). Only draws at the back buffer's size can be taken. Direct3D 12: below.
 2. **With the frame:** that coverage (`Tex::kViewmodel`) and the depth range the models are drawn in (`SlotMeta::fp_depth`) go to the presenter.
-3. **In the presenter** ([nvidia_hybrid.hpp](../src/presenter/nvidia_hybrid.hpp)): with trusted HUD layers (`HybridMaskMode::kExactViewmodel`) the coverage
+3. **In the presenter** ([nvidia_hybrid.hpp](../src/presenter/latewarp/nvidia_hybrid.hpp)): with trusted HUD layers (`HybridMaskMode::kExactViewmodel`) the coverage
    is Latewarp's `NoWarpMask` and no generic mask is built. `fp_depth` also gives the motion analysis its first-person slice.
 
 No adapter, one on probation, a menu, or no weapon out: the frame goes the ordinary way. So does one whose coverage would be
@@ -69,7 +69,7 @@ renders them (`late` in the panel's counters and recordings).
 Each adapter turns the camera at its engine's own place and puts it back ([the three](game-adapters.md#the-three-adapters)). In X-Ray the original and rendered
 orientations are saved with one frame token, and a dry frame must show one unique token between Begin and End before turns are allowed. The world
 and HUD transforms, the saved camera and the inverse matrices are checked first; a missing or ambiguous match leaves the camera alone, and
-`ReShade.log` says which check failed. [camera_update.hpp](../src/presenter/camera_update.hpp) recovers the game's pose from the relative rotation, learns from
+`ReShade.log` says which check failed. [camera_update.hpp](../src/presenter/camera/camera_update.hpp) recovers the game's pose from the relative rotation, learns from
 that, and warps from the image's rendered pose.
 
 To see that it works: tick it, close the menu, turn, and reopen the menu. *Adapter details* counts the frames with a forecast and with only the unread

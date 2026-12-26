@@ -1,10 +1,10 @@
 #pragma once
 // E030: the engine's own camera, handed with the frame it rendered (the direct camera). A game adapter that can read the engine's verified
-// world view and projection (adapters/xray_view.cpp for X-Ray) captures them where the frame's rendering starts - after the view turn, so
+// world view and projection (adapters/xray/xray_view.cpp for X-Ray) captures them where the frame's rendering starts - after the view turn, so
 // what is captured is the camera the picture was rendered from - together with the game's own (unturned) view and the previous rendered
-// frame's view and projection, the ones the game's motion vectors refer to. The add-on (addon/direct_camera.hpp) puts that in front of the
+// frame's view and projection, the ones the game's motion vectors refer to. The add-on (addon/camera/direct_camera.hpp) puts that in front of the
 // camera search's values (SlotMeta::matrix, the existing transport: it follows the frame through every pairing the search's values already
-// go through), the presenter (presenter/direct_camera_gate.hpp) proves it against the frame's measured motion and then follows it instead of
+// go through), the presenter (presenter/camera/direct_camera_gate.hpp) proves it against the frame's measured motion and then follows it instead of
 // discovering a camera among the search's values or fitting one to the motion. Anything that does not hold - a value not finite, a view not
 // orthonormal, a projection of another shape, a depth convention the frame does not share, no previous frame, a cut - is refused here and
 // the frame goes the generic way.
