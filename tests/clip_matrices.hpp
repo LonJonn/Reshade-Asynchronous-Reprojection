@@ -30,17 +30,6 @@ inline bool mat_inverse(const Mat4& m, Mat4& out) {
     for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) out[i * 4 + j] = static_cast<float>(a[i][j + 4]);
     return true;
 }
-// Displayed camera clip space -> rendered frame clip space for the camera's rotation only (translation
-// removed): clip_t * P^-1 * V_t^-1 * V_s * P.
-inline Mat4 clip_to_source_rotation(const Mat4& projection, const Mat4& view_target, const Mat4& view_source) {
-    Mat4 inv_p{}, inv_vt{};
-    Mat4 identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-    if (!mat_inverse(projection, inv_p) || !mat_inverse(view_target, inv_vt)) return identity;
-    Mat4 rot = mat_mul(inv_vt, view_source);
-    rot[12] = rot[13] = rot[14] = 0.0f; rot[3] = rot[7] = rot[11] = 0.0f; rot[15] = 1.0f;
-    return mat_mul(mat_mul(inv_p, rot), projection);
-}
-
 // Rendered frame clip space (with depth) -> displayed camera clip space, rotation and movement:
 // clip_s * P^-1 * V_s^-1 * V_t * P.
 inline Mat4 clip_source_to_target(const Mat4& projection, const Mat4& view_source, const Mat4& view_target) {

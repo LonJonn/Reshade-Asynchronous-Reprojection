@@ -204,7 +204,7 @@ void set_status(const char* format, ...) {
 }
 
 
-// Feature test (development - Settings::dev_features_off, the panel's "Feature test" in Advanced): each
+// Feature test (development - Settings::dev_features_off, set by fw_bench): each
 // category of work switched off over the settings by what it does in the picture, so that a game shows what each costs and
 // what it gives. Each change first writes the GPU lines of the time before it (main loop, g_feature_flush), then the new state.
 std::uint32_t g_features_off = 0;  // (the categories off as last applied)
@@ -472,7 +472,7 @@ void LoopState::run() {
             if (memory_guard.level >= 1) renderer.release_reticle_layers();
         }
         if (memory_guard.level >= 1) settings.hold_reticles = 0;
-        // (development, the panel's "Feature test" - Settings::dev_features_off: categories switched off over the settings, by
+        // (development, fw_bench - Settings::dev_features_off: categories switched off over the settings, by
         // what they do in the picture; logged with the GPU time of the time before each change - see apply_feature_test)
         apply_feature_test(settings, renderer);
         {

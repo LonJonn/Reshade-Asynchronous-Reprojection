@@ -264,7 +264,7 @@ struct LoopState {
     std::uint64_t mouse_clock_frame = 0;
     double mouse_clock_yaw = 0;      // (unwrapped)
     bool mouse_clock_marked = false; // (by the game's simulation-start marks, not by when its images come)
-    bool engine_tells = false;       // (an adapter's word came once: never learned from then on)
+    bool engine_tells = false;       // (an adapter's word came once: never learned from then on, unless it is switched off)
     bool times_learned = false, times_given_up = false;
     std::uint64_t source_frame = 0;
     std::uint64_t fill_frame = 0;  // (the last frame renderer.fill_behind_hands took)
@@ -431,7 +431,7 @@ struct LoopState {
     double now_ahead = 0;
     TurnedImages turned_images;
     bool steady_balanced(const Settings& s) const {
-        return s.auto_prediction == 6 && s.steady_balanced && turned_images.on && !g_app.model.paced_last();
+        return s.auto_prediction == 6 && turned_images.on && !g_app.model.paced_last();
     }
     // The predictive view (input_feed.hpp): the forecast's horizon, how far past its frame's input cutoff each refresh's camera is
     // (the auto horizon); the log every 5 s.

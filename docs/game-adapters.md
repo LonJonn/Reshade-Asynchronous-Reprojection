@@ -35,6 +35,7 @@ Traits go by the game alone. `Adapter=off` does not take them away, and an adapt
 | **Toolkit** | |
 | `toolkit/view.hpp` | A view, rotations, the turn of a view (the world's up axis is an argument: `Up::kY` or `Up::kZ`) |
 | `toolkit/aim.hpp` | `ExactGain`, `AimTime`, `Ledger`, the pending pitch and `axis_turn`: the mouse and the aim |
+| `toolkit/bytes.hpp` | The exe as mapped, byte patterns written as text, strings by their contents |
 | `toolkit/images.hpp` | `ViewCheck` (the engine's view against the camera received) and `Pairing` (which image shows which view) |
 | `toolkit/scene_check.hpp` | `SceneCheck`: whether the renderer holds the hands where they were sent |
 | `toolkit/play_check.hpp` | `PlayCheck`: whether the player is in play, with or without knowing of a body |
@@ -155,6 +156,21 @@ as they were, so aiming never sees the turn.
 **Exact mouse timing (E056).** Turned or not, each image is told when the mouse was last read into its aim (`CameraUpdate::aim_qpc`),
 the turn per count, and how far its camera's pitch lags the aim. The presenter times the image by that read instead of when it
 came (`EngineClock`). `ExactFrameTime=0` in `[FrameWarp]`, or the checkbox under the predictive view, goes back.
+
+**Their signs (E093).** `turn_per_count` and `pending_pitch` are in the presenter's sense, not the engine's own angles. A wrong sign makes
+the picture turn against the hand.
+
+| | Above 0 means | So told |
+|---|---|---|
+| `turn_per_count[0]`, camera received in left-handed axes (Unreal, X-Ray, any estimated camera) | turning right | above 0 |
+| `turn_per_count[0]`, camera received in right-handed axes (right = forward x up: Requiem's from Streamline) | turning left | below 0 |
+| `turn_per_count[1]`, any axes | looking up; counts grow downwards | below 0, unless the player inverts it |
+| `pending_pitch`, any axes | the aim is higher than the image's camera | either |
+
+What counts is the camera the presenter **receives** (`sources.csv`), not the engine's. Fallout 4's own camera is right-handed and its yaw falls
+to the right, but the presenter estimates one in left-handed axes: there the engine's gain is negated. `signals.py` in Research's
+`automation` says which it is from a recorded session.
+
 X-Ray (E068) tells the read and the turn per count. Its images were timed by that read already, within 0.1 ms, so what is new there is the
 turn per count: right within a few moving frames of a zoom, where the learned one stays wrong for seconds.
 
@@ -194,7 +210,7 @@ the toolkit and `xray.cpp`.
 
 ### 1. Look at a frame
 
-Turn on "Record detailed diagnostics" (*Advanced > Debug views and recording*) and press Ctrl+Shift+D in game, or
+Turn on "Record detailed diagnostics" (*Advanced > Recording*) and press Ctrl+Shift+D in game, or
 use "Capture in 5 seconds" below it, which presses it for you while you play.
 `FrameWarp\logs\ui_probe_<n>.txt` lists the frame's draws in order: render targets and sizes, viewport depth ranges,
 depth test and write, pixel shader hashes, copies, clears and where the upscaler ran. Take captures with and without

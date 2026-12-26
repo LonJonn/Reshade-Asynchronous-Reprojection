@@ -503,6 +503,7 @@ private:
         orthonormalize(basis_);
         level(basis_);
         if (noisy) settle_pitch(basis_);
+        pitch_from_turn(basis_, omega);
         const Camera out = synthesize(w, h, R, T, game, (h * 0.5) / std::tan((follow_zoom ? prev_fov_ : fov_) * 0.5));
         prev_fov_ = fov_;
         if (learned_locked_ && game_v_ > 0 && game_fov_mode_ == 0) decide_game_fov();
@@ -885,15 +886,28 @@ private:
     // 1/cos(angle) too large, so the warp and the mouse calibration went increasingly wrong the longer one
     // played. Real cameras spend most of their time near level; a real look up or down still shows at once
     // (each frame's own turn is untouched) and only its absolute angle fades.
-    static void settle_pitch(M3& B) {
+    static void settle_pitch(M3& B) { set_pitch(B, pitch(B) * (1.0 - 0.004)); }
+    // How far up or down the camera looks shows in how it turns: players turn about the world's up, and that axis, as the camera sees it, leans
+    // forward by the camera's pitch. Put together from the frames' turns alone the pitch starts at a guess and drifts, and nothing else corrects
+    // it (Fallout 4: 5-13 degrees off, so every turn predicted leaned over and was put right by the next frame - E097). Eased towards what the
+    // turn says, slowly: the camera's history sees it as a pitch of its own.
+    static void pitch_from_turn(M3& B, const V3& omega) {
+        constexpr double deg = 3.14159265358979 / 180.0;
+        const double turn = std::hypot(omega[1], omega[2]);
+        if (turn < 0.5 * deg || turn > 20.0 * deg) return;
+        const double says = std::atan2(omega[1] < 0 ? -omega[2] : omega[2], std::fabs(omega[1]));
+        if (std::fabs(says) > 80.0 * deg) return;
+        const double now = pitch(B), share = 0.1 * std::min(1.0, turn / (3.0 * deg));
+        set_pitch(B, now + std::clamp((says - now) * share, -0.1 * deg, 0.1 * deg));
+    }
+    static double pitch(const M3& B) { return std::asin(std::clamp(B[2][2], -1.0, 1.0)); }
+    static void set_pitch(M3& B, double target) {
         const V3 f{B[0][2], B[1][2], B[2][2]}, u{B[0][1], B[1][1], B[2][1]};
-        const double el = std::asin(std::clamp(f[2], -1.0, 1.0));
         // (the heading: from the forward vector, or near straight up or down from the up vector)
         double hx = f[0], hy = f[1];
         if (std::fabs(f[2]) > 0.9) { const double s = f[2] < 0 ? 1.0 : -1.0; hx = u[0] * s; hy = u[1] * s; }
         const double hn = std::sqrt(hx * hx + hy * hy);
         if (hn < 1e-9) return;
-        const double target = el * (1.0 - 0.004);
         const V3 g{hx / hn * std::cos(target), hy / hn * std::cos(target), std::sin(target)};
         const V3 r{-hy / hn, hx / hn, 0.0};  // level: Z x heading
         const V3 up{g[1] * r[2] - g[2] * r[1], g[2] * r[0] - g[0] * r[2], g[0] * r[1] - g[1] * r[0]};  // f x r

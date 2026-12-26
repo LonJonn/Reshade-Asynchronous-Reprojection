@@ -821,7 +821,7 @@ std::uint32_t take(MatrixCandidate* out, std::uint32_t capacity, const volatile 
     std::copy(g_held_found.begin(), g_held_found.begin() + h, out);
     const std::uint32_t n = h + std::uint32_t(std::min(g_raw.size(), std::size_t(capacity - h)));
     std::copy(g_raw.begin(), g_raw.begin() + (n - h), out + h);
-    if (g_budget_spent) { ++g_spent_frames; for (std::uint32_t i = 0; i < n; ++i) out[i].flags |= 8; }  // (this frame was cut short: part of camera_search_d3d11_tests' digest)
+    if (g_budget_spent) { ++g_spent_frames; for (std::uint32_t i = 0; i < n; ++i) out[i].flags |= kSearchCutShort; }  // (this frame was cut short: part of camera_search_d3d11_tests' digest)
     if (fw::diag() && g_said < 60 && ++g_rotate % 300 == 150) {
         ++g_said;
         char text[1400];

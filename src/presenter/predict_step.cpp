@@ -8,24 +8,19 @@ void LoopState::configure_pose(const Settings& settings) {
     ps.use_stick = settings.use_controller != 0;
     ps.input_paced = settings.even_pacing != 0;  // (Even pacing: the stick's turn shown evenly - PoseModel::input_paced_theta)
     ps.async_fit = true;  // (the fit runs on its own thread: tens of ms with a controller)
-    ps.rotation_extrapolation = settings.rotation_extrapolation;
     ps.movement_refreshes = settings.movement_frames >= fw::kMovementNoLimit ? -1 : int(settings.movement_frames);
-    ps.prediction = settings.auto_prediction == 7 ? 0.0 : settings.prediction_ms / 1000.0;  // (7: none - see predict_camera_time)
-    // Auto: half a game frame, or a quarter when the game sends no HUD layers - the HUD/weapon mask
+    ps.prediction = 0;  // (7: none - see predict_camera_time)
+    // 5 and 6 start from half a game frame, or a quarter when the game sends no HUD layers - the HUD/weapon mask
     // misses some pixels (semi-transparent HUD), and a shorter warp moves them less. A whole game frame
     // when XPAR estimates the motion from the picture itself (no DLSS or FSR): its camera cannot be
     // carried ahead of the newest frame as well (RE2: raw mouse input, ~100 mouse events a second to go
     // by), and showing the moment between the last two frames instead held the view on the camera
     // (slow wander in a replay: 11 px with a quarter, 3 px with a whole frame).
-    // (camera as of now, 5: starts from Auto's choice, see the prediction below)
-    const std::uint32_t fraction = settings.auto_prediction == 3 || settings.auto_prediction == 5 || settings.auto_prediction == 6
-                                       ? (source_motion_estimated ? 1u : game_has_hud_layers ? 2u : 4u)
-                                                                 : settings.auto_prediction;
-    ps.auto_fraction = (fraction == 1 || fraction == 2 || fraction == 4) ? 1.0 / fraction : 0.0;
+    ps.auto_fraction = settings.auto_prediction == 7 ? 0.0 : source_motion_estimated ? 1.0 : game_has_hud_layers ? 0.5 : 0.25;
     ps.orbit_distance = 0.0;
     ps.use_measured_orbit = measured_orbit();
     const double moved_back = g_app.model.moved_back();  // (set by when the images come: EngineClock's times lie before that)
-    ps.max_horizon = settings.max_horizon_ms / 1000.0 + moved_back;
+    ps.max_horizon = 0.1 + moved_back;
     ps.manual_gain = settings.manual_gain != 0;
     ps.manual_gain_x = settings.manual_gain_x; ps.manual_gain_y = settings.manual_gain_y;
     ps.manual_delay = settings.manual_delay_ms / 1000.0 + moved_back;
@@ -92,37 +87,14 @@ Prediction LoopState::predict_target_camera(const Settings& settings, double now
     };
     auto predict = [&](double t) { return relative(g_app.model.predict(t)); };
     Prediction p = predict(t_camera);
-    // Camera as of now (Auto latency 5): Auto's camera moved forward to this moment, the mouse up to now
-    // through the learned model - as far as the uncovered edge allows: no more of the screen than
-    // edge_limit_pct of its width beyond what Auto's own camera uncovers (bisection on the time; the
-    // edge grows with it during a turn).
-    // The limit is Auto's own turn away from the game's frame right now, per axis (left/right, up/down): the
-    // warp may not uncover more at either edge - nor warp the scenery behind a held weapon further - than
-    // Auto does, plus the extra allowed. (Against Auto's largest turn of the last 100 ms, quick back-and-forth
-    // kept the limit high: "now" stayed turned that far all the time, and the weapon showed artifacts.) The
-    // time ahead follows the allowed one gradually (at most 0.6 ms back / 0.25 ms forward per refresh):
-    // jumping to it every refresh made the camera tremble.
+    // Newest (5): the camera moved forward to this moment, the mouse up to now through the learned model, however much that uncovers.
+    // The time ahead follows gradually (at most 0.6 ms back / 0.25 ms forward per refresh): jumping to it made the camera tremble.
     if (settings.auto_prediction == 5) {
         // (timed by the engine's mouse read, "now" is the newest movement there is, and Windows hands the mouse over some 8 ms at a time:
         // shown right up to it the turn goes in those steps, 0.38 degrees off the hand's a refresh. One report back it is even: 0.02 - E056)
         const double hold = engine_clock.known() ? std::min(g_app.model.mouse.usual_gap(), 0.01) : 0.0;
         const double ahead = std::max(0.0, g_app.model.latency() - g_app.model.effective_prediction() - hold);
-        const double sx = std::fabs(source_camera.view_to_clip[0]), sy = std::fabs(source_camera.view_to_clip[5]);
-        auto edge_x = [&](const Prediction& q) { return 0.5 * std::tan(std::min(std::fabs(q.yaw), 1.4)) * sx; };
-        auto edge_y = [&](const Prediction& q) { return 0.5 * std::tan(std::min(std::fabs(q.pitch), 1.4)) * sy; };
-        const double extra = std::max(0.0f, settings.edge_limit_pct) / 100.0;
-        const double limit_x = edge_x(p) + extra, limit_y = edge_y(p) + extra;
-        auto within = [&](const Prediction& q) { return edge_x(q) <= limit_x && edge_y(q) <= limit_y; };
-        double allowed = ahead;
-        if (!settings.edge_unlimited && !within(predict(t_camera + ahead))) {
-            double lo = 0, hi = ahead;
-            for (int it = 0; it < 7; ++it) {
-                const double mid = 0.5 * (lo + hi);
-                if (within(predict(t_camera + mid))) lo = mid; else hi = mid;
-            }
-            allowed = lo;
-        }
-        now_ahead = std::clamp(now_ahead + std::clamp(allowed - now_ahead, -0.6e-3, 0.25e-3), 0.0, ahead);
+        now_ahead = std::clamp(now_ahead + std::clamp(ahead - now_ahead, -0.6e-3, 0.25e-3), 0.0, ahead);
         if (now_ahead > 0) p = predict(t_camera + now_ahead);
     } else if (steady_balanced(settings)) {
         const double gap = engine_clock.known() ? g_app.model.mouse.usual_gap() : 0.0;  // (as in Newest)
@@ -221,7 +193,6 @@ Prediction LoopState::predict_target_camera(const Settings& settings, double now
         }
     }
     if (g_app.model.paced_last()) ++log_paced;
-    if (settings.invert_warp) p.camera = apply_rotation(source_basis, g_app.model.world_up(), -p.yaw, -p.pitch, source_basis.pos);
     return p;
 }
 

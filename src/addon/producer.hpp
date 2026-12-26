@@ -343,6 +343,7 @@ private:
     std::uint32_t game_hud_frames_ = 0, game_hud_missing_ = 0;
 public:
     std::uint32_t hud_given() const { return hud_given_; }
+    void hud_giver_changed() { game_hud_frames_ = 0; }  // (the adapter switched: HUD learning does not wait the 600 frames out)
     bool game_gives_hud() const { return game_hud_frames_ >= 60; }  // (HUD learning paused, see begin_present)
     // Relearn: what the producer learned of the game's HUD forgotten (ui_layer::forget's part here: the layer's share lately)
     void forget_hud() { std::lock_guard lock(mutex_); ui_layer_share_ = 1.0; ui_pending_valid_ = false; hudless_age_ = 2; }

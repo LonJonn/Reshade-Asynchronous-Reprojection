@@ -15,6 +15,7 @@ struct PanelHost {
 };
 
 // Drawn inside ReShade's overlay window. Changes `Settings` in shared memory; the caller remembers them.
+const char* build_name();  // (the version, the newest experiment in it and the commit)
 void draw_panel(const PanelHost& host);
 
 }  // namespace fw

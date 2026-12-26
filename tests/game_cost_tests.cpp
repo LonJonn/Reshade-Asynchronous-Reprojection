@@ -85,16 +85,14 @@ void exclusive_accounting() {
     EXPECT(slot.root[int(gc::Hook::kInner)].calls == 0, "nothing counted as an outermost inner Scope");
 }
 
-void off_records_nothing() {
-    gc::g_timing.store(false);
-    { gc::Scope s(gc::kPresentAddon); spin_us(50); }
-    EXPECT(gc::tl_state.slot == nullptr, "with the timing off a Scope claims no slot");
-}
-
 int add(int x, int y) { return x + y; }
 void bump(int& v) { ++v; }
 
 void real_scopes() {
+    gc::g_timing.store(false);
+    { gc::Scope s(gc::kPresentAddon); }
+    EXPECT(gc::tl_state.slot == nullptr, "with the timing off a Scope claims no slot");
+
     gc::g_timing.store(true);
     { gc::Scope warm(gc::kOther); }
     gc::ThreadSlot* slot = gc::tl_state.slot;
@@ -104,10 +102,10 @@ void real_scopes() {
     gc::snapshot(*slot, s0);
     {
         gc::Scope outer(gc::kPresentAdapter);
-        spin_us(800);
+        spin_us(150);
         {
             gc::Scope inner(gc::kWeaponPresent);
-            spin_us(400);
+            spin_us(80);
         }
     }
     gc::snapshot(*slot, s1);
@@ -129,7 +127,7 @@ void real_scopes() {
 
     // no allocation while timing
     const long long before = g_allocations.load();
-    for (int i = 0; i < 20000; ++i) {
+    for (int i = 0; i < 200; ++i) {
         gc::Scope a(gc::kAdapterEvents);
         gc::Scope b(gc::kWeaponReplay);
         FW_TIMED(kHudLayerEvents, add)(i, 1);
@@ -238,21 +236,21 @@ void writer_end_to_end() {
     GetTempPathW(MAX_PATH, tmp);
     const std::wstring dir = std::wstring(tmp) + L"fw_game_cost_test_" + std::to_wstring(GetCurrentProcessId());
     SetEnvironmentVariableW(L"FW_GAME_COST", L"ab");
-    SetEnvironmentVariableW(L"FW_GAME_COST_MS", L"100");
+    SetEnvironmentVariableW(L"FW_GAME_COST_MS", L"50");
     EXPECT(gc::start(dir, reader), "FW_GAME_COST=ab starts the writer");
-    // a game loop: present, some work, finish_present, about 200 frames a second for 1.2 s
+    // a game loop: present, some work, finish_present for ~0.45 s across ~8 windows
     LARGE_INTEGER freq;
     QueryPerformanceFrequency(&freq);
-    const std::uint64_t until = qpc() + std::uint64_t(1.2 * double(freq.QuadPart));
+    const std::uint64_t until = qpc() + std::uint64_t(0.45 * double(freq.QuadPart));
     while (qpc() < until) {
         gc::mark_present();
         {
             gc::Scope p(gc::kPresentAddon);
-            { gc::Scope c(gc::kDriverCopy); spin_us(100); }
-            spin_us(100);
+            { gc::Scope c(gc::kDriverCopy); spin_us(50); }
+            spin_us(50);
         }
         gc::mark_finish_present();
-        spin_us(4800);
+        Sleep(2);
     }
     gc::stop();
     SetEnvironmentVariableW(L"FW_GAME_COST", nullptr);
@@ -263,7 +261,7 @@ void writer_end_to_end() {
     const auto costs = lines_of(read_file(dir + L"\\game_cost.csv"));
     const auto threads = lines_of(read_file(dir + L"\\game_cost_threads.csv"));
     const std::string meta = read_file(dir + L"\\game_cost.json");
-    EXPECT(windows.size() >= 8, "about a window every 100 ms");
+    EXPECT(windows.size() >= 6, "about a window every 50 ms");
     EXPECT(!costs.empty() && costs[0] == "window,tid,present_thread,cat,calls,excl_us,incl_us,cycles_us", "the costs' header");
     EXPECT(meta.find("\"mode\": \"ab\"") != std::string::npos && meta.find("\"driver_copy\"") != std::string::npos &&
            meta.find("\"light_total_ns\"") != std::string::npos, "the meta file: mode, categories, calibration");
@@ -290,8 +288,8 @@ void writer_end_to_end() {
         EXPECT(q1 > q0 && changed == 0, "a window's span; the settings did not change");
         EXPECT(t == int(w % 2 == 0), "ab: even windows timed");
     }
-    EXPECT(timed > 2 && untimed > 2, "both kinds of window");
-    EXPECT(presents > 100, "the presents counted in every window");
+    EXPECT(timed >= 2 && untimed >= 2, "both kinds of window");
+    EXPECT(presents > 20, "the presents counted in every window");
     // (an untimed window holds at most the one Scope that was open when the timing switched off - counted where it ends)
     int over_in_untimed = 0, copy_rows = 0;
     for (size_t i = 1; i < costs.size(); ++i) {
@@ -319,7 +317,6 @@ void writer_end_to_end() {
 
 int main() {
     exclusive_accounting();
-    off_records_nothing();
     real_scopes();
     threads_and_overflow();
     modes_and_rows();

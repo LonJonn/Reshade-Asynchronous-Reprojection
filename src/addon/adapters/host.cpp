@@ -2,6 +2,9 @@
 #include "addon/frame_points.hpp"
 #include "addon/event_list.hpp"
 #include "addon/game_cost.hpp"
+#include "addon/adapters/creation_view.hpp"
+#include "addon/adapters/fallout4.hpp"
+#include "addon/adapters/fallout4_build.hpp"
 #include "addon/adapters/plane_source.hpp"
 #include "addon/adapters/stalker2.hpp"
 #include "addon/adapters/stalker2_build.hpp"
@@ -16,10 +19,13 @@
 #include "addon/pipeline_info.hpp"
 #include "addon/streamline_hooks.hpp"
 #include "addon/viewmodel_cover.hpp"
+#include "addon/constants_probe.hpp"
 #include "addon/viewmodel_cover12.hpp"
 #include <reshade.hpp>
+#include <d3d11.h>
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -55,8 +61,22 @@ AdapterDescriptor stalker2() {
     d.traits = kStalker2Traits;
     return d;
 }
+AdapterDescriptor fallout4() {
+    AdapterDescriptor d{"fallout4", "Creation Engine (Fallout 4)", fallout4_matches, fallout4_create};
+    d.short_name = "Fallout 4";
+    d.install_input_feed = [] { return creation_view::install_input_feed(kFallout4Build); };
+    d.install_view_turn = [] { return creation_view::install_view_turn(kFallout4Build); };
+    d.remove_view_turn = creation_view::remove_view_turn;
+    d.install_direct_camera = [] { return creation_view::install_camera(kFallout4Build); };
+    d.install_foreground_mouse = mouse_observer::install;
+    d.remove_foreground_mouse = mouse_observer::remove;
+    d.constants_bytes = kFallout4Build.constants.bytes;
+    d.constants_wanted = creation_view::constants_wanted;
+    d.constants_written = creation_view::constants_written;
+    return d;
+}
 const std::vector<AdapterDescriptor>& table() {
-    static const std::vector<AdapterDescriptor> adapters = {xray(), stalker2()};
+    static const std::vector<AdapterDescriptor> adapters = {xray(), stalker2(), fallout4()};
     return adapters;
 }
 GameInfo this_game() {
@@ -335,6 +355,7 @@ void on_viewports(command_list* cmd, uint32_t first, uint32_t count, const viewp
 }
 void draw_event(command_list* cmd, const viewmodel_cover::Draw& draw) {
     if (!cmd) return;
+    if (constants_probe::g_recording.load(std::memory_order_relaxed) && cmd->get_device()->get_api() == device_api::d3d11) constants_probe::draw(cmd->get_native(), draw.count);
     ContextState& c = context_state(cmd->get_native());
     // (E030: a draw on a context the adapter has no use for now - the 3D scene, shadows, post-processing - goes no further:
     // no lock, no event. GameAdapter::draws_matter, asked at the context's last bind or viewport)
@@ -449,10 +470,11 @@ void feed_present() {
     }
     input_feed::set_allowed(given);
     input_feed::set_view_allowed(view_given);
-    if (!install || g_hooks.input_feed.tried || !g_feed_wanted || !g_feed_wanted()) return;
-    g_hooks.input_feed.start(install);
-    input_feed::set_install_error(g_hooks.input_feed.error);
-    log_hook(g_hooks.input_feed, "predictive view - the game's mouse reads", "observed");
+    if (!install || !g_feed_wanted || !g_feed_wanted()) return;
+    if (g_hooks.input_feed.start(install)) {
+        input_feed::set_install_error(g_hooks.input_feed.error);
+        log_hook(g_hooks.input_feed, "predictive view - the game's mouse reads", "observed");
+    }
     if (g_hooks.input_feed.running && g_hooks.view_turn.start(install_view)) log_hook(g_hooks.view_turn, "view turn - the engine's camera", "hooked");
 }
 
@@ -472,7 +494,7 @@ void foreground_mouse_present() {
         log_hook(hook, "foreground mouse - the game's raw mouse input", "observed", " on its own thread (the presenter switches to it once proven)");
     } else if (!given && hook.running && remove) {
         remove();
-        hook.running = false;
+        hook = {};  // (put in again when it is given again)
         hook.error = "given up with the game adapter";
         diag_log(reshade::log::level::info, "FrameWarp: foreground mouse - observer removed (the game adapter no longer gives it)");
     }
@@ -542,6 +564,58 @@ void on_init_swapchain(swapchain* chain, bool) {
     for (auto& [native, c] : g_contexts) c.matters.store(true, std::memory_order_relaxed);
 }
 
+// The camera's constants on their way to the GPU (AdapterDescriptor::constants_written). Direct3D 11 only. The size is asked of the buffer itself: a
+// game maps thousands a frame.
+const AdapterDescriptor* g_constants = nullptr;  // (set while the events are registered)
+struct OpenMap { std::uint64_t buffer; void* data; };
+std::mutex g_maps_mutex;
+OpenMap g_maps[4]{};
+std::atomic<int> g_maps_open{0};
+bool is_constants(std::uint64_t handle) {
+    auto* res = reinterpret_cast<ID3D11Resource*>(handle);
+    D3D11_RESOURCE_DIMENSION kind{};
+    res->GetType(&kind);
+    if (kind != D3D11_RESOURCE_DIMENSION_BUFFER) return false;
+    D3D11_BUFFER_DESC d{};
+    static_cast<ID3D11Buffer*>(res)->GetDesc(&d);
+    return d.ByteWidth == g_constants->constants_bytes && (d.BindFlags & D3D11_BIND_CONSTANT_BUFFER);
+}
+void on_constants_map(device* dev, resource res, uint64_t offset, uint64_t, map_access access, void** data) {
+    if (!g_constants || !g_constants->constants_wanted() || access == map_access::read_only || offset || !data || !*data || dev->get_api() != device_api::d3d11 ||
+        !is_constants(res.handle)) return;
+    std::lock_guard lock(g_maps_mutex);
+    for (OpenMap& m : g_maps)
+        if (!m.data) { m = {res.handle, *data}; ++g_maps_open; return; }
+}
+void on_constants_unmap(device*, resource res) {
+    if (!g_maps_open.load(std::memory_order_relaxed)) return;
+    void* data = nullptr;
+    {
+        std::lock_guard lock(g_maps_mutex);
+        for (OpenMap& m : g_maps)
+            if (m.data && m.buffer == res.handle) { data = m.data; m = {}; --g_maps_open; break; }
+    }
+    if (!data) return;
+    float values[1024];
+    std::memcpy(values, data, g_constants->constants_bytes);  // (written-combined memory: read once, whole)
+    if (g_constants->constants_written(values)) std::memcpy(data, values, g_constants->constants_bytes);
+}
+bool on_constants_update(device* dev, const void* data, resource dest, uint64_t offset, uint64_t size) {
+    if (!g_constants || !g_constants->constants_wanted() || !data || offset || dev->get_api() != device_api::d3d11 || !is_constants(dest.handle)) return false;
+    if (size != UINT64_MAX && size != g_constants->constants_bytes) return false;
+    float values[1024];
+    std::memcpy(values, data, g_constants->constants_bytes);
+    if (!g_constants->constants_written(values)) return false;
+    ID3D11DeviceContext* ctx = nullptr;
+    reinterpret_cast<ID3D11Device*>(dev->get_native())->GetImmediateContext(&ctx);
+    if (!ctx) return false;
+    ctx->UpdateSubresource(reinterpret_cast<ID3D11Resource*>(dest.handle), 0, nullptr, values, 0, 0);  // (in place of the game's)
+    ctx->Release();
+    return true;
+}
+
+using ConstantsEvents = EventList<FW_ON(map_buffer_region, kAdapterEvents, on_constants_map), FW_ON(unmap_buffer_region, kAdapterEvents, on_constants_unmap),
+    FW_ON(update_buffer_region, kAdapterEvents, on_constants_update)>;
 using DrawEvents = EventList<FW_ON(init_pipeline, kResourceEvents, on_init_pipeline),
     FW_ON(destroy_pipeline, kResourceEvents, on_destroy_pipeline), FW_ON(bind_pipeline, kAdapterEvents, on_bind_pipeline),
     FW_ON(bind_render_targets_and_depth_stencil, kAdapterEvents, on_bind_targets), FW_ON(bind_viewports, kAdapterEvents, on_viewports),
@@ -560,6 +634,11 @@ public:
             DrawEvents::add();
         }
         PresentEvents::add();
+        const AdapterDescriptor* d = g_core.descriptor();
+        if (d && d->constants_written && d->constants_wanted && d->constants_bytes && d->constants_bytes <= 4096 && (g_core.enabled() & kCapViewTurn)) {
+            g_constants = d;
+            ConstantsEvents::add();
+        }
         if (g_plane_signal.source == PlaneSignal::kTarget) {
             PlaneEvents::add();
         }
@@ -569,6 +648,10 @@ public:
         if (!g_registered) return;
         if (g_plane_signal.source == PlaneSignal::kTarget) {
             PlaneEvents::remove();
+        }
+        if (g_constants) {
+            ConstantsEvents::remove();
+            g_constants = nullptr;
         }
         PresentEvents::remove();
         if (g_draw_events) {
@@ -677,11 +760,34 @@ Status status() {
     s.first_health = g_core.first_health();
     s.offered = g_core.offered();
     s.enabled = g_core.enabled();
+    s.started = g_core.started();
     s.view_error = g_hooks.view_turn.tried ? g_hooks.view_turn.error : nullptr;
     s.fg_mouse_error = g_hooks.foreground_mouse.error;
     s.fg_mouse = g_hooks.foreground_mouse.running ? mouse_observer::channel() : nullptr;
     s.direct_error = g_hooks.direct_camera.error;
     return s;
+}
+
+static_assert(kAdapterTiming == (kCapInputFeed | kCapViewTurn));
+std::uint32_t switched_off() {
+    if (config("Adapter") == "off") return ~0u;
+    std::uint32_t off = 0;
+    for (int bit = 0; bit < kCapabilityCount; ++bit)
+        if (config(std::string("Adapter") + capability_name(bit)).substr(0, 1) == "0") off |= 1u << bit;
+    return off;
+}
+bool set_off(std::uint32_t off) {
+    if (!g_registered) return false;  // (no adapter: no lock taken)
+    std::uint32_t on = 0;
+    {
+        std::lock_guard lock(g_mutex);
+        if (!g_core.set_off(off)) return false;
+        on = g_core.enabled();
+    }
+    char text[120];
+    std::snprintf(text, sizeof(text), "FrameWarp: game adapter switched in the panel - on now: 0x%x", on);
+    diag_log(reshade::log::level::info, text);
+    return true;
 }
 
 void reset_switches() {

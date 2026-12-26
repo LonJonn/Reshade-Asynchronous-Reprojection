@@ -9,7 +9,7 @@ Two features built for first-person games. Each needs hints that only an optiona
 | Problem it solves | A rim of old background round the weapon on a quick turn | The warp has to cover a lot: uncovered screen edges, a displaced picture |
 | How | Passes the weapon's exact R8 coverage to NVIDIA Latewarp as `NoWarpMask` | Makes the game render closer to the camera that will be shown |
 | Default | On wherever the adapter supports it | Off |
-| Panel (*Adapter* tab) | *Exact weapon outline* (applies after a restart) | *Turn the view ahead of the game*, then *Strength*, *Look ahead* and *Exact mouse timing* |
+| Panel (*Adapter* tab) | *Exact weapon outline* (switches at once) | *Turn the view ahead of the game*, then *Strength*, *Look ahead* and *Exact mouse timing* |
 | `[FrameWarp]` keys | `AdapterFirstPerson`. An old `ViewmodelMask` is ignored | `CameraUpdate`, `PredictStrength`, `PredictHorizon`, `ExactFrameTime` |
 | Needs from the adapter | `kCapFirstPerson` | `kCapInputFeed` (observing the reads) and `kCapViewTurn` |
 | *Adapter details* in that tab | Draw or plane counts, GPU time, presenter warps | Last turn and forecast |
@@ -191,9 +191,8 @@ None of the ideas below has been built:
 
 ## Tests
 
-`latewarp_hybrid_tests` (310.7 verification and `HybridMaskMode` routing), `latewarp_mask_tests`
-(GPU verification of 310.7 `NoWarpMask` and trusted HUD semantics; run serially with
-`--latewarp-dir`), `latewarp_state_tests` (unavailable/failed fallback and retry backoff),
+`latewarp_hybrid_tests` (310.7 verification and `HybridMaskMode` routing),
+`latewarp_state_tests` (unavailable/failed fallback and retry backoff),
 `d3d11_tests` (coverage replay), `viewmodel_cover12_tests` (the Direct3D 12 plane),
 `fill_behind_tests` (the scenery behind the hands), `adapter_tests` (X-Ray rules, trust, and `CameraUpdate` values),
 `pose_tests` (report-time speed, easing/braking, glide), and `pipeline_tests`.

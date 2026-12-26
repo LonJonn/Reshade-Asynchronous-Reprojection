@@ -389,14 +389,6 @@ struct Tap final : FrameTap {
     }
 } g_tap;
 
-std::wstring folder() {
-    wchar_t exe[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    std::wstring dir = exe;
-    dir = dir.substr(0, dir.find_last_of(L"\\/")) + L"\\FrameWarp\\captures";
-    CreateDirectoryW(dir.c_str(), nullptr);
-    return dir;
-}
 void write_file() {
     std::string notes;
     {
@@ -441,6 +433,14 @@ void write_file() {
 }
 }  // namespace
 
+std::wstring folder() {
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::wstring dir = exe;
+    dir = dir.substr(0, dir.find_last_of(L"\\/")) + L"\\FrameWarp\\captures";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    return dir;
+}
 void press() { g_pressed = true; }
 
 void on_present(command_queue* queue, bool keys_on) {

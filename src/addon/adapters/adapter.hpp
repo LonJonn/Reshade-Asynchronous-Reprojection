@@ -186,6 +186,11 @@ struct AdapterDescriptor {
     // kCapDirectCamera: hooks the engine's camera to capture it (once; nullptr: installed, else why not) - the host calls it in the game at
     // a present once the capability is given, whatever the predictive view; remove_view_turn takes those hooks out too (the same hooks).
     const char* (*install_direct_camera)() = nullptr;
+    // kCapViewTurn, Direct3D 11: constant buffers of this size are shown to the adapter as the game finishes writing them, while it wants them (any
+    // thread that writes): it may change them (true) - what is drawn from its own pose, not the turned camera's, is put right there.
+    std::uint32_t constants_bytes = 0;
+    bool (*constants_wanted)() = nullptr;
+    bool (*constants_written)(float* values) = nullptr;
     const char* short_name = nullptr;  // the game, for the title of the panel's adapter tab
     // A development recording of the engine, reading only: called once at the start for the game's adapter; starts nothing unless its own ini
     // key and detailed diagnostics are on.

@@ -11,7 +11,7 @@ the recordings, in the folder given with --keep.
 
 E089: switches (settings changed while it runs, as the panel does), window (minimised, resized, stalled, loading) and cycles (the same over and
 over) last as long as they need. "held": what each process holds near the start and at the end (all of it, twice a second: watch.csv); for
-a long run --case plain --seconds 300. No adapter knows this game, so CarryMovingThings and SteadyBalanced change nothing in it."""
+a long run --case plain --seconds 300. No adapter knows this game, so CarryMovingThings changes nothing in it."""
 import argparse, bisect, csv, ctypes, json, math, os, re, shutil, statistics, subprocess, sys, tempfile, time
 from ctypes import wintypes
 from pathlib import Path
@@ -34,8 +34,8 @@ HIGH = 0x80  # (both processes: a build going on beside them at normal priority 
 EVENTS = {
     "second": [(8, "stall=1000")],  # (the other window presents on)
     "switches": [(8, "AutoLatency=5"), (12, "AutoLatency=7"), (16, "AutoLatency=6"), (20, "FrameCap=1"), (25, "FrameCap=0"), (29, "HandsByMotion=1"),
-                 (33, "HandsByMotion=0"), (36, "BlackBars=0"), (39, "BlackBars=1"), (42, "CarryMovingThings=1"), (45, "SteadyBalanced=1"), (48, "CarryMovingThings=0"),
-                 (48, "SteadyBalanced=0"), (51, "ShowOriginal=1"), (53, "ShowOriginal=0"), (57, "Enabled=0"), (60, "Enabled=1")]
+                 (33, "HandsByMotion=0"), (36, "BlackBars=0"), (39, "BlackBars=1"), (42, "CarryMovingThings=1"), (48, "CarryMovingThings=0"),
+                 (51, "ShowOriginal=1"), (53, "ShowOriginal=0"), (57, "Enabled=0"), (60, "Enabled=1")]
                 + [(64 + i * 0.13, f"Enabled={i % 2}") for i in range(16)],
     "window": [(8, "minimize"), (11, "restore"), (15, "stall=1000"), (20, "stall=3000")]
               + [(27 + i * 0.12, "size=" + v) for i, v in enumerate(("1600x900", "1280x720", "1700x1000", "801x603", "1600x900", "1920x1080"))]

@@ -109,6 +109,8 @@ void end();                      // (...and after it ended: the engine's present
 std::uint32_t take(MatrixCandidate* out, std::uint32_t capacity, Shared* shared, bool searched,
                    std::uint32_t (*search_take)(MatrixCandidate* out, std::uint32_t capacity, void* ctx), void* ctx);
 bool search_paused();          // (the last take decided the search sits out the next frame)
+// Whether the frames are followed by the engine's own camera (the status line).
+inline bool in_use(const Shared& s) { return s.direct.verdict == kDirectProven && s.direct.addon_reason == static_cast<LONG>(kOk); }
 std::string status();          // (the panel: what the direct camera is doing, or why not)
 
 }  // namespace fw::direct_camera

@@ -126,7 +126,7 @@ struct Probe {
     const std::uint8_t* controller = nullptr;  // (of the view before, with its aim, its time and its shape)
     EngineView before, plain_views[SceneCheck::kKept], rendered_views[SceneCheck::kKept];
     double aim[2]{};
-    ExactGain gain[2];
+    ZoomGain gain[2];
     Ledger ledger;
     AimTime aim_time;
     PlayCheck play;
@@ -354,7 +354,7 @@ void decide(Probe& p, Making& m) {
     p.aim[0] = r.control[1];
     p.aim[1] = r.control[0];
     if (!r.controller) { p.gain[0].reset(); p.gain[1].reset(); return; }
-    if (next) for (int a = 0; a < 2; ++a) p.gain[a].add(m.counts[a], wrapped_degrees(p.aim[a] - before[a]) * kDegree);
+    if (next) for (int a = 0; a < 2; ++a) p.gain[a].add(m.counts[a], wrapped_degrees(p.aim[a] - before[a]) * kDegree, v.p11);
     if (u.reason != kFeedOn) return;
     u.reason = kViewLayout;
     if (!m.trusted || p.pose_offset != p.game.component_pose) return;
@@ -372,11 +372,12 @@ void decide(Probe& p, Making& m) {
     }
     if (!next || !r.camera || !r.pawn || r.target != r.pawn || apart > 0.1 || angle_between(camera, v.forward) > 1e-4 ||
         std::fabs(wrapped_degrees(r.pov_rotation[1] - r.control[1])) > 3 || std::fabs(wrapped_degrees(r.pov_rotation[0] - r.control[0])) > 8 ||
-        moved > 150 || angle_between(p.before.forward, v.forward) > 0.6 || std::fabs(v.p11 / p.before.p11 - 1) > 0.002) return;
+        moved > 150 || angle_between(p.before.forward, v.forward) > 0.6) return;
     // (what the presenter times and turns the image by, turned here or not)
     u.aim_qpc = p.aim_time.of(v.qpc, p.before.qpc, p.mouse_qpc);
     for (int a = 0; a < 2; ++a) u.turn_per_count[a] = float(p.gain[a].gain());
     u.pending_pitch = float(pending_pitch(r.pov_rotation[0], r.control[0], before[1]));
+    if (std::fabs(v.p11 / p.before.p11 - 1) > 0.002) return;  // (a zoom on its way: timed and measured as ever, not turned)
     u.reason = kViewHands;
     if (!p.hands.count || !p.arms.ready() || (p.weapon_object && !p.weapon.ready())) return;
 

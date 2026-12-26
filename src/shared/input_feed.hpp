@@ -74,10 +74,9 @@ inline double feed_horizon_seconds(const PredictFeed& f, const Settings& s, bool
 }
 
 // The mouse's speed at `now`, counts a second per axis: from the reports' own times (report_speed, the only choice since E020 -
-// the PredictReportTimes switch is retired), else - report times out of order - the counts in the last 16 ms. fixed_window: the
-// last 16 ms always - never the product's choice, kept for the historical replay's comparison column (tests/camera_replay.cpp).
-inline void mouse_speed(const PredictFeed& f, std::int64_t now, std::int64_t freq, double out[2], bool fixed_window = false) {
-    if (!fixed_window && report_speed(f, now, freq, out)) return;
+// the PredictReportTimes switch is retired), else - report times out of order - the counts in the last 16 ms.
+inline void mouse_speed(const PredictFeed& f, std::int64_t now, std::int64_t freq, double out[2]) {
+    if (report_speed(f, now, freq, out)) return;
     recent_counts(f, now, std::int64_t(kFeedWindow * double(freq)), out);
     out[0] /= kFeedWindow; out[1] /= kFeedWindow;
 }
@@ -229,7 +228,7 @@ inline void flick_forecast(const PredictFeed& f, std::int64_t now, std::int64_t 
 // strength when rest >= 16 ms.
 inline bool view_target(const PredictFeed& f, const Settings& s, bool overlay_open, bool allowed, std::int64_t now, std::int64_t read,
                         std::int64_t freq, const double unread[2], double target[2], LONG& reason, CameraUpdate* info = nullptr,
-                        bool fixed_window = false, bool engine_view = false) {
+                        bool engine_view = false) {
     target[0] = target[1] = 0;
     if (overlay_open) { reason = kFeedMenu; return false; }
     reason = !s.enabled || s.predict_camera != kCameraPredict ? kFeedOff : !allowed ? kFeedNotTrusted
@@ -245,7 +244,7 @@ inline bool view_target(const PredictFeed& f, const Settings& s, bool overlay_op
     double v[2]{}, ease[2] = {1.0, 1.0};
     // (no forecast - nothing left of the horizon, no recent report: the measured part alone, the internal late fallback)
     if (rest > 0 && last.qpc && last.qpc <= now && now - last.qpc <= freq * 12 / 1000) {
-        mouse_speed(f, now, freq, v, fixed_window);
+        mouse_speed(f, now, freq, v);
         forecast_ease(f, now, freq, v, rest, ease);
     }
     if (info) info->report_qpc = last.qpc;
@@ -255,7 +254,7 @@ inline bool view_target(const PredictFeed& f, const Settings& s, bool overlay_op
         const double measured = std::clamp(unread[a], -3000.0, 3000.0);
         if (!(v[a] * latest[a] < 0 || v[a] * measured < 0)) base[a] = v[a] * rest * ease[a];
     }
-    if (s.auto_prediction == 5 && !fixed_window && rest >= 0.016 && k > 0.0 && (base[0] != 0.0 || base[1] != 0.0)) {
+    if (s.auto_prediction == 5 && rest >= 0.016 && k > 0.0 && (base[0] != 0.0 || base[1] != 0.0)) {
         flick_forecast(f, now, freq, rest, ease, base);
     }
     for (int a = 0; a < 2; ++a) {

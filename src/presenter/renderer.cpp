@@ -2730,7 +2730,7 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
         // (flag 8: the HUD-less picture in R11G11B10_FLOAT - Cyberpunk in HDR: differences within its
         // rounding are none - see cs_hudless_split)
         const bool hudless_float = static_cast<DXGI_FORMAT>(m.tex[kHudless].format) == DXGI_FORMAT_R11G11B10_FLOAT;
-        h.flags = (ui_before ? 1u : 0u) | (hudless_float ? 8u : 0u);
+        h.flags = (ui_before ? 1u : 0u) | (hudless_float ? 8u : 0u) | (m.hudless_exact ? 16u : 0u);  // (16: see cs_hudless_split)
         D3D12_SHADER_RESOURCE_VIEW_DESC counted{};
         counted.ViewDimension = D3D12_SRV_DIMENSION_BUFFER; counted.Format = DXGI_FORMAT_R32_TYPELESS;
         counted.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;

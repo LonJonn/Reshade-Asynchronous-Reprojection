@@ -3,10 +3,9 @@
 // (mapped as an image, read only, nothing run), its results printed.
 #include <windows.h>
 
-#include "addon/adapters/stalker2.hpp"
-#include "addon/adapters/host_logic.hpp"
 #include "addon/adapters/stalker2_build.hpp"
 #include "addon/adapters/unreal5_engine.hpp"
+#include "made_up_view.hpp"
 #include <cstdio>
 
 static int failures = 0;
@@ -114,17 +113,9 @@ void test_finding() {
     EXPECT(!find_engine(Image{}, kBuild, l).empty(), "no image");
 }
 
-EngineView view(std::uint64_t seq, double yaw_degrees, double pitch_degrees = 0) {
-    EngineView v;
-    v.seq = seq; v.qpc = static_cast<std::int64_t>(seq) * 100;
-    const double r[3] = {pitch_degrees, yaw_degrees, 0}, u[3] = {pitch_degrees + 90, yaw_degrees, 0}, s[3] = {0, yaw_degrees + 90, 0};
-    forward_of(r, v.forward); forward_of(u, v.up); forward_of(s, v.right);
-    v.p00 = 1; v.p11 = 2.4;
-    return v;
-}
 void test_view() {
     std::vector<std::uint8_t> data(kDataSize, 0);
-    const EngineView want = view(1, 30, -20);
+    const EngineView want = looking(1, 30, -20);
     const double origin[3] = {123456.5, -98765.25, 300};
     double r[4][4]{}, p[4][4]{};
     for (int i = 0; i < 3; ++i) { r[i][0] = want.right[i]; r[i][1] = want.up[i]; r[i][2] = want.forward[i]; }
@@ -147,24 +138,6 @@ void test_view() {
     EXPECT(find_pose_offset(root.data(), 0x300, 0x130) == 0, "two of them: not told");
     std::memset(&root[0x130], 0, 24);
     EXPECT(find_pose_offset(root.data(), 0x300, 0x130) == 0, "a root at the origin: nothing to go by");
-    // (turned a quarter to the right about up: its x axis is the world's y)
-    EngineView at = view(1, 0);
-    at.origin[0] = 9;
-    const Seen s = seen_from(at, pose);
-    EXPECT(std::fabs(s.at[0] - 20) < 1e-9 && std::fabs(s.at[1] - 30) < 1e-9 && std::fabs(s.at[2] - 1) < 1e-9, "right, up, forward of the camera");
-    EXPECT(std::fabs(s.x[0] - 1) < 1e-9 && std::fabs(s.z[1] - 1) < 1e-9, "its axes");
-}
-
-void test_adapter() {
-    EXPECT(stalker2_matches(GameInfo{L"D:\\x\\Stalker2-Win64-Shipping.exe"}) && !stalker2_matches(GameInfo{L"D:\\x\\Stalker2.exe"}) &&
-           !stalker2_matches(GameInfo{L"AnomalyDX11AVX.exe"}) && !stalker2_matches(GameInfo{L""}), "the game's exe, and no other");
-    const auto a = stalker2_create();
-    EXPECT(a->capabilities() == (kCapForegroundMouse | kCapInputFeed | kCapFirstPerson | kCapViewTurn), "the mouse, the hands and the view turn; no camera, no HUD");
-    PlaneSignal by;
-    EXPECT(a->first_person_plane(by) && by.source == PlaneSignal::kTarget && by.depth_too, "the hands by the game's own mark, depth to stand in");
-    EXPECT(!needs_draw_events(a->capabilities(), PlaneSignal::kDepth) && !needs_draw_events(a->capabilities(), PlaneSignal::kStencil) &&
-           !needs_draw_events(a->capabilities(), PlaneSignal::kTarget), "no plane needs the draw events: a target is followed by its own two (E052)");
-    EXPECT(needs_draw_events(kCapHud, PlaneSignal::kDepth) && needs_draw_events(kCapFirstPerson), "nor taken from the HUD, or a first person told by its draws");
 }
 
 int real(const wchar_t* path) {
@@ -209,7 +182,6 @@ int real(const wchar_t* path) {
 int wmain(int argc, wchar_t** argv) {
     test_finding();
     test_view();
-    test_adapter();
     if (argc > 1) failures += real(argv[1]);
     if (!failures) std::printf("stalker2_engine_tests: all passed\n");
     return failures ? 1 : 0;

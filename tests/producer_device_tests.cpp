@@ -1,6 +1,7 @@
 // The producer over what a game does to its devices and window: a device made anew, a resize after a menu with no
 // frames, textures replaced while a frame recorded ahead still uses them. On this machine's GPU.
 #include "addon/producer.hpp"
+#include "fake_reshade_device.hpp"
 #include <d3d11_4.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
@@ -19,57 +20,15 @@ namespace {
 using namespace reshade::api;
 
 // ReShade's device, as far as the producer asks: the game's own and its GPU.
-struct FakeDevice final : device {
+struct FakeDevice final : fw_test::FakeReShadeDevice {
     ID3D11Device* native = nullptr;
     LUID luid{};
     uint64_t get_native() const override { return reinterpret_cast<std::uint64_t>(native); }
-    void get_private_data(const uint8_t[16], uint64_t* data) const override { if (data) *data = 0; }
-    void set_private_data(const uint8_t[16], const uint64_t) override {}
-    device_api get_api() const override { return device_api::d3d11; }
-    bool check_capability(device_caps) const override { return false; }
-    bool check_format_support(format, resource_usage) const override { return false; }
-    bool create_sampler(const sampler_desc&, sampler*) override { return false; }
-    void destroy_sampler(sampler) override {}
-    bool create_resource(const resource_desc&, const subresource_data*, resource_usage, resource*, void**) override { return false; }
-    void destroy_resource(resource) override {}
-    resource_desc get_resource_desc(resource) const override { return {}; }
-    bool create_resource_view(resource, resource_usage, const resource_view_desc&, resource_view*) override { return false; }
-    void destroy_resource_view(resource_view) override {}
-    resource get_resource_from_view(resource_view) const override { return {0}; }
-    resource_view_desc get_resource_view_desc(resource_view) const override { return {}; }
-    bool map_buffer_region(resource, uint64_t, uint64_t, map_access, void**) override { return false; }
-    void unmap_buffer_region(resource) override {}
-    bool map_texture_region(resource, uint32_t, const subresource_box*, map_access, subresource_data*) override { return false; }
-    void unmap_texture_region(resource, uint32_t) override {}
-    void update_buffer_region(const void*, resource, uint64_t, uint64_t) override {}
-    void update_texture_region(const subresource_data&, resource, uint32_t, const subresource_box*) override {}
-    bool create_pipeline(pipeline_layout, uint32_t, const pipeline_subobject*, pipeline*) override { return false; }
-    void destroy_pipeline(pipeline) override {}
-    bool create_pipeline_layout(uint32_t, const pipeline_layout_param*, pipeline_layout*) override { return false; }
-    void destroy_pipeline_layout(pipeline_layout) override {}
-    bool allocate_descriptor_tables(uint32_t, pipeline_layout, uint32_t, descriptor_table*) override { return false; }
-    void free_descriptor_tables(uint32_t, const descriptor_table*) override {}
-    void get_descriptor_heap_offset(descriptor_table, uint32_t, uint32_t, descriptor_heap* heap, uint32_t* offset) const override { if (heap) *heap = {0}; if (offset) *offset = 0; }
-    void copy_descriptor_tables(uint32_t, const descriptor_table_copy*) override {}
-    void update_descriptor_tables(uint32_t, const descriptor_table_update*) override {}
-    bool create_query_heap(query_type, uint32_t, query_heap*) override { return false; }
-    void destroy_query_heap(query_heap) override {}
-    bool get_query_heap_results(query_heap, query_type, uint32_t, uint32_t, void*, uint32_t) override { return false; }
-    void set_resource_name(resource, const char*) override {}
-    void set_resource_view_name(resource_view, const char*) override {}
-    bool create_fence(uint64_t, fence_flags, fence*, void**) override { return false; }
-    void destroy_fence(fence) override {}
-    uint64_t get_completed_fence_value(fence) const override { return 0; }
-    bool wait(fence, uint64_t, uint64_t) override { return false; }
-    bool signal(fence, uint64_t) override { return false; }
     bool get_property(device_properties p, void* data) const override {
         if (p != device_properties::adapter_luid) return false;
         *static_cast<LUID*>(data) = luid;
         return true;
     }
-    uint64_t get_resource_view_gpu_address(resource_view) const override { return 0; }
-    void get_acceleration_structure_size(acceleration_structure_type, acceleration_structure_build_flags, uint32_t, const acceleration_structure_build_input*, uint64_t*, uint64_t*, uint64_t*) const override {}
-    bool get_pipeline_shader_group_handles(pipeline, uint32_t, uint32_t, void*) override { return false; }
 };
 
 Camera some_camera() {
@@ -185,6 +144,22 @@ void test_resize_in_menu() {
             EXPECT(p.begin_present_d3d11(back.Get(), g.context.Get()) == 0, "no frame to present");
         }
         resizes(learned ? "a learned point's copy, no frame" : "a copy before the HUD, no frame", learned ? 128 : 112);
+    }
+}
+
+// An adapter's copy before the HUD is marked as this very frame's (E100), and only in the frame that has one.
+void test_adapter_copy_marked() {
+    Producer p;
+    Game11 g(64);
+    EXPECT(p.attach_d3d11(&g.reshade), "attached");
+    for (std::uint64_t id = 1; id <= 2 * kSlots; ++id) {
+        const bool copied = id % 3 != 0;
+        if (copied) p.on_hud_before_d3d11(g.back().Get(), 5, g.context.Get());
+        EXPECT(frame11(p, g, id), "frame %d published", int(id));
+        const SlotMeta* m = published(p, id);
+        if (!m) continue;
+        EXPECT((m->hudless_exact != 0) == copied && (m->tex[kHudless].valid != 0) == copied, "frame %d: marked %u, a HUD-less picture %u", int(id), m->hudless_exact, unsigned(m->tex[kHudless].valid));
+        const_cast<SlotMeta*>(m)->state = kFree;
     }
 }
 
@@ -338,6 +313,7 @@ void test_device_again12() {
 int main() {
     test_device_again();
     test_resize_in_menu();
+    test_adapter_copy_marked();
     test_recorded_ahead();
     test_device_again12();
     if (!failures) std::printf("producer_device_tests: all passed\n");

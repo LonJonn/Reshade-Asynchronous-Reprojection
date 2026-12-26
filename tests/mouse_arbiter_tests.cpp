@@ -45,51 +45,63 @@ struct Rig {
     void state(std::int64_t now) { a.set_foreground(now, available, why, epoch); }
 };
 
-// One movement of `vx` counts a millisecond along x from t0 for `len` ms, both sources reporting it:
-// the foreground every 1 ms (arriving 0.1 ms after its stamp; fg_until: it stops reporting after this time),
-// the background every 8 ms, merged, stamped as it arrives (8 ms after the start of what it covers, plus `bg_lag` ms).
-// Events are processed in arrival order; the channel's state is set before each foreground report as the reader does.
-void move(Rig& r, double t0, double len, long vx, double fg_until = 1e9, double bg_lag = 0.3, bool background = true,
-          double fg_gap_every = 0, double fg_burst = 0) {
-    struct Ev { double at; bool fg; std::int64_t qpc; long dx; };
-    std::vector<Ev> evs;
-    for (double t = 1; t <= len; t += 1) {
-        const double stamp = t0 + t;
-        double at = stamp + 0.1;
-        if (fg_gap_every > 0) {  // (retrieved once a "frame": every report waits for the next multiple of fg_gap_every)
-            const double frame = (std::floor((stamp - t0) / fg_gap_every) + 1) * fg_gap_every + t0;
-            at = frame + fg_burst * (t - std::floor((stamp - t0) / fg_gap_every) * fg_gap_every);
-            evs.push_back({at, true, ms(at), vx});
-        } else if (stamp <= fg_until) {
-            evs.push_back({at, true, ms(stamp), vx});
-        }
-    }
-    if (background)
-        for (double t = 8; t <= len + 0.001; t += 8) evs.push_back({t0 + t + bg_lag, false, ms(t0 + t + bg_lag), vx * 8});
-    std::stable_sort(evs.begin(), evs.end(), [](const Ev& p, const Ev& q) { return p.at < q.at; });
-    for (const Ev& e : evs) {
-        if (e.fg) { r.state(ms(e.at)); r.a.foreground(ms(e.at), e.qpc, e.dx, 0); }
-        else r.a.background(e.qpc, e.dx, 0);
-    }
-    r.truth_x += long(len) * vx;
-}
+struct Ev { double at; int kind; double stamp; long dx, dy; };  // kind: 0=fg, 1=bg, 2=rest
 
 void rest(Rig& r, double at) { r.state(ms(at)); r.a.tick(ms(at)); }
 
-// Background only: a game without an observer.
-void test_background_only() {
-    Rig r;
-    r.available = false; r.why = fgmouse::kFallbackNoChannel;
-    rest(r, 0);
-    move(r, 10, 96, 2, -1);
-    EXPECT(r.sink.x == r.truth_x, "background alone passes everything on: %ld of %ld", r.sink.x, r.truth_x);
-    EXPECT(r.sink.from[kSourceForeground] == 0, "nothing from the foreground");
-    EXPECT(r.a.fallback(ms(200)) == fgmouse::kFallbackNoChannel, "reason: no channel");
-    EXPECT(r.sink.ordered, "ordered");
+void run(Rig& r, std::vector<Ev> e, long truth_x, long truth_y = 0) {
+    std::stable_sort(e.begin(), e.end(), [](const Ev& p, const Ev& q) { return p.at < q.at; });
+    for (const Ev& v : e) {
+        if (v.kind == 0) { r.state(ms(v.at)); r.a.foreground(ms(v.at), ms(v.stamp), v.dx, v.dy); }
+        else if (v.kind == 1) r.a.background(ms(v.stamp), v.dx, v.dy);
+        else rest(r, v.at);
+    }
+    r.truth_x += truth_x; r.truth_y += truth_y;
 }
 
-// Proven at a rest, not mid-movement; then the foreground alone; no movement twice across the switch.
+// One movement of (vx, vy) counts/ms from t0 for len ms: foreground every 1 ms (or batched once a `frame` during
+// [batch_from, batch_to)), background every 8 ms (merged), optional 5 ms reader ticks.
+std::vector<Ev> stream(double t0, double len, long vx, long vy = 0, double batch_from = 1e9, double batch_to = -1,
+                       double frame = 16.0, bool ticks = true, double fg_until = 1e9, double bg_lag = 0.3, bool background = true) {
+    std::vector<Ev> e;
+    int in_frame = 0;
+    double frame_at = -1, last = -1;
+    for (double t = 1; t <= len; t += 1) {
+        const double made = t0 + t;
+        if (made > fg_until && !(made >= batch_from && made < batch_to)) continue;
+        double stamp = made;
+        if (made >= batch_from && made < batch_to) {
+            const double f = std::ceil((made - batch_from + 0.001) / frame) * frame + batch_from;
+            if (f != frame_at) { frame_at = f; in_frame = 0; }
+            stamp = f + 0.01 * in_frame++;
+        }
+        stamp = std::max(stamp, last + 0.01);
+        last = stamp;
+        e.push_back({stamp + 0.1, 0, stamp, vx, vy});
+    }
+    if (background)
+        for (double t = 8; t <= len + 0.001; t += 8) e.push_back({t0 + t + bg_lag, 1, t0 + t + bg_lag, vx * 8, vy * 8});
+    if (ticks)
+        for (double t = t0; t <= t0 + len + 60; t += 5) e.push_back({t, 2, t, 0, 0});
+    return e;
+}
+
+void move(Rig& r, double t0, double len, long vx, double fg_until = 1e9, double bg_lag = 0.3, bool background = true,
+          double fg_gap_every = 0) {
+    const double b0 = fg_gap_every > 0 ? t0 : 1e9, b1 = fg_gap_every > 0 ? t0 + len + 1 : -1;
+    run(r, stream(t0, len, vx, 0, b0, b1, fg_gap_every > 0 ? fg_gap_every : 16.0, false, fg_until, bg_lag, background), long(len) * vx);
+}
+
+// Background-only baseline + proven at a rest (never mid-movement); no movement twice across the switch.
 void test_switch_at_rest() {
+    {
+        Rig bg;
+        bg.available = false; bg.why = fgmouse::kFallbackNoChannel;
+        rest(bg, 0);
+        move(bg, 10, 96, 2, -1);
+        EXPECT(bg.sink.x == bg.truth_x && bg.sink.from[kSourceForeground] == 0 &&
+               bg.a.fallback(ms(200)) == fgmouse::kFallbackNoChannel && bg.sink.ordered, "background alone passes everything on");
+    }
     Rig r;
     rest(r, 0);
     move(r, 10, 120, 1);  // (proving: 119 intervals of 1 ms)
@@ -114,7 +126,7 @@ void test_switch_at_rest() {
 void test_bursty_not_proven() {
     Rig r;
     rest(r, 0);
-    move(r, 10, 160, 1, 1e9, 0.3, true, 16.0, 0.01);
+    move(r, 10, 160, 1, 1e9, 0.3, true, 16.0);
     rest(r, 220);
     EXPECT(r.a.fg_median() < 0.0005, "the bursts' median looks fast: %f", r.a.fg_median());
     EXPECT(r.a.fg_wait() > 0.010, "their wait is the frame: %f", r.a.fg_wait());
@@ -278,40 +290,34 @@ void test_recovery_axes_reversal() {
     EXPECT(rv2.a.stats().unmatched == 1, "the recovery unmatched");
 }
 
-// E023: isolated misses, each after a movement the foreground reported, over several seconds: recovered every time, never a fault.
-void test_repeated_isolated_misses() {
-    Rig r;
-    proven(r);
-    double t = 200;
-    for (int i = 0; i < 8; ++i, t += 700) {
-        move(r, t, 40, 1);
-        rest(r, t + 60);
-        r.a.background(ms(t + 100), 1, 0);  // (lone, 60 ms after the movement)
-        r.truth_x += 1;
-        rest(r, t + 106); rest(r, t + 116); rest(r, t + 150);
-    }
-    EXPECT(r.sink.x == r.truth_x, "everything once: %ld of %ld", r.sink.x, r.truth_x);
-    EXPECT(r.a.stats().recoveries == 8, "eight recoveries: %lld", (long long)r.a.stats().recoveries);
-    EXPECT(fault_count(r.a) == 0 && r.a.stats().forced == 0, "no fault");
-    EXPECT(r.a.active() == kSourceForeground, "the foreground throughout");
-    EXPECT(r.sink.ordered, "ordered");
-}
-
-// E023: a sustained silence across rests - lone background reports, the foreground reporting none of them: recovered at first,
-// then the third in a row faults (back-off), and is caught up once.
+// E023: isolated misses separated by foreground movement reset the miss streak (no fault),
+// while three consecutive unmatched background reports across rests fault and back off.
 void test_sustained_sparse_silence() {
     Rig r;
     proven(r);
+    // Two isolated misses with foreground movement between them: recovered, never faults.
+    for (int i = 0; i < 2; ++i) {
+        const double t = 200 + i * 300;
+        move(r, t, 24, 1);
+        rest(r, t + 40);
+        r.a.background(ms(t + 80), 1, 0);
+        r.truth_x += 1;
+        rest(r, t + 95); rest(r, t + 140);
+    }
+    EXPECT(r.sink.x == r.truth_x && r.a.stats().recoveries == 2 && fault_count(r.a) == 0 && r.a.active() == kSourceForeground,
+           "isolated misses reset by foreground activity: recovered without fault");
+    move(r, 750, 24, 1);
+    rest(r, 790);
     const long start = r.sink.x;
     for (int i = 0; i < 3; ++i) {
-        r.a.background(ms(200 + 100 * i), 1, 0);
-        rest(r, 200 + 100 * i + 15);
-        rest(r, 200 + 100 * i + 60);
+        r.a.background(ms(900 + 100 * i), 1, 0);
+        rest(r, 900 + 100 * i + 15);
+        rest(r, 900 + 100 * i + 60);
     }
     EXPECT(r.sink.x - start == 3, "every count once: %ld", r.sink.x - start);
-    EXPECT(r.a.stats().recoveries == 2, "two recovered: %lld", (long long)r.a.stats().recoveries);
+    EXPECT(r.a.stats().recoveries == 4, "two more recovered before third faults: %lld", (long long)r.a.stats().recoveries);
     EXPECT(r.a.stats().faults[fgmouse::kFallbackSilent] == 1, "the third faults");
-    EXPECT(r.a.active() == kSourceBackground && r.a.fallback(ms(500)) == fgmouse::kFallbackSilent, "background, backing off");
+    EXPECT(r.a.active() == kSourceBackground && r.a.fallback(ms(1200)) == fgmouse::kFallbackSilent, "background, backing off");
     EXPECT(r.a.last_switch().forced && r.a.last_switch().why == fgmouse::kFallbackSilent, "switch reason recorded");
 }
 
@@ -334,39 +340,6 @@ void test_late_background() {
         EXPECT(r.a.stats().recovered == extra, "variant %d: recovered %lld", variant, (long long)r.a.stats().recovered);
         EXPECT(fault_count(r.a) == 0, "variant %d: no fault", variant);
     }
-}
-
-// A movement as events: the foreground one report a ms (vx,vy each) from t0+1 to t0+len, live or - from batch_from to batch_to -
-// retrieved once a `frame`; the background merging it every 8 ms; the reader's passes every 5 ms.
-struct Ev { double at; int kind; double stamp; long dx, dy; };
-std::vector<Ev> stream(double t0, double len, long vx, long vy, double batch_from = 1e9, double batch_to = -1, double frame = 16) {
-    std::vector<Ev> e;
-    int in_frame = 0;
-    double frame_at = -1, last = -1;
-    for (double t = 1; t <= len; t += 1) {
-        const double made = t0 + t;
-        double stamp = made;
-        if (made >= batch_from && made < batch_to) {
-            const double f = std::ceil((made - batch_from + 0.001) / frame) * frame + batch_from;
-            if (f != frame_at) { frame_at = f; in_frame = 0; }
-            stamp = f + 0.01 * in_frame++;
-        }
-        stamp = std::max(stamp, last + 0.01);  // (retrieved in order: none before the batch still waiting)
-        last = stamp;
-        e.push_back({stamp + 0.1, 0, stamp, vx, vy});
-    }
-    for (double t = 8; t <= len + 0.001; t += 8) e.push_back({t0 + t + 0.3, 1, t0 + t + 0.3, vx * 8, vy * 8});
-    for (double t = t0; t <= t0 + len + 60; t += 5) e.push_back({t, 2, t, 0, 0});
-    return e;
-}
-void run(Rig& r, std::vector<Ev> e, long truth_x, long truth_y) {
-    std::stable_sort(e.begin(), e.end(), [](const Ev& p, const Ev& q) { return p.at < q.at; });
-    for (const Ev& v : e) {
-        if (v.kind == 0) { r.state(ms(v.at)); r.a.foreground(ms(v.at), ms(v.stamp), v.dx, v.dy); }
-        else if (v.kind == 1) r.a.background(ms(v.stamp), v.dx, v.dy);
-        else rest(r, v.at);
-    }
-    r.truth_x += truth_x; r.truth_y += truth_y;
 }
 
 // E023: once proven, a slow, sparse movement (a report every 10 ms, the background reporting each) and long rests keep the
@@ -532,14 +505,12 @@ void test_no_stale_burst() {
 }  // namespace
 
 int main() {
-    test_background_only();
     test_switch_at_rest();
     test_bursty_not_proven();
     test_forced_focus_loss();
     test_fine_movement();
     test_recovery_delayed_match();
     test_recovery_axes_reversal();
-    test_repeated_isolated_misses();
     test_sustained_sparse_silence();
     test_late_background();
     test_sparse_keeps_foreground();

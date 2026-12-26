@@ -57,7 +57,7 @@ struct Game {
     live::Probe* probe = new live::Probe(kBuild);
     std::unique_ptr<Shared> shared = std::make_unique<Shared>();
 
-    double aim_yaw = 20, aim_pitch = -5, camera_pitch = -5, x = 1000, gain = 0.000925, pitch_gain = -0.000694, sway = 0;
+    double aim_yaw = 20, aim_pitch = -5, camera_pitch = -5, x = 1000, gain = 0.000925, pitch_gain = -0.000694, sway = 0, p11 = 1.4;
     bool listens = true, engine_resends = false, renderer_deaf = false, crash_in_send = false, no_view = false;
     std::uint64_t frame = 500;
     int sends = 0;
@@ -149,7 +149,7 @@ struct Game {
         auto* d = static_cast<std::uint8_t*>(data);
         std::memset(d, 0, kDataSize);
         double p[4][4]{}, r[4][4]{};
-        r[3][3] = 1; p[0][0] = 1; p[1][1] = 1.4; p[2][3] = 1;
+        r[3][3] = 1; p[0][0] = 1; p[1][1] = g.p11; p[2][3] = 1;
         std::memcpy(d + kDataOrigin, g.made.origin, 24); std::memcpy(d + kDataRotation, r, 128); std::memcpy(d + kDataProjection, p, 128);
         write_view(d, g.made);
         return true;
@@ -300,6 +300,25 @@ void test_game() {
         g.check_shown(from, "switched off");
         g.shared->settings.predict_camera = kCameraPredict;
         EXPECT(g.warm() < 100 && g.turn_now() > 0, "and on again");
+        // Aiming: the gain changes at once, the view narrows over ten views - not turned, but timed and measured all the while (E097).
+        g.gain *= 0.575;
+        for (int i = 0; i < 10; ++i) {
+            g.p11 *= 1.012;
+            g.step(8, 0);
+            const CameraUpdate& u = g.shown.back().update;
+            if (i > 5) EXPECT(std::fabs(u.turn_per_count[0] - g.gain) < 1e-6, "zooming, view %d: gain %.6f told, %.6f real", i, u.turn_per_count[0], g.gain);
+        }
+        EXPECT(g.turn_now() == 0, "not turned while it zooms");
+        g.gain /= 0.575;
+        EXPECT(g.warm() < 100 && g.turn_now() > 0, "and on once it stands");
+        // Into a scope and out, and in again with the mouse still: told the scope's gain before the first count there (E103).
+        auto scope = [&](double zoom, double gain, int dx) { g.p11 *= zoom; g.gain *= gain; for (int i = 0; i < 6; ++i) g.step(dx, 0); return double(g.shown.back().update.turn_per_count[0]); };
+        scope(1.12, 0.57, 8);
+        scope(1 / 1.12, 1 / 0.57, 8);
+        const double told = scope(1.12, 0.57, 0);
+        EXPECT(std::fabs(told - g.gain) < 1e-6, "a scope used before: %.6f told, %.6f real", told, g.gain);
+        scope(1 / 1.12, 1 / 0.57, 8);
+        EXPECT(g.warm() < 100 && g.turn_now() > 0, "and turned out of it");
         g.listens = false;
         for (int i = 0; i < 30; ++i) { Sleep(8); g.step(9, 0); }
         EXPECT(g.shared->game_play == kPlayNot && g.turn_now() == 0, "a menu told (%ld)", g.shared->game_play);
@@ -350,7 +369,7 @@ int recorded(const char* path) {
     if (!std::getline(in, line)) { std::printf("FAIL no %s\n", path); return 1; }
     std::map<std::string, std::size_t> at;
     { std::stringstream s(line); while (std::getline(s, cell, ',')) at.emplace(cell, at.size()); }
-    ExactGain g[2];
+    ZoomGain g[2];
     std::vector<double> v, was;
     std::size_t moving[2]{}, known[2]{}, right[2]{}, still[2]{}, still_known[2]{};
     std::vector<double> error[2], pend;
@@ -369,7 +388,7 @@ int recorded(const char* path) {
                     if (turn[a] == 0) { ++still[a]; still_known[a] += before != 0; }
                     else { ++moving[a]; if (before) { ++known[a]; error[a].push_back(std::fabs(before * counts[a] - turn[a]) * 1e3); right[a] += std::fabs(before * counts[a] - turn[a]) <= 0.03 * std::fabs(turn[a]) + 1e-5; } }
                 }
-                g[a].add(counts[a], turn[a]);
+                g[a].add(counts[a], turn[a], of(v, "p11"));
             }
             if (std::fabs(turn[1]) > 1e-4) {
                 const double after = wrapped_degrees(of(v, "cam_pitch")) * kDegree + pending_pitch(of(v, "cam_pitch"), of(v, "aim_pitch"), of(was, "aim_pitch"));

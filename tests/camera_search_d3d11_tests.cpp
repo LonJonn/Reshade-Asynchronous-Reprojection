@@ -9,10 +9,8 @@
 // frames of eight), other places held (their slots found again), none, and the first ones again - with more constants a frame than the
 // search's budget, so the window moves.
 //
-// --bench: the Direct3D 11 write path's cost (map and unmap of a constant buffer, Anomaly's mix: E028 measured ~4700 unmaps and
-// ~3.3 MB kept a frame), timed through the same callbacks, with the caches warm and with 1 MB touched between writes as a game's draw
-// work would. A CPU microbenchmark: run it on the build before and after a change, on the same machine.
 #include "addon/camera_search.cpp"
+#include "fake_reshade_device.hpp"
 
 #include <cinttypes>
 
@@ -26,29 +24,16 @@ using fw::MatrixCandidate;
 using fw::kMatrixCandidates;
 
 // A device that knows the buffers the script made, and nothing more.
-struct FakeDevice final : device {
-    std::unordered_map<std::uint64_t, resource_desc> descs;  // (one lookup: about what Direct3D 11's GetType and GetDesc cost ReShade)
+struct FakeDevice final : fw_test::FakeReShadeDevice {
+    std::unordered_map<std::uint64_t, resource_desc> descs;
     std::uint64_t unmapped = 0;
-    uint64_t get_native() const override { return 0; }
-    void get_private_data(const uint8_t[16], uint64_t* data) const override { if (data) *data = 0; }
-    void set_private_data(const uint8_t[16], const uint64_t) override {}
     device_api api = device_api::d3d11;
     std::unordered_map<std::uint64_t, void*> memory;  // (Direct3D 12: what each upload buffer maps to)
     device_api get_api() const override { return api; }
-    bool check_capability(device_caps) const override { return false; }
-    bool check_format_support(format, resource_usage) const override { return false; }
-    bool create_sampler(const sampler_desc&, sampler*) override { return false; }
-    void destroy_sampler(sampler) override {}
-    bool create_resource(const resource_desc&, const subresource_data*, resource_usage, resource*, void**) override { return false; }
-    void destroy_resource(resource) override {}
     resource_desc get_resource_desc(resource r) const override {
         const auto it = descs.find(r.handle);
         return it == descs.end() ? resource_desc{} : it->second;
     }
-    bool create_resource_view(resource, resource_usage, const resource_view_desc&, resource_view*) override { return false; }
-    void destroy_resource_view(resource_view) override {}
-    resource get_resource_from_view(resource_view) const override { return {0}; }
-    resource_view_desc get_resource_view_desc(resource_view) const override { return {}; }
     bool map_buffer_region(resource r, uint64_t, uint64_t, map_access, void** data) override {
         const auto it = memory.find(r.handle);
         if (it == memory.end()) return false;
@@ -56,33 +41,10 @@ struct FakeDevice final : device {
         return true;
     }
     void unmap_buffer_region(resource) override { ++unmapped; }
-    bool map_texture_region(resource, uint32_t, const subresource_box*, map_access, subresource_data*) override { return false; }
-    void unmap_texture_region(resource, uint32_t) override {}
-    void update_buffer_region(const void*, resource, uint64_t, uint64_t) override {}
-    void update_texture_region(const subresource_data&, resource, uint32_t, const subresource_box*) override {}
-    bool create_pipeline(pipeline_layout, uint32_t, const pipeline_subobject*, pipeline*) override { return false; }
-    void destroy_pipeline(pipeline) override {}
-    bool create_pipeline_layout(uint32_t, const pipeline_layout_param*, pipeline_layout*) override { return false; }
-    void destroy_pipeline_layout(pipeline_layout) override {}
-    bool allocate_descriptor_tables(uint32_t, pipeline_layout, uint32_t, descriptor_table*) override { return false; }
-    void free_descriptor_tables(uint32_t, const descriptor_table*) override {}
-    void get_descriptor_heap_offset(descriptor_table, uint32_t, uint32_t, descriptor_heap* heap, uint32_t* offset) const override { if (heap) *heap = {api == device_api::d3d12 ? 0x10ull : 0ull}; if (offset) *offset = 0; }
-    void copy_descriptor_tables(uint32_t, const descriptor_table_copy*) override {}
-    void update_descriptor_tables(uint32_t, const descriptor_table_update*) override {}
-    bool create_query_heap(query_type, uint32_t, query_heap*) override { return false; }
-    void destroy_query_heap(query_heap) override {}
-    bool get_query_heap_results(query_heap, query_type, uint32_t, uint32_t, void*, uint32_t) override { return false; }
-    void set_resource_name(resource, const char*) override {}
-    void set_resource_view_name(resource_view, const char*) override {}
-    bool create_fence(uint64_t, fence_flags, fence*, void**) override { return false; }
-    void destroy_fence(fence) override {}
-    uint64_t get_completed_fence_value(fence) const override { return 0; }
-    bool wait(fence, uint64_t, uint64_t) override { return false; }
-    bool signal(fence, uint64_t) override { return false; }
-    bool get_property(device_properties, void*) const override { return false; }
-    uint64_t get_resource_view_gpu_address(resource_view) const override { return 0; }
-    void get_acceleration_structure_size(acceleration_structure_type, acceleration_structure_build_flags, uint32_t, const acceleration_structure_build_input*, uint64_t*, uint64_t*, uint64_t*) const override {}
-    bool get_pipeline_shader_group_handles(pipeline, uint32_t, uint32_t, void*) override { return false; }
+    void get_descriptor_heap_offset(descriptor_table, uint32_t, uint32_t, descriptor_heap* heap, uint32_t* offset) const override {
+        if (heap) *heap = {api == device_api::d3d12 ? 0x10ull : 0ull};
+        if (offset) *offset = 0;
+    }
 };
 
 // The immediate context: only its device is asked for.
@@ -317,7 +279,10 @@ Run play(bool verbose) {
         std::uint32_t from_held = 0;
         for (std::uint32_t i = 0; i < n; ++i) {
             run.digest = fnv(run.digest, &out[i].key, sizeof(out[i].key));
-            run.digest = fnv(run.digest, &out[i].flags, sizeof(out[i].flags));
+            {  // (E099: the cut short mark is 16, it was 8 when the digest was taken)
+                const std::uint32_t flags = (out[i].flags & ~fw::kSearchCutShort) | (out[i].flags & fw::kSearchCutShort ? 8u : 0u);
+                run.digest = fnv(run.digest, &flags, sizeof(flags));
+            }
             run.digest = fnv(run.digest, out[i].m, sizeof(out[i].m));
             if (std::memcmp(out[i].m, truth, sizeof(truth)) == 0) {
                 found = true;
@@ -392,67 +357,13 @@ void made_again_cases() {
     }
     g_device.api = device_api::d3d11;
 }
-
-// One configuration of the bench: the median over five rounds of 100 frames of 4700 writes, in us a write.
-double bench_round(std::vector<GameBuffer>& buffers, const long* held, bool cold) {
-    static std::vector<std::uint8_t> evict(1u << 20);
-    static MatrixCandidate out[kMatrixCandidates];
-    LARGE_INTEGER f; QueryPerformanceFrequency(&f);
-    double rounds[5];
-    for (double& round : rounds) {
-        double hooks = 0;
-        std::uint64_t writes = 0;
-        for (int frame = 0; frame < 100; ++frame) {
-            for (std::size_t d = 0; d < 4700; ++d) {
-                GameBuffer& b = buffers[(d * 7) % buffers.size()];
-                if (cold) for (std::size_t i = 0; i < evict.size(); i += 64) evict[i] = std::uint8_t(evict[i] + 1);
-                fill(b.memory.data(), b.memory.size(), std::uint32_t(d));  // (the game's write: what it wrote is in the cache when it unmaps)
-                if (d % 5 == 0 && b.size >= 64) camera(frame, b.memory.data());
-                LARGE_INTEGER t0, t1;
-                QueryPerformanceCounter(&t0);
-                void* data = b.memory.data();
-                cs::on_map(&g_device, resource{b.handle}, 0, UINT64_MAX, map_access::write_discard, &data);
-                cs::on_unmap(&g_device, resource{b.handle});
-                QueryPerformanceCounter(&t1);
-                hooks += double(t1.QuadPart - t0.QuadPart);
-                ++writes;
-                bind((d & 1) ? shader_stage::pixel : shader_stage::vertex, std::uint32_t(d % 4), {{resource{b.handle}, 0, UINT64_MAX}});
-            }
-            cs::take(out, kMatrixCandidates, held, 1);
-        }
-        round = hooks * 1e6 / double(f.QuadPart) / double(writes);
-    }
-    std::sort(rounds, rounds + 5);
-    return rounds[2];
-}
-void bench(const std::vector<std::uint32_t>& winners) {
-    // (Anomaly in E028: ~4700 unmaps a frame of ~270 constant buffers, ~3.3 MB kept - ~700 bytes a write - nearly every frame between
-    // searches, the places held predicting. Here: 270 buffers of 64 B to 2 KB, ~700 bytes on average, and the same of 64 B alone - the
-    // difference is what the bytes cost)
-    SetThreadAffinityMask(GetCurrentThread(), 1ull << 2);
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-    long held[8] = {};
-    for (std::size_t i = 0; i < winners.size() && i < 3; ++i) held[i] = long(winners[i]);
-    std::vector<GameBuffer> mixed(270), tiny(270);
-    const std::uint64_t sizes[] = {64, 128, 256, 256, 512, 512, 768, 1024, 1536, 2048};
-    double total = 0;
-    for (std::size_t i = 0; i < mixed.size(); ++i) { make(mixed[i], 0x100000 + i * 0x40, sizes[i % 10]); total += double(sizes[i % 10]); }
-    for (std::size_t i = 0; i < tiny.size(); ++i) make(tiny[i], 0x200000 + i * 0x40, 64);
-    const double average = total / double(mixed.size());
-    for (int cold = 0; cold < 2; ++cold) {
-        const double a = bench_round(mixed, held, cold != 0), b = bench_round(tiny, held, cold != 0);
-        std::printf("bench (%s): map and unmap of a constant buffer, %.0f bytes on average %.3f us a write, 64 bytes %.3f us; the bytes %.3f us a KB\n",
-                    cold ? "1 MB touched between writes" : "warm", average, a, b, (a - b) / ((average - 64.0) / 1024.0));
-    }
-}
 }  // namespace
 
 // (the add-on's diagnostics: off here)
 int main(int argc, char** argv) {
-    bool print = false, run_bench = false, verbose = false;
+    bool print = false, verbose = false;
     for (int i = 1; i < argc; ++i) {
         print = print || std::strcmp(argv[i], "--print") == 0;
-        run_bench = run_bench || std::strcmp(argv[i], "--bench") == 0;
         verbose = verbose || std::strcmp(argv[i], "--verbose") == 0;
     }
     g_context.dev = &g_device;
@@ -466,9 +377,8 @@ int main(int argc, char** argv) {
         EXPECT(run.held_camera_frames >= 60, "and read from the places held between searches");
         EXPECT(run.spent >= 10, "the budget spent on frames searched: the window moves on");
         EXPECT(g_device.unmapped == 0, "nothing of the game's unmapped by the add-on (Direct3D 11 copies are its own)");
+        made_again_cases();
     }
-    if (!print) made_again_cases();
-    if (run_bench) bench(run.winners);
     if (failures) { std::printf("%d failure(s)\n", failures); return 1; }
     std::printf("camera search (Direct3D 11): all passed\n");
     return 0;

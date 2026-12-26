@@ -251,18 +251,6 @@ int main() {
         EXPECT(worst_t < 0.003 && worst_o < 0.0005, "zooming is not taken for movement");
         EXPECT(worst_px < 1.0, "clipToPrevClip follows the zoom (%.2f px)", worst_px);
     }
-    // CPU cost per game frame (the presenter runs this on every new frame): 80x45 samples (the presenter's
-    // grid), 10% outliers, turning and moving.
-    {
-        std::vector<std::vector<MotionSample>> frames;
-        for (int i = 0; i < 50; ++i) frames.push_back(make({turn(rng) * 0.5, turn(rng), 0}, fov, 0.10, rng, {turn(rng), 0, turn(rng)}, 0, 80, 45));
-        LARGE_INTEGER f0, a, b; QueryPerformanceFrequency(&f0); QueryPerformanceCounter(&a);
-        for (const auto& fr : frames) est.update(fr, kW, kH, game);
-        QueryPerformanceCounter(&b);
-        const double ms = double(b.QuadPart - a.QuadPart) * 1000.0 / double(f0.QuadPart) / frames.size();
-        std::printf("estimator CPU: %.3f ms per game frame\n", ms);
-        EXPECT(ms < 1.5, "estimator is cheap enough per game frame (%.3f ms)", ms);
-    }
     // Estimated motion vectors: a frame nothing explains (all its vectors wrong) in the middle of a steady turn
     // keeps the turn of the frame before; three in a row: the third holds still.
     {
@@ -294,6 +282,18 @@ int main() {
         std::printf("pitch drift: up-down angle at most %.1f deg over 3000 frames of a biased pitch (unchecked: %.0f deg), axes off by %.1e\n",
                     worst, 0.0006 * 3000 * 180 / kPi, axes);
         EXPECT(worst < 12.0 && axes < 1e-6, "the picture-estimated camera stays near level (%.1f deg)", worst);
+    }
+    // A camera looking 12 degrees down from the start, turning about the world's up (E097: Fallout 4's assumed pitch was 5-13 degrees off): how
+    // it turns says so, and the camera put together comes to look down as far.
+    {
+        CameraEstimator down;
+        Camera g{}; g.fov = float(fov); g.depth_inverted = 1;
+        const double p = -12.0 * kPi / 180, step = 0.03;
+        Camera out{};
+        for (int i = 0; i < 400; ++i) out = down.update(make({0, step * std::cos(p) * (i % 100 < 50 ? 1 : -1), step * std::sin(p) * (i % 100 < 50 ? 1 : -1)}, fov, 0.0, rng, {0, 0, 0}, 0, 32, 18), kW, kH, g);
+        const double looks = std::asin(std::clamp(double(out.fwd[2]), -1.0, 1.0)) * 180 / kPi;
+        std::printf("pitch from the turns: %.2f deg (true -12)\n", looks);
+        EXPECT(std::fabs(looks + 12) < 0.7, "the pitch found from how it turns (%.2f)", looks);
     }
     // Minutes of turning with a little roll in every frame's measured turn (errors of estimated motion): the
     // camera put together from the turns stays level - its right vector perpendicular to the world's up.

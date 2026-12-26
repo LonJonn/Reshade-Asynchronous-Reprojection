@@ -128,18 +128,21 @@ inline double wrapped(double a) {
 
 // Radians of camera turn per mouse count, one axis, from what the game itself did: each frame's turn of its aim against the
 // counts it read. The median of the last kKeep frames that moved; three in a row that agree with each other and not with it are
-// taken at once (the sensitivity changes with the zoom).
+// taken at once (a sensitivity changed). X-Ray turns in proportion to the field of view: what is measured is the turn per count and radian of
+// it, so a zoom, on its way too, is right at once (E097: 63.1 and 75 degrees, gains 0.841 of each other as they are).
 // following(): the game is turning with the mouse - not an inventory's cursor or a cutscene: off after two moving frames in a
 // row that did not turn as measured, on again at the first that does.
 class Gain {
 public:
     static constexpr int kKeep = 9, kNeed = 4;
     static constexpr long kCounts = 3;  // (fewer counts: too coarse to measure by)
+    void zoom(double fov) { if (fov > 0.01 && fov < 3.0) fov_ = fov; }  // (radians, before the frame's add)
     void add(long counts, double angle) {
         if (std::labs(counts) < kCounts) return;
+        angle /= fov_;
         const bool moved = std::fabs(angle) > 1e-6;
         if (known()) {
-            const double expected = gain() * counts;
+            const double expected = base() * counts;
             misses_ = moved && std::fabs(angle - expected) <= 0.5 * std::fabs(expected) ? 0 : misses_ + 1;
         }
         if (!moved) return;
@@ -149,7 +152,7 @@ public:
         const double mean = (last_[0] + last_[1] + last_[2]) / 3.0;
         for (const double r : last_)
             if (std::fabs(r - mean) > 0.1 * std::fabs(mean)) return;
-        if (std::fabs(mean - gain()) <= 0.2 * std::fabs(gain())) return;
+        if (std::fabs(mean - base()) <= 0.2 * std::fabs(base())) return;
         for (int i = 0; i < kNeed; ++i) ratio_[i] = mean;
         next_ = kNeed;
         misses_ = 0;
@@ -157,7 +160,10 @@ public:
     bool known() const { return next_ >= kNeed; }
     bool following() const { return known() && misses_ < 2; }
     float told() const { return following() ? float(gain()) : 0.0f; }  // CameraUpdate::turn_per_count (0: not known now)
-    double gain() const {
+    double gain() const { return base() * fov_; }
+
+private:
+    double base() const {
         if (!known()) return 0.0;
         double sorted[kKeep];
         const int n = next_ < kKeep ? next_ : kKeep;
@@ -165,8 +171,7 @@ public:
         std::sort(sorted, sorted + n);
         return n % 2 ? sorted[n / 2] : 0.5 * (sorted[n / 2 - 1] + sorted[n / 2]);
     }
-
-private:
+    double fov_ = 1.0;
     double ratio_[kKeep] = {}, last_[3] = {};
     int next_ = 0, misses_ = 0;
 };

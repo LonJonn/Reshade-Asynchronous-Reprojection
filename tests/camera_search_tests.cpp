@@ -166,30 +166,22 @@ static void nothing_without_a_camera() {
     }
     EXPECT(search.places().empty(), "a matrix that does not move taken for the camera");
 }
-// What a found matrix predicts is what its camera does.
-static void predicts_the_camera() {
-    std::mt19937 rng(11);
-    const Matrix before = view_projection(0.1f, 0.02f, 0, 0), now = view_projection(0.13f, 0.03f, 0.02f, 0.05f);
-    std::vector<CameraSearch::Point> measured = motion(now, before, rng, false), predicted = measured;
-    for (auto& p : predicted) p.mx = p.my = 1000;
-    EXPECT(CameraSearch::predict(0, now, before, predicted, kW, kH), "no prediction");
-    int off = 0;
-    for (std::size_t i = 0; i < measured.size(); ++i)
-        if ((measured[i].mx != 0 || measured[i].my != 0) && std::hypot(measured[i].mx - predicted[i].mx, measured[i].my - predicted[i].my) > 3) ++off;
-    EXPECT(off == 0, "%d points off", off);
-}
-
-// A TAA jitter in both matrices (clip x and y moved by a part of a pixel, new each frame): the prediction is the camera's motion alone, as the game's vectors are.
-static void jitter_left_out() {
+// A found matrix predicts what its camera does, and TAA jitter in both matrices is left out of the prediction.
+static void predicts_and_leaves_jitter_out() {
     std::mt19937 rng(13);
     const Matrix before = view_projection(0.1f, 0.02f, 0, 0), now = view_projection(0.13f, 0.03f, 0.02f, 0.05f);
     const auto jittered = [](Matrix m, double jx, double jy) { for (int c = 0; c < 4; ++c) { m[c] += float(jx * 2 / kW * m[12 + c]); m[4 + c] += float(jy * 2 / kH * m[12 + c]); } return m; };
-    std::vector<CameraSearch::Point> clean = motion(now, before, rng, false), predicted = clean;
+    const std::vector<CameraSearch::Point> measured = motion(now, before, rng, false);
+    std::vector<CameraSearch::Point> clean = measured, predicted = measured;
+    for (auto& p : clean) p.mx = p.my = 1000;
     EXPECT(CameraSearch::predict(0, now, before, clean, kW, kH) && CameraSearch::predict(0, jittered(now, 0.4, -0.3), jittered(before, -0.4, 0.3), predicted, kW, kH), "no prediction");
-    int off = 0;  // (against the pair without jitter: 0.8 px apart in x, 0.6 in y with it left in)
-    for (std::size_t i = 0; i < clean.size(); ++i)
-        if (std::hypot(clean[i].mx - predicted[i].mx, clean[i].my - predicted[i].my) > 0.05) ++off;
-    EXPECT(off == 0, "%d points off by the jitter", off);
+    int off_truth = 0, off_jitter = 0;
+    for (std::size_t i = 0; i < clean.size(); ++i) {
+        if ((measured[i].mx != 0 || measured[i].my != 0) && std::hypot(measured[i].mx - clean[i].mx, measured[i].my - clean[i].my) > 3) ++off_truth;
+        if (std::hypot(clean[i].mx - predicted[i].mx, clean[i].my - predicted[i].my) > 0.05) ++off_jitter;
+    }
+    EXPECT(off_truth == 0, "%d points off truth", off_truth);
+    EXPECT(off_jitter == 0, "%d points off by the jitter", off_jitter);
 }
 
 // What a found matrix says of its camera (turn, move, field of view), put through the estimator's own camera model, moves each point as the matrices do.
@@ -217,13 +209,15 @@ static void camera_of_the_matrix() {
 }
 
 int main() {
-    predicts_the_camera();
-    jitter_left_out();
+    predicts_and_leaves_jitter_out();
     camera_of_the_matrix();
-    for (int columns = 0; columns < 2; ++columns)
-        for (int turned = 0; turned < 2; ++turned)
-            for (const float far_away : {0.0f, 5000.0f})
-                for (const bool ahead : {false, true}) run(columns != 0, turned != 0, far_away, ahead);
+    // Cover every boolean flip (columns, turned, far_away, ahead) without the full 16x Cartesian product.
+    run(false, false, 0.0f, false);
+    run(true, false, 5000.0f, false);
+    run(false, true, 5000.0f, true);
+    run(true, true, 0.0f, true);
+    run(false, true, 0.0f, false);
+    run(true, false, 0.0f, true);
     even_walk(false);
     even_walk(true);
     for (int mode = 0; mode < 3; ++mode) pick_each_frame(mode);

@@ -22,6 +22,7 @@
 #include "shared/fill_rule.hpp"
 #include "shared/game_input.hpp"
 #include "shared/input_feed.hpp"
+#include "build_id.hpp"  // (written by the build: cmake/build_id.cmake)
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -110,13 +111,11 @@ struct Panel {
     void adapter_tab();
     void adapter_details();
     void advanced();
-    void warp_tuning();
-    void attached_tuning();
-    void hud_tuning();
-    void camera_model();
-    void frame_pacing();
-    void debug_views();
-    void feature_test();
+    void recording();
+    void detection();
+    void hud_status();
+    void timing();
+    void input_status();
     void upscaler_diagnostics();
 };
 
@@ -172,8 +171,8 @@ void Panel::draw() {
 void Panel::header() {
     ImGui::TextUnformatted("FrameWarp");
     ImGui::SameLine();
-    ImGui::TextDisabled(FW_VERSION);
-    hint("Based on XPAR (xPoiler's Asynchronous Reprojection).");
+    ImGui::TextDisabled("%s", fw::build_name());
+    hint("The version, the newest change in it and its commit. Based on XPAR (xPoiler's Asynchronous Reprojection).");
     ImGui::SameLine();
     const bool working = alive && s.enabled && !s.show_original && p.latewarp == 2 && p.memory_guard < 3 && p.frame_generation != 1;
     if (working) ImGui::TextColored(kGood, "Working");
@@ -284,13 +283,15 @@ void Panel::overview() {
     else if (p.latewarp == 2) ImGui::TextUnformatted("NVIDIA warp: ready");
     else ImGui::TextUnformatted(p.latewarp == 1 ? "NVIDIA warp: not available" : "NVIDIA warp: starting");
     if (!adapter.name) ImGui::TextUnformatted(adapter.match ? "Game adapter: switched off" : "Game adapter: none for this game");
+    else if (!adapter.enabled) ImGui::Text("Game adapter: %s, switched off", adapter.name);
     else ImGui::Text("Game adapter: %s, %s", adapter.name, fw::adapters::health_name(adapter.health));
     if (fw::reshade_feed_status()[0]) ImGui::TextWrapped("%s", fw::reshade_feed_status());
     // (the upscaler's path: where the camera comes from - the feed says it in its own status above)
     else if (alive && g_producer && g_producer->game_depth_seen() && sh.game_camera_check != 1) {
         if (g_producer->upscaler_camera_estimated()) {
             const LONG share = sh.camera_share;
-            if (share > 0) ImGui::TextWrapped("Depth and motion vectors from the game's upscaler. Camera found in the game (used on %ld%% of frames).", share);
+            if (fw::direct_camera::in_use(sh)) ImGui::TextWrapped("Depth and motion vectors from the game's upscaler. Camera from the game.");
+            else if (share > 0) ImGui::TextWrapped("Depth and motion vectors from the game's upscaler. Camera found in the game (used on %ld%% of frames).", share);
             else ImGui::TextWrapped("Depth and motion vectors from the game's upscaler. Camera estimated.");
         } else {
             ImGui::TextWrapped("Camera, depth and motion vectors handed over by the game.");
@@ -319,11 +320,6 @@ constexpr LatencyMode kLatencyModes[] = {
     {5, "Newest", "Fastest response. More artifacts at the screen edge."},
     {6, "Balanced", "Fast response, cleaner edges in quick turns. The default."},
     {7, "Neutral", "No latency added or removed."},
-    {3, "Auto (1/2 game frame, 1/4 without HUD layers, 1 without DLSS/FSR)", ""},
-    {1, "1 game frame behind", ""},
-    {2, "1/2 game frame behind", ""},
-    {4, "1/4 game frame behind", ""},
-    {0, "Manual", ""},
 };
 
 void Panel::feel() {
@@ -332,25 +328,15 @@ void Panel::feel() {
         "Your mouse or stick input up to this moment, always. A fast turn uncovers more at the screen's edge and widens what the warp has "
         "to bend beside the character or weapon.",
         "Your input up to this moment whenever that shows nothing the game has not rendered, down to one game frame back during fast "
-        "turns, so the screen's edges stay clean.",
+        "turns, so the screen's edges stay clean. With the predictive view on: a steady, short time behind your input.",
         "The turn exactly as old as the game's own frames are when they are done, while turning and while the frame time swings. Fast turns "
         "uncover more at the screen's edge."};
-    bool shown = false;
     for (int i = 0; i < 3; ++i) {
         const bool now = s.auto_prediction == kLatencyModes[i].value;
-        shown |= now;
         if (ImGui::RadioButton(kLatencyModes[i].name, now)) s.auto_prediction = kLatencyModes[i].value;
         hint(kDetails[i]);
         note(kLatencyModes[i].what);
     }
-    if (s.auto_prediction == 6 && s.predict_camera == fw::kCameraPredict) {
-        bool steady = s.steady_balanced != 0;
-        if (ImGui::Checkbox("Steadier Balanced", &steady)) s.steady_balanced = steady ? 1 : 0;
-        hint("For games whose view FrameWarp turns ahead. On: the turn stays a steady, shorter time behind your mouse, so it is more even and "
-             "passes its end less when you stop. A fast turn uncovers a little more at the screen's edge, less than in Neutral. Off: clean "
-             "edges first. Remembered per game.");
-    }
-    if (!shown) note("Another latency mode is chosen in Advanced, under Warp tuning.");
     if (alive && p.lat_age_ms > 0.0f) ImGui::TextDisabled("Camera age on screen: %.1f ms", p.lat_age_ms);
     ImGui::Spacing();
     bool cap = s.frame_cap != 0;
@@ -403,10 +389,10 @@ void Panel::picture() {
     ImGui::SeparatorText("HUD");
     {
         // Where the HUD is taken from, as one choice. It sets the three switches
-        // listed under HUD detection in Advanced - KeepHudStill (use_ui_tags), GameHudLayers, HudLearn - each remembered per
+        // of ReShade.ini - KeepHudStill (use_ui_tags), GameHudLayers, HudLearn - each remembered per
         // game as before; a mix none of the choices makes shows as "Custom" and is left alone until one is picked.
         static const char* const kHudFrom[] = {"Automatic (default)", "The game's own HUD layer", "Learned HUD point", "Detected",
-                                               "Custom (set in Advanced)"};
+                                               "Custom (set in ReShade.ini)"};
         struct HudFrom { bool tags, layers, learn; };
         static constexpr HudFrom kHudFromFlags[] = {{true, true, true}, {true, true, false}, {false, false, true}, {false, false, false}};
         int hud_from = 4;
@@ -427,7 +413,7 @@ void Panel::picture() {
         static const char* const kInUse[] = {"", "the game's HUD layers", "the game's picture without its HUD", "the game's own HUD layer",
                                              "the upscaler's output", "the upscaler's output, checked against the camera's motion",
                                              "learned from the camera's motion", "the learned HUD point"};
-        if (!hud_kept) note("The HUD is not kept still (\"Keep still\" in Advanced).");
+        if (!hud_kept && !(alive && p.hud_source == 1)) note("The HUD is not kept still (\"Keep the HUD still\" in Advanced).");
         else if (alive && p.hud_source > 0 && p.hud_source < 8) note((std::string("In use: ") + kInUse[p.hud_source] + ".").c_str());
         if (ImGui::Button("Find the HUD again")) {
             if (s.hud_learn) ++s.hud_relearn;
@@ -465,13 +451,6 @@ void Panel::picture() {
         if (fill && alive) note(p.fill_state == fw::FillRule::kOn ? "In use." : (std::string("Not in use now: ") + fw::FillRule::text(p.fill_state) + ".").c_str());
     }
 
-    if (s.viewmodel_mask) {
-        bool carry = s.carry_objects != 0;
-        if (ImGui::Checkbox("Move people and vehicles at every refresh (trial)", &carry)) s.carry_objects = carry;
-        hint("The view turns at the display's rate, but what moves in the scene by itself steps at the game's. On: it is moved on between the "
-             "game's frames by its own motion. A sudden stop or turn shows a little past where it was for one game frame.");
-    }
-
     ImGui::SeparatorText("Display");
     {
         bool on = s.reshade_on_output != 0;
@@ -504,7 +483,7 @@ void Panel::picture() {
     }
 }
 
-// The adapter's parts with a switch of their own ([FrameWarp] Adapter<Name>), read when the game starts.
+// The adapter's parts with a switch of their own ([FrameWarp] Adapter<Name>).
 struct AdapterPart { fw::adapters::Capability cap; const char* name; const char* off; };
 constexpr AdapterPart kAdapterParts[] = {
     {fw::adapters::kCapDirectCamera, "Camera from the engine", "Off: the camera is estimated."},
@@ -542,12 +521,16 @@ void Panel::adapter_tab() {
     static const std::string started_with = config("Adapter");
     ImGui::SeparatorText(name);
     bool use = config("Adapter") != "off";
-    if (ImGui::Checkbox("Use this adapter", &use))
+    if (ImGui::Checkbox("Use this adapter", &use)) {
         reshade::set_config_value(nullptr, "FrameWarp", "Adapter",
                                   !use ? "off" : started_with.empty() || started_with == "off" ? "auto" : started_with.c_str());
+        s.adapter_off = fw::adapters::host::switched_off();
+    }
     ImGui::Indent(ImGui::GetFrameHeight());
-    if (use != (adapter.name != nullptr)) {
-        ImGui::TextColored(kWarn, use ? "On after the game is restarted." : "Off after the game is restarted.");
+    if (use && !adapter.name) {
+        ImGui::TextColored(kWarn, "On after the game is restarted.");
+    } else if (!use && adapter.name) {
+        ImGui::TextColored(kWarn, "Switched off. Close the menu and look around for some seconds: FrameWarp has to find things by itself first.");
     } else if (use) {
         using fw::adapters::Health;
         if (adapter.health == Health::kHealthy) ImGui::TextColored(kGood, "Working.");
@@ -555,10 +538,9 @@ void Panel::adapter_tab() {
         else ImGui::TextDisabled("Checking the game (start playing).");
     }
     ImGui::Unindent(ImGui::GetFrameHeight());
-    note("Off: FrameWarp treats this game like any other.");
-    if (!adapter.name) { learned_timing(); return; }
+    note("Off: FrameWarp treats this game like any other. Switches at once, unless it was off when the game started.");
+    if (!adapter.name || !use) { learned_timing(); return; }
 
-    ImGui::BeginDisabled(!use);
     if (adapter.offered & fw::adapters::kCapInputFeed) {
         ImGui::SeparatorText("Predictive view");
         // (input_feed.hpp; its auto look ahead is what the latency mode in use shows)
@@ -594,16 +576,28 @@ void Panel::adapter_tab() {
         }
     }
 
+    if (adapter.offered & fw::adapters::kCapFirstPerson) {
+        ImGui::SeparatorText("People and vehicles");
+        bool carry = s.carry_objects != 0;
+        if (ImGui::Checkbox("Move people and vehicles at every refresh (trial)", &carry)) s.carry_objects = carry;
+        hint("The view turns at the display's rate, but what moves in the scene by itself steps at the game's. On: it is moved on between the "
+             "game's frames by its own motion. A sudden stop or turn shows a little past where it was for one game frame. Remembered per game.");
+        if (carry && alive) note(p.objects_state == fw::kObjectsOn ? "In use." : (std::string("Not in use now: ") + fw::objects_text(p.objects_state) + ".").c_str());
+    }
+
     ImGui::SeparatorText("What the adapter provides");
-    note("These switches apply after the game is restarted.");
+    note("These switch at once. One that was off when the game started comes on after a restart.");
     for (const auto& part : kAdapterParts) {
         if (!(adapter.offered & part.cap)) continue;
         bool on = part_on(part.cap);
-        const bool running = (adapter.enabled & part.cap) != 0;
-        if (ImGui::Checkbox(part.name, &on)) reshade::set_config_value(nullptr, "FrameWarp", part_key(part.cap).c_str(), on ? "1" : "0");
+        const bool running = (adapter.started & part.cap) != 0;
+        if (ImGui::Checkbox(part.name, &on)) {
+            reshade::set_config_value(nullptr, "FrameWarp", part_key(part.cap).c_str(), on ? "1" : "0");
+            s.adapter_off = fw::adapters::host::switched_off();
+        }
         std::string text;
-        if (on != running) text = on ? "On after a restart." : "Off after a restart.";
-        else if (!running) text = "Not in use.";
+        if (!running) text = on ? "On after a restart." : "Not in use.";
+        else if (!on) text = "Switched off.";
         else {
             // (in use now, or why not)
             const char* why = nullptr;
@@ -623,11 +617,10 @@ void Panel::adapter_tab() {
             }
             text = why ? std::string("Not in use now: ") + why + "." : rate;
         }
-        if (running && part.cap == fw::adapters::kCapFirstPerson && fw::viewmodel_cover12::stats().by_depth)
+        if (running && on && part.cap == fw::adapters::kCapFirstPerson && fw::viewmodel_cover12::stats().by_depth)
             text += " In this game the outline goes by distance: not exact at its edges, and off while something else is as near as the weapon.";
         note((text + " " + part.off).c_str());
     }
-    ImGui::EndDisabled();
 
     ImGui::Spacing();
     if (ImGui::Button("Reset adapter settings")) {
@@ -637,9 +630,11 @@ void Panel::adapter_tab() {
         s.predict_strength = d.predict_strength;
         s.predict_horizon_ms = d.predict_horizon_ms;
         s.exact_frame_time = d.exact_frame_time;
+        s.carry_objects = d.carry_objects;
         fw::adapters::host::reset_switches();
+        s.adapter_off = fw::adapters::host::switched_off();
     }
-    hint("Predictive view, its strength and look ahead, and the switches above back to their defaults.");
+    hint("Predictive view, its strength and look ahead, people and vehicles, and the switches above back to their defaults.");
     if (ImGui::TreeNode("Adapter details (for troubleshooting)")) { adapter_details(); ImGui::TreePop(); }
 }
 
@@ -689,81 +684,51 @@ void Panel::adapter_details() {
 
 void Panel::advanced() {
     ImGui::TextDisabled("You should not need these. For testing and troubleshooting.");
-    if (ImGui::CollapsingHeader("Warp tuning")) warp_tuning();
-    if (ImGui::CollapsingHeader("Weapon and character detection")) attached_tuning();
-    if (ImGui::CollapsingHeader("HUD detection")) hud_tuning();
-    if (ImGui::CollapsingHeader("Camera model and input")) camera_model();
-    if (ImGui::CollapsingHeader("Frame pacing and GPU priority")) frame_pacing();
-    if (ImGui::CollapsingHeader("Debug views and recording")) debug_views();
-    if (ImGui::CollapsingHeader("Feature test")) feature_test();
-    upscaler_diagnostics();
+    if (ImGui::CollapsingHeader("Recording", ImGuiTreeNodeFlags_DefaultOpen)) recording();
+    if (ImGui::CollapsingHeader("Detection")) detection();
+    if (ImGui::CollapsingHeader("Timing and input")) timing();
+    if (ImGui::CollapsingHeader("Upscaler readout")) upscaler_diagnostics();
 }
 
-void Panel::warp_tuning() {
-    {
-        const char* current = "?";
-        for (const auto& m : kLatencyModes) if (m.value == s.auto_prediction) current = m.name;
-        if (ImGui::BeginCombo("Latency mode (all)", current)) {
-            for (const auto& m : kLatencyModes)
-                if (ImGui::Selectable(m.name, m.value == s.auto_prediction)) s.auto_prediction = m.value;
-            ImGui::EndCombo();
-        }
-        hint("How far behind the newest camera the view is shown. Feel has the three to choose from; the others show it a fixed part of the "
-             "game's frame behind (smoothest), or as set by hand below.");
-    }
-    const bool auto_latency = s.auto_prediction != 0;
-    if (auto_latency) ImGui::TextDisabled("Now %.1f ms (game frame %.1f ms)", p.effective_prediction_ms, p.frame_interval_ms);
-    ImGui::BeginDisabled(auto_latency);
-    ImGui::SliderFloat("Latency <-> smoothness (ms)", &s.prediction_ms, -40.0f, 30.0f, "%.0f");
+// How the HUD, the weapon and the character are found where neither the game nor its adapter tells them.
+void Panel::detection() {
+    // (the game hands its HUD over - HUD-less picture + UI layer: the presenter builds no HUD mask, see hud_source)
+    const bool hud_from_game = alive && p.hud_source == 1;
+    ImGui::SeparatorText("HUD");
+    bool hud_kept = s.no_warp_mask != 0;
+    ImGui::BeginDisabled(hud_from_game);
+    if (ImGui::Checkbox("Keep the HUD still", &hud_kept)) s.no_warp_mask = hud_kept;
     ImGui::EndDisabled();
-    hint("Negative: smoother, adds that much delay | positive: predicts further ahead.", auto_latency ? "the latency mode is not Manual" : nullptr);
+    hint("Off: a HUD that has to be detected turns with the picture.", hud_from_game ? "the game hands its HUD over, which always stays still" : nullptr);
     {
-        const char* const why = s.auto_prediction != 5 ? "only the latency mode Newest reads it" : nullptr;
+        const char* const why = !hud_kept ? "\"Keep the HUD still\" is off" : hud_from_game ? "the game hands its HUD over - nothing to find" : nullptr;
+        static const char* const kHudFind[] = {"Learned from camera motion", "From the upscaler output (DLSS or FSR)",
+                                               "Upscaler output + camera motion check (default)"};
+        int find = s.hud_from_scene > 2 ? 2 : int(s.hud_from_scene);
         ImGui::BeginDisabled(why != nullptr);
-        bool unlimited = s.edge_unlimited != 0;
-        if (ImGui::Checkbox("No edge limit", &unlimited)) s.edge_unlimited = unlimited;
-        hint("On (default): always your mouse or stick input up to this moment, however much a fast turn uncovers at the screen's edge. "
-             "Off: held back as far as the limit below needs.", why);
-        ImGui::BeginDisabled(unlimited);
-        ImGui::SliderFloat("Extra uncovered edge (% of width)", &s.edge_limit_pct, 0.0f, 25.0f, "%.1f");
+        if (ImGui::Combo("Find the HUD", &find, kHudFind, 3)) {
+            s.hud_from_scene = find;
+            reshade::set_config_value(nullptr, "FrameWarp", "HudFromDlssOutput", find);
+        }
         ImGui::EndDisabled();
-        ImGui::EndDisabled();
-        hint("How much more of the screen's edge a fast turn may uncover than with the latency mode Auto. 0: no more than Auto - the camera "
-             "as of now whenever that adds no edge, held back during fast turns.", why);
+        hint(find == 0 ? "Learns what stays put while the camera moves; the only choice without an upscaler output."
+             : find == 1 ? "Sharper and instant, but in some games it may keep parts of the scenery still; check with the mask view."
+                         : "From the upscaler output, minus what is seen moving with the world when the camera turns; check with the mask view.",
+             why);
     }
-    ImGui::SliderFloat("Rotation extrapolation", &s.rotation_extrapolation, 0.0f, 1.0f);
-    ImGui::SliderFloat("Max extrapolation (ms)", &s.max_horizon_ms, 0.0f, 200.0f, "%.0f");
-    bool even = s.even_pacing != 0;
-    {
-    if (ImGui::Checkbox("Even pacing (controller)", &even)) s.even_pacing = even;
-    hint("While the right stick turns the camera, the turn shown follows the stick, matched to the game's camera over its "
-         "last frames, instead of when each game frame arrived: even at any frame rate, also in games whose frames carry "
-         "uneven game time (fixed simulation steps). Off: the turn between game frames, as they came. The mouse is "
-         "unaffected either way.");
-    }
-}
+    hud_status();
 
-void Panel::attached_tuning() {
+    ImGui::SeparatorText("Weapon and character");
     const bool attached = s.keep_attached != 0;
     const bool sharing = attached && s.follow_share != 0;
-    const char* const why_character = !attached ? "\"Keep still\" leaves out the character/weapon" : nullptr;
+    const char* const why_character = !attached ? "\"Keep still while turning\" in Picture is off"
+                                    : hud_from_game && s.viewmodel_mask && p.viewmodel_state == 1 ? "the game adapter gives the exact outline"
+                                    : hud_from_game && !s.viewmodel_mask && !s.hands_by_motion ? "the weapon is not looked for in this game (Picture)" : nullptr;
     const char* const why_shared = sharing ? "\"Character/weapon by how much it follows the turn\" is on - each spot moves by its share instead" : nullptr;
     auto first = [](std::initializer_list<const char*> whys) -> const char* {
         for (const char* w : whys) if (w) return w;
         return nullptr;
     };
-    // What is kept unwarped: the HUD (detected in games without HUD layers) and what moves with the
-    // camera (third-person character, first-person weapon).
-    static const char* const kKeepStill[] = {"HUD + character/weapon (default)", "HUD only", "Character/weapon only", "Off"};
-    int keep = s.no_warp_mask ? (s.keep_attached ? 0 : 1) : (s.keep_attached ? 2 : 3);
-    {
-        if (ImGui::Combo("Keep still", &keep, kKeepStill, 4)) {
-            s.no_warp_mask = keep == 0 || keep == 1;
-            s.keep_attached = keep == 0 || keep == 2;
-        }
-        hint("What moves with the camera (third-person character, first-person weapon) is not warped and moves at the game's "
-             "frame rate; the HUD is detected in games without HUD layers.");
-    }
     {
         // (both rules mark what the analysis finds attached to the camera - cs_analyze - which the share reads too: cs_share_up)
         bool near_rule = s.near_camera_rule != 0;
@@ -830,87 +795,54 @@ void Panel::attached_tuning() {
     }
 }
 
-void Panel::hud_tuning() {
+// (where the HUD comes from now)
+void Panel::hud_status() {
     const bool hud_kept = s.no_warp_mask != 0;
-    // (the game hands its HUD over - HUD-less picture + UI layer: the presenter builds no HUD mask, see hud_source)
-    const bool hud_from_game = alive && p.hud_source == 1;
-    const char* const why_hud = !hud_kept ? "\"Keep still\" leaves out the HUD"
-                              : hud_from_game ? "the game hands its HUD over (HUD-less picture + UI layer) - nothing to find" : nullptr;
-    bool ui = s.use_ui_tags != 0;
-    if (ImGui::Checkbox("Keep HUD still (HUD-less + UI tags)", &ui)) s.use_ui_tags = ui;
-    {
-            static const char* const kHudFind[] = {"Learned from camera motion", "From the upscaler output (DLSS or FSR)",
-                                                   "Upscaler output + camera motion check (default)"};
-            int find = s.hud_from_scene > 2 ? 2 : int(s.hud_from_scene);
-            {
-                ImGui::BeginDisabled(why_hud != nullptr);
-                if (ImGui::Combo("Find the HUD", &find, kHudFind, 3)) {
-                    s.hud_from_scene = find;
-                    static const char* const kValues[] = {"0", "1", "2"};
-                    reshade::set_config_value(nullptr, "FrameWarp", "HudFromDlssOutput", kValues[find]);
-                }
-                ImGui::EndDisabled();
-                hint(find == 0 ? "Learns what stays put while the camera moves; the only choice without an upscaler output."
-                     : find == 1 ? "Sharper and instant, but in some games it may keep parts of the scenery still; check with the mask view."
-                                 : "From the upscaler output, minus what is seen moving with the world when the camera turns; check with the mask view.",
-                     why_hud);
-            }
-            // (the game's HUD layer and HUD learning are the add-on's: what they give is used with the HUD kept still or not -
-            // the HUD-less picture is warped and the HUD laid over it - so never greyed)
-            bool layers = s.game_hud_layers != 0;
-            if (ImGui::Checkbox("Use the game's own HUD layer when found", &layers)) s.game_hud_layers = layers;
-            
-                hint("Where the game draws its HUD into a layer of its own, or onto its final picture after a step FrameWarp can catch, the HUD "
-                     "is taken from there: exact, nothing to detect. Off: the HUD is always detected (as chosen above) - for a game "
-                     "where the wrong layer is taken. Works with Direct3D 11, Direct3D 12 and Vulkan. Remembered per game.");
-            bool learn = s.hud_learn != 0;
-            if (ImGui::Checkbox("Learn where the game draws its HUD (where nothing above gives it)", &learn)) s.hud_learn = learn;
-            if (s.hud_learn && g_producer && g_producer->shared()) {
-                const auto& lh = g_producer->shared()->hooks;
-                if (g_producer->game_gives_hud())  // (see hud_learn::on_present: nothing tried or copied meanwhile)
-                    ImGui::TextDisabled("HUD learning: paused - the game gives its HUD itself%s", lh.learn_locked ? " (a learned point kept)" : "");
-                else if (lh.learn_locked)
-                    ImGui::TextDisabled("HUD learning: learned (%08x), the HUD taken from there on %u frames", lh.learn_locked, lh.learn_used);
-                else
-                    ImGui::TextDisabled("HUD learning: learning - %u candidates, trying %08x, %u copies taken", lh.learn_candidates, lh.learn_active,
-                                        lh.learn_probes);
-                ImGui::SameLine();
-                if (ImGui::SmallButton("Relearn")) ++s.hud_relearn;
-            } else if (fw::hud_learn::saved_point()) {
-                // (learning off: nothing learned is in use, the saved point waits for learning to be on again - Relearn forgets it)
-                ImGui::TextDisabled("HUD learning: off - a learned point is saved for when it is on");
-                ImGui::SameLine();
-                if (ImGui::SmallButton("Relearn")) fw::hud_learn::forget_saved();
-                hint("Forgets the saved point: the HUD point is learned again once HUD learning is on.");
-            }
-            // Where the HUD comes from right now, and the game's own HUD layer if XPAR found one.
-            if (hud_kept && g_producer && g_producer->shared()) {
-                const auto& ps = g_producer->shared()->presenter;
-                const auto& hs = g_producer->shared()->hooks;
-                if (!s.game_hud_layers)
-                    ImGui::TextDisabled("Game's HUD layer: not used (the HUD is detected)");
-                // (a game may use both: Hi-Fi Rush has a layer in its splash screens, draws its HUD straight onto the
-                // picture in game - each shown)
-                if (s.game_hud_layers && hs.ui_layer_w && ps.layer_trust == 2)
-                    ImGui::TextDisabled("Game's HUD layer: a layer was found, but it is not drawn over the finished picture - not a HUD: the HUD is detected");
-                else if (s.game_hud_layers && hs.ui_layer_w)
-                    ImGui::TextDisabled("Game's HUD layer: found (%ux%u, format %u), taken on %u frames, %u handed over%s%s", hs.ui_layer_w, hs.ui_layer_h,
-                                        hs.ui_layer_format, hs.ui_layer_taken, hs.ui_layer_handed,
-                                        ps.layer_trust == 1 ? " - checked: it is the HUD" : " - being checked",
-                                        hs.ui_layer_pass == 2 ? " - its pass failed" : "");
-                if (s.game_hud_layers && hs.hudless_copies)
-                    ImGui::TextDisabled("Game's HUD drawn straight into its picture: HUD-less copies taken on %u frames, %u handed over%s",
-                                        hs.hudless_copies, hs.hudless_handed, ps.hud_source == 2 ? " - in use" : "");
-                if (!s.game_hud_layers || hs.ui_layer_w || hs.hudless_copies) {
-                } else if (ps.hud_source == 1 || ps.hud_source == 2)
-                    ImGui::TextDisabled("Game's HUD layer: not needed (the game hands its HUD over itself)");
-                else
-                    ImGui::TextDisabled("Game's HUD layer: not found (the HUD is detected)");
-            }
-        }
+    if (s.hud_learn && g_producer && g_producer->shared()) {
+        const auto& lh = g_producer->shared()->hooks;
+        if (g_producer->game_gives_hud())  // (see hud_learn::on_present: nothing tried or copied meanwhile)
+            ImGui::TextDisabled("HUD learning: paused - the game gives its HUD itself%s", lh.learn_locked ? " (a learned point kept)" : "");
+        else if (lh.learn_locked)
+            ImGui::TextDisabled("HUD learning: learned (%08x), the HUD taken from there on %u frames", lh.learn_locked, lh.learn_used);
+        else
+            ImGui::TextDisabled("HUD learning: learning - %u candidates, trying %08x, %u copies taken", lh.learn_candidates, lh.learn_active,
+                                lh.learn_probes);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Relearn")) ++s.hud_relearn;
+    } else if (fw::hud_learn::saved_point()) {
+        // (learning off: nothing learned is in use, the saved point waits for learning to be on again - Relearn forgets it)
+        ImGui::TextDisabled("HUD learning: off - a learned point is saved for when it is on");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Relearn")) fw::hud_learn::forget_saved();
+        hint("Forgets the saved point: the HUD point is learned again once HUD learning is on.");
+    }
+    // Where the HUD comes from right now, and the game's own HUD layer if XPAR found one.
+    if (hud_kept && g_producer && g_producer->shared()) {
+        const auto& ps = g_producer->shared()->presenter;
+        const auto& hs = g_producer->shared()->hooks;
+        if (!s.game_hud_layers)
+            ImGui::TextDisabled("Game's HUD layer: not used (the HUD is detected)");
+        // (a game may use both: Hi-Fi Rush has a layer in its splash screens, draws its HUD straight onto the
+        // picture in game - each shown)
+        if (s.game_hud_layers && hs.ui_layer_w && ps.layer_trust == 2)
+            ImGui::TextDisabled("Game's HUD layer: a layer was found, but it is not drawn over the finished picture - not a HUD: the HUD is detected");
+        else if (s.game_hud_layers && hs.ui_layer_w)
+            ImGui::TextDisabled("Game's HUD layer: found (%ux%u, format %u), taken on %u frames, %u handed over%s%s", hs.ui_layer_w, hs.ui_layer_h,
+                                hs.ui_layer_format, hs.ui_layer_taken, hs.ui_layer_handed,
+                                ps.layer_trust == 1 ? " - checked: it is the HUD" : " - being checked",
+                                hs.ui_layer_pass == 2 ? " - its pass failed" : "");
+        if (s.game_hud_layers && hs.hudless_copies)
+            ImGui::TextDisabled("Game's HUD drawn straight into its picture: HUD-less copies taken on %u frames, %u handed over%s",
+                                hs.hudless_copies, hs.hudless_handed, ps.hud_source == 2 ? " - in use" : "");
+        if (!s.game_hud_layers || hs.ui_layer_w || hs.hudless_copies) {
+        } else if (ps.hud_source == 1 || ps.hud_source == 2)
+            ImGui::TextDisabled("Game's HUD layer: not needed (the game hands its HUD over itself)");
+        else
+            ImGui::TextDisabled("Game's HUD layer: not found (the HUD is detected)");
+    }
 }
 
-void Panel::camera_model() {
+void Panel::input_status() {
     ImGui::Text("Camera model  yaw: %s gain %.3g mrad/count, smoothing %.0f ms, quality %.2f",
                 p.calibrated_x ? "fitted" : "learning", p.gain_x * 1000.0f, p.tau_x_ms, p.fit_quality_x);
     ImGui::Text("            pitch: %s gain %.3g mrad/count, smoothing %.0f ms, quality %.2f",
@@ -952,18 +884,10 @@ void Panel::camera_model() {
     else
         ImGui::Text("Controller: yaw %.2f rad/s (curve %.0f), pitch %.2f rad/s (curve %.0f) at full stick%s", p.stick_gain_x, p.stick_power_x,
                     p.stick_gain_y, p.stick_power_y, s.use_controller ? "" : " (learned, not applied: option off)");
-    if (ImGui::Button("Reset camera model")) ++s.reset_calibration;
-    bool manual = s.manual_gain != 0;
-    if (ImGui::Checkbox("Manual mouse gain", &manual)) s.manual_gain = manual;
-    if (manual) {
-        float gx = s.manual_gain_x * 1000.0f, gy = s.manual_gain_y * 1000.0f;
-        if (ImGui::SliderFloat("Yaw mrad/count", &gx, -5.0f, 5.0f, "%.4f")) s.manual_gain_x = gx / 1000.0f;
-        if (ImGui::SliderFloat("Pitch mrad/count", &gy, -5.0f, 5.0f, "%.4f")) s.manual_gain_y = gy / 1000.0f;
-        ImGui::SliderFloat("Input delay (ms)", &s.manual_delay_ms, -20.0f, 60.0f, "%.1f");
-    }
 }
 
-void Panel::frame_pacing() {
+void Panel::timing() {
+    ImGui::SeparatorText("Display");
     {
         bool auto_lead = s.present_lead_auto != 0;
         if (ImGui::Checkbox("Automatic present lead", &auto_lead)) s.present_lead_auto = auto_lead;
@@ -983,16 +907,33 @@ void Panel::frame_pacing() {
         s.gpu_priority = static_cast<std::uint32_t>(priority);
         reshade::set_config_value(nullptr, "FrameWarp", "GpuPriority", priority);
     }
+
+    ImGui::SeparatorText("Mouse and controller");
+    bool even = s.even_pacing != 0;
+    if (ImGui::Checkbox("Even pacing (controller)", &even)) s.even_pacing = even;
+    hint("While the right stick turns the camera, the turn shown follows the stick, matched to the game's camera over its "
+         "last frames, instead of when each game frame arrived: even at any frame rate, also in games whose frames carry "
+         "uneven game time (fixed simulation steps). Off: the turn between game frames, as they came. The mouse is "
+         "unaffected either way.");
+    if (ImGui::Button("Reset camera model")) ++s.reset_calibration;
+    hint("Learns again how the game's camera follows your mouse and stick.");
+    bool manual = s.manual_gain != 0;
+    if (ImGui::Checkbox("Manual mouse gain", &manual)) s.manual_gain = manual;
+    if (manual) {
+        float gx = s.manual_gain_x * 1000.0f, gy = s.manual_gain_y * 1000.0f;
+        if (ImGui::SliderFloat("Yaw mrad/count", &gx, -5.0f, 5.0f, "%.4f")) s.manual_gain_x = gx / 1000.0f;
+        if (ImGui::SliderFloat("Pitch mrad/count", &gy, -5.0f, 5.0f, "%.4f")) s.manual_gain_y = gy / 1000.0f;
+        ImGui::SliderFloat("Input delay (ms)", &s.manual_delay_ms, -20.0f, 60.0f, "%.1f");
+    }
+    input_status();
 }
 
-void Panel::debug_views() {
+void Panel::recording() {
     bool strip = s.overlay_debug != 0;
     if (ImGui::Checkbox("Debug strip (top-left, shows every presented frame)", &strip)) s.overlay_debug = strip;
-    bool invert = s.invert_warp != 0;
-    if (ImGui::Checkbox("Invert warp (debug)", &invert)) s.invert_warp = invert;
     if (s.no_warp_mask || s.keep_attached) {
         bool show = s.show_mask != 0;
-        if (ImGui::Checkbox("Show the mask (debug: magenta = kept still; learned HUD: green = being learned)", &show)) s.show_mask = show;
+        if (ImGui::Checkbox("Show the mask (magenta = kept still; learned HUD: green = being learned)", &show)) s.show_mask = show;
     }
     bool record = s.record_diagnostics != 0;
     if (ImGui::Checkbox("Record detailed diagnostics (for troubleshooting)", &record)) {
@@ -1016,33 +957,13 @@ void Panel::debug_views() {
     ImGui::SliderInt("captures, 3 seconds apart", &count, 1, 10);
 }
 
-// Development (Settings::dev_features_off): each category of work switched off by what it does in the picture, over the settings (which
-// keep their values); never saved - all on at each launch. The presenter's log writes the GPU lines of the time before each change
-// (detailed diagnostics on), then the new state.
-void Panel::feature_test() {
-    struct Category { std::uint32_t bit; const char* name; const char* what; };
-    static const Category categories[] = {
-        {fw::kDevCarried, "Weapon / character carried with the camera",
-         "Off: the first-person weapon and a third-person character are warped as scenery (follow share, attached pixels, "
-         "whole-character hold and sight reticles off)."},
-        {fw::kDevHud, "HUD kept still",
-         "Off: the HUD is warped with the picture (the game's HUD layers, HUD detection and learning off - in the add-on too)."},
-        {fw::kDevDirectCamera, "Camera from the engine",
-         "On: where the game adapter captures the engine's own camera (X-Ray), it goes with each frame, is proven against the "
-         "frame's motion and then followed - the camera search in the game and the fit in the presenter sit out. Off: the "
-         "camera search and the fit as before, for the A/B."},
-    };
-    ImGui::TextUnformatted("Unticked = switched off now (not saved). Each change is logged with the GPU time before it.");
-    for (const auto& c : categories) {
-        bool on = !fw::dev_off(s, c.bit);
-        if (ImGui::Checkbox(c.name, &on)) s.dev_features_off = on ? (s.dev_features_off & ~c.bit) : (s.dev_features_off | c.bit);
-        hint(c.what);
-    }
-    if (ImGui::Button("All as shipped")) s.dev_features_off = 0;
-}
-
+// (only what the game uses)
 void Panel::upscaler_diagnostics() {
-    if (ImGui::CollapsingHeader("FSR diagnostics (AMD FidelityFX 2 / 3.0 / 3.1 / 4)")) {
+    const bool fsr = sh.fsr.upscale_creates || sh.fsr.upscale_dispatches, ngx = sh.ngx.create_calls || sh.ngx.evaluate_calls, sl = fw::streamline_loaded();
+    if (!fsr && !ngx && !sl)
+        ImGui::TextDisabled("No DLSS, FSR or Streamline seen in this game yet (hooks: FSR 0x%X, DLSS 0x%X).", sh.fsr.hooks, sh.ngx.hooks);
+    if (fsr) {
+        ImGui::SeparatorText("FSR");
         const auto& f = sh.fsr;
         ImGui::Text("Hooks: amd_fidelityfx_dx12 %s, loader %s, upscaler %s", (f.hooks & 3) ? "yes" : "no", (f.hooks & 12) ? "yes" : "no",
                     (f.hooks & 48) ? "yes" : "no");
@@ -1056,7 +977,8 @@ void Panel::upscaler_diagnostics() {
                     f.fov * 57.29578f, f.jitter[0], f.jitter[1], f.mv_scale[0], f.mv_scale[1]);
         ImGui::Text("Frames published from FSR (camera estimated): %u | outputs copied for HUD detection: %u", f.frames_published, f.outputs_copied);
     }
-    if (ImGui::CollapsingHeader("NGX diagnostics (DLSS without Streamline)")) {
+    if (ngx) {
+        ImGui::SeparatorText("DLSS");
         const auto& n = sh.ngx;
         ImGui::Text("Hooks: D3D12 CreateFeature %s, EvaluateFeature %s | Vulkan CreateFeature %s, EvaluateFeature %s",
                     (n.hooks & 1) ? "yes" : "no", (n.hooks & 2) ? "yes" : "no", (n.hooks & 12) ? "yes" : "no", (n.hooks & 16) ? "yes" : "no");
@@ -1077,7 +999,8 @@ void Panel::upscaler_diagnostics() {
         ImGui::Text("  render subrect %ux%u | jitter %.3f, %.3f | MV scale %.4g, %.4g", n.subrect_w, n.subrect_h, n.jitter[0], n.jitter[1],
                     n.mv_scale[0], n.mv_scale[1]);
     }
-    if (ImGui::CollapsingHeader("Streamline diagnostics")) {
+    if (sl) {
+        ImGui::SeparatorText("Streamline");
         ImGui::Text("Hooks: constants %s, tag %s, tagForFrame %s, PCL %s",
                     (h.hooks_installed & 1) ? "yes" : "NO", (h.hooks_installed & 2) ? "yes" : "NO",
                     (h.hooks_installed & 4) ? "yes" : "NO", (h.hooks_installed & 8) ? "yes" : "no");
@@ -1103,12 +1026,13 @@ void Panel::upscaler_diagnostics() {
         ImGui::TextWrapped("%s", features.c_str());
         ImGui::Text("Marker lookup: PCL %d, Reflex %d", h.pcl_lookup_result, h.reflex_lookup_result);
         if (h.message[0]) ImGui::TextWrapped("Last message: %s", h.message);
-        if (!fw::streamline_loaded()) ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "sl.interposer.dll is not loaded in this game.");
-        else if (!h.tag_calls && !h.tag_for_frame_calls)
+        if (!h.tag_calls && !h.tag_for_frame_calls)
             ImGui::TextWrapped("No Streamline tags yet. Add r.Streamline.ForceTagging=1 under [ConsoleVariables] in Engine.ini.");
     }
 }
 
 }  // namespace
+
+const char* fw::build_name() { return FW_VERSION "-" FW_BUILD_ID; }
 
 void fw::draw_panel(const PanelHost& host) { Panel(host).draw(); }

@@ -1,7 +1,6 @@
 #include "shared/camera_motion.hpp"
 #include "shared/camera_check.hpp"
 #include "addon/depth_probe_score.hpp"
-#include "presenter/pose.hpp"
 #include <random>
 #include <vector>
 #include <cstdio>

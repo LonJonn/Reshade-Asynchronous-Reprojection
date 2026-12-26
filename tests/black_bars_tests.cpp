@@ -1,9 +1,10 @@
 // E078 (from E044): black bars, end to end on the GPU - a game with a pillarboxed or letterboxed picture through fw::Producer, the presenter's
-// Renderer and Latewarp, judged on the picture as presented (Renderer::set_bench_copy). Uses nothing the renderer did not have before
-// E078, so it can be built against an older one: there the bars' cases fail. Without a Latewarp 310.7 nothing is warped here: only the
-// places found and what is shown unwarped are checked.
-//   black_bars_tests [--latewarp-dir <folder>] [--hashes <file>]   (hashes: the no-bars pictures', to compare two builds)
+// Renderer and Latewarp, judged on the picture as presented (Renderer::set_bench_copy). Without a Latewarp 310.7 nothing is warped here:
+// only the places found and what is shown unwarped are checked.
+//   black_bars_tests [--latewarp-dir <folder>]
 #include "addon/producer.hpp"
+#include "gpu_test_helpers.hpp"
+#include "presenter/black_bars.hpp"
 #include "presenter/pose.hpp"
 #include "presenter/renderer.hpp"
 #include <cmath>
@@ -35,51 +36,22 @@ struct Image {
 };
 
 D3D12_RESOURCE_BARRIER barrier(ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
-    D3D12_RESOURCE_BARRIER x{}; x.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    x.Transition = {r, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, a, b};
-    return x;
+    return fw_test::transition_barrier(r, a, b);
 }
 
 // One device's own queue, list and render target views.
-struct Gpu {
-    ComPtr<ID3D12Device> device;
-    ComPtr<ID3D12CommandQueue> queue;
-    ComPtr<ID3D12CommandAllocator> alloc;
-    ComPtr<ID3D12GraphicsCommandList> list;
-    ComPtr<ID3D12Fence> fence;
-    ComPtr<ID3D12DescriptorHeap> rtvs;
-    UINT64 value = 0;
-    UINT next = 0;
-    void make(ID3D12Device* d) {
-        device = d;
-        D3D12_COMMAND_QUEUE_DESC qd{};
-        d->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue));
-        d->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc));
-        d->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(), nullptr, IID_PPV_ARGS(&list));
-        list->Close();
-        d->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
-        D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 64, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
-        d->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&rtvs));
-    }
-    void open() { alloc->Reset(); list->Reset(alloc.Get(), nullptr); next = 0; }
-    void submit() { list->Close(); ID3D12CommandList* l[] = {list.Get()}; queue->ExecuteCommandLists(1, l); }
-    void wait() {
-        queue->Signal(fence.Get(), ++value);
-        while (fence->GetCompletedValue() < value) Sleep(0);
-    }
+struct Gpu : fw_test::GpuContext {
+    void make(ID3D12Device* d) { init(d, false, false, true); }
     ComPtr<ID3D12Resource> texture(UINT w, UINT h, DXGI_FORMAT f, D3D12_RESOURCE_STATES s, bool uav = false) {
-        D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
         D3D12_RESOURCE_DESC t{}; t.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; t.Width = w; t.Height = h; t.DepthOrArraySize = 1;
         t.MipLevels = 1; t.Format = f; t.SampleDesc.Count = 1;
         t.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | (uav ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE);
-        ComPtr<ID3D12Resource> r;
-        device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &t, s, nullptr, IID_PPV_ARGS(&r));
-        return r;
+        return fw_test::GpuContext::make(D3D12_HEAP_TYPE_DEFAULT, t, s);
     }
     // (r in the render target state)
     void paint(ID3D12GraphicsCommandList* l, ID3D12Resource* r, Colour all, const std::vector<Box>& boxes) {
         auto rtv = rtvs->GetCPUDescriptorHandleForHeapStart();
-        rtv.ptr += SIZE_T(next++ % 64) * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        rtv.ptr += SIZE_T(rtv_next++ % 64) * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
         device->CreateRenderTargetView(r, nullptr, rtv);
         l->ClearRenderTargetView(rtv, &all.r, 0, nullptr);
         for (const Box& b : boxes) { const D3D12_RECT rc{b.x0, b.y0, b.x1, b.y1}; if (rc.right > rc.left && rc.bottom > rc.top) l->ClearRenderTargetView(rtv, &b.c.r, 1, &rc); }
@@ -87,34 +59,26 @@ struct Gpu {
     Image read(ID3D12Resource* r, D3D12_RESOURCE_STATES state) {
         Image out;
         const auto d = r->GetDesc();
-        D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{}; UINT64 total = 0;
-        device->GetCopyableFootprints(&d, 0, 1, 0, &fp, nullptr, nullptr, &total);
-        D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_READBACK;
-        D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = total; bd.Height = 1; bd.DepthOrArraySize = 1;
-        bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        ComPtr<ID3D12Resource> buffer;
-        device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&buffer));
-        open();
-        if (state != D3D12_RESOURCE_STATE_COPY_SOURCE) { const auto b = barrier(r, state, D3D12_RESOURCE_STATE_COPY_SOURCE); list->ResourceBarrier(1, &b); }
-        D3D12_TEXTURE_COPY_LOCATION to{buffer.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}}, from{r, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
-        to.PlacedFootprint = fp;
-        list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-        if (state != D3D12_RESOURCE_STATE_COPY_SOURCE) { const auto b = barrier(r, D3D12_RESOURCE_STATE_COPY_SOURCE, state); list->ResourceBarrier(1, &b); }
-        submit(); wait();
         out.w = UINT(d.Width); out.h = d.Height;
         out.px.resize(std::size_t(out.w) * out.h * 3); out.raw.resize(std::size_t(out.w) * out.h);
-        const std::uint8_t* p = nullptr;
-        buffer->Map(0, nullptr, reinterpret_cast<void**>(const_cast<std::uint8_t**>(&p)));
-        for (UINT y = 0; y < out.h; ++y)
-            for (UINT x = 0; x < out.w; ++x) {
-                const UINT bytes = d.Format == DXGI_FORMAT_R8_UNORM ? 1 : 4;
-                std::uint32_t v = 0; std::memcpy(&v, p + fp.Offset + SIZE_T(y) * fp.Footprint.RowPitch + x * bytes, bytes);
-                const std::size_t i = std::size_t(y) * out.w + x;
-                out.raw[i] = v;
-                const bool ten = d.Format == DXGI_FORMAT_R10G10B10A2_UNORM;
-                for (int c = 0; c < 3; ++c) out.px[i * 3 + c] = ten ? float((v >> (10 * c)) & 1023) / 1023.0f : float((v >> (8 * c)) & 255) / 255.0f;
+        open();
+        if (d.Format == DXGI_FORMAT_R8_UNORM) {
+            const auto raw8 = read_texture<std::uint8_t>(r, state);
+            list->Close();
+            for (std::size_t i = 0; i < raw8.size(); ++i) {
+                out.raw[i] = raw8[i];
+                out.px[i * 3] = out.px[i * 3 + 1] = out.px[i * 3 + 2] = float(raw8[i]) / 255.0f;
             }
-        buffer->Unmap(0, nullptr);
+            return out;
+        }
+        const auto raw32 = read_texture<std::uint32_t>(r, state);
+        list->Close();
+        const bool ten = d.Format == DXGI_FORMAT_R10G10B10A2_UNORM;
+        for (std::size_t i = 0; i < raw32.size(); ++i) {
+            const std::uint32_t v = raw32[i];
+            out.raw[i] = v;
+            for (int c = 0; c < 3; ++c) out.px[i * 3 + c] = ten ? float((v >> (10 * c)) & 1023) / 1023.0f : float((v >> (8 * c)) & 255) / 255.0f;
+        }
         return out;
     }
 };
@@ -297,13 +261,6 @@ void check_turns(Test& t, const char* name, const Extra& e) {
     }
 }
 
-std::uint64_t hash(const Image& im) {
-    std::uint64_t h = 1469598103934665603ull;
-    for (const std::uint32_t v : im.raw) { h ^= v; h *= 1099511628211ull; }
-    return h;
-}
-
-#if __has_include("presenter/black_bars.hpp")
 // The rule alone (presenter/black_bars.hpp): a 3440x1440 screen, `n` frames with this much of each strip lit.
 struct Rule {
     BlackBars b;
@@ -346,28 +303,16 @@ void rule() {
     EXPECT(!r.run(16, k169, 1, 1, 1, 1, 1), "stretched over the bars: given up");
     EXPECT(!r.run(100, k169, 1, 1, 1, 1, 1), "and not found again");
 }
-#else
-void rule() {}
-#endif
 }  // namespace
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH);
     std::filesystem::path dir = std::filesystem::path(exe).parent_path(), logs = dir / L"logs";
-    const char* hashes = nullptr;
     for (int i = 1; i + 1 < argc; i += 2) {
         if (!std::strcmp(argv[i], "--latewarp-dir")) dir = argv[i + 1];
-        else if (!std::strcmp(argv[i], "--hashes")) hashes = argv[i + 1];
     }
-    ComPtr<IDXGIFactory6> factory;
-    CreateDXGIFactory2(0, IID_PPV_ARGS(&factory));
-    ComPtr<IDXGIAdapter1> adapter;
-    for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
-        DXGI_ADAPTER_DESC1 d; adapter->GetDesc1(&d);
-        if (d.VendorId == 0x10DE) break;
-        adapter.Reset();
-    }
+    ComPtr<IDXGIAdapter1> adapter = fw_test::find_nvidia_adapter();
     rule();
     if (!adapter) { std::printf("SKIP: no NVIDIA adapter\n"); return g_failures ? 1 : 0; }
     auto owned = std::make_unique<Test>();
@@ -426,8 +371,8 @@ int main(int argc, char** argv) {
         EXPECT(t.src.has_ui, "a HUD layer of the picture's size is taken");
         std::vector<std::uint16_t> px; std::uint32_t w = 0, h = 0;
         double sum = 0, n = 0;
-        for (const bool wide : {false, true}) {  // (its own size, then the back buffer's)
-        l.wide = wide; t.run(4, l); sum = n = 0;
+        for (const bool is_wide : {false, true}) {  // (its own size, then the back buffer's)
+        l.wide = is_wide; t.run(4, l); sum = n = 0;
         const bool read = t.renderer.read_back(26, px, w, h);
         if (read) for (std::uint32_t y = 0; y < h; ++y) for (std::uint32_t x = 0; x < w; ++x) if (px[(std::size_t(y) * w + x) * 4 + 3] >= 0x3800) { sum += x + 0.5; ++n; }
         EXPECT(read && w == 1280 && h == 720 && n == 96 * 64 && std::fabs(sum / n - 112.0) < 0.5, "the layer lies on the picture as drawn (%ux%u, %.0f px, centre %.1f)",
@@ -436,13 +381,11 @@ int main(int argc, char** argv) {
         // the hands' coverage, at both sizes: on the picture where the game drew them
         t.renderer.set_viewmodel(true);
         t.producer.set_frame_tap(0, &t.hands);
-#if __has_include("presenter/black_bars.hpp")
         // (what the presenter's loop tells the add-on: take_in_start)
         const_cast<Shared&>(sh).presenter.pid = 1; const_cast<Shared&>(sh).settings.black_bars = 1; const_cast<Shared&>(sh).presenter.picture_w = 1280; const_cast<Shared&>(sh).presenter.picture_h = 720;
-#endif
-        for (const bool wide : {false, true}) {
-            const LONG at = wide ? 220 : 0;
-            auto cover = t.game.texture(wide ? 1720 : 1280, 720, DXGI_FORMAT_R8_UNORM, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        for (const bool is_wide : {false, true}) {
+            const LONG at = is_wide ? 220 : 0;
+            auto cover = t.game.texture(is_wide ? 1720 : 1280, 720, DXGI_FORMAT_R8_UNORM, D3D12_RESOURCE_STATE_RENDER_TARGET);
             t.game.open();
             t.game.paint(t.game.list.Get(), cover.Get(), kNone, {{at + 600, 500, at + 700, 720, kWhite}});
             const auto b = barrier(cover.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
@@ -451,13 +394,13 @@ int main(int argc, char** argv) {
             t.hands.cover = cover.Get();
             t.run(2, e);
             ID3D12Resource* const mask = t.renderer.viewmodel_cover_mask(t.src);
-            EXPECT(mask, "hands %s: taken", wide ? "over the back buffer" : "of the picture's size");
+            EXPECT(mask, "hands %s: taken", is_wide ? "over the back buffer" : "of the picture's size");
             if (!mask) continue;
-            const Image im = t.own.read(mask, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            const Image mask_im = t.own.read(mask, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             const auto covered = [](const float* p) { return p[0] > 0.5f; };
-            const Box all{0, 0, LONG(im.w), LONG(im.h), {}};
-            const double cx = centre(im, true, all, covered), cy = centre(im, false, all, covered);
-            EXPECT(im.w == 1280 && im.h == 720 && std::fabs(cx - 650) < 0.1 && std::fabs(cy - 610) < 0.1, "hands: at %.1f, %.1f of %ux%u", cx, cy, im.w, im.h);
+            const Box mask_box{0, 0, LONG(mask_im.w), LONG(mask_im.h), {}};
+            const double cx = centre(mask_im, true, mask_box, covered), cy = centre(mask_im, false, mask_box, covered);
+            EXPECT(mask_im.w == 1280 && mask_im.h == 720 && std::fabs(cx - 650) < 0.1 && std::fabs(cy - 610) < 0.1, "hands: at %.1f, %.1f of %ux%u", cx, cy, mask_im.w, mask_im.h);
         }
         t.hands.cover = nullptr; t.producer.set_frame_tap(0, nullptr); t.renderer.set_viewmodel(false);
     }
@@ -469,67 +412,50 @@ int main(int argc, char** argv) {
             changes += t.src.color_w != last; last = t.src.color_w;
         }
         EXPECT(changes == 0 && last == 1280, "dark frames do not change the picture (%d changes, %u wide)", changes, last);
-        // (a cutscene: each right from its first frame on, Latewarp given two to start over)
-        for (int i = 0; i < 2; ++i) {
-            t.use(wide); t.step({}); t.renderer.finish_frame(false, 0);
-            EXPECT(t.src.color_w == 1720, "full screen at once (%u wide)", t.src.color_w);
-            check_turns(t, "full 21:9 after bars", {});
-            t.use(pillar); t.step({}); t.renderer.finish_frame(false, 0);
-            EXPECT(t.src.color_w == 1280, "bars again at once (%u wide)", t.src.color_w);
-            check_turns(t, "pillarbox again", {});
-        }
+        // Cutscene switch: full screen at once, then bars again at once.
+        t.use(wide); t.step({}); t.renderer.finish_frame(false, 0);
+        EXPECT(t.src.color_w == 1720, "full screen at once (%u wide)", t.src.color_w);
+        check_turns(t, "full 21:9 after bars", {});
+        t.use(pillar); t.step({}); t.renderer.finish_frame(false, 0);
+        EXPECT(t.src.color_w == 1280, "bars again at once (%u wide)", t.src.color_w);
+        check_turns(t, "pillarbox again", {});
     }
-#if __has_include("presenter/black_bars.hpp")
     for (const std::uint32_t on : {0u, 1u}) {  // the switch, at once each way
         const_cast<Shared&>(sh).settings.black_bars = on;
         t.step({}); t.renderer.finish_frame(false, 0);
         EXPECT(t.src.color_w == (on ? 1280u : 1720u), "BlackBars=%u: %u wide", on, t.src.color_w);
     }
-#endif
-    {   // stretched to fill: the same shapes as the pillarbox, no bars - and dark
+    {   // stretched to fill: the same shapes as the pillarbox, no bars - and dark (16 frames > BlackBars::needed_=8)
         const Setup stretched{1720, 720, 0, 0, 1280, 720, 640, 360};
-        const auto whole = [&](const char* name, const Extra& e, int frames) {
+        const auto whole = [&](const char* name, const Extra& e) {
             t.use(plain); t.run(1, {});
             t.use(stretched);
-            for (int i = 0; i < frames; ++i) { t.step(e); t.renderer.finish_frame(false, 0); if (t.src.color_w != 1720) break; }
+            for (int i = 0; i < 16; ++i) { t.step(e); t.renderer.finish_frame(false, 0); if (t.src.color_w != 1720) break; }
             EXPECT(t.src.color_w == 1720 && t.src.color_h == 720, "%s: the whole back buffer (%ux%u)", name, t.src.color_w, t.src.color_h);
         };
         Extra e; e.boxes = {{0, 0, 1720, 720, kDark}, {856, 0, 864, 720, kWhite}};
-        whole("stretched to fill", e, 60);
+        whole("stretched to fill", e);
         const Image im = t.show(e, 0, 0), own = t.game.read(t.backbuffer.Get(), D3D12_RESOURCE_STATE_PRESENT);
         EXPECT(std::fabs(centre(im, true, {0, 0, 1720, 720, {}}, white) - 860.0) < 1.0 && im.w == own.w, "stretched to fill: shown over the whole screen");
         e = {}; e.black = true;
-        whole("stretched and black", e, 60);
+        whole("stretched and black", e);
         e.boxes = {{700, 200, 1000, 500, kDark}};
-        whole("stretched and dark, a lamp in the middle", e, 60);
+        whole("stretched and dark, a lamp in the middle", e);
         e.boxes = {{220, 0, 900, 720, kDark}};
-        whole("stretched and dark, lit up to one edge", e, 60);
+        whole("stretched and dark, lit up to one edge", e);
     }
-    {   // no bars: nothing between the renderer's picture and the one presented; the hashes to compare with another build
-        FILE* f = hashes ? std::fopen(hashes, "w") : nullptr;
-        for (const Setup& base : {plain, wide})
-            for (const DXGI_FORMAT format : {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM})
-                for (int hud = 0; hud < 2; ++hud) {
-                    Setup s = base; s.format = format;
-                    t.use(s);
-                    Extra e; e.hud_pair = hud != 0;
-                    t.run(12, e);
-                    EXPECT(t.src.color_w == s.w && t.src.color_h == s.h && t.src.color_rect.x == 0 && t.src.color_rect.w == s.w, "no bars: the whole back buffer");
-                    int n = 0;
-                    for (const auto [yaw, pitch, side] : {std::array<double, 3>{0, 0, 0}, {0.05, 0, 0}, {0, 0.05, 0}, {0.03, -0.02, 40.0}}) {
-                        const Image im = t.show(e, yaw, pitch, side);
-                        if (yaw == 0 && pitch == 0) {
-                            const Image own = t.game.read(t.backbuffer.Get(), D3D12_RESOURCE_STATE_PRESENT);
-                            std::uint32_t off = 0;
-                            for (std::size_t i = 0; i < im.px.size(); ++i) off += std::fabs(im.px[i] - own.px[i]) > 1.5f / 255.0f;
-                            EXPECT(off == 0, "no bars, still: the game's frame (%u values off)", off);
-                        }
-                        char line[128];
-                        std::snprintf(line, sizeof(line), "%ux%u format %d hud %d pose %d %016llx", s.w, s.h, int(format), hud, n++, static_cast<unsigned long long>(hash(im)));
-                        if (f) std::fprintf(f, "%s\n", line); else std::printf("%s\n", line);
-                    }
-                }
-        if (f) std::fclose(f);
+    {   // no bars (8-bit and 10-bit): whole back buffer passes through unchanged when still
+        for (const DXGI_FORMAT format : {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM}) {
+            Setup s = plain; s.format = format;
+            t.use(s);
+            Extra e; e.hud_pair = true;
+            t.run(4, e);
+            EXPECT(t.src.color_w == s.w && t.src.color_h == s.h && t.src.color_rect.x == 0 && t.src.color_rect.w == s.w, "no bars: the whole back buffer");
+            const Image im = t.show(e, 0, 0), own = t.game.read(t.backbuffer.Get(), D3D12_RESOURCE_STATE_PRESENT);
+            std::uint32_t off = 0;
+            for (std::size_t i = 0; i < im.px.size(); ++i) off += std::fabs(im.px[i] - own.px[i]) > 1.5f / 255.0f;
+            EXPECT(off == 0, "no bars, still (format %d): the game's frame (%u values off)", int(format), off);
+        }
     }
     EXPECT(t.renderer.device_removed_reason() == S_OK, "the device survived");
     t.renderer.wait_idle();

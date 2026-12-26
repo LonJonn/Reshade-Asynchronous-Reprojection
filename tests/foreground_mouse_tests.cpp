@@ -343,7 +343,6 @@ int main() {
         }
     }
     EXPECT(epoch_hooked >= 1 && c->hooks == 1, "one hook, one epoch: epoch %lld hooks %lld", c->epoch, c->hooks);
-    Sleep(300);
     EXPECT(same(before, registrations()), "the process's raw input registration unchanged by the observer");
     EXPECT(c->hooks == 1, "not hooked again while nothing changed");
 

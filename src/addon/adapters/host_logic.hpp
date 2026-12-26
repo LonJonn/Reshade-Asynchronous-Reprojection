@@ -124,6 +124,7 @@ public:
             const std::string v = read ? read(key) : std::string();
             return v.empty() ? '\0' : v[0];
         });
+        started_ = enabled_;
         health_ = first_ = Health();
         faulted_ = saw_first_ = false;
         registrar_ = &registrar;
@@ -134,14 +135,21 @@ public:
         registrar_ = nullptr;
         adapter_.reset();
         descriptor_ = nullptr;
-        enabled_ = 0;
+        enabled_ = started_ = 0;
         gate_.hud.clear();
     }
 
+    // E096: capabilities switched off while the game runs (Settings::adapter_off), and on again: only those the game was started with, whose
+    // events are registered. The adapter goes on being told the frame and being checked, so it is as trusted as before when it is back.
+    bool set_off(std::uint32_t off) {  // (true: something changed)
+        const std::uint32_t before = enabled_;
+        enabled_ = started_ & ~off;
+        return enabled_ != before;
+    }
     void on_event(const AdapterEvent& event) {
         if (!adapter_ || faulted_) return;
         adapter_->on_event(event, gate_);
-        if (event.kind == EventKind::kDraw && !event.deferred && (enabled_ & kCapFirstPerson) && !saw_first_)
+        if (event.kind == EventKind::kDraw && !event.deferred && (started_ & kCapFirstPerson) && !saw_first_)
             saw_first_ = adapter_->first_person_draw(event);
         if (event.kind == EventKind::kPresent) {
             health_.add(adapter_->end_frame());
@@ -215,6 +223,7 @@ public:
     const AdapterDescriptor* descriptor() const { return descriptor_; }
     std::uint32_t offered() const { return adapter_ ? adapter_->capabilities() : 0; }
     std::uint32_t enabled() const { return enabled_; }
+    std::uint32_t started() const { return started_; }  // (switched on when the game started: these can be switched while it runs)
     Health::State health() const { return health_.state(); }
 
 private:
@@ -229,7 +238,7 @@ private:
     };
     std::unique_ptr<GameAdapter> adapter_;
     const AdapterDescriptor* descriptor_ = nullptr;
-    std::uint32_t enabled_ = 0;
+    std::uint32_t enabled_ = 0, started_ = 0;
     Health health_, first_;
     bool faulted_ = false, saw_first_ = false;
     Registrar* registrar_ = nullptr;

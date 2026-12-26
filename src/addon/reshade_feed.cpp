@@ -304,7 +304,8 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
     {
         char camera[64];
         const LONG share = sh->camera_share;
-        if (share > 0) std::snprintf(camera, sizeof(camera), "Camera found in the game (used on %ld%% of frames).", share);
+        if (direct_camera::in_use(*sh)) std::snprintf(camera, sizeof(camera), "Camera from the game.");
+        else if (share > 0) std::snprintf(camera, sizeof(camera), "Camera found in the game (used on %ld%% of frames).", share);
         else std::snprintf(camera, sizeof(camera), "Camera estimated.");
         std::snprintf(text, sizeof(text), "Motion vectors from: %s. %s Depth from ReShade (%ux%u).",
                       search.motion.handle ? "the game's own render targets, found automatically"

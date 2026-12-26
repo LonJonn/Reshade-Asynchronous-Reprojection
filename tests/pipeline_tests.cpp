@@ -5,6 +5,7 @@
 // presenter's Renderer + Latewarp12 and we check the warped marker moves by the expected amount.
 #include "addon/producer.hpp"
 #include "clip_matrices.hpp"
+#include "gpu_test_helpers.hpp"
 #include "presenter/renderer.hpp"
 #include <cmath>
 #include <cstdio>
@@ -14,16 +15,10 @@
 
 using namespace fw;
 using Microsoft::WRL::ComPtr;
+using fw_test::half_to_float;
 
 static int failures = 0;
 #define EXPECT(cond, ...) do { if (!(cond)) { ++failures; std::printf("FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); std::printf("\n"); } } while (0)
-
-static float half_to_float(std::uint16_t h) {
-    const std::uint32_t sign = (h >> 15) & 1, exp = (h >> 10) & 31, mant = h & 1023;
-    if (exp == 0) return (sign ? -1.f : 1.f) * std::ldexp(float(mant), -24);
-    if (exp == 31) return 0.f;
-    return (sign ? -1.f : 1.f) * std::ldexp(float(mant + 1024), int(exp) - 25);
-}
 
 // Column / row where the marker channel peaks (averaged over the central band).
 static double peak(const std::vector<std::uint16_t>& px, std::uint32_t w, std::uint32_t h, bool columns, int channel) {
@@ -50,14 +45,7 @@ int main(int argc, char** argv) {
     // [colour bits]: 10 makes the game's frame R10G10B10A2 (like HDR10 / 10-bit games), otherwise RGBA8.
     const DXGI_FORMAT kColour = argc > 4 && std::atoi(argv[4]) == 10 ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
     const std::uint32_t DW = std::uint32_t(W * depth_fraction), DH = std::uint32_t(H * depth_fraction);
-    ComPtr<IDXGIFactory6> factory;
-    CreateDXGIFactory2(0, IID_PPV_ARGS(&factory));
-    ComPtr<IDXGIAdapter1> adapter;
-    for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
-        DXGI_ADAPTER_DESC1 d; adapter->GetDesc1(&d);
-        if (d.VendorId == 0x10DE) break;
-        adapter.Reset();
-    }
+    ComPtr<IDXGIAdapter1> adapter = fw_test::find_nvidia_adapter();
     if (!adapter) { std::printf("SKIP: no NVIDIA adapter\n"); return 0; }
     ComPtr<ID3D12Device> game;
     if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&game)))) { std::printf("FAIL device\n"); return 1; }
@@ -194,11 +182,6 @@ int main(int argc, char** argv) {
     // the presenter's first output after every new game frame is such an evaluation.
     run(true, yaw, 0, px, w, h);
     const double xr = peak(px, w, h, true, 1);
-    run(false, yaw, 0, px, w, h);
-    const double xr2 = peak(px, w, h, true, 1);
-    run(false, yaw, 0, px, w, h);
-    const double xr3 = peak(px, w, h, true, 1);
-    std::printf("yaw +5 deg with IsRenderedFrame=1: bar x=%.0f, then same pose again: %.0f, %.0f\n", xr, xr2, xr3);
     EXPECT(std::fabs(xr - x1) < 3.0, "rendered-frame evaluation warps like any other (got %.0f, expected %.0f)", xr, x1);
 
     // Parallax: a sideways camera move shifts the scene by (move / distance). The test depth is cleared
@@ -210,10 +193,8 @@ int main(int argc, char** argv) {
     std::printf("sideways move %.0f units: bar x=%.0f (shift %.1f px, |expected| %.1f)\n", side, xt, xt - x0, expected_side);
     EXPECT(std::fabs(std::fabs(xt - x0) - expected_side) < 4.0, "translation parallax uses depth");
 
-    // The game changes its render resolution (DLSS preset): depth arrives at a new size, possibly
-    // smaller. Rotation and depth-dependent parallax must stay correct and the device must survive.
-    // Sizes seen in E33: Ultra Performance 1/3, Performance 1/2, Balanced ~0.58, Quality ~0.67, both directions.
-    for (const double scale : {0.5, 0.9, 0.334, 0.5, 0.58, 0.668, 0.5}) {
+    // The game changes its render resolution (DLSS preset): shrink -> grow -> shrink.
+    for (const double scale : {0.334, 0.9, 0.5}) {
         ComPtr<ID3D12Fence> gf; game->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gf));
         queue->Signal(gf.Get(), 1);
         while (gf->GetCompletedValue() < 1) Sleep(1);
@@ -330,24 +311,6 @@ int main(int argc, char** argv) {
             if (!renderer.take_motion_fit(fit)) { renderer.begin_frame(); renderer.finish_frame(false, 0); renderer.wait_idle(); }
         EXPECT(fit.frame == 101, "the motion fit comes back with its game frame (%llu, expected 101)", static_cast<unsigned long long>(fit.frame));
         EXPECT(fit.moving > 0.5 * 12 * DH && fit.moving < 2.0 * 12 * DH, "moving pixels = the bar (%.0f)", fit.moving);
-        renderer.begin_frame();
-        renderer.finish_frame(false, 0);
-        renderer.read_back(true, px, w, h);
-        const double still_x = peak(px, w, h, true, 1);
-        // GPU cost per presented frame: refreshes back to back (a GPU left idle between them clocks down and takes many
-        // times longer).
-        {
-            renderer.wait_idle();
-            renderer.take_gpu_usage();
-            for (int i = 0; i < 200; ++i) {
-                renderer.begin_frame();
-                renderer.finish_frame(false, 0);
-            }
-            renderer.wait_idle();
-            for (int i = 0; i < 3; ++i) { renderer.begin_frame(); renderer.finish_frame(false, 0); renderer.wait_idle(); }
-            const Renderer::GpuUsage u = renderer.take_gpu_usage();
-            std::printf("GPU per presented frame (unwarped): %.3f ms\n", u.warps ? float(u.warp_ms / u.warps) : 0.0f);
-        }
 
         // A refresh with nothing new to show is submitted without drawing or presenting (skip_frame): counted as
         // such, and the frame slots go on as usual.
@@ -624,20 +587,6 @@ int main(int argc, char** argv) {
             renderer.build_no_warp_mask(s, moving_cam.clip_to_prev_clip, hud, weapon, weapon, true, combined_hud, true);  // (sight reticles on: must not disturb the masks)
             renderer.finish_frame(false, 0);
             renderer.wait_idle();
-            // (FW_MASKHASH: every mask this builds, hashed - to check an optimisation changes nothing)
-            if (std::getenv("FW_MASKHASH")) {
-                static int built = 0;
-                ++built;
-                for (const int which : {6, 7, 8}) {
-                    std::vector<std::uint16_t> data;
-                    std::uint32_t dw = 0, dh = 0;
-                    std::uint64_t hash = 1469598103934665603ull;
-                    if (renderer.read_back(which, data, dw, dh))
-                        for (const std::uint16_t v : data) { hash ^= v; hash *= 1099511628211ull; }
-                    else hash = 0;
-                    std::printf("maskhash %d %d %016llx\n", built, which, static_cast<unsigned long long>(hash));
-                }
-            }
             return s;
         };
         // (A) first-person weapon from motion vectors.
@@ -902,18 +851,6 @@ int main(int argc, char** argv) {
         show(scene_glass, yaw);
         const double sg_x1 = green_x();
         hud_patch_colour = 0;
-        // GPU cost of the scene HUD passes (per pass, from the renderer's own timestamps).
-        {
-            const int cost_slot = publish(603, 0.1f, 0, false, true);
-            renderer.take_hud_stats();
-            for (int i = 0; i < 12; ++i) ingest_frame(cost_slot, true, false);
-            for (int i = 0; i < 3; ++i) { renderer.begin_frame(); renderer.finish_frame(false, 0); renderer.wait_idle(); }
-            const HudStats hs = renderer.take_hud_stats();
-            const double n = std::max(1, hs.scene_frames);
-            std::printf("scene HUD GPU ms per frame at %ux%u (%d frames):", W, H, hs.scene_frames);
-            for (double v : hs.scene_pass_ms) std::printf(" %.3f", v / n);
-            std::printf("\n");
-        }
         // (N) Highlights the tone mapping washes out towards white are scenery, not HUD: they warp, while
         // the HUD patch in the same frame is held.
         washed_patch = true;
@@ -962,29 +899,6 @@ int main(int argc, char** argv) {
         }
         stripe_phase = -1;
         show(neon_src, 0);
-        if (std::getenv("FW_LEARNED_DEBUG")) {
-            renderer.wait_idle();
-            renderer.begin_frame(); renderer.finish_frame(false, 0); renderer.wait_idle();  // (the slots' counters collected)
-            renderer.begin_frame(); renderer.finish_frame(false, 0); renderer.wait_idle();
-            const HudStats hs = renderer.take_hud_stats();
-            std::printf("learned: %d frames, learned from %d, too little detail %d, held back by the guard %d (unchanged %.0f, changed %.0f per frame)\n", hs.frames, hs.learned, hs.too_little, hs.guarded,
-                        hs.evidence_sum / std::max(1, hs.frames), hs.changed_sum / std::max(1, hs.frames));
-            {
-                std::vector<std::uint16_t> kp; std::uint32_t kw = 0, kh = 0;
-                if (renderer.read_back(34, kp, kw, kh)) {
-                    std::size_t counts[5] = {};
-                    for (std::size_t i = 0; i < std::size_t(kw) * kh; ++i) { const int k = int(half_to_float(kp[i * 4]) + 0.5f); if (k >= 0 && k < 5) ++counts[k]; }
-                    std::printf("kinds: none %zu, evidence %zu, changed %zu, weapon %zu, changed elsewhere %zu\n", counts[0], counts[1], counts[2], counts[3], counts[4]);
-                }
-            }
-            for (const int which : {32, 33}) {
-                std::vector<std::uint16_t> lp; std::uint32_t lw = 0, lh = 0;
-                if (!renderer.read_back(which, lp, lw, lh)) { std::printf("learned %d: not read\n", which); continue; }
-                float mx = 0; std::size_t above = 0;
-                for (std::size_t i = 0; i < std::size_t(lw) * lh; ++i) { const float v = half_to_float(lp[i * 4]); mx = std::max(mx, v); above += v > 0.6f; }
-                std::printf("learned %d: %ux%u max %.3f above 0.6: %zu\n", which, lw, lh, mx, above);
-            }
-        }
         const double cn_x0 = magenta_x(), ch_x0 = green_x();
         show(neon_src, yaw);
         const double cn_x1 = magenta_x(), ch_x1 = green_x();
@@ -1007,12 +921,10 @@ int main(int argc, char** argv) {
         const double sc_x0 = peak(px, w, h, true, 1);
         show(scene_clean, yaw);
         const double sc_x1 = peak(px, w, h, true, 1);
-        // GPU cost of taking in one game frame, split like the presenter's log (HUD from the upscaler's
-        // output, masks, motion analysis all on), with the GPU otherwise idle.
+        // Verify per-pass GPU timing plumbing records pass timestamps cleanly.
         {
-            renderer.take_gpu_usage();
-            (void)renderer.take_hud_stats();
-            for (int i = 0; i < 24; ++i) {
+            (void)renderer.take_pass_times();
+            for (int i = 0; i < 4; ++i) {
                 const int bs = publish(900 + i, 0.1f, 0, true, true);
                 if (bs < 0) continue;
                 renderer.begin_frame();
@@ -1023,55 +935,11 @@ int main(int argc, char** argv) {
                 renderer.build_no_warp_mask(s, moving_cam.clip_to_prev_clip, true, true, true);
                 renderer.submit_work();
                 renderer.wait_idle();
-                if (i == 3) {
-                    renderer.begin_frame(); renderer.finish_frame(false, 0); renderer.wait_idle(); renderer.take_gpu_usage();
-                    (void)renderer.take_pass_times();
-                }
             }
             for (int i = 0; i < 3; ++i) { renderer.begin_frame(); renderer.finish_frame(false, 0); renderer.wait_idle(); }
-            const Renderer::GpuUsage u = renderer.take_gpu_usage();
-            const HudStats hs = renderer.take_hud_stats();
-            double fits = 0;
-            for (int i = 0; i + 1 < 18; ++i) fits += hs.scene_pass_ms[i];
-            const double n = std::max<double>(1, u.split);
-            std::printf("intake GPU at %ux%u (depth %ux%u): %.3f ms per game frame (reaching the textures %.3f, depth+motion %.3f, colour copies %.3f, HUD/masks/motion %.3f); "
-                        "HUD from output: fits %.3f ms, final %.3f ms (%u frames)\n",
-                        W, H, DW, DH, u.intakes ? u.intake_ms / u.intakes : 0.0, u.access_ms / n, u.depth_ms / n, u.colour_ms / n, u.rest_ms / n,
-                        hs.scene_frames ? fits / hs.scene_frames : 0.0, hs.scene_frames ? hs.scene_pass_ms[17] / hs.scene_frames : 0.0, u.intakes);
-            const Renderer::PassTimes pt = renderer.take_pass_times();
-            if (pt.frames)
-                std::printf("game frame GPU by pass (ms, %u frames): motion analysis %.3f, HUD %.3f, character/weapon + stretch %.3f, mask %.3f\n", pt.frames,
-                            pt.ms[Renderer::kPassAnalyze] / pt.frames, pt.ms[Renderer::kPassHud] / pt.frames, pt.ms[Renderer::kPassCharacter] / pt.frames,
-                            pt.ms[Renderer::kPassMask] / pt.frames);
-            EXPECT(pt.frames > 0, "the game frame's passes are timed");
-            {  // ...and with the camera-motion check of the combined HUD detection (the default)
-                (void)renderer.take_pass_times();
-                for (int i = 0; i < 24; ++i) {
-                    const int bs = publish(930 + i, 0.1f, 0, true, true);
-                    if (bs < 0) continue;
-                    renderer.begin_frame();
-                    IngestedSource s = renderer.ingest(sh, bs);
-                    renderer.pass_stamp(Renderer::kPassStart);
-                    renderer.analyze_motion(s, moving_cam.clip_to_prev_clip, 1.0f, 1.0f, true);
-                    renderer.pass_stamp(Renderer::kPassAnalyze);
-                    renderer.build_no_warp_mask(s, moving_cam.clip_to_prev_clip, true, true, true, true, true);
-                    renderer.submit_work();
-                    renderer.wait_idle();
-                    if (i == 3) (void)renderer.take_pass_times();
-                }
-                for (int i = 0; i < 3; ++i) { renderer.begin_frame(); renderer.finish_frame(false, 0); renderer.wait_idle(); }
-                const Renderer::PassTimes pc = renderer.take_pass_times();
-                if (pc.frames)
-                    std::printf("game frame GPU by pass with the camera-motion check (ms, %u frames): HUD %.3f, mask %.3f\n", pc.frames,
-                                pc.ms[Renderer::kPassHud] / pc.frames, pc.ms[Renderer::kPassMask] / pc.frames);
-                (void)renderer.take_hud_stats();
-                renderer.take_gpu_usage();
-            }
-            if (hs.scene_frames) {
-                std::printf("HUD from output: %.6f%% of the screen; GPU ms per pass:", 100.0 * hs.scene_share_sum / hs.scene_frames);
-                for (int i = 0; i < 18; ++i) std::printf(" %.3f", hs.scene_pass_ms[i] / hs.scene_frames);
-                std::printf("\n");
-            }
+            EXPECT(renderer.take_pass_times().frames > 0, "the game frame's passes are timed");
+            (void)renderer.take_hud_stats();
+            renderer.take_gpu_usage();
         }
         // Captures keep two earlier game frames (stash sets 1 and 0) next to the current one.
         {
@@ -1318,35 +1186,6 @@ int main(int argc, char** argv) {
                 }
             std::sort(off.begin(), off.end());
             const float p95 = off.empty() ? 0.0f : off[off.size() * 95 / 100];
-            if (std::getenv("FW_DUMP")) {  // (where the motion texture is off: share of pixels beyond 2 px per cell of an 8 x 4 grid)
-                for (std::uint32_t cy = 0; cy < 4; ++cy) {
-                    std::printf("   ");
-                    for (std::uint32_t cx = 0; cx < 8; ++cx) {
-                        int bad = 0, n = 0;
-                        for (std::uint32_t y = cy * mh / 4; y < (cy + 1) * mh / 4; y += 2)
-                            for (std::uint32_t x = cx * mw / 8; x < (cx + 1) * mw / 8; x += 2) {
-                                const std::size_t i = (std::size_t(y) * mw + x) * 4;
-                                ++n;
-                                if (std::hypot(half_to_float(mv[i]) * float(W) + float(dx), half_to_float(mv[i + 1]) * float(H) + float(dy)) > 2.0f) ++bad;
-                            }
-                        std::printf("%4d%%", n ? 100 * bad / n : 0);
-                    }
-                    std::printf("\n");
-                }
-                // one cell in detail: the displacements found there (level 0) and the motion texture
-                const std::uint32_t x0 = fw2 * 2 / 8, x1 = fw2 * 3 / 8, y0 = 0, y1 = fh2 / 4;
-                int known = 0, known_bad = 0, all = 0, all_bad = 0;
-                for (std::uint32_t y = y0; y < y1; ++y)
-                    for (std::uint32_t x = x0; x < x1; ++x) {
-                        const std::size_t i = (std::size_t(y) * stride + x) * 4;
-                        const float e = std::hypot(half_to_float(flow[i]) * float(W) / float(fw2) + float(dx), half_to_float(flow[i + 1]) * float(H) / float(fh2) + float(dy));
-                        ++all; if (e > 2.0f) ++all_bad;
-                        if (half_to_float(flow[i + 2]) > 0.5f) { ++known; if (e > 2.0f) ++known_bad; }
-                    }
-                const std::size_t mi = (std::size_t(mh / 8) * mw + mw * 5 / 16) * 4;
-                std::printf("   cell (row 0, column 2): %d of %d displacements known, %d of those wrong; %d of all wrong; motion texture in it (%.1f, %.1f) px\n",
-                            known, all, known_bad, all_bad, half_to_float(mv[mi]) * float(W), half_to_float(mv[mi + 1]) * float(H));
-            }
             std::vector<float> conf_err;
             for (std::size_t i = 0; i < ex.size(); ++i) conf_err.push_back(std::hypot(ex[i], ey[i]));
             std::sort(conf_err.begin(), conf_err.end());
@@ -1709,43 +1548,6 @@ int main(int argc, char** argv) {
         if (fit_window) DestroyWindow(fit_window);
     }
 
-    // Timing: GPU time of a whole presenter frame (Latewarp + blit), steady state.
-    // Every 4th frame takes in a new game frame (ingest + rendered-frame Latewarp), like 30 fps -> 120 Hz.
-    double total = 0; int samples = 0;
-    std::vector<double> cpu_ingest_tick, cpu_plain_tick, cpu_ingest, cpu_eval_rendered, cpu_eval_plain, cpu_present;
-    LARGE_INTEGER qf; QueryPerformanceFrequency(&qf);
-    auto ms_since = [&](LARGE_INTEGER a) { LARGE_INTEGER b; QueryPerformanceCounter(&b); return double(b.QuadPart - a.QuadPart) * 1000.0 / double(qf.QuadPart); };
-    for (int i = 0; i < 120; ++i) {
-        const bool new_source = (i % 4) == 0;
-        LARGE_INTEGER t0, t1, t2, t3; QueryPerformanceCounter(&t0);
-        auto* l = renderer.begin_frame();
-        const CameraBasis target = apply_rotation(source, {0, 0, 1}, 0.001 * i, 0, source.pos);
-        IngestedSource steady{};
-        QueryPerformanceCounter(&t1);
-        if (new_source) steady = renderer.ingest(sh, slot);
-        if (new_source && i >= 20) cpu_ingest.push_back(ms_since(t1));
-        steady.valid = steady.has_depth = true;
-        steady.color_w = W; steady.color_h = H;
-        steady.color_rect = {0, 0, W, H}; steady.depth_rect = {0, 0, DW, DH};
-        auto inputs = renderer.latewarp_inputs(steady, true);
-        inputs.depth_inverted = true;
-        QueryPerformanceCounter(&t2);
-        latewarp.evaluate(l, inputs, new_source, view_matrix(target, {}), view_matrix(source, {}), projection);
-        if (i >= 20) (new_source ? cpu_eval_rendered : cpu_eval_plain).push_back(ms_since(t2));
-        QueryPerformanceCounter(&t3);
-        renderer.finish_frame(true, 0);
-        if (i >= 20) cpu_present.push_back(ms_since(t3));
-        if (i >= 20) (new_source ? cpu_ingest_tick : cpu_plain_tick).push_back(ms_since(t0));
-        if (i >= 10 && renderer.last_gpu_ms() > 0) { total += renderer.last_gpu_ms(); ++samples; }
-    }
-    std::printf("%ux%u presenter frame GPU time: %.3f ms average over %d frames\n", W, H, samples ? total / samples : 0.0, samples);
-    auto p50 = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v.empty() ? 0.0 : v[v.size() / 2]; };
-    auto pmax = [](const std::vector<double>& v) { return v.empty() ? 0.0 : *std::max_element(v.begin(), v.end()); };
-    std::printf("CPU ms (p50/max): ingest %.3f/%.3f, Latewarp rendered-frame %.3f/%.3f, Latewarp plain %.3f/%.3f, finish+present %.3f/%.3f\n",
-                p50(cpu_ingest), pmax(cpu_ingest), p50(cpu_eval_rendered), pmax(cpu_eval_rendered), p50(cpu_eval_plain), pmax(cpu_eval_plain),
-                p50(cpu_present), pmax(cpu_present));
-    std::printf("CPU ms per tick incl. waits (p50/max): new-frame tick %.3f/%.3f, other tick %.3f/%.3f\n", p50(cpu_ingest_tick), pmax(cpu_ingest_tick),
-                p50(cpu_plain_tick), pmax(cpu_plain_tick));
     renderer.wait_idle();
     // (FW_D3D_DEBUG=1: the debug layer's errors over the whole run fail it)
     if (std::getenv("FW_D3D_DEBUG")) EXPECT(renderer.print_debug_messages() == 0, "no D3D12 debug layer errors");

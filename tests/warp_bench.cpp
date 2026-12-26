@@ -14,10 +14,6 @@
 //   crop <x> <y> <w> <h>                                     only this part of the warped pictures is written (w 0: all)
 //   dump <name> <n>                                          Renderer::read_back's texture n written
 //   set objects <0|1>, set carry <t>                         E077: what moves by itself moved on by t game frames
-//   patch <x> <y> <w> <h> <vx> <vy> <mv scale: 2>            that part of the frames after it given a motion of its own (picture pixels)
-//   objects_time <n>                                         GPU time of finding and moving on what moves by itself
-//   fill_time <n>                                            GPU time of the scenery fill (set fill 1), n in a row
-//   intake_time <n>                                          GPU time of taking the last frame in, by part, and of the hands mask, n in a row
 //   cost <label>                                             GPU time per warp and per frame taken in since the last one
 //   warp <name> <yaw> <pitch> [<right> <ahead>] [discard]    one refresh of it: radians and units; discard: timed, not written
 #include "addon/adapters/plane_source.hpp"
@@ -258,12 +254,6 @@ public:
             for (std::uint32_t y = 0; y < dh_; ++y) std::copy_n(motion.v.begin() + std::size_t(y) * tw_ * 4, std::size_t(dw_) * 4, motion.v.begin() + std::size_t(y) * dw_ * 4);
             motion.w = dw_; motion.h = dh_; motion.v.resize(std::size_t(dw_) * dh_ * 4);
         }
-        // (a part of the picture given a motion of its own)
-        const auto to_half = [](float f) { std::uint32_t u; std::memcpy(&u, &f, 4); const int e = int(u >> 23 & 255) - 112;
-                                           return std::uint16_t(e <= 0 ? u >> 16 & 0x8000 : (u >> 16 & 0x8000) | e << 10 | (u >> 13 & 1023)); };
-        for (std::uint32_t y = patch_.y * dh_ / h_; y < (patch_.y + patch_.h) * dh_ / h_; ++y)
-            for (std::uint32_t x = patch_.x * dw_ / w_; x < (patch_.x + patch_.w) * dw_ / w_; ++x)
-                for (int k = 0; k < 2; ++k) { auto& v = motion.v[(std::size_t(y) * motion.w + x) * 4 + k]; v = to_half(half(v) - float(patch_v_[k] / (k ? h_ : w_)) / patch_scale_[k]); }
         g_lap.end("reading");
         auto ht = upload_picture(g_, hudless), pt = fs::exists(prefix + "frame.f16") ? upload_picture(g_, picture) : ht;
         auto dt = upload_floats<float, 1>(g_, depth, DXGI_FORMAT_R32_FLOAT, half);
@@ -291,7 +281,6 @@ public:
             for (int i = 0; i < 2; ++i) { f.mv_scale[i] = cam.mvec_scale[i]; f.jitter[i] = cam.jitter[i]; }
             f.by_depth = true; f.distance[0] = 1; f.guard_limit = dw_ * dh_ / adapters::kGapStray;
             cover = mask_.make(g_, f, limit);
-            mask_frame_ = f; mask_depth_ = dt; mask_motion_ = mt; mask_picture_ = pt;  // (time_intake)
         }
 
         g_lap.end("mask");
@@ -321,7 +310,6 @@ public:
         std::string error;
         if (!renderer_.session_open(sh.session) && !renderer_.open_session(sh.producer_pid, sh.session, error)) die("session: " + error);
         InterlockedExchange(&sh.slots[slot].state, kReading);
-        slot_ = slot;
         renderer_.begin_intake();
         source_ = renderer_.ingest(sh, slot);
         need(source_.valid && source_.has_hudless && source_.has_ui && source_.has_depth, "the frame taken in");
@@ -376,31 +364,8 @@ public:
         save(out_ / (name + ".f16"), px, w, h);
         g_lap.end("writing");
     }
-    void patch(const Rect2& r, double vx, double vy, double sx, double sy) { patch_ = r; patch_v_[0] = vx; patch_v_[1] = vy; patch_scale_[0] = float(sx); patch_scale_[1] = float(sy); }
     void find_objects() {
         need(renderer_.find_objects(source_, camera_.clip_to_prev_clip, camera_.mvec_scale[0], camera_.mvec_scale[1], 1.0, true, false), "the moving things");
-    }
-    // The moving things' own GPU time, n in a row: found once a game frame, moved on once a refresh.
-    void time_objects(int n) {
-        auto lap = [&](bool find) {
-            LARGE_INTEGER a, b, f; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a);
-            for (int i = 0; i < n; i += 20) {
-                renderer_.begin_frame();
-                for (int k = 0; k < 20; ++k) {
-                    if (find) { find_objects(); continue; }
-                    LatewarpInputs in = renderer_.latewarp_inputs(source_, true);
-                    if (fill_) { in.no_warp_mask = renderer_.viewmodel_cover_mask(source_); renderer_.use_filled(source_, in); }
-                    renderer_.carry_objects(in, 0.5);
-                }
-                renderer_.submit_work();
-            }
-            need(renderer_.wait_idle(), "the GPU"); QueryPerformanceCounter(&b);
-            return double(b.QuadPart - a.QuadPart) * 1000 / double(f.QuadPart) / n;
-        };
-        lap(true);  // (the clocks up)
-        const double found = lap(true);
-        lap(false);
-        std::printf("GPU objects: found %.4f ms each, moved on %.4f ms each (%u depth pixels moving)\n", found, lap(false), renderer_.objects().moving());
     }
     void crop(const Rect2& r) { need(r.x + r.w <= w_ && r.y + r.h <= h_, "the crop"); crop_ = r; }
     // A texture of the renderer's written out (read_back's numbers: 19 the HUD-less picture, 26 the UI layer).
@@ -409,65 +374,6 @@ public:
         std::uint32_t w = 0, h = 0;
         need(renderer_.read_back(which, px, w, h), "that texture");
         save(out_ / (name + ".f16"), px, w, h);
-    }
-    // The fill's own GPU time: n of them for the last frame, one after another with nothing between (so at the GPU's full clocks).
-    void time_fill(int n) {
-        const auto& cam = camera_;
-        auto lap = [&](int count) {
-            LARGE_INTEGER a, b, f; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a);
-            for (int i = 0; i < count; i += 20) {
-                renderer_.begin_frame();
-                for (int k = 0; k < 20; ++k) need(renderer_.fill_behind_hands(source_, cam.clip_to_prev_clip, true, false), "the fill");
-                renderer_.submit_work();
-            }
-            need(renderer_.wait_idle(), "the GPU"); QueryPerformanceCounter(&b);
-            return double(b.QuadPart - a.QuadPart) * 1000 / double(f.QuadPart) / count;
-        };
-        lap(n);  // (the clocks up)
-        std::printf("GPU fill: %.4f ms each\n", lap(n));
-    }
-    // Taking the last frame in again and again, as time_fill does it: the whole, then without its last parts, so each part is a difference.
-    void time_intake(int n) {
-        Shared& sh = *producer_.shared();
-        auto lap = [&](int parts, int count) {
-            LARGE_INTEGER a, b, f; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a);
-            for (int i = 0; i < count; i += 10) {
-                renderer_.begin_intake();
-                for (int k = 0; k < 10; ++k) {
-                    const IngestedSource s = renderer_.ingest(sh, slot_);
-                    need(s.valid && s.has_ui, "the frame taken in again");
-                    if (parts > 1) renderer_.analyze_motion(s, camera_.clip_to_prev_clip, camera_.mvec_scale[0], camera_.mvec_scale[1], true, true, true, false, frame_id_, 0.0f, true);
-                    if (parts > 2) need(renderer_.fill_behind_hands(s, camera_.clip_to_prev_clip, true, false), "the fill");
-                }
-                renderer_.submit_work();
-            }
-            need(renderer_.wait_idle(), "the GPU"); QueryPerformanceCounter(&b);
-            return double(b.QuadPart - a.QuadPart) * 1000 / double(f.QuadPart) / count;
-        };
-        lap(3, n);  // (the clocks up)
-        for (int round = 0; round < 3; ++round) {
-            const double one = lap(1, n), two = lap(2, n), all = lap(3, n);
-            std::printf("GPU intake: %.4f ms - pictures, depth and motion %.4f, analysis %.4f, fill %.4f\n", all, one, two - one, all - two);
-        }
-        if (!mask_.on) return;
-        vc::Frame f = mask_frame_;
-        for (int round = 0; round < 3; ++round) {
-            double ms[2] = {};
-            for (int with = 0; with < 2; ++with) {
-                LARGE_INTEGER a, b, q; QueryPerformanceFrequency(&q); QueryPerformanceCounter(&a);
-                for (int i = 0; i < n; i += 10) {
-                    for (int k = 0; k < 10; ++k) {
-                        f.frame = mask_.id++;
-                        need(vc::measure(f, g_.list.Get()), "the mask's measurement");
-                        if (with) need(vc::cover(f, g_.list.Get()) != nullptr, "the mask");
-                    }
-                    g_.run();
-                }
-                QueryPerformanceCounter(&b);
-                ms[with] = double(b.QuadPart - a.QuadPart) * 1000 / double(q.QuadPart) / n;
-            }
-            std::printf("GPU hands mask: %.4f ms - measuring %.4f, coverage %.4f\n", ms[1], ms[0], ms[1] - ms[0]);
-        }
     }
     void cost(const char* what) {
         renderer_.begin_frame(); renderer_.submit_work(); renderer_.wait_idle();  // (the last one's stamps are read by the next)
@@ -485,9 +391,6 @@ private:
     Renderer renderer_;
     Latewarp12 latewarp_;
     Mask mask_;
-    vc::Frame mask_frame_;
-    ComPtr<ID3D12Resource> mask_depth_, mask_motion_, mask_picture_;
-    int slot_ = -1;
     NvidiaHybridLogState log_{};
     IngestedSource source_{};
     Rect2 crop_{};
@@ -495,9 +398,7 @@ private:
     Mat4 projection_{};
     std::uint64_t frame_id_ = 100;
     bool first_ = true, fill_ = false, objects_ = false;
-    double carry_ = 0.5, patch_v_[2] = {};
-    float patch_scale_[2] = {1, 1};
-    Rect2 patch_{};
+    double carry_ = 0.5;
     Camera camera_{};
 };
 }  // namespace
@@ -538,10 +439,6 @@ int wmain(int argc, wchar_t** argv) {
             s >> b;
             if (ok) bench->warp(a, yaw, pitch, side, ahead, b != "discard");
         } else if (what == "dump") { int which = 0; ok = bool(s >> a >> which); if (ok) bench->dump(a, which); }
-        else if (what == "objects_time") { int n = 0; ok = bool(s >> n); if (ok) bench->time_objects(n); }
-        else if (what == "patch") { Rect2 r; double v[4]; ok = bool(s >> r.x >> r.y >> r.w >> r.h >> v[0] >> v[1] >> v[2] >> v[3]); if (ok) bench->patch(r, v[0], v[1], v[2], v[3]); }
-        else if (what == "fill_time") { int n = 0; ok = bool(s >> n); if (ok) bench->time_fill(n); }
-        else if (what == "intake_time") { int n = 0; ok = bool(s >> n); if (ok) bench->time_intake(n); }
         else if (what == "crop") { Rect2 r; ok = bool(s >> r.x >> r.y >> r.w >> r.h); if (ok) bench->crop(r); }
         else if (what == "cost") { s >> a; bench->cost(a.c_str()); }
         else ok = false;

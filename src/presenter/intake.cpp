@@ -583,14 +583,21 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             }
         }
         // What moves by itself (Settings::carry_objects, E077): the game's own vectors and camera only, and the hands' exact outline.
-        if (settings.carry_objects && !settings.show_mask && !frame_generation && memory_guard.level == 0 && s.has_motion && !s.motion_estimated && mv_scale.valid &&
-            settings.use_ui_tags && (direct_used || (!source_was_estimated && camera_check.verdict == CameraCheck::kTrusted))) {
+        const std::uint32_t objects = !settings.carry_objects || !settings.use_ui_tags ? kObjectsOff
+                                    : settings.show_mask ? kObjectsMask
+                                    : frame_generation ? kObjectsGenerated
+                                    : memory_guard.level != 0 ? kObjectsMemory
+                                    : !s.has_motion || s.motion_estimated || !mv_scale.valid ? kObjectsNoVectors
+                                    : !direct_used && (source_was_estimated || camera_check.verdict != CameraCheck::kTrusted) ? kObjectsNoCamera : kObjectsOn;
+        sh.presenter.objects_state = objects;
+        if (objects == kObjectsOn) {
             const std::size_t n = frame_times.size();
             const double last = n > 2 ? frame_times[n - 2].second - frame_times[n - 3].second : 0;
             objects_interval = n > 1 ? frame_times[n - 1].second - frame_times[n - 2].second : 0;
             const bool follows = m.frame_id == objects_frame + 1 && last > 0.001 && objects_interval > 0.001;
             if (renderer.find_objects(s, cam.clip_to_prev_clip, mv_scale.scale(0, s.depth_rect.w), mv_scale.scale(1, s.depth_rect.h),
                                       follows ? objects_interval / last : 1.0, cam.depth_inverted != 0, cam.reset != 0 || !follows)) objects_frame = m.frame_id;
+            else sh.presenter.objects_state = kObjectsNoOutline;
         } else if (settings.carry_objects && memory_guard.level == 0) renderer.forget_objects();
         else renderer.release_objects();
         // (2: the viewmodel mask's first-person depth slice - Renderer::viewmodel_character, with the mask on and its coverage in)
@@ -794,8 +801,9 @@ bool LoopState::take_in(int newest, const Settings& settings) {
 // E066, E071: what an adapter tells (CameraUpdate::aim_qpc and the turn per count) for a game without that, learned from its own camera
 // (MouseClock). A game that marks its simulation's start is learned by that mark: some read the mouse there (X-Ray), others a frame or more
 // before it (S.T.A.L.K.E.R. 2). Not for an estimated camera (its noise is no turn), not with the game's frame generation (its images come in
-// another rhythm: found badly or not at all), and never again once an adapter told.
+// another rhythm: found badly or not at all), and never again once an adapter told, while it is on.
 CameraUpdate LoopState::learned_times(CameraUpdate update, const SlotMeta& m, const Camera& cam, const CameraBasis& basis, const Settings& settings) {
+    if (settings.adapter_off & kAdapterTiming) engine_tells = false;  // (switched off in the panel: as a game without one)
     engine_tells = engine_tells || m.update.aim_qpc != 0;
     const bool had = times_learned;
     times_learned = false;

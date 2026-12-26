@@ -22,7 +22,7 @@ namespace fw::direct_camera {
 
 constexpr std::uint32_t kMagic = 0x43445746u;  // 'FWDC'
 constexpr std::uint32_t kBlockLayout = 1;
-// MatrixCandidate::flags bit of a direct block's entries (the camera search's own are 1, 2 and 4): never a search value. The block leads the
+// MatrixCandidate::flags bit of a direct block's entries (the camera search's own are 1, 2, 4 and 16): never a search value. The block leads the
 // frame's values; the presenter takes it off the front before the search sees them.
 constexpr std::uint32_t kEntryFlag = 8u;
 constexpr std::uint32_t kKey = 0xD1EC0000u;
@@ -38,7 +38,7 @@ enum Flags : std::uint32_t {
 // Why a frame has no direct camera (the add-on's at a present, the presenter's for a frame). Counted on both sides (Shared::direct).
 enum Reason : std::uint32_t {
     kOk = 0,
-    kOff,               // opted out ([FrameWarp] AdapterDirectCamera=0, or the Feature test's switch), or the adapter gives it no more
+    kOff,               // opted out ([FrameWarp] AdapterDirectCamera=0, or fw_bench's switch), or the adapter gives it no more
     kUnavailable,       // no capture: the hooks are not in, the game has no adapter that captures, nothing rendered yet
     kLayout,            // the engine's camera layout not verified (yet)
     kNoWorld,           // the camera at the world's origin (a loading screen, a menu)

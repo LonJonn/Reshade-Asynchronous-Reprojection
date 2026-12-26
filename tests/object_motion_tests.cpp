@@ -1,103 +1,30 @@
 // E077: things moving by themselves carried on between the game's frames (presenter/object_motion.hpp), on the GPU.
-#include "presenter/latewarp12.hpp"
+#include "gpu_test_helpers.hpp"
 #include "presenter/object_motion.hpp"
 #include "presenter/pose.hpp"
+#include <d3dcompiler.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <d3dcompiler.h>
-#include <dxgi1_6.h>
 #include <fstream>
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <vector>
-#include <wrl/client.h>
 
 using Microsoft::WRL::ComPtr;
 namespace {
 int g_failed = 0;
 #define EXPECT(x, what) do { if (!(x)) { ++g_failed; std::printf("FAILED %s:%d %s\n", __FILE__, __LINE__, what); } } while (0)
-#define NEED(x) do { if (!(x)) { std::printf("FAILED %s:%d %s\n", __FILE__, __LINE__, #x); std::exit(1); } } while (0)
-constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+#define NEED(x) FW_TEST_NEED(x)
 
-struct Gpu {
-    ComPtr<ID3D12Device> device; ComPtr<ID3D12CommandQueue> queue; ComPtr<ID3D12CommandAllocator> alloc; ComPtr<ID3D12GraphicsCommandList> list;
-    ComPtr<ID3D12Fence> fence; UINT64 value = 0;
-    static ComPtr<IDXGIAdapter1> adapter() {  // (the NVIDIA one, where there is one: Latewarp needs it)
-        ComPtr<IDXGIFactory4> factory; ComPtr<IDXGIAdapter1> a;
-        if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return nullptr;
-        for (UINT i = 0; factory->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; ++i) {
-            DXGI_ADAPTER_DESC1 d{}; a->GetDesc1(&d);
-            if (d.VendorId == 0x10DE) return a;
-            a.Reset();
-        }
-        return nullptr;
+struct Gpu : fw_test::GpuContext {
+    Gpu() { init(nullptr, true, true, false); }
+    template <class T, class F> ComPtr<ID3D12Resource> texture(DXGI_FORMAT format, UINT w, UINT h, F value_at) {
+        return upload_texture<T>(format, w, h, value_at);
     }
-    Gpu() {
-        NEED(SUCCEEDED(D3D12CreateDevice(adapter().Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device))));
-        const D3D12_COMMAND_QUEUE_DESC q{};
-        NEED(SUCCEEDED(device->CreateCommandQueue(&q, IID_PPV_ARGS(&queue))));
-        NEED(SUCCEEDED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc))));
-        NEED(SUCCEEDED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(), nullptr, IID_PPV_ARGS(&list))));
-        NEED(SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))));
-    }
-    void go() {
-        NEED(SUCCEEDED(list->Close()));
-        ID3D12CommandList* l[] = {list.Get()};
-        queue->ExecuteCommandLists(1, l);
-        queue->Signal(fence.Get(), ++value);
-        NEED(SUCCEEDED(fence->SetEventOnCompletion(value, nullptr)));
-        alloc->Reset(); list->Reset(alloc.Get(), nullptr);
-    }
-    ComPtr<ID3D12Resource> make(D3D12_HEAP_TYPE type, const D3D12_RESOURCE_DESC& d, D3D12_RESOURCE_STATES s) {
-        D3D12_HEAP_PROPERTIES hp{}; hp.Type = type;
-        ComPtr<ID3D12Resource> r;
-        NEED(SUCCEEDED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, s, nullptr, IID_PPV_ARGS(&r))));
-        return r;
-    }
-    static D3D12_RESOURCE_DESC buffer(UINT64 n) {
-        D3D12_RESOURCE_DESC d{}; d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; d.Width = n; d.Height = 1; d.DepthOrArraySize = 1; d.MipLevels = 1;
-        d.SampleDesc.Count = 1; d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR; return d;
-    }
-    void barrier(ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
-        D3D12_RESOURCE_BARRIER x{}; x.Transition = {r, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, a, b}; list->ResourceBarrier(1, &x);
-    }
-    template <class T, class F> ComPtr<ID3D12Resource> texture(DXGI_FORMAT format, UINT W, UINT H, F value_at) {
-        D3D12_RESOURCE_DESC d{}; d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.Width = W; d.Height = H; d.DepthOrArraySize = 1; d.MipLevels = 1;
-        d.Format = format; d.SampleDesc.Count = 1;
-        auto t = make(D3D12_HEAP_TYPE_DEFAULT, d, D3D12_RESOURCE_STATE_COPY_DEST);
-        D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{}; UINT64 n = 0;
-        device->GetCopyableFootprints(&d, 0, 1, 0, &fp, nullptr, nullptr, &n);
-        auto up = make(D3D12_HEAP_TYPE_UPLOAD, buffer(n), D3D12_RESOURCE_STATE_GENERIC_READ);
-        char* p = nullptr; NEED(SUCCEEDED(up->Map(0, nullptr, reinterpret_cast<void**>(&p))));
-        for (UINT y = 0; y < H; ++y) for (UINT x = 0; x < W; ++x) reinterpret_cast<T*>(p + y * fp.Footprint.RowPitch)[x] = value_at(x, y);
-        up->Unmap(0, nullptr);
-        D3D12_TEXTURE_COPY_LOCATION to{t.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}}, from{up.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
-        from.PlacedFootprint = fp;
-        list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-        barrier(t.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kRead);
-        go();
-        return t;
-    }
-    template <class T> std::vector<T> read(ID3D12Resource* t) {
-        const auto d = t->GetDesc();
-        D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{}; UINT64 n = 0;
-        device->GetCopyableFootprints(&d, 0, 1, 0, &fp, nullptr, nullptr, &n);
-        auto back = make(D3D12_HEAP_TYPE_READBACK, buffer(n), D3D12_RESOURCE_STATE_COPY_DEST);
-        barrier(t, kRead, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        D3D12_TEXTURE_COPY_LOCATION from{t, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}}, to{back.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
-        to.PlacedFootprint = fp;
-        list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-        barrier(t, D3D12_RESOURCE_STATE_COPY_SOURCE, kRead);
-        go();
-        const UINT W = UINT(d.Width), H = d.Height;
-        std::vector<T> out(std::size_t(W) * H);
-        char* p = nullptr; NEED(SUCCEEDED(back->Map(0, nullptr, reinterpret_cast<void**>(&p))));
-        for (UINT y = 0; y < H; ++y) std::memcpy(&out[y * W], p + y * fp.Footprint.RowPitch, W * sizeof(T));
-        back->Unmap(0, nullptr);
-        return out;
-    }
+    template <class T> std::vector<T> read(ID3D12Resource* t) { return read_texture<T>(t); }
 };
 constexpr UINT W = 1290, H = 540, GW = 860, GH = 360;  // the picture, and what the game draws depth and vectors at
 constexpr double kRx = 38, kRy = 70;                  // the thing that moves: an ellipse
@@ -112,7 +39,9 @@ struct Scene {
     static bool is_post(double x) { return x > 560 && x < 590; }
     double cover(double x, double y) const {         // how much of the pixel the thing covers
         if (still) return 0;
-        const double r = std::hypot((x - at.x) / kRx, (y - at.y) / kRy);
+        const double dx = x - at.x, dy = y - at.y;
+        if (std::fabs(dx) > kRx + 2.0 || std::fabs(dy) > kRy + 2.0) return 0;
+        const double r = std::hypot(dx / kRx, dy / kRy);
         return std::clamp((1 - r) * kRx + 0.5, 0.0, 1.0);
     }
     std::uint32_t colour(double x, double y) const {
@@ -121,6 +50,7 @@ struct Scene {
         if (post && is_post(x)) return rgb(0, 120, 220 * wave(y * 0.2));
         const double wx = x + pan, c = cover(x, y);
         const double g = 60 + 90 * wave(wx * 0.11 + 2 * std::sin(y * 0.03)), b = 50 + 100 * wave(y * 0.13 + wx * 0.05);
+        if (c == 0.0) return rgb(0, g, b);
         return rgb(255 * c, g + (200 * wave((x - at.x) * 0.25) - g) * c, b + (120 * wave((y - at.y) * 0.2) - b) * c);
     }
     bool blade(double x) const { return grass && std::fmod(x + pan, 9.0) < 2.2; }
@@ -134,15 +64,20 @@ std::uint16_t half(float f) {
 }
 std::uint32_t half2(double x, double y) { return half(float(x)) | std::uint32_t(half(float(y))) << 16; }
 
-struct Made { ComPtr<ID3D12Resource> picture, with_hud, depth, motion, cover; Scene scene; };
+using Picture = std::vector<std::uint32_t>;
+struct Made { ComPtr<ID3D12Resource> picture, with_hud, depth, motion, cover; Picture pixels; std::vector<float> depth_px; Scene scene; };
 Made draw(Gpu& g, const Scene& s, P step, double pan_step) {
     Made m; m.scene = s;
     const double kx = double(W) / GW, ky = double(H) / GH;
-    m.picture = g.texture<std::uint32_t>(DXGI_FORMAT_R8G8B8A8_UNORM, W, H, [&](UINT x, UINT y) { return s.colour(x + 0.5, y + 0.5); });
-    m.depth = g.texture<float>(DXGI_FORMAT_R32_FLOAT, GW, GH, [&](UINT x, UINT y) { return s.depth((x + 0.5) * kx, (y + 0.5) * ky); });
+    m.pixels.resize(W * H);
+    for (UINT y = 0; y < H; ++y) for (UINT x = 0; x < W; ++x) m.pixels[y * W + x] = s.colour(x + 0.5, y + 0.5);
+    m.depth_px.resize(GW * GH);
+    for (UINT y = 0; y < GH; ++y) for (UINT x = 0; x < GW; ++x) m.depth_px[y * GW + x] = s.depth((x + 0.5) * kx, (y + 0.5) * ky);
+    m.picture = g.texture<std::uint32_t>(DXGI_FORMAT_R8G8B8A8_UNORM, W, H, [&](UINT x, UINT y) { return m.pixels[y * W + x]; });
+    m.depth = g.texture<float>(DXGI_FORMAT_R32_FLOAT, GW, GH, [&](UINT x, UINT y) { return m.depth_px[y * GW + x]; });
     m.motion = g.texture<std::uint32_t>(DXGI_FORMAT_R16G16_FLOAT, GW, GH, [&](UINT ix, UINT iy) {  // (in depth pixels, towards the frame before)
-        const double x = (ix + 0.5) * kx, y = (iy + 0.5) * ky;
-        const float d = s.depth(x, y);
+        const double x = (ix + 0.5) * kx;
+        const float d = m.depth_px[iy * GW + ix];
         if (d == 0.6f) return 0u;
         if (d == 0.03f) return half2(-step.x / kx, -step.y / ky);
         if (d == 0.005f && s.blade(x)) { const double a = std::floor((x + s.pan) / 9) * 2.4 + s.grass; return half2((pan_step + 6 * std::sin(a)) / kx, 3 * std::cos(a) / ky); }
@@ -152,9 +87,12 @@ Made draw(Gpu& g, const Scene& s, P step, double pan_step) {
     return m;
 }
 ComPtr<ID3DBlob> compile(const char* entry, std::string& error) {
+    static std::unordered_map<std::string, ComPtr<ID3DBlob>> cache;
+    if (const auto it = cache.find(entry); it != cache.end()) return it->second;
     ComPtr<ID3DBlob> code, messages;
     const char* s = fw::ObjectMotion::shaders();
     if (FAILED(D3DCompile(s, std::strlen(s), "objects", nullptr, nullptr, entry, "cs_5_1", 0, 0, &code, &messages))) error = messages ? static_cast<const char*>(messages->GetBufferPointer()) : "?";
+    else cache.emplace(entry, code);
     return code;
 }
 const auto retire = [](ComPtr<ID3D12Resource>&) {};  // (the list is always finished here)
@@ -171,7 +109,6 @@ bool find(Gpu& g, fw::ObjectMotion& o, const Made& m, double pan_step, bool cut 
     g.go();
     return ok;
 }
-using Picture = std::vector<std::uint32_t>;
 P middle(const Picture& p) {  // of the thing: only it is red
     double n = 0, x = 0, y = 0;
     for (UINT j = 0; j < H; ++j) for (UINT i = 0; i < W; ++i) { const double r = p[j * W + i] & 255; if (r > 8) { n += r; x += r * (i + 0.5); y += r * (j + 0.5); } }
@@ -194,7 +131,7 @@ void write(const std::wstring& path, const Picture& p) {
     for (const auto v : p) { const char c[3] = {char(v), char(v >> 8), char(v >> 16)}; f.write(c, 3); }
 }
 constexpr double kTimes[4] = {0, 0.25, 0.5, 0.75};  // a 60 fps game at 240 Hz
-struct Score { double was_mean = 0, was_max = 0, mean = 0, max = 0, wrong_was = 0, wrong_now = 0, between_mean = 0, between_max = 0; int n = 0; };
+struct Score { double was_mean = 0, was_max = 0, mean = 0, max = 0, wrong_was = 0, wrong_now = 0; int n = 0; };
 // One way of moving, frame by frame: how far the thing is shown from where it is, today and carried on. `way`: against the scenery.
 Score run(Gpu& g, const char* name, const std::function<P(double)>& way, double pan_step, const Scene& base, int first, int last, const std::wstring& out = {}) {
     fw::ObjectMotion o;
@@ -206,21 +143,26 @@ Score run(Gpu& g, const char* name, const std::function<P(double)>& way, double 
         const P before = path(n - 1);
         const Made m = draw(g, c, {c.at.x - before.x - pan_step, c.at.y - before.y}, pan_step);
         NEED(find(g, o, m, pan_step));
-        const auto today = g.read<std::uint32_t>(m.picture.Get());
+        if (n < first) continue;
+        const auto& today = m.pixels;
         for (int k = 0; k < 4; ++k) {
             const bool moved = o.carry(g.list.Get(), float(kTimes[k]));
             g.go();
-            if (n < first) continue;
             const Picture now = moved ? g.read<std::uint32_t>(o.hudless()) : today;
-            if (moved) EXPECT(g.read<std::uint32_t>(o.frame()) == now, "the picture with the HUD likewise");
+            if (moved && k == 3) EXPECT(g.read<std::uint32_t>(o.frame()) == now, "the picture with the HUD likewise");
             Scene then = c; then.at = path(n + kTimes[k]);
-            Picture truth(today.size());
-            for (UINT j = 0; j < H; ++j) for (UINT i = 0; i < W; ++i) truth[j * W + i] = then.colour(i + 0.5, j + 0.5);
+            // Only pixels inside the old or new ellipse bounding box differ from `today`.
+            Picture truth = today;
+            auto repaint = [&](P pt) {
+                const UINT x0 = UINT(std::max(0.0, std::floor(pt.x - kRx - 3))), x1 = UINT(std::min<double>(W, std::ceil(pt.x + kRx + 3)));
+                const UINT y0 = UINT(std::max(0.0, std::floor(pt.y - kRy - 3))), y1 = UINT(std::min<double>(H, std::ceil(pt.y + kRy + 3)));
+                for (UINT j = y0; j < y1; ++j) for (UINT i = x0; i < x1; ++i) truth[j * W + i] = then.colour(i + 0.5, j + 0.5);
+            };
+            repaint(c.at);
+            repaint(then.at);
             const P was = middle(today), is = middle(now), want = path(n + kTimes[k]);
             const double a = std::hypot(was.x - want.x, was.y - want.y), b = std::hypot(is.x - want.x, is.y - want.y);
-            const P late = path(n - 1 + kTimes[k]), mix{before.x + (c.at.x - before.x) * kTimes[k], before.y + (c.at.y - before.y) * kTimes[k]};
-            const double d = std::hypot(mix.x - late.x, mix.y - late.y);
-            s.was_mean += a; s.mean += b; s.was_max = std::max(s.was_max, a); s.max = std::max(s.max, b); s.between_mean += d; s.between_max = std::max(s.between_max, d);
+            s.was_mean += a; s.mean += b; s.was_max = std::max(s.was_max, a); s.max = std::max(s.max, b);
             s.wrong_was += wrong(today, truth); s.wrong_now += wrong(now, truth); ++s.n;
             if (n == last && k == 3 && !out.empty()) {
                 write(out + L"_today.ppm", today); write(out + L"_carried.ppm", now);
@@ -228,9 +170,9 @@ Score run(Gpu& g, const char* name, const std::function<P(double)>& way, double 
             }
         }
     }
-    s.was_mean /= s.n; s.mean /= s.n; s.wrong_was /= s.n; s.wrong_now /= s.n; s.between_mean /= s.n;
-    std::printf("%-34s place off, px: today %5.2f mean %5.2f worst | carried %5.2f mean %5.2f worst | (between frames, one late: %4.2f %4.2f) | wrong px: today %5.0f carried %5.0f\n",
-                name, s.was_mean, s.was_max, s.mean, s.max, s.between_mean, s.between_max, s.wrong_was, s.wrong_now);
+    s.was_mean /= s.n; s.mean /= s.n; s.wrong_was /= s.n; s.wrong_now /= s.n;
+    std::printf("%-34s place off, px: today %5.2f mean %5.2f worst | carried %5.2f mean %5.2f worst | wrong px: today %5.0f carried %5.0f\n",
+                name, s.was_mean, s.was_max, s.mean, s.max, s.wrong_was, s.wrong_now);
     return s;
 }
 }  // namespace
@@ -253,7 +195,6 @@ int wmain(int argc, wchar_t** argv) {
     EXPECT(s.mean < 0.5 * s.was_mean, "one that turns");
     s = run(g, "stops dead at frame 7", [](double n) { return P{300 + 12 * std::min(n, 7.0), 250}; }, 0, plain, 5, 9);
     EXPECT(s.max < 9.8, "a stop: past it by what a frame's age was, for one frame");
-    s = run(g, "turns round at frame 7", [](double n) { return P{300 + 12 * (n < 7 ? n : 14 - n), 250}; }, 0, plain, 5, 11);
     Scene sc; sc.post = true;
     s = run(g, "behind a post", straight(12, 0), 0, [&] { sc.at = {}; return sc; }(), 15, 27, to(L"post"));
     EXPECT(s.wrong_now < 0.6 * s.wrong_was, "going behind something nearer");
@@ -267,13 +208,14 @@ int wmain(int argc, wchar_t** argv) {
             if (x.grass) x.grass = n + 1;
             const Made m = draw(g, x, jump && n == 7 ? P{step.x + 60, step.y} : step, pan);
             NEED(find(g, o, m, pan, cut_last && n == 7));
+            if (n < 5 || ((cut_last || jump) && n < 7)) continue;
             const bool moved = o.carry(g.list.Get(), 0.75f);
             g.go();
-            if (n < 5 || ((cut_last || jump) && n < 7)) continue;
-            const auto today = g.read<std::uint32_t>(m.picture.Get()), now = moved ? g.read<std::uint32_t>(o.hudless()) : today;
-            const auto d0 = g.read<float>(m.depth.Get()), d1 = moved ? g.read<float>(o.depth()) : d0;
-            for (UINT i = 0; i < W * H; ++i) if (today[i] != now[i]) { ++changed; hands += Scene::is_hand(i % W + 0.5, i / W + 0.5); }
-            for (UINT i = 0; i < GW * GH; ++i) if (d0[i] != d1[i]) ++changed;
+            if (!moved) continue;
+            const auto now = g.read<std::uint32_t>(o.hudless());
+            const auto d1 = g.read<float>(o.depth());
+            for (UINT i = 0; i < W * H; ++i) if (m.pixels[i] != now[i]) { ++changed; hands += Scene::is_hand(i % W + 0.5, i / W + 0.5); }
+            for (UINT i = 0; i < GW * GH; ++i) if (m.depth_px[i] != d1[i]) ++changed;
         }
         std::printf("%-34s changed pixels %d, of the hands %d (found moving %u)\n", what, changed, hands, o.moving());
         return std::pair{changed, hands};

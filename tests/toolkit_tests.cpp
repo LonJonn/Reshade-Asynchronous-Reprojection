@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include "addon/adapters/toolkit/aim.hpp"
+#include "addon/adapters/toolkit/bytes.hpp"
 #include "addon/adapters/toolkit/images.hpp"
 #include "addon/adapters/toolkit/play_check.hpp"
 #include "addon/adapters/xray_view_math.hpp"
@@ -54,9 +55,13 @@ void test_gain() {
     g.add(5, 5 * 0.000925);
     EXPECT(near_to(g.gain(), 0.000925, 1e-12), "it fits again");
     g.add(5, 5 * 0.0008); g.add(5, 5 * 0.0007); g.add(5, 5 * 0.0006);
-    EXPECT(g.gain() == 0, "a scope on its way: none");
+    EXPECT(near_to(g.gain(), 0.0006, 1e-12), "a scope on its way: followed");
     g.add(9, 9 * 0.000579); g.add(4, 4 * 0.000579);
     EXPECT(near_to(g.gain(), 0.000579, 1e-12), "the scope's");
+    g.add(6, 6 * 0.000925);
+    EXPECT(near_to(g.gain(), 0.000925, 1e-12), "out of the scope: a gain it had, at the first view");
+    g.add(6, 6 * 0.000579);
+    EXPECT(near_to(g.gain(), 0.000579, 1e-12), "and into it again");
     g.add(40, 0);
     EXPECT(g.gain() == 0 && !g.listening(), "a menu: at once none");
     g.add(1, 0.3);
@@ -67,11 +72,47 @@ void test_gain() {
            near_to(pending_pitch(-179.5, -178.5, -179.5), 1 * kDegree), "the pitch still to come");
 }
 
+// E102: a scope of 6 times the magnification that turns a tenth as far per count.
+void test_zoom_gain() {
+    ZoomGain g;
+    const double plain = 0.00198, scoped = 0.000197;
+    const auto turn = [&](double zoom, double gain, long counts) { g.add(counts, counts * gain, zoom); };
+    for (int i = 0; i < 4; ++i) turn(0.89, plain, 15);
+    EXPECT(near_to(g.gain(), plain, 1e-12), "learned as before");
+    for (const double zoom : {1.2, 1.8, 2.6}) { turn(zoom, plain, 8); EXPECT(near_to(g.gain(), plain, 1e-12), "zooming in: the same until it rests"); }
+    turn(5.32, 0, 0); turn(5.32, 0, 0);
+    EXPECT(near_to(g.gain(), plain * 0.89 / 5.32, 1e-9), "a scope never seen: by its magnification, before any turn (%.6f)", g.gain());
+    turn(5.32, scoped, 12); turn(5.32, scoped, 14);
+    EXPECT(near_to(g.gain(), scoped, 1e-12), "then as measured");
+    for (const double zoom : {4.2, 2.2, 1.2}) turn(zoom, 0, 0);
+    turn(0.89, 0, 0); turn(0.89, 0, 0);
+    EXPECT(near_to(g.gain(), plain, 1e-9), "out again, the mouse still: the one it had (%.6f)", g.gain());
+    turn(3.0, 0, 0); turn(5.32, 0, 0); turn(5.32, 0, 0);
+    EXPECT(near_to(g.gain(), scoped, 1e-9), "into it again: the scope's (%.6f)", g.gain());
+    turn(0.89, 0, 0); turn(0.89, 0, 0); turn(0.75, 0, 0); turn(0.75, 0, 0);
+    EXPECT(near_to(g.gain(), plain, 1e-9), "a little wider (sprinting), not seen before: left as it is");
+    turn(0.75, plain / 2, 10); turn(0.75, plain / 2, 10);
+    turn(0.89, 0, 0); turn(0.89, 0, 0);
+    EXPECT(near_to(g.gain(), plain, 1e-9), "and back");
+    g.add(40, 0, 0.89);
+    EXPECT(g.gain() == 0 && !g.listening(), "a menu: none");
+}
+
 void test_aim_time() {
     AimTime a;
+    EXPECT(a.of(600, 400, 0) == 0 && a.of(800, 600, 300) == 0, "no read seen yet: not told");
     EXPECT(a.of(1000, 800, 950) == 950 && a.of(1200, 1000, 1160) == 1160, "read since the view before: then");
     EXPECT(a.of(1400, 1200, 1160) == 1400 - 49, "the mouse still: as long before the view as usual (%lld)", static_cast<long long>(a.of(1400, 1200, 1160)));
     EXPECT(a.of(1420, 1400, 1160) == 1400, "and after the view before");
+}
+
+void test_bytes() {
+    const Bytes b = parse("48 8D ?? FF");
+    const std::uint8_t same[] = {0x48, 0x8D, 0x11, 0xFF}, other[] = {0x48, 0x8D, 0x11, 0xFE};
+    EXPECT(b.value.size() == 4 && matches(b, same) && !matches(b, other), "a pattern: any byte at ??, the rest as written");
+    const std::uint8_t image[] = "\0\0\0\0bPawn\0Pawns\0Pawn";
+    const Image m{image, 0, 0, 0, 4, sizeof image - 4};
+    EXPECT(strings(m, "Pawn", 5) == std::vector<std::uint32_t>({5, 16}), "a string by its end: the tail of a longer one too, not the start of one");
 }
 
 void test_ledger() {
@@ -245,7 +286,9 @@ int main() {
     test_turn();
     test_y_up();
     test_gain();
+    test_zoom_gain();
     test_aim_time();
+    test_bytes();
     test_ledger();
     test_pairing();
     test_check();

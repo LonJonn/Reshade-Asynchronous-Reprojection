@@ -1662,7 +1662,9 @@ RWTexture2D<float4> hu_hudless_u : register(u1);
     const float4 frame = hh_frame(id.xy), hudless = hh_hudless(id.xy);
     const float3 f = frame.rgb, h = hudless.rgb;
     if (hh_menu()) { hu_ui_u[id.xy] = float4(f, 1.0); hu_hudless_u[id.xy] = frame; return; }  // (all of it HUD: it stays put)
-    const bool matches = hh_matches();
+    // (flag 16: copied by a game adapter in this very frame, right before its HUD - never another frame's. Fallout 4's scope: its black
+    // surround covers two thirds of a 21:9 screen, and by the half-screen rule it and the HUD moved with the scenery - E100)
+    const bool matches = (flags & 16) || hh_matches();
     const float3 d = f - h;
     // (flag 8: a HUD-less picture in R11G11B10_FLOAT holding the frame's values - Cyberpunk's HDR10 picture - keeps 6, 6, 5 bits
     // of mantissa, and the conversion cuts rather than rounds: the frame brighter in 91/82/98% of R/G/B, by ~2% of the value -

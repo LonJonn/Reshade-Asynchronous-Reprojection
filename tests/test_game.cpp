@@ -692,8 +692,8 @@ struct Run {
 
 constexpr struct { const char* key; std::uint32_t fw::Settings::*value; } kSettings[] = {
     {"Enabled", &fw::Settings::enabled}, {"ShowOriginal", &fw::Settings::show_original}, {"AutoLatency", &fw::Settings::auto_prediction},
-    {"FrameCap", &fw::Settings::frame_cap}, {"SteadyBalanced", &fw::Settings::steady_balanced}, {"CarryMovingThings", &fw::Settings::carry_objects},
-    {"BlackBars", &fw::Settings::black_bars}, {"HandsByMotion", &fw::Settings::hands_by_motion}};
+    {"FrameCap", &fw::Settings::frame_cap}, {"CarryMovingThings", &fw::Settings::carry_objects},
+    {"BlackBars", &fw::Settings::black_bars}, {"HandsByMotion", &fw::Settings::hands_by_motion}, {"AdapterOff", &fw::Settings::adapter_off}};
 
 template <class G>
 bool happen(const std::string& what, G& g, HWND window) {

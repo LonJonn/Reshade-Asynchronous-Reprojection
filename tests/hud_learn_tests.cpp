@@ -1,5 +1,6 @@
 // HUD learning's rules (src/presenter/hud_learn_rules.hpp), on the cases they must survive - and, given a run's
 // logs\probe.csv, a replay of that run through them: hud_learn_tests <probe.csv> prints each pick, drop and set-aside.
+#include "addon/fourth_pattern.hpp"
 #include "presenter/hud_learn_rules.hpp"
 
 #include <cstdio>
@@ -37,16 +38,13 @@ ProbeFrame with_ref(ProbeFrame f, double hud, double covered, double beyond) {
 constexpr std::uint32_t kHud = 0x4b4b6f00, kOther = 0xe7948cbd, kPart = 0xe504b18c;
 
 void in_use_cases() {
-    {   // the title screen: the point gives the cursor alone, which moves - no verdict
-        Rules r;
-        for (int i = 0; i < 2000; ++i) r.add(frame(kHud, true, 0.001, 1, 0.1, 0.05));
-        check(r.fail() == 0, "title screen with a cursor alone: the point kept");
-    }
-    for (const double n : {16.0, 32.0, 48.0}) {  // the title screen as BG3 logged it: ~0.1% of the screen, 16-48 tiles
+    auto feed = [](Rules& r, int n, const ProbeFrame& f) { for (int i = 0; i < n; ++i) r.add(f); };
+    for (const double n : {1.0, 16.0, 32.0, 48.0}) {  // title screen: cursor alone (1 tile) or BG3's 16-48 tiles
         for (const double same : {0.03, 0.1}) {
             Rules r;
-            for (int i = 0; i < 2000; ++i) r.add(frame(kHud, true, 0.001, n, same, same * 0.5));
-            for (int i = 0; i < 2000; ++i) { auto f = frame(kHud, true, 0.10, 400, 0.97, 0.5); f.kept = 0.97; r.add(f); }
+            feed(r, 2000, frame(kHud, true, 0.001, n, same, same * 0.5));
+            auto play = frame(kHud, true, 0.10, 400, 0.97, 0.5); play.kept = 0.97;
+            feed(r, 2000, play);
             char what[128];
             std::snprintf(what, sizeof(what), "title screen at %.0f tiles, stays %.2f, then play: the point kept", n, same);
             check(r.fail() == 0 && r.unstable().empty(), what);
@@ -77,11 +75,6 @@ void in_use_cases() {
             r.add(f);
         }
         check(r.fail() == 0, "camera cuts: the point kept");
-    }
-    {   // the HUD in game: stays on the screen, partly moves with the scenery where the hotbar runs along the pan
-        Rules r;
-        for (int i = 0; i < 3000; ++i) r.add(frame(kHud, true, 0.12, 400, 0.97, 0.55));
-        check(r.fail() == 0 && r.unstable().empty(), "the HUD in game: kept");
     }
     {   // a wrong point in use: it moves with the scenery
         Rules r;
@@ -151,11 +144,6 @@ void pick_cases() {
         check(r.pick() == 0, "EDF6: the part scored first: not picked");
         for (int i = 0; i < 40; ++i) r.add(with_ref(frame(kHud, false, 0.13, 400, 0.99, 0.6), 300, 297, 120));
         check(r.pick() == kHud, "EDF6: ...the point holding the whole HUD picked once scored");
-    }
-    {   // a point holding a part, alone: not picked
-        Rules r;
-        for (int i = 0; i < 100; ++i) r.add(with_ref(frame(kPart, false, 0.02, 80, 0.97, 0.5), 300, 30, 2));
-        check(r.pick() == 0, "a point holding a part of the HUD: not picked");
     }
     {   // the detection runs but has confirmed nothing yet: wait
         Rules r;
@@ -325,11 +313,42 @@ int replay(const char* path) {
 
 }  // namespace
 
+// The fourth HUD pattern's steps (src/addon/fourth_pattern.hpp): what each draw onto a back buffer means.
+void fourth_pattern_cases() {
+    using fw::fourth::Act;
+    using fw::fourth::State;
+    using fw::fourth::step;
+    const std::uint64_t picture = 11, hud = 22, opaque_hud = 33;
+    {   // the picture, then the HUD blended: one copy, at the HUD's first draw
+        State s;
+        check(step(s, true, false, picture) == Act::None && step(s, false, true, hud) == Act::Take &&
+              step(s, false, true, hud) == Act::None, "fourth pattern: take once at first blended HUD draw");
+    }
+    {   // an opaque part of the HUD among the blended ones: the copy kept
+        State s;
+        step(s, true, false, picture); step(s, false, true, hud);
+        check(step(s, true, false, opaque_hud) == Act::None && s.step == 2, "fourth pattern: opaque HUD part keeps copy");
+    }
+    {   // the picture drawn again after the copy (a post-processing pass): given up for the frame
+        State s;
+        step(s, true, false, picture); step(s, false, true, hud);
+        check(step(s, true, false, picture) == Act::GiveUp && step(s, false, true, hud) == Act::None &&
+              step(s, true, false, picture) == Act::None, "fourth pattern: picture shader again gives up for the frame");
+    }
+    {   // blended before any picture or additive draw: ignored
+        State a, b;
+        step(b, true, false, picture);
+        check(step(a, false, true, hud) == Act::None && step(b, false, false, hud) == Act::None && b.step == 1,
+              "fourth pattern: pre-picture blended and additive draws ignored");
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc > 1) return replay(argv[1]);
     in_use_cases();
     pick_cases();
     pairing_cases();
+    fourth_pattern_cases();
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;
 }

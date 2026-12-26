@@ -71,7 +71,7 @@ double latest_covered(double oldest, double newest, Outside&& outside) {
     return best;
 }
 
-// Balanced where the images are rendered with the view turned ahead (Settings::steady_balanced): a steady time behind the mouse, this share
+// Balanced where the images are rendered with the view turned ahead: a steady time behind the mouse, this share
 // of the way back to the camera of a mode with no look-ahead, and the views turned kSteadyLeadMs further than what is shown, which puts it
 // between the last two of them most of the time. Looking for the latest covered time instead moved the time all through a turn: uneven, and
 // 13 ms further behind (E075).

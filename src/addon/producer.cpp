@@ -35,9 +35,6 @@ DXGI_FORMAT copy_format(DXGI_FORMAT f) {
 void default_settings(Settings& s) {
     s = Settings{};
     s.enabled = 1; s.use_mouse = 1; s.use_ui_tags = 1;
-    s.rotation_extrapolation = 1.0f;
-    s.max_horizon_ms = 100.0f;
-    s.prediction_ms = -16.0f;  // manual value, used when auto is off
     s.present_lead_ms = 6.0f;  // manual value, used when the automatic lead is off
     s.present_lead_auto = 1;
     s.frame_cap = 1;  // prevent GPU queueing, standing aside while the game's Reflex is on
@@ -47,8 +44,6 @@ void default_settings(Settings& s) {
     s.hud_learn = 1;  // learn where the game draws its HUD
     s.follow_share = 1;  // the character/weapon by the share of the turn it follows
     s.share_from_input = 1;  // ...of the turn the input explains
-    s.edge_unlimited = 1;  // latency mode 5 ("Newest"): always the input up to now, no edge limit (user 2026-11-27)
-    s.edge_limit_pct = 0.0f;  // camera as of now: no more of the edge uncovered than Auto's
     s.no_warp_mask = 1;   // HUD detection in games without HUD layers
     s.keep_attached = 1;  // character / first-person weapon detection, every game
     s.near_camera_rule = 1;
@@ -59,8 +54,7 @@ void default_settings(Settings& s) {
     s.latency_counter = 0;    // (the latency rows under the frame counter: off by default, user 2026-11-14)
     s.reshade_on_output = 1;  // the game's ReShade effects on XPAR's picture (user 2026-11-12: on every path, the HUD-less picture's too - at their cost each refresh)
     s.hud_from_scene = 2;  // HUD from the upscaler's output + camera-motion check (learned HUD without an upscaler output)
-    s.auto_prediction = 6;     // default: Balanced mode (clean edges) - now .. one game frame back; 3: Auto - 1/2 game frame, 1/4 in games
-                               // without HUD layers (shorter warps hide mask misses), 1 without DLSS/FSR (XPAR's own motion); 1: full, 2: half, 4: quarter
+    s.auto_prediction = 6;  // Balanced
     s.manual_gain_x = s.manual_gain_y = 0.0f; s.manual_delay_ms = 0.0f;
     s.use_controller = 1;  // the right stick drives rotation too
     s.even_pacing = 1;     // the stick's turn shown evenly (PoseSettings::input_paced)
@@ -161,7 +155,7 @@ int Producer::slot_for_frame(std::uint64_t frame, bool create) {
         m.camera.valid = 0;
         m.update = {};
         for (auto& t : m.tex) t.valid = 0;
-        m.hud_candidate = 0; m.hud_learned = 0;
+        m.hud_candidate = 0; m.hud_learned = 0; m.hudless_exact = 0;
         m.fp_depth[0] = m.fp_depth[1] = 0;
         return true;
     };
@@ -1178,6 +1172,7 @@ void Producer::d3d11_cover(ID3D11DeviceContext* context, int slot, ID3D11Resourc
         auto& t = textures_[slot][kHudless];
         copy_d3d11(context, hudless, t.d11.Get());
         describe(slot, kHudless);
+        m.hudless_exact = 1;
         ++shared_->hooks.hudless_handed;
         return;
     }

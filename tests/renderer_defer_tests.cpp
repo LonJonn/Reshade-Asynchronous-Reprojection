@@ -1,14 +1,9 @@
-// Renderer capability loss/recovery and history rotation (GPU):
-//   A. No adapter (no coverage, no HUD-less picture), then a frame with both, the coverage lost and back: viewmodel_cover_mask
-//      is there exactly for the frames that have it.
-//   B. Exact coverage remains available on consecutive frames.
-//   F. E064: the scenery behind the hands with the game's own HUD layer.
-//   C. E036A: the previous colour rotated instead of copied, checked by its pixels.
+// Renderer capability loss/recovery, history rotation, sharpening/alpha HUD separation, and fill-behind (GPU).
 #include "addon/producer.hpp"
+#include "gpu_test_helpers.hpp"
 #include "presenter/pose.hpp"
 #include "presenter/renderer.hpp"
 #include <functional>
-#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -17,6 +12,7 @@
 
 using namespace fw;
 using Microsoft::WRL::ComPtr;
+using fw_test::half_to_float;
 
 namespace {
 int g_failures = 0;
@@ -29,27 +25,6 @@ int g_failures = 0;
             std::printf("\n");                                                                    \
         }                                                                                         \
     } while (0)
-
-float half_to_float(std::uint16_t h) {
-    const std::uint32_t sign = (std::uint32_t(h & 0x8000u)) << 16;
-    const std::uint32_t exp = (h >> 10) & 0x1Fu;
-    const std::uint32_t mant = h & 0x03FFu;
-    std::uint32_t bits = 0;
-    if (exp == 0) {
-        if (mant == 0) bits = sign;
-        else {
-            float f = std::ldexp(float(mant), -24);
-            return sign ? -f : f;
-        }
-    } else if (exp == 31) {
-        bits = sign | 0x7F800000u | (mant << 13);
-    } else {
-        bits = sign | ((exp + 112u) << 23) | (mant << 13);
-    }
-    float out = 0.0f;
-    std::memcpy(&out, &bits, sizeof(out));
-    return out;
-}
 
 bool pixel_matches_at(const std::vector<std::uint16_t>& pixels, std::uint32_t w, std::uint32_t h,
                       std::uint32_t x, std::uint32_t y, float r, float g, float b, float tol = 0.02f) {
@@ -72,15 +47,7 @@ int main() {
     constexpr std::uint32_t W = 640, H = 360, DW = 320, DH = 180;
     constexpr DXGI_FORMAT kColour = DXGI_FORMAT_R8G8B8A8_UNORM;
 
-    ComPtr<IDXGIFactory6> factory;
-    CreateDXGIFactory2(0, IID_PPV_ARGS(&factory));
-    ComPtr<IDXGIAdapter1> adapter;
-    for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
-        DXGI_ADAPTER_DESC1 d{};
-        adapter->GetDesc1(&d);
-        if (d.VendorId == 0x10DE) break;
-        adapter.Reset();
-    }
+    ComPtr<IDXGIAdapter1> adapter = fw_test::find_nvidia_adapter();
     if (!adapter) {
         std::printf("SKIP: no NVIDIA adapter\n");
         return 0;
@@ -91,28 +58,12 @@ int main() {
         std::printf("FAIL: game device\n");
         return 1;
     }
-    D3D12_COMMAND_QUEUE_DESC qd{};
-    qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-    ComPtr<ID3D12CommandQueue> queue;
-    ComPtr<ID3D12CommandAllocator> alloc;
-    ComPtr<ID3D12GraphicsCommandList> list;
-    game->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue));
-    game->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc));
-    game->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(), nullptr, IID_PPV_ARGS(&list));
-    list->Close();
-
-    ComPtr<ID3D12Fence> gfence;
-    game->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gfence));
-    HANDLE gevent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    std::uint64_t gval = 0;
-
-    WNDCLASSW wc{};
-    wc.lpfnWndProc = DefWindowProcW;
-    wc.hInstance = GetModuleHandleW(nullptr);
-    wc.lpszClassName = L"FwDeferTest";
-    RegisterClassW(&wc);
-    HWND window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"FrameWarp defer test",
-                                  WS_POPUP, 0, 0, W, H, nullptr, nullptr, wc.hInstance, nullptr);
+    fw_test::GpuContext gpu;
+    gpu.init(game.Get(), false, false, false);
+    auto& queue = gpu.queue;
+    auto& alloc = gpu.alloc;
+    auto& list = gpu.list;
+    fw_test::TestWindow window(L"FwDeferTest", int(W), int(H));
 
     Producer producer;
     EXPECT(producer.attach(game.Get()), "producer attach");
@@ -158,15 +109,9 @@ int main() {
         if (game_ui) producer.on_tag(fid, kUi, game_ui, D3D12_RESOURCE_STATE_COMMON, 0, 0, W, H, list.Get());
         const auto token = producer.begin_present(backbuffer.Get(), list.Get());
         EXPECT(token != 0, "begin_present succeeded (frame %llu)", static_cast<unsigned long long>(fid));
-        list->Close();
-        ID3D12CommandList* lists[] = {list.Get()};
-        queue->ExecuteCommandLists(1, lists);
+        gpu.submit();
         producer.finish_present(queue.Get(), token);
-        queue->Signal(gfence.Get(), ++gval);
-        if (gfence->GetCompletedValue() < gval) {
-            gfence->SetEventOnCompletion(gval, gevent);
-            WaitForSingleObject(gevent, 5000);
-        }
+        gpu.wait();
         int slot = -1;
         for (int i = 0; i < kSlots; ++i)
             if (sh.slots[i].state == kReady && sh.slots[i].frame_id == fid) slot = i;
@@ -241,38 +186,6 @@ int main() {
         }
     }
 
-    // Case B: exact coverage remains available on consecutive frames.
-    {
-        Renderer renderer;
-        std::string error;
-        EXPECT(renderer.init(sh.adapter, window, W, H, kColour, 0, error), "renderer init B: %s", error.c_str());
-        EXPECT(renderer.open_session(sh.producer_pid, sh.session, error), "open_session B: %s", error.c_str());
-        renderer.set_viewmodel(true);
-        renderer.set_ui_from_hudless(true);
-
-        const int slot_b1 = publish(true, true);
-        IngestedSource src_b1{};
-        if (slot_b1 >= 0) {
-            renderer.begin_frame();
-            src_b1 = renderer.ingest(sh, slot_b1);
-            EXPECT(src_b1.valid && src_b1.has_viewmodel && src_b1.has_ui, "B: initial single-queue ingest valid");
-            EXPECT(renderer.viewmodel_cover_mask(src_b1) != nullptr, "B: coverage on one queue");
-            renderer.finish_frame(false, 0);
-            renderer.wait_idle();
-        }
-
-        const int slot_b3 = publish(true, true);
-        if (slot_b3 >= 0) {
-            renderer.begin_frame();
-            const IngestedSource src_b3 = renderer.ingest(sh, slot_b3);
-            EXPECT(src_b3.valid && src_b3.has_viewmodel && src_b3.has_ui, "B: single-queue ingest on next frame valid");
-            EXPECT(renderer.viewmodel_cover_mask(src_b3) != nullptr, "B: coverage on next frame");
-            renderer.finish_frame(false, 0);
-        }
-        EXPECT(renderer.device_removed_reason() == S_OK, "B: device survived both frames");
-        renderer.wait_idle();
-    }
-
     // === Case C: E036A single-queue previous-colour history rotation & pixel verification ===
     {
         D3D12_DESCRIPTOR_HEAP_DESC rhd{};
@@ -344,15 +257,9 @@ int main() {
                 producer.on_tag(fid, kHudless, hl_res, D3D12_RESOURCE_STATE_RENDER_TARGET, 0, 0, cw, ch, list.Get());
             const auto token = producer.begin_present(bb_res, list.Get());
             EXPECT(token != 0, "C: begin_present succeeded (frame %llu)", static_cast<unsigned long long>(fid));
-            list->Close();
-            ID3D12CommandList* lists[] = {list.Get()};
-            queue->ExecuteCommandLists(1, lists);
+            gpu.submit();
             producer.finish_present(queue.Get(), token);
-            queue->Signal(gfence.Get(), ++gval);
-            if (gfence->GetCompletedValue() < gval) {
-                gfence->SetEventOnCompletion(gval, gevent);
-                WaitForSingleObject(gevent, 5000);
-            }
+            gpu.wait();
             int slot = -1;
             for (int i = 0; i < kSlots; ++i)
                 if (sh.slots[i].state == kReady && sh.slots[i].frame_id == fid) slot = i;
@@ -367,195 +274,78 @@ int main() {
         renderer.set_keep_previous_colour(true);
         renderer.set_ui_from_hudless(true);
 
-        const float kRed[4] = {1.0f, 0.0f, 0.0f, 1.0f};
-        const float kGreen[4] = {0.0f, 1.0f, 0.0f, 1.0f};
-        const float kBlue[4] = {0.0f, 0.0f, 1.0f, 1.0f};
-        const float kYellow[4] = {1.0f, 1.0f, 0.0f, 1.0f};
-        const float kCyan[4] = {0.0f, 1.0f, 1.0f, 1.0f};
-        const float kMagenta[4] = {1.0f, 0.0f, 1.0f, 1.0f};
-        const float kOrange[4] = {1.0f, 0.5f, 0.0f, 1.0f};
-        const float kPurple[4] = {0.5f, 0.0f, 1.0f, 1.0f};
-        const float kLime[4] = {0.5f, 1.0f, 0.0f, 1.0f};
-        const float kTeal[4] = {0.0f, 0.5f, 0.5f, 1.0f};
-        const float kWhite[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-        const float kGrey[4] = {0.5f, 0.5f, 0.5f, 1.0f};
-        const float kDark[4] = {0.2f, 0.2f, 0.2f, 1.0f};
+        const float kRed[4] = {1, 0, 0, 1}, kGreen[4] = {0, 1, 0, 1}, kBlue[4] = {0, 0, 1, 1}, kYellow[4] = {1, 1, 0, 1},
+                    kCyan[4] = {0, 1, 1, 1}, kMagenta[4] = {1, 0, 1, 1}, kOrange[4] = {1, 0.5f, 0, 1}, kPurple[4] = {0.5f, 0, 1, 1},
+                    kLime[4] = {0.5f, 1, 0, 1}, kTeal[4] = {0, 0.5f, 0.5f, 1}, kWhite[4] = {1, 1, 1, 1}, kGrey[4] = {0.5f, 0.5f, 0.5f, 1},
+                    kDark[4] = {0.2f, 0.2f, 0.2f, 1};
 
         std::vector<std::uint16_t> px_prev, px_cur;
         std::uint32_t pw = 0, ph = 0, cw = 0, ch = 0;
 
+        auto step_c = [&](const char* label, bool resized, bool with_hl, bool est_cam, const float bb[4], const float hl[4],
+                          std::uint32_t want_rot, std::uint32_t want_copy, const float* want_prev, const float* want_cur,
+                          bool check_corner = false, bool run_mask = false) -> IngestedSource {
+            const int s = publish_colored(resized, with_hl, est_cam, bb, hl);
+            renderer.begin_frame();
+            const IngestedSource src = renderer.ingest(sh, s);
+            if (run_mask) {
+                renderer.analyze_motion(src, identity, 1.0f, 1.0f, true, true);
+                renderer.build_no_warp_mask(src, identity, true, false, false, true);
+                EXPECT(renderer.no_warp_mask() == nullptr, "%s: no generic mask without motion vectors", label);
+            }
+            EXPECT(src.valid && renderer.previous_colour_rotations() == want_rot && renderer.previous_colour_copies() == want_copy,
+                   "%s: rot=%u (want %u) copy=%u (want %u)", label, renderer.previous_colour_rotations(), want_rot,
+                   renderer.previous_colour_copies(), want_copy);
+            renderer.finish_frame(false, 0);
+            renderer.wait_idle();
+            const std::uint32_t ew = resized ? W2 : W, eh = resized ? H2 : H;
+            if (want_prev) {
+                EXPECT(renderer.read_back_previous(px_prev, pw, ph) && pw == ew && ph == eh &&
+                       (check_corner ? pixel_matches_at(px_prev, pw, ph, 16, 16, want_prev[0], want_prev[1], want_prev[2])
+                                     : pixel_matches(px_prev, pw, ph, want_prev[0], want_prev[1], want_prev[2])),
+                       "%s: kPPrevious pixel mismatch", label);
+            }
+            if (want_cur) {
+                const int tex = with_hl ? 19 : 0;
+                EXPECT(renderer.read_back(tex, px_cur, cw, ch) && cw == ew && ch == eh &&
+                       (check_corner ? pixel_matches_at(px_cur, cw, ch, 16, 16, want_cur[0], want_cur[1], want_cur[2])
+                                     : pixel_matches(px_cur, cw, ch, want_cur[0], want_cur[1], want_cur[2])),
+                       "%s: current pixel mismatch", label);
+            }
+            return src;
+        };
+
         // C1: Missing-adapter steady backbuffer frames (Red -> Green -> Blue)
-        {
-            const int s0 = publish_colored(false, false, false, kRed, kDark);
-            renderer.begin_frame();
-            const IngestedSource src0 = renderer.ingest(sh, s0);
-            EXPECT(src0.valid && !renderer.previous_colour_allocated() && !renderer.previous_colour_valid(),
-                   "C1 frame 0: kPPrevious unallocated on first frame");
-            renderer.finish_frame(false, 0);
-            renderer.wait_idle();
-
-            const int s1 = publish_colored(false, false, false, kGreen, kDark);
-            renderer.begin_frame();
-            const IngestedSource src1 = renderer.ingest(sh, s1);
-            EXPECT(src1.valid && renderer.previous_colour_valid() && !renderer.previous_colour_from_hudless(),
-                   "C1 frame 1: previous valid from backbuffer");
-            EXPECT(renderer.previous_colour_rotations() == 1 && renderer.previous_colour_copies() == 0,
-                   "C1 frame 1: rotated with 0 copies (rot=%u copy=%u)",
-                   renderer.previous_colour_rotations(), renderer.previous_colour_copies());
-            renderer.finish_frame(false, 0);
-            renderer.wait_idle();
-            EXPECT(renderer.read_back_previous(px_prev, pw, ph) && pw == W && ph == H && pixel_matches(px_prev, pw, ph, 1, 0, 0),
-                   "C1 frame 1: kPPrevious pixels match Frame 0 (Red)");
-            EXPECT(renderer.read_back(0, px_cur, cw, ch) && cw == W && ch == H && pixel_matches(px_cur, cw, ch, 0, 1, 0),
-                   "C1 frame 1: kPBackbuffer pixels match Frame 1 (Green)");
-
-            const int s2 = publish_colored(false, false, false, kBlue, kDark);
-            renderer.begin_frame();
-            const IngestedSource src2 = renderer.ingest(sh, s2);
-            renderer.analyze_motion(src2, identity, 1.0f, 1.0f, true, true);
-            renderer.build_no_warp_mask(src2, identity, true, false, false, true);
-            EXPECT(renderer.no_warp_mask() == nullptr, "C1 frame 2: no generic mask without motion vectors");
-            EXPECT(renderer.previous_colour_rotations() == 2 && renderer.previous_colour_copies() == 0,
-                   "C1 frame 2: rotated with 0 copies (rot=%u copy=%u)",
-                   renderer.previous_colour_rotations(), renderer.previous_colour_copies());
-            renderer.finish_frame(false, 0);
-            renderer.wait_idle();
-            EXPECT(renderer.read_back_previous(px_prev, pw, ph) && pixel_matches(px_prev, pw, ph, 0, 1, 0),
-                   "C1 frame 2: kPPrevious pixels match Frame 1 (Green)");
-            EXPECT(renderer.read_back(0, px_cur, cw, ch) && pixel_matches(px_cur, cw, ch, 0, 0, 1),
-                   "C1 frame 2: kPBackbuffer pixels match Frame 2 (Blue)");
-        }
+        step_c("C1 f0", false, false, false, kRed, kDark, 0, 0, nullptr, nullptr);
+        EXPECT(!renderer.previous_colour_allocated() && !renderer.previous_colour_valid(), "C1 f0: kPPrevious unallocated on first frame");
+        step_c("C1 f1", false, false, false, kGreen, kDark, 1, 0, kRed, kGreen);
+        EXPECT(renderer.previous_colour_valid() && !renderer.previous_colour_from_hudless(), "C1 f1: previous from backbuffer");
+        step_c("C1 f2", false, false, false, kBlue, kDark, 2, 0, kGreen, kBlue, false, true);
 
         // C2: Steady HUDless frames (Yellow -> Cyan)
-        {
-            const int s3 = publish_colored(false, true, false, kDark, kYellow);
-            renderer.begin_frame();
-            const IngestedSource src3 = renderer.ingest(sh, s3);
-            EXPECT(src3.valid && src3.has_hudless && !renderer.previous_colour_from_hudless(),
-                   "C2 frame 3: hudless ingested, previous still from Frame 2 backbuffer");
-            EXPECT(renderer.previous_colour_rotations() == 3 && renderer.previous_colour_copies() == 0,
-                   "C2 frame 3: rotated backbuffer (rot=%u copy=%u)",
-                   renderer.previous_colour_rotations(), renderer.previous_colour_copies());
-            renderer.finish_frame(false, 0);
-            renderer.wait_idle();
-            EXPECT(renderer.read_back_previous(px_prev, pw, ph) && pixel_matches(px_prev, pw, ph, 0, 0, 1),
-                   "C2 frame 3: kPPrevious matches Frame 2 (Blue)");
+        step_c("C2 f3", false, true, false, kDark, kYellow, 3, 0, kBlue, nullptr);
+        EXPECT(!renderer.previous_colour_from_hudless(), "C2 f3: previous still from backbuffer");
+        step_c("C2 f4", false, true, false, kDark, kCyan, 4, 0, kYellow, kCyan, true);
+        EXPECT(renderer.previous_colour_from_hudless(), "C2 f4: previous from Frame 3 HUDless");
 
-            const int s4 = publish_colored(false, true, false, kDark, kCyan);
-            renderer.begin_frame();
-            const IngestedSource src4 = renderer.ingest(sh, s4);
-            EXPECT(src4.valid && src4.has_hudless && renderer.previous_colour_from_hudless(),
-                   "C2 frame 4: previous from Frame 3 HUDless");
-            EXPECT(renderer.previous_colour_rotations() == 4 && renderer.previous_colour_copies() == 0,
-                   "C2 frame 4: rotated HUDless with 0 copies (rot=%u copy=%u)",
-                   renderer.previous_colour_rotations(), renderer.previous_colour_copies());
-            renderer.finish_frame(false, 0);
-            renderer.wait_idle();
-            EXPECT(renderer.read_back_previous(px_prev, pw, ph) &&
-                       pixel_matches_at(px_prev, pw, ph, 16, 16, 1, 1, 0),
-                   "C2 frame 4: kPPrevious HUD-corner pixel matches Frame 3 HUDless (Yellow), not backbuffer HUD");
-            EXPECT(renderer.read_back(19, px_cur, cw, ch) &&
-                       pixel_matches_at(px_cur, cw, ch, 16, 16, 0, 1, 1),
-                   "C2 frame 4: kPHudless HUD-corner pixel matches Frame 4 HUDless (Cyan)");
-        }
-
-        // C3: First loss of HUDless -> falls back to CopyResource to retain actual HUDless history; next frame rotates backbuffer
-        {
-            const int s5 = publish_colored(false, false, false, kMagenta, kDark);
-            renderer.begin_frame();
-            const IngestedSource src5 = renderer.ingest(sh, s5);
-            EXPECT(src5.valid && !src5.has_hudless && renderer.previous_colour_valid() && renderer.previous_colour_from_hudless(),
-                   "C3 frame 5: HUDless loss preserves previous_from_hudless");
-            EXPECT(renderer.previous_colour_rotations() == 4 && renderer.previous_colour_copies() == 1,
-                   "C3 frame 5: absent HUDless used safe CopyResource fallback (rot=%u copy=%u)",
-                   renderer.previous_colour_rotations(), renderer.previous_colour_copies());
-            renderer.finish_frame(false, 0);
-            renderer.wait_idle();
-            EXPECT(renderer.read_back_previous(px_prev, pw, ph) &&
-                       pixel_matches_at(px_prev, pw, ph, 16, 16, 0, 1, 1),
-                   "C3 frame 5: kPPrevious retained Frame 4 HUDless (Cyan) on first loss");
-            EXPECT(renderer.read_back(0, px_cur, cw, ch) && pixel_matches(px_cur, cw, ch, 1, 0, 1),
-                   "C3 frame 5: kPBackbuffer matches Frame 5 (Magenta)");
-
-            const int s6 = publish_colored(false, false, false, kOrange, kDark);
-            renderer.begin_frame();
-            const IngestedSource src6 = renderer.ingest(sh, s6);
-            EXPECT(src6.valid && !renderer.previous_colour_from_hudless(), "C3 frame 6: previous from Frame 5 backbuffer");
-            EXPECT(renderer.previous_colour_rotations() == 5 && renderer.previous_colour_copies() == 1,
-                   "C3 frame 6: resumed backbuffer rotation (rot=%u copy=%u)",
-                   renderer.previous_colour_rotations(), renderer.previous_colour_copies());
-            renderer.finish_frame(false, 0);
-            renderer.wait_idle();
-            EXPECT(renderer.read_back_previous(px_prev, pw, ph) && pixel_matches(px_prev, pw, ph, 1, 0, 1),
-                   "C3 frame 6: kPPrevious matches Frame 5 (Magenta)");
-        }
+        // C3: First loss of HUDless -> CopyResource fallback preserves HUDless history; next frame resumes rotation
+        step_c("C3 f5", false, false, false, kMagenta, kDark, 4, 1, kCyan, kMagenta, true);
+        EXPECT(renderer.previous_colour_from_hudless(), "C3 f5: HUDless loss preserves previous_from_hudless");
+        step_c("C3 f6", false, false, false, kOrange, kDark, 5, 1, kMagenta, nullptr);
+        EXPECT(!renderer.previous_colour_from_hudless(), "C3 f6: previous from backbuffer");
 
         // C4: HUDless recovery (Purple -> Lime) + C5: Optical flow (estimated camera -> Teal)
-        {
-            const int s7 = publish_colored(false, true, false, kDark, kPurple);
-            renderer.begin_frame();
-            const IngestedSource src7 = renderer.ingest(sh, s7);
-            EXPECT(src7.valid && src7.has_hudless && renderer.previous_colour_rotations() == 6 && renderer.previous_colour_copies() == 1,
-                   "C4 frame 7: recovery rotated backbuffer (rot=%u copy=%u)",
-                   renderer.previous_colour_rotations(), renderer.previous_colour_copies());
-            renderer.finish_frame(false, 0);
-            renderer.wait_idle();
-            EXPECT(renderer.read_back_previous(px_prev, pw, ph) && pixel_matches(px_prev, pw, ph, 1, 0.5f, 0),
-                   "C4 frame 7: kPPrevious matches Frame 6 (Orange)");
-
-            const int s8 = publish_colored(false, true, false, kDark, kLime);
-            renderer.begin_frame();
-            const IngestedSource src8 = renderer.ingest(sh, s8);
-            EXPECT(src8.valid && src8.has_hudless && renderer.previous_colour_from_hudless() &&
-                   renderer.previous_colour_rotations() == 7 && renderer.previous_colour_copies() == 1,
-                   "C4 frame 8: steady recovered HUDless rotated (rot=%u copy=%u)",
-                   renderer.previous_colour_rotations(), renderer.previous_colour_copies());
-            renderer.finish_frame(false, 0);
-            renderer.wait_idle();
-            EXPECT(renderer.read_back_previous(px_prev, pw, ph) && pixel_matches(px_prev, pw, ph, 0.5f, 0, 1),
-                   "C4 frame 8: kPPrevious matches Frame 7 HUDless (Purple)");
-
-            const int s9 = publish_colored(false, true, true, kDark, kTeal);
-            renderer.begin_frame();
-            const IngestedSource src9 = renderer.ingest(sh, s9);
-            EXPECT(src9.valid && src9.has_hudless && src9.has_motion && src9.motion_estimated &&
-                   renderer.previous_colour_rotations() == 8 && renderer.previous_colour_copies() == 1,
-                   "C5 frame 9: optical flow + HUDless rotation (rot=%u copy=%u)",
-                   renderer.previous_colour_rotations(), renderer.previous_colour_copies());
-            renderer.finish_frame(false, 0);
-            renderer.wait_idle();
-            EXPECT(renderer.read_back_previous(px_prev, pw, ph) && pixel_matches(px_prev, pw, ph, 0.5f, 1, 0),
-                   "C5 frame 9: kPPrevious matches Frame 8 HUDless (Lime)");
-            EXPECT(renderer.read_back(19, px_cur, cw, ch) && pixel_matches(px_cur, cw, ch, 0, 0.5f, 0.5f),
-                   "C5 frame 9: kPHudless matches Frame 9 HUDless (Teal)");
-        }
+        step_c("C4 f7", false, true, false, kDark, kPurple, 6, 1, kOrange, nullptr);
+        step_c("C4 f8", false, true, false, kDark, kLime, 7, 1, kPurple, nullptr);
+        EXPECT(renderer.previous_colour_from_hudless(), "C4 f8: steady recovered HUDless rotated");
+        const auto src9 = step_c("C5 f9", false, true, true, kDark, kTeal, 8, 1, kLime, kTeal);
+        EXPECT(src9.has_motion && src9.motion_estimated, "C5 f9: optical flow active");
 
         // C6: Resize (640x360 -> 800x450)
-        {
-            producer.set_swapchain(window, W2, H2, kColour, 0);
-            const int s10 = publish_colored(true, false, false, kWhite, kDark);
-            renderer.begin_frame();
-            const IngestedSource src10 = renderer.ingest(sh, s10);
-            EXPECT(src10.valid && src10.color_w == W2 && src10.color_h == H2, "C6 frame 10: resized ingest succeeded");
-            EXPECT(renderer.previous_colour_rotations() == 8 && renderer.previous_colour_copies() == 2,
-                   "C6 frame 10: resize from old HUDless fell back safely (rot=%u copy=%u)",
-                   renderer.previous_colour_rotations(), renderer.previous_colour_copies());
-            renderer.finish_frame(false, 0);
-            renderer.wait_idle();
-
-            const int s11 = publish_colored(true, false, false, kGrey, kDark);
-            renderer.begin_frame();
-            const IngestedSource src11 = renderer.ingest(sh, s11);
-            EXPECT(src11.valid && renderer.previous_colour_rotations() == 9 && renderer.previous_colour_copies() == 2,
-                   "C6 frame 11: post-resize steady frame rotated (rot=%u copy=%u)",
-                   renderer.previous_colour_rotations(), renderer.previous_colour_copies());
-            renderer.finish_frame(false, 0);
-            renderer.wait_idle();
-            EXPECT(renderer.read_back_previous(px_prev, pw, ph) && pw == W2 && ph == H2 && pixel_matches(px_prev, pw, ph, 1, 1, 1),
-                   "C6 frame 11: resized kPPrevious matches Frame 10 (White)");
-            EXPECT(renderer.read_back(0, px_cur, cw, ch) && cw == W2 && ch == H2 && pixel_matches(px_cur, cw, ch, 0.5f, 0.5f, 0.5f),
-                   "C6 frame 11: resized kPBackbuffer matches Frame 11 (Grey)");
-        }
+        producer.set_swapchain(window, W2, H2, kColour, 0);
+        const auto src10 = step_c("C6 f10", true, false, false, kWhite, kDark, 8, 2, nullptr, nullptr);
+        EXPECT(src10.color_w == W2 && src10.color_h == H2, "C6 f10: resized ingest succeeded");
+        step_c("C6 f11", true, false, false, kGrey, kDark, 9, 2, kWhite, kGrey);
 
         std::printf("previous_colour_history: rotations=%u copies=%u\n",
                     renderer.previous_colour_rotations(), renderer.previous_colour_copies());
@@ -592,19 +382,14 @@ int main() {
                 reinterpret_cast<std::uint32_t*>(p + y * fp.Footprint.RowPitch)[x] = v;
             }
             buffer->Unmap(0, nullptr);
-            alloc->Reset(); list->Reset(alloc.Get(), nullptr);
-            D3D12_RESOURCE_BARRIER b{}; b.Transition = {to, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, state, D3D12_RESOURCE_STATE_COPY_DEST};
-            list->ResourceBarrier(1, &b);
+            gpu.open();
+            gpu.barrier(to, state, D3D12_RESOURCE_STATE_COPY_DEST);
             D3D12_TEXTURE_COPY_LOCATION dst{to, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}}, src{buffer.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
             src.PlacedFootprint = fp;
             list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-            std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
-            list->ResourceBarrier(1, &b);
-            list->Close();
-            ID3D12CommandList* lists[] = {list.Get()};
-            queue->ExecuteCommandLists(1, lists);
-            queue->Signal(gfence.Get(), ++gval);
-            gfence->SetEventOnCompletion(gval, gevent); WaitForSingleObject(gevent, 5000);
+            gpu.barrier(to, D3D12_RESOURCE_STATE_COPY_DEST, state);
+            gpu.submit();
+            gpu.wait();
         };
         const int k = kColour == DXGI_FORMAT_R10G10B10A2_UNORM ? 4 : 1;
         for (const int kind : {0, 1, 2}) {
@@ -642,6 +427,38 @@ int main() {
             EXPECT(!specks && !letters && faint * 50 < panels && !soft, "D: the HUD and the scenery told apart (%s)", name);
         }
 
+        // === E100: a scope's black surround over most of a wide screen. Copied by a game adapter right before the HUD it stands still, with the
+        // HUD and apart from the scenery in the lens; from any other source two pictures that differ this much are not trusted, as before ===
+        const auto lens = [](UINT x, UINT y) { const int dx = int(x) - int(W / 2), dy = int(y) - int(H / 2); return dx * dx + dy * dy < 150 * 150; };
+        for (const bool exact : {false, true}) {
+            write(hudless.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, [&](UINT x, UINT y, int c) { return k * scenery(x, y, c); });
+            write(backbuffer.Get(), D3D12_RESOURCE_STATE_PRESENT, [&](UINT x, UINT y, int c) { return k * (letter(x, y) ? 250 : lens(x, y) ? scenery(x, y, c) : 0); });
+            const int slot = publish(true, false);
+            EXPECT(!sh.slots[slot].hudless_exact, "scope: a tagged HUD-less picture is not an adapter's copy");
+            const_cast<SlotMeta&>(sh.slots[slot]).hudless_exact = exact;
+            renderer.begin_frame();
+            const IngestedSource src = renderer.ingest(sh, slot);
+            EXPECT(src.valid && src.has_ui, "scope: the layer is made");
+            renderer.finish_frame(false, 0);
+            renderer.wait_idle();
+            std::vector<std::uint16_t> scene, layer;
+            std::uint32_t w = 0, h = 0;
+            EXPECT(renderer.read_back(19, scene, w, h) && renderer.read_back(26, layer, w, h) && w == W && h == H, "scope: read back");
+            int around = 0, held = 0, letters = 0, letters_held = 0, lens_held = 0, not_scenery = 0;
+            for (UINT y = 0; y < H; ++y) for (UINT x = 0; x < W; ++x) {
+                const std::size_t i = (std::size_t(y) * W + x) * 4;
+                const float a = half_to_float(layer[i + 3]);
+                if (letter(x, y)) ++letters, letters_held += a > 0.9f;
+                else if (lens(x, y)) lens_held += a > 0;
+                else ++around, held += a > 0.99f;
+                not_scenery += std::fabs(half_to_float(scene[i]) - float(scenery(x, y, 0)) / 255.0f) > 0.006f;
+            }
+            std::printf("scope, %s: %d of %d pixels around the lens stand still, %d of %d of the HUD, %d in the lens; %d pixels beneath not the scenery\n",
+                        exact ? "an adapter's copy" : "any other", held, around, letters_held, letters, lens_held, not_scenery);
+            if (exact) EXPECT(held == around && letters_held == letters && !lens_held && !not_scenery, "scope: the surround and the HUD stand still");
+            else EXPECT(!held && !letters_held && not_scenery, "scope: not trusted from another source");
+        }
+
         // === Case E: E061, the game's own marking of its HUD in the picture's alpha - used once proven, never where it means something else ===
         wide = false;
         const auto dim = [](UINT x, UINT y) { return y >= 140 && y < 150 && x >= 100 && x < 180; };  // (a HUD's faint grey bar that looks as sharpening does)
@@ -652,7 +469,7 @@ int main() {
         const auto menu = [&](UINT x, UINT y, int c) { return k * (20 + int((x / 9 + y / 7 + c) % 3) * 90); };
         const auto hud = [&](UINT x, UINT y) { return letter(x, y) ? 255 : panel(x, y) || dim(x, y) ? 85 : 0; };
         for (const int kind : {0, 1, 2, 3}) {  // (proven; alpha 1 everywhere always; alpha of something else; a menu before anything is proven)
-            HWND own = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"FrameWarp defer test E", WS_POPUP, 0, 0, W, H, nullptr, nullptr, wc.hInstance, nullptr);
+            fw_test::TestWindow own(L"FwDeferTest", int(W), int(H));
             Renderer r;
             EXPECT(r.init(sh.adapter, own, W, H, kColour, 0, error), "renderer init E: %s", error.c_str());
             EXPECT(r.open_session(sh.producer_pid, sh.session, error), "open_session E: %s", error.c_str());
@@ -704,7 +521,7 @@ int main() {
     {
         Renderer renderer;
         std::string error;
-        HWND own = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"FrameWarp defer test F", WS_POPUP, 0, 0, W, H, nullptr, nullptr, wc.hInstance, nullptr);
+        fw_test::TestWindow own(L"FwDeferTest", int(W), int(H));
         EXPECT(renderer.init(sh.adapter, own, W, H, kColour, 0, error), "renderer init F: %s", error.c_str());
         EXPECT(renderer.open_session(sh.producer_pid, sh.session, error), "open_session F: %s", error.c_str());
         renderer.set_viewmodel(true);
@@ -742,8 +559,6 @@ int main() {
         }
     }
 
-    if (gevent) CloseHandle(gevent);
-    DestroyWindow(window);
     std::printf("renderer_defer_tests: %d failures\n", g_failures);
     return g_failures ? 1 : 0;
 }

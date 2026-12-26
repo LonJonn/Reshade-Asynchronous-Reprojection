@@ -39,7 +39,9 @@ void set_shared(Shared* shared) {
     g_selection = kCameraOff;
     g_late_frames = g_predicted_frames = 0;
 }
-void set_allowed(bool allowed) { g_allowed.store(allowed, std::memory_order_relaxed); }
+void set_allowed(bool allowed) {
+    if (g_allowed.exchange(allowed, std::memory_order_relaxed) && !allowed) set_game_play(kPlayUnknown);
+}
 void set_install_error(const char* error) { g_install_error.store(error, std::memory_order_release); }
 
 void set_view_status(FeedReason status) { g_view_status.store(status, std::memory_order_relaxed); }
@@ -77,7 +79,7 @@ bool view_target(CameraUpdate& u, double target[2]) {
     u.reason = view_status();
     if (u.reason != kFeedOn) return false;
     return fw::view_target(s->feed, s->settings, s->overlay_open != 0, true,
-                           u.render_qpc, u.read_qpc, s->qpc_frequency, unread, target, u.reason, &u, false,
+                           u.render_qpc, u.read_qpc, s->qpc_frequency, unread, target, u.reason, &u,
                            g_in_flight.load(std::memory_order_acquire)) && u.reason == kFeedOn;
 }
 
@@ -99,6 +101,7 @@ void set_in_flight(bool on) {
 }
 const Shared* shared() { return g_shared.load(std::memory_order_acquire); }
 void set_game_play(LONG play) {
+    if (!g_allowed.load(std::memory_order_relaxed)) play = kPlayUnknown;  // (switched off: judged as in a game without an adapter)
     if (Shared* s = g_shared.load(std::memory_order_acquire); s && s->game_play != play) InterlockedExchange(&s->game_play, play);
 }
 CameraUpdate begin_in_flight() {
@@ -129,11 +132,16 @@ bool lost_image(std::uint64_t frame) {
     const Bound& b = g_images[frame % 16];
     return b.set && b.frame == frame && b.image == Image::kLost;
 }
+// (switched off since: the turn an image was rendered with stays, what the adapter tells of the mouse does not)
+CameraUpdate told_now(CameraUpdate u) {
+    if (!g_allowed.load(std::memory_order_relaxed)) { u.aim_qpc = 0; u.turn_per_count[0] = u.turn_per_count[1] = 0; u.pending_pitch = 0; }
+    return u;
+}
 CameraUpdate capture(std::uint64_t frame, const Shared& shared) {
     std::lock_guard lock(g_mutex);
     if (g_in_flight.load(std::memory_order_relaxed)) {
         const Bound& b = g_images[frame % 16];
-        if (b.set && b.frame == frame && b.image == Image::kPaired) return b.update;
+        if (b.set && b.frame == frame && b.image == Image::kPaired) return told_now(b.update);
         g_open = false;  // (below: no scope)
     }
     if (g_open && g_bound && g_frame != frame) g_ambiguous = true;
@@ -146,7 +154,7 @@ CameraUpdate capture(std::uint64_t frame, const Shared& shared) {
         }
         g_frame = frame;
         g_bound = true;
-        return g_scope;
+        return told_now(g_scope);
     }
     CameraUpdate u{};
     u.requested = shared.settings.predict_camera;

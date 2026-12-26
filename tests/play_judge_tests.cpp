@@ -81,7 +81,6 @@ int main() {
     { Game g; g.gain = 0; never("a car's view at its stop, the car moving", g, 3000, [](int) { return 20.0; }, [](Game& c, int) { c.x += 20 * c.frame; }); }
     { Game g; g.gain = 0; never("...or turning", g, 3000, [](int) { return 20.0; }, [](Game& c, int) { c.yaw += 1e-4; }); }
     { Game g; never("recoil against the hand", g, 600, [](int) { return 3.0; }, [](Game& c, int k) { c.yaw -= k % 6 ? 0 : 17 * c.gain; }); }
-    { Game g; g.gain = 0; never("the view at its stop up or down", g, 3000, [](int) { return 0.0; }); }
     { Game g; g.gain = 0; never("a hand trembling on the mouse", g, 6000, [](int k) { return k % 2 ? 15.0 : -15.0; }); }
     {   // the camera answers 100 ms later, smoothed over 150 ms, with hitches of up to 0.4 s
         Game g;

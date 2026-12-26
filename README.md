@@ -118,7 +118,7 @@ accepts `-Game`, `-GameDir`, `-Latewarp <dll-or-dir>`, `-EngineIni <path>`, `-No
 
 The panel has five tabs. Rest the mouse on an option to see its tooltip. Settings are remembered per game in
 `ReShade.ini` (`[FrameWarp]`), except **Enabled** and the comparison/debug switches (**Show original picture**,
-**Debug strip**, **Invert warp**, **Show the mask**). **Reset all settings** in Overview restores the defaults,
+**Debug strip**, **Show the mask**). **Reset all settings** in Overview restores the defaults,
 the adapter's included.
 
 **Overview**
@@ -136,7 +136,7 @@ the adapter's included.
 
 | Setting | What it does |
 |---|---|
-| **Latency** | How far behind the newest game frame the displayed camera sits. **Newest**: always the latest input, with more artifacts at the screen edge. **Balanced** (default): the latest input whenever nothing unrendered is uncovered, falling back up to one game frame during fast turns. **Neutral**: no latency added or removed. More modes are in Advanced. |
+| **Latency** | How far behind the newest game frame the displayed camera sits. **Newest**: always the latest input, with more artifacts at the screen edge. **Balanced** (default): the latest input whenever nothing unrendered is uncovered, falling back up to one game frame during fast turns; with the predictive view on, a steady, short time behind your input instead. **Neutral**: no latency added or removed. |
 | **Prevent GPU queueing** | On by default (DirectX 12 and 11). While the GPU is the limit, starts each game frame just late enough that it hardly waits for the GPU: less delay at the same frame rate. Stands aside while the game's NVIDIA Reflex is on. |
 | **Mouse moves the view between frames** | On by default. Raw mouse input drives the reprojected camera between game frames. |
 | **Controller moves the view between frames** | On by default. The XInput right stick drives camera rotation between game frames, with rate and response curve learned from the game's camera. |
@@ -157,41 +157,50 @@ Without one for the game, the tab says so. See [docs/game-adapters.md](docs/game
 
 | Setting | What it does |
 |---|---|
-| **Use this adapter** | On by default; applies on restart. Off: FrameWarp treats the game like any other. |
+| **Use this adapter** | On by default. Off: FrameWarp treats the game like any other. Switches at once, to compare in play: give it some seconds of looking around, as the HUD and the mouse timing are learned first. An adapter that was off when the game started comes on after a restart. |
 | **Turn the view ahead of the game** | Predictive view. Off by default (kept over updates). Renders each game frame turned by unread mouse input plus a forecast; only the rendered view turns, not what the game reads. **Strength** and **Look ahead** tune the forecast; **Exact mouse timing** (on by default) uses the game's own mouse read and turn per count where the adapter tells them. See [docs/viewmodel-mask-and-predicted-camera.md](docs/viewmodel-mask-and-predicted-camera.md). |
-| **What the adapter provides** | One switch for each thing the adapter gives (camera, mouse input, weapon outline, HUD), with whether it is in use now. They apply on restart. |
+| **Move people and vehicles at every refresh** | Trial, off by default; shown where the adapter gives the exact weapon outline. What moves in the scene by itself is moved on between the game's frames by its own motion. The panel says why when it is not in use. |
+| **What the adapter provides** | One switch for each thing the adapter gives (camera, mouse input, weapon outline, HUD), with whether it is in use now. They switch at once, except that one that was off when the game started comes on after a restart. |
 | **Reset adapter settings** | This tab back to its defaults. |
 
-**Advanced** holds the rest, for testing and troubleshooting, plus the FSR, NGX and Streamline diagnostics:
+**Advanced** holds the rest, for testing and troubleshooting, in four sections.
+
+*Recording*
 
 | Setting | What it does |
 |---|---|
-| **Latency mode (all)** | The three modes of Feel, plus **Auto** (1/2 game frame, 1/4 without HUD layers, 1 without DLSS/FSR), a fixed **1**, **1/2** or **1/4 game frame**, and **Off**, which enables the manual **Latency <-> smoothness** slider. **No edge limit** (on by default) belongs to Newest; untick it to limit by **Extra uncovered edge**. |
-| **Reset camera model** | Re-learns how the game's camera responds to mouse input. |
 | **Debug strip** | Draws a top-left indicator for every presented frame. |
 | **Show the mask** | Tints the active no-warp mask (magenta = kept still; green = learned HUD still learning). |
 | **Record detailed diagnostics** | Off by default. Enables routine logs, CSV recordings, and hotkeys: **Ctrl+Shift+M** (mark), **Ctrl+Shift+D** (capture frames), **Ctrl+Shift+F8** (record sequence). **Capture in 5 seconds** below it takes 1 to 10 captures, 3 seconds apart, without the keys. |
-| **Even pacing (controller)** | On by default. Paces right-stick rotation to stick input fitted against the game's camera rather than frame arrival times. |
-| **Rotation extrapolation**, **Max extrapolation (ms)**, **Manual mouse gain** | Fine-tuning for residual rotation extrapolation and manual mouse gain/delay override. |
-| **Automatic present lead** / **Present lead (ms)** | On by default (manual initial value 6 ms). Adjusts how early each refresh starts so it reaches the vblank with the freshest camera. |
-| **Presenter GPU priority** | **Realtime (default)**, **High**, or **Normal**. |
-| **Keep HUD still (HUD-less + UI tags)** | On by default. Passes trusted HUD-less and UI layers to Latewarp. |
-| **Keep still** | Selects **HUD + character/weapon (default)**, **HUD only**, **Character/weapon only**, or **Off** for the generic no-warp mask. |
+
+*Detection*: how the HUD, the weapon and the character are found where neither the game nor its adapter tells them
+
+| Setting | What it does |
+|---|---|
+| **Keep the HUD still** | On by default. Off: a HUD that has to be detected turns with the picture. |
+| **Find the HUD** | **Upscaler output + camera motion check (default)**, **From the upscaler output**, or **Learned from camera motion** (used when no upscaler output is available). |
 | **Keep near-camera motion still** | On by default. Marks near-camera motion (such as animated hands/weapons) for character/weapon classification in the generic mask. |
 | **Character/weapon by how much it follows the turn** | On by default. Uses per-region follow-share history to build the generic character/weapon mask. |
 | **...measured against the turn from your input** | On by default. Separates input-driven turns from camera turns the game makes on its own. |
 | **Keep still what the camera turns around (third-person)** | On by default. Identifies third-person characters that move little on screen during camera turns. |
 | **Hold the whole character** | On by default; used only when *Character/weapon by how much it follows the turn* is off. |
 | **Hold sight reticles** | On by default. Adds sight-window pixels enclosed by a held weapon to the generic mask. |
-| **Find the HUD** | **Upscaler output + camera motion check (default)**, **From the upscaler output**, or **Learned from camera motion** (used when no upscaler output is available). |
-| **Use the game's own HUD layer when found** | On by default. Uses a game's own HUD layer or pre-HUD copy when detected instead of generic HUD detection. |
-| **Learn where the game draws its HUD** | On by default. Probes draw points to locate where the game draws its HUD (**Relearn** resets the saved point). |
-| **Invert warp (debug)** | Flips the applied rotation direction for debugging. |
-| **Feature test** | Non-saved switches to disable categories for A/B checks: *Weapon / character carried with the camera*, *HUD kept still*, and *Camera from the engine*. |
+
+*Timing and input*
+
+| Setting | What it does |
+|---|---|
+| **Automatic present lead** / **Present lead (ms)** | On by default (manual initial value 6 ms). Adjusts how early each refresh starts so it reaches the vblank with the freshest camera. |
+| **Presenter GPU priority** | **Realtime (default)**, **High**, or **Normal**. |
+| **Even pacing (controller)** | On by default. Paces right-stick rotation to stick input fitted against the game's camera rather than frame arrival times. |
+| **Reset camera model** | Re-learns how the game's camera responds to mouse input. |
+| **Manual mouse gain** | Off by default. Sets the turn per mouse count and the input delay by hand. |
+
+*Upscaler readout*: what the game's FSR, DLSS or Streamline hands over. Only what the game uses is shown.
 
 Settings unused by the current path are greyed out with tooltips explaining why.
 
-Old `ReShade.ini` keys from removed XPAR-engine settings are ignored harmlessly.
+Old `ReShade.ini` keys of removed settings are ignored harmlessly.
 
 ## Known limitations
 

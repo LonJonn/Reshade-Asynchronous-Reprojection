@@ -121,6 +121,7 @@ static void plain_turns() {
     for (int t = 0; t < 60; ++t) search.add(9, plain_turn(scene, t, true, 0));
     const auto r = search.decide();
     EXPECT(r.found && r.candidate == 9 && r.channel_x == 0 && r.channel_y == 1, "plain turns not followed: found %d candidate %u channels %d %d", int(r.found), r.candidate, r.channel_x, r.channel_y);
+    EXPECT(!search.late(9), "this frame's motion told as late");
     EXPECT(std::fabs(r.scale_x / 1920 - 1) < 0.1f && std::fabs(r.scale_y / 1080 - 1) < 0.1f, "scales %g %g", r.scale_x, r.scale_y);
 }
 // A turn one way, and channels that drift along with it: no proof of anything.
@@ -133,12 +134,6 @@ static void one_way_is_not_enough() {
         search.add(4, f);
     }
     EXPECT(!search.decide().found, "a drift taken for motion");
-}
-static void no_motion_through_plain_turns() {
-    MotionSearch search;
-    Scene scene;
-    for (int t = 0; t < 120; ++t) search.add(4, plain_turn(scene, t, false, 0));
-    EXPECT(!search.decide().found, "a target without motion followed the turns");
 }
 
 // Motion that reaches XPAR a frame late follows the turn of the frame before: told, and not taken (the picture's own motion is better).
@@ -155,11 +150,6 @@ static void late_motion_is_told_and_found() {
     }
     EXPECT(search.late(7), "late motion not told");
     EXPECT(!search.decide().found, "late motion taken");
-    MotionSearch on_time;
-    Scene again;
-    for (int t = 0; t < 80; ++t) on_time.add(9, plain_turn(again, t, true, 0));
-    EXPECT(!on_time.late(9), "this frame's motion told as late");
-    EXPECT(on_time.decide().found, "this frame's motion not found");
 }
 // A target tried over a turn one way shows nothing yet: not ruled out.
 static void not_ruled_out_before_turns_both_ways() {
@@ -173,7 +163,7 @@ static void not_ruled_out_before_turns_both_ways() {
     EXPECT(!search.ruled_out(3), "ruled out on a turn one way");
     MotionSearch both;
     for (int t = 0; t < 120; ++t) both.add(3, plain_turn(scene, t, false, 0));
-    EXPECT(both.ruled_out(3), "a target without motion not ruled out after turns both ways");
+    EXPECT(both.ruled_out(3) && !both.decide().found, "a target without motion not ruled out after turns both ways");
 }
 // A target cleared to one value where nothing moves on its own (Dark Souls: (1, 1) on 91.5%), vectors drawn on two characters and some grass. The
 // camera turns both ways; the characters walk on their own. full: the vectors hold the whole motion on the screen; otherwise the motion on top of the camera's.
@@ -248,7 +238,6 @@ int main() {
     late_motion_is_told_and_found();
     plain_turns();
     one_way_is_not_enough();
-    no_motion_through_plain_turns();
     far_above_the_others();
     finds_any_layout();
     finds_nothing_without_motion();

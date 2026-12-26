@@ -130,6 +130,8 @@ void try_turn(void* self, CameraUpdate& u, const xray_input::Reads& reads) {
     }
     const Vec aim = column(at(0), 2);
     const double yaw = yaw_of(aim), pitch = pitch_of(aim);
+    const double fov = 2.0 * std::atan(1.0 / double(at(kProjection).m[1][1]));
+    g_yaw.zoom(fov); g_pitch.zoom(fov);
     if (g_have_aim) {
         g_yaw.add(reads.dx, wrapped(yaw - g_aim_yaw));
         g_pitch.add(reads.dy, pitch - g_aim_pitch);

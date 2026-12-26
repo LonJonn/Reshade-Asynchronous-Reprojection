@@ -16,6 +16,7 @@
 #include "addon/depth_choice.hpp"
 #include "addon/ui_probe.hpp"
 #include "addon/fp_probe.hpp"
+#include "addon/constants_probe.hpp"
 #include "addon/mv_probe.hpp"
 #include "addon/ui_layer.hpp"
 #include "addon/shader_scan.hpp"
@@ -256,7 +257,7 @@ bool presenter_running() {
 
 // More settings remembered per game (ReShade.ini, [FrameWarp]), as they are set in the panel: written when they
 // change, read when the game starts, back to the defaults after an update (as the options above). Not
-// remembered: Enabled and the comparison/debug switches (Show original, Debug strip, Invert warp,
+// remembered: Enabled and the comparison/debug switches (Show original, Debug strip,
 // Show the mask) - those never stick.
 // keep: also kept over an update (how big the panel and the counter are drawn - a reader who needs them bigger needs them so
 // after every update too; and the predictive view with its strength and horizon, chosen by the player for this game: E020 kept
@@ -264,20 +265,18 @@ bool presenter_running() {
 // Retired keys, ignored where an old ReShade.ini still has them (E020): PredictUseMargin, PredictReportTimes
 // and ViewmodelMask (automatic where the game adapter supports it - Settings::viewmodel_mask); and what
 // went with XPAR's own warp engine (E038): WarpEngine, ForwardSplatWarp, ObjectInterpolation, BackgroundMemory, MemoryResolution,
-// EdgeFill, WholePixels, Overscan, StretchWidth, FillBehindHud, FloorRelease.
+// EdgeFill, WholePixels, Overscan, StretchWidth, FillBehindHud, FloorRelease; and (E094) LatencySmoothness, RotationExtrapolation,
+// MaxExtrapolation, EdgeLimit, EdgeUnlimited, SteadyBalanced and the AutoLatency values 0 to 4.
 struct Persisted { const char* key; std::uint32_t fw::Settings::*u; float fw::Settings::*f; bool keep = false; };
 constexpr Persisted kPersisted[] = {
     {"UseMouse", &fw::Settings::use_mouse, nullptr},
-    {"RotationExtrapolation", nullptr, &fw::Settings::rotation_extrapolation},
     {"AutoLatency", &fw::Settings::auto_prediction, nullptr},
-    {"LatencySmoothness", nullptr, &fw::Settings::prediction_ms},
     {"HoldReticles", &fw::Settings::hold_reticles, nullptr},
     {"GameHudLayers", &fw::Settings::game_hud_layers, nullptr},
     {"HudLearn", &fw::Settings::hud_learn, nullptr},
     {"FollowShare", &fw::Settings::follow_share, nullptr},
     {"ShareFromInput", &fw::Settings::share_from_input, nullptr},
     {"HoldWholeCharacter", &fw::Settings::hold_characters, nullptr},
-    {"MaxExtrapolation", nullptr, &fw::Settings::max_horizon_ms},
     {"PresentLead", nullptr, &fw::Settings::present_lead_ms},
     {"PresentLeadAuto", &fw::Settings::present_lead_auto, nullptr},
     {"FrameCap", &fw::Settings::frame_cap, nullptr},
@@ -287,8 +286,6 @@ constexpr Persisted kPersisted[] = {
     {"UiScale", nullptr, &fw::Settings::ui_scale, true},
     {"ReShadeOnOutput", &fw::Settings::reshade_on_output, nullptr},
     {"EvenPacing", &fw::Settings::even_pacing, nullptr},
-    {"EdgeLimit", nullptr, &fw::Settings::edge_limit_pct},
-    {"EdgeUnlimited", &fw::Settings::edge_unlimited, nullptr},
     {"MovementFrames", &fw::Settings::movement_frames, nullptr},
     {"KeepHudStill", &fw::Settings::use_ui_tags, nullptr},
     {"KeepStillHud", &fw::Settings::no_warp_mask, nullptr},
@@ -304,7 +301,6 @@ constexpr Persisted kPersisted[] = {
     {"FillBehindWeapon", &fw::Settings::fill_behind, nullptr},
     {"HoldMenus", &fw::Settings::hold_menus, nullptr},
     {"LearnedFrameTime", &fw::Settings::learned_frame_time, nullptr},
-    {"SteadyBalanced", &fw::Settings::steady_balanced, nullptr},
     {"BlackBars", &fw::Settings::black_bars, nullptr},
     {"CarryMovingThings", &fw::Settings::carry_objects, nullptr},
     {"HandsByMotion", &fw::Settings::hands_by_motion, nullptr},
@@ -567,6 +563,7 @@ void attach_swapchain(swapchain* sc) {
     const auto desc = dev->get_resource_desc(sc->get_current_back_buffer());
     g_producer->set_swapchain(static_cast<HWND>(sc->get_hwnd()), desc.texture.width, desc.texture.height,
                               static_cast<DXGI_FORMAT>(desc.texture.format), to_dxgi_color_space(sc->get_color_space()));
+    fw::diag_log(reshade::log::level::info, (std::string("FrameWarp ") + fw::build_name()).c_str());
     fw::install_ngx_hooks(g_producer.get());
     if (dev->get_api() == device_api::d3d12) {  // (Streamline and FSR: D3D12 only for now)
         fw::install_streamline_hooks(g_producer.get());
@@ -619,6 +616,8 @@ void attach_swapchain(swapchain* sc) {
         shared->settings.gpu_priority = static_cast<std::uint32_t>(std::clamp(saved("GpuPriority"), 0, 2));
         shared->settings.use_controller = saved("Controller") != 0;
         load_persisted(shared->settings, settings_reset);
+        shared->settings.adapter_off = fw::adapters::host::switched_off();
+        shared->settings.auto_prediction = fw::latency_mode(shared->settings.auto_prediction);
         // What the presenter found out about the game's own camera in an earlier run (Shared::game_camera_check).
         InterlockedExchange(&shared->game_camera_check, std::clamp(saved("GameCameraCheck"), 0, 2));
     }
@@ -854,11 +853,15 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
                 ++settings.capture_presses;  // (the presenter's part)
                 fw::ui_probe::press();
                 fw::fp_probe::press();
+                if (immediate) fw::constants_probe::press();
             }
             fw::ui_probe::on_present(chain, settings.record_diagnostics != 0, immediate ? immediate->get_native() : 0);
             fw::fp_probe::on_present(queue, settings.record_diagnostics != 0);
+            if (std::string said; immediate && fw::constants_probe::on_present(immediate->get_native(), fw::fp_probe::folder(), said))
+                fw::diag_log(reshade::log::level::info, said.c_str());
         }
         fw::input_feed::set_shared(g_producer->shared());  // (the predicted camera - input_feed.hpp)
+        if (fw::adapters::host::set_off(g_producer->shared()->settings.adapter_off)) g_producer->hud_giver_changed();
         // (the exact weapon/hands outline: automatic, wherever the game adapter can tell the first-person draws - E020)
         g_producer->shared()->settings.viewmodel_mask = !fw::adapters::host::viewmodel_available() ? 0u : immediate ? 2u : 1u;
         fw::g_diag = g_producer->shared()->settings.record_diagnostics != 0;  // (the add-on's log lines - see diag.hpp)

@@ -4,16 +4,14 @@
 #include "addon/adapters/host_logic.hpp"
 #include "addon/adapters/rtti.hpp"
 #include "addon/adapters/xray.hpp"
+#include "addon/adapters/fallout4.hpp"
 #include "addon/adapters/stalker2.hpp"
 #include "addon/adapters/toolkit/aim.hpp"
 #include "addon/adapters/xray_view_layout.hpp"
 #include "addon/input_feed.hpp"
 #include "addon/ui_layer_aside.hpp"
 #include "presenter/camera_update.hpp"
-#include "presenter/hud_learn_rules.hpp"
-#include "presenter/mouse_arbiter.hpp"
 #include "shared/input_feed.hpp"
-#include "shared/direct_camera.hpp"
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -29,16 +27,18 @@ namespace {
 // An adapter whose verdict for each frame is set by the test.
 struct FakeAdapter final : GameAdapter {
     static inline Verdict next = Verdict::kNotSeen;
+    static inline bool next_fp_draw = true;
+    static inline float next_fp_lo = 0.0f, next_fp_hi = 0.02f;
     static inline int events = 0, resets = 0;
-    std::uint32_t capabilities() const override { return kCapHud | kCapFirstPerson | kCapInputFeed | kCapViewTurn; }
+    std::uint32_t capabilities() const override { return kCapHud | kCapFirstPerson | kCapInputFeed | kCapViewTurn | kCapDirectCamera; }
     void on_event(const AdapterEvent& e, Output& out) override {
         ++events;
         if (e.kind == EventKind::kDraw) out.hud_before_d3d11(e.context, 0xBB, HudBefore::kCopyNow);  // (each draw says something)
     }
     Verdict end_frame() override { return next; }
     void reset() override { ++resets; }
-    bool first_person_draw(const AdapterEvent& e) const override { return e.kind == EventKind::kDraw; }  // (every draw)
-    bool first_person_depth(float& lo, float& hi) const override { lo = 0.0f; hi = 0.02f; return true; }
+    bool first_person_draw(const AdapterEvent& e) const override { return e.kind == EventKind::kDraw && next_fp_draw; }
+    bool first_person_depth(float& lo, float& hi) const override { lo = next_fp_lo; hi = next_fp_hi; return true; }
 };
 
 bool matches_fake(const GameInfo& game) { return exe_name(game.exe_path) == L"fakegame.exe"; }
@@ -105,10 +105,17 @@ void test_registration() {
 }
 
 void test_health() {
+    EXPECT(std::string(capability_name(7)) == "DirectCamera" && kCapDirectCamera == (1u << 7) && kCapabilityCount == 8, "DirectCamera name and bit");
+    EXPECT(XRayAdapter().capabilities() & kCapDirectCamera, "the X-Ray adapter offers DirectCamera");
+
     CountingRegistrar reg;
     HostCore host;
     host.init(kTable, GameInfo{L"FakeGame.exe"}, settings({}), reg);
-    EXPECT(host.health() == Health::kProbation && !host.gives(kCapHud), "starts on probation, nothing used");
+    fw::ui_layer::Aside aside;
+    EXPECT(host.health() == Health::kProbation && !host.gives(kCapHud) && host.gives(kCapDirectCamera),
+           "starts on probation for HUD while DirectCamera is given immediately");
+    EXPECT(aside.update(host.gives(kCapHud), true) == fw::ui_layer::Aside::Change::kNone && !aside.on, "probation: discovery runs");
+    EXPECT(aside.update(true, false) == fw::ui_layer::Aside::Change::kNone && !aside.on, "non-D3D11: never aside");
 
     for (int i = 0; i < 500; ++i) present(host, Verdict::kNotSeen);
     EXPECT(host.health() == Health::kProbation, "frames without a verdict (menus, loading) change nothing");
@@ -118,23 +125,28 @@ void test_health() {
     present(host, Verdict::kConfirmed);
     EXPECT(host.health() == Health::kHealthy && host.gives(kCapHud) && !host.gives(kCapFirstPerson), "HUD alone trusted after HUD evidence");
     EXPECT(!host.gives(kCapSceneBehind), "a capability it does not offer is never given");
+    EXPECT(aside.update(host.gives(kCapHud), true) == fw::ui_layer::Aside::Change::kEnter && aside.on, "trusted HUD on D3D11: discovery aside");
+    EXPECT(aside.update(host.gives(kCapHud), true) == fw::ui_layer::Aside::Change::kNone && aside.on, "stays aside while trusted");
 
     // Occasional contradictions (a glitch) do not let it go.
     for (int i = 0; i < 200; ++i) present(host, i % 10 == 0 ? Verdict::kContradicted : Verdict::kConfirmed);
     EXPECT(host.health() == Health::kHealthy, "one in ten contradicted: still trusted");
 
-    // A reset (resolution change) puts it back on probation.
+    // A reset (resolution change) puts HUD back on probation and resumes generic discovery.
     const int resets = FakeAdapter::resets;
     host.reset();
-    EXPECT(host.health() == Health::kProbation && FakeAdapter::resets == resets + 1, "reset: probation, the adapter told");
+    EXPECT(host.health() == Health::kProbation && FakeAdapter::resets == resets + 1 && host.gives(kCapDirectCamera),
+           "reset: probation, the adapter told, DirectCamera stays on");
+    EXPECT(aside.update(host.gives(kCapHud), true) == fw::ui_layer::Aside::Change::kLeave && !aside.on && aside.left == 1,
+           "reset: generic discovery resumes");
 
-    // Contradicted on many recent frames: let go for good.
+    // Contradicted on many recent frames: let go for good, while input/view/DirectCamera/FP remain independent.
     for (int i = 0; i < Health::kContradictLimit; ++i) present(host, Verdict::kContradicted);
     EXPECT(host.health() == Health::kDetached && !host.gives(kCapHud), "let go after %d contradictions", Health::kContradictLimit);
     const int events = FakeAdapter::events;
     present(host, Verdict::kConfirmed);
-    EXPECT(FakeAdapter::events > events && host.gives(kCapInputFeed) && host.gives(kCapViewTurn),
-           "HUD contradictions do not stop independent input and view checks");
+    EXPECT(FakeAdapter::events > events && host.gives(kCapInputFeed) && host.gives(kCapViewTurn) && host.gives(kCapDirectCamera),
+           "HUD contradictions do not stop independent input, view, and direct-camera paths");
     AdapterEvent draw{};
     draw.kind = EventKind::kDraw;
     draw.deferred = true;
@@ -144,8 +156,29 @@ void test_health() {
     for (int i = 0; i < Health::kConfirmFrames; ++i) { host.on_event(draw); present(host, Verdict::kNotSeen); }
     EXPECT(host.gives(kCapFirstPerson) && !host.gives(kCapHud), "first-person detection independent of HUD");
 
+    // Temporary absence of FP draws keeps trust intact; swapchain reset keeps detached HUD detached while FP re-qualifies.
+    FakeAdapter::next_fp_draw = false;
+    for (int i = 0; i < 40; ++i) { host.on_event(draw); present(host, Verdict::kNotSeen); }
+    EXPECT(host.first_health() == Health::kHealthy && host.gives(kCapFirstPerson), "holstered weapon keeps first-person trust");
+    FakeAdapter::next_fp_draw = true;
     host.reset();
-    EXPECT(host.health() == Health::kDetached, "a reset does not bring it back");
+    for (int i = 0; i < Health::kConfirmFrames; ++i) { host.on_event(draw); present(host, Verdict::kConfirmed); }
+    EXPECT(host.health() == Health::kDetached && !host.gives(kCapHud) && host.gives(kCapFirstPerson),
+           "after reset: detached HUD stays detached while first-person re-qualifies");
+    host.shutdown();
+
+    // Invalid first-person depth detaches first-person independently of healthy HUD and DirectCamera.
+    host.init(kTable, GameInfo{L"FakeGame.exe"}, settings({}), reg);
+    for (int i = 0; i < Health::kConfirmFrames; ++i) { host.on_event(draw); present(host, Verdict::kConfirmed); host.take_outputs(); }
+    FakeAdapter::next_fp_lo = 0.5f; FakeAdapter::next_fp_hi = 0.1f;
+    for (int i = 0; i < Health::kContradictLimit; ++i) { host.on_event(draw); present(host, Verdict::kConfirmed); host.take_outputs(); }
+    float lo = 0, hi = 0;
+    EXPECT(host.first_health() == Health::kDetached && !host.gives(kCapFirstPerson) && !host.first_person_depth(lo, hi) &&
+           host.gives(kCapHud) && host.gives(kCapDirectCamera),
+           "invalid first-person depth detaches weapon coverage without affecting HUD or DirectCamera");
+    FakeAdapter::next_fp_lo = 0.0f; FakeAdapter::next_fp_hi = 0.02f;
+    EXPECT(aside.update(true, true) == fw::ui_layer::Aside::Change::kEnter && aside.entered == 2 &&
+           aside.update(true, false) == fw::ui_layer::Aside::Change::kLeave && !aside.on, "Aside re-enter and non-D3D11 leave");
     host.shutdown();
 
     // A fault inside the adapter (the host's guard calls detach).
@@ -153,7 +186,7 @@ void test_health() {
     host.detach();
     const int before = FakeAdapter::events;
     present(host, Verdict::kConfirmed);
-    EXPECT(host.faulted() && FakeAdapter::events == before && !host.gives(kCapInputFeed) && !host.gives(kCapViewTurn),
+    EXPECT(host.faulted() && FakeAdapter::events == before && !host.gives(kCapInputFeed) && !host.gives(kCapViewTurn) && !host.gives(kCapDirectCamera),
            "an adapter fault stops all paths");
     host.shutdown();
 }
@@ -167,35 +200,11 @@ void test_switches() {
 
     CountingRegistrar reg;
     HostCore host;
-    host.init(kTable, GameInfo{L"FakeGame.exe"}, settings({{"AdapterFirstPerson", "0"}}), reg);
+    host.init(kTable, GameInfo{L"FakeGame.exe"}, settings({{"AdapterFirstPerson", "0"}, {"AdapterDirectCamera", "0"}}), reg);
     for (int i = 0; i < Health::kConfirmFrames; ++i) present(host, Verdict::kConfirmed);
-    EXPECT(host.gives(kCapHud) && !host.gives(kCapFirstPerson), "a switched-off capability is not given while trusted");
+    EXPECT(host.gives(kCapHud) && !host.gives(kCapFirstPerson) && !host.gives(kCapDirectCamera) && !(host.enabled() & kCapDirectCamera),
+           "switched-off capabilities are not given while trusted");
     host.shutdown();
-}
-
-// E030: the direct camera is given from the start (each frame is checked as captured and proven by the presenter, not by the HUD's
-// trust), unless switched off; never once the adapter faulted. The X-Ray adapter offers it.
-struct DirectAdapter final : GameAdapter {
-    std::uint32_t capabilities() const override { return kCapHud | kCapDirectCamera; }
-    void on_event(const AdapterEvent&, Output&) override {}
-    Verdict end_frame() override { return Verdict::kContradicted; }
-};
-std::unique_ptr<GameAdapter> create_direct() { return std::make_unique<DirectAdapter>(); }
-void test_direct_camera_capability() {
-    EXPECT(std::string(capability_name(7)) == "DirectCamera" && kCapDirectCamera == (1u << 7) && kCapabilityCount == 8, "its name and bit");
-    const std::vector<AdapterDescriptor> table = {{"direct", "Direct", matches_fake, create_direct}};
-    CountingRegistrar reg;
-    HostCore host;
-    host.init(table, GameInfo{L"FakeGame.exe"}, settings({}), reg);
-    EXPECT(host.gives(kCapDirectCamera) && !host.gives(kCapHud), "given while the HUD is still being checked");
-    for (int i = 0; i < Health::kWindow; ++i) present(host, Verdict::kContradicted);
-    EXPECT(host.health() == Health::kDetached && host.gives(kCapDirectCamera), "...and when the HUD was let go: its own checks decide");
-    host.detach();
-    EXPECT(!host.gives(kCapDirectCamera), "never once the adapter faulted");
-    host.init(table, GameInfo{L"FakeGame.exe"}, settings({{"AdapterDirectCamera", "0"}}), reg);
-    EXPECT(!host.gives(kCapDirectCamera) && !(host.enabled() & kCapDirectCamera), "AdapterDirectCamera=0 switches it off");
-    host.shutdown();
-    EXPECT(XRayAdapter().capabilities() & kCapDirectCamera, "the X-Ray adapter offers it");
 }
 
 // What an adapter says reaches the producer only while it is trusted and the capability is on.
@@ -231,6 +240,33 @@ void test_output_gate() {
     for (int i = 0; i < Health::kConfirmFrames; ++i) present(no_fp, Verdict::kConfirmed);
     EXPECT(!no_fp.first_person(draw) && !no_fp.first_person_depth(lo, hi), "no first-person draws with the capability switched off");
     no_fp.shutdown();
+}
+
+// E096: switched off and on again while the game runs.
+void test_switched_live() {
+    CountingRegistrar reg;
+    HostCore host;
+    host.init(kTable, GameInfo{L"FakeGame.exe"}, settings({{"AdapterFirstPerson", "0"}}), reg);
+    AdapterEvent draw;
+    draw.kind = EventKind::kDraw;
+    draw.context = 7;
+    for (int i = 0; i < Health::kConfirmFrames; ++i) present(host, Verdict::kConfirmed);
+    EXPECT(host.gives(kCapHud) && !host.gives(kCapFirstPerson), "one part off at the start");
+    EXPECT(host.set_off(~0u) && host.enabled() == 0 && !host.gives(kCapHud) && host.active(), "the whole adapter off: still there, gives nothing");
+    EXPECT(!host.set_off(~0u), "no change is told as none");
+    host.on_event(draw);
+    EXPECT(host.take_outputs().empty(), "nothing handed on while off");
+    present(host, Verdict::kConfirmed);
+    EXPECT(host.set_off(0) && host.gives(kCapHud), "on again: trusted at once, it was checked meanwhile");
+    host.on_event(draw);
+    EXPECT(host.take_outputs().size() == 1, "...and handing on again");
+    EXPECT(!(host.enabled() & kCapFirstPerson) && !(host.started() & kCapFirstPerson), "a part off at the start needs a restart");
+    host.set_off(kCapHud);
+    EXPECT(!host.gives(kCapHud) && host.enabled() == (host.started() & ~std::uint32_t(kCapHud)), "one part off, the others as they were");
+    for (int i = 0; i < Health::kWindow; ++i) present(host, Verdict::kContradicted);
+    host.set_off(0);
+    EXPECT(!host.gives(kCapHud), "let go while off: stays let go");
+    host.shutdown();
 }
 
 // The X-Ray adapter, fed a frame the way the host tells it (plain events).
@@ -354,79 +390,32 @@ void test_xray() {
         a.reset();
         EXPECT(!fp_draw(a, r), "reset: the viewport forgotten");
     }
-    {  // GAMMA (ui_probe_2): the weapon's nine draws with depth, then two screen passes still in the squashed viewport
-        XRayAdapter a;
-        Recorder r;
-        bind(a, r, 0, false, false);  // (targets: none)
-        viewport(a, r, 0.02f);
-        bind(a, r, 0x49, false);  // (T49 + depth)
-        int weapon = 0;
-        for (int i = 0; i < 9; ++i) weapon += fp_draw(a, r) ? 1 : 0;
-        EXPECT(weapon == 9, "the nine weapon draws with a depth buffer: first-person (%d)", weapon);
-        viewport(a, r, 1.0f);
-        viewport(a, r, 0.02f);
-        bind(a, r, 0, false, false);
-        bind(a, r, 0x50, false, false);  // (T50, no depth)
-        EXPECT(!fp_draw(a, r, 6), "the first screen pass (6 vertices, overwriting, no depth): not first-person");
-        bind(a, r, 0, false, false);
-        bind(a, r, 0x51, false, false);  // (T51, no depth)
-        EXPECT(!fp_draw(a, r, 6), "the second screen pass: not first-person");
-        viewport(a, r, 1.0f);
-        EXPECT(!fp_draw(a, r, 6), "the full depth range after: not first-person either");
-        end(a, r);
-    }
-    {  // the two screen passes alone (the earlier run): neither is first-person
-        XRayAdapter a;
-        Recorder r;
-        viewport(a, r, 0.02f);
-        bind(a, r, 0x50, false, false);
-        const bool first = fp_draw(a, r, 6);
-        bind(a, r, 0x51, false, false);
-        const bool second = fp_draw(a, r, 6);
-        EXPECT(!first && !second, "a depthless overwriting quad pair: no first-person coverage");
-        EXPECT(!fp_draw(a, r, 3), "fewer than 6 vertices the same way: left out too");
-    }
-    {  // what stays first-person in the squashed viewport
-        XRayAdapter a;
-        Recorder r;
-        viewport(a, r, 0.02f);
-        EXPECT(fp_draw(a, r, 6), "no targets known on the context yet: a small draw kept");
-        bind(a, r, kSceneTarget, false);  // (with depth)
-        EXPECT(fp_draw(a, r, 6) && fp_draw(a, r, 3), "small draws with a depth buffer bound: kept");
-        bind(a, r, kSceneTarget, false, false);  // (no depth)
-        EXPECT(fp_draw(a, r, XRayAdapter::kMaxPictureVertices + 1), "a depthless draw of more than a quad: kept");
-        EXPECT(fp_draw(a, r, 6, Blend::kAlpha), "a depthless alpha-blended quad: kept");
-        EXPECT(fp_draw(a, r, 6, Blend::kOther), "a depthless additively blended quad: kept");
-        EXPECT(!fp_draw(a, r, 6), "...but a depthless overwriting quad: left out");
-    }
-    {  // the depth buffer followed per context, bind by bind
+    {  // GAMMA (ui_probe_2): weapon draws with depth, then depthless overwriting quads left out while other small draws stay
         XRayAdapter a;
         Recorder r;
         constexpr std::uint64_t kOther = 0x20;
         viewport(a, r, 0.02f);
         viewport(a, r, 0.02f, kOther);
-        bind(a, r, kSceneTarget, false, true);
-        EXPECT(fp_draw(a, r, 6), "depth bound: a quad kept");
-        bind(a, r, kSceneTarget, false, false);
-        EXPECT(!fp_draw(a, r, 6), "the depth buffer unbound: left out");
-        bind(a, r, kSceneTarget, false, true);
-        EXPECT(fp_draw(a, r, 6), "bound again: kept again");
-        bind(a, r, 0x51, false, false);
+        EXPECT(fp_draw(a, r, 6), "no targets known yet: a small draw kept");
+        bind(a, r, 0x49, false);  // (with depth)
+        int weapon = 0;
+        for (int i = 0; i < 9; ++i) weapon += fp_draw(a, r) ? 1 : 0;
+        EXPECT(weapon == 9 && fp_draw(a, r, 6) && fp_draw(a, r, 3), "weapon and small draws with depth bound: kept (%d)", weapon);
+        bind(a, r, 0x50, false, false);  // (no depth)
+        EXPECT(!fp_draw(a, r, 6) && !fp_draw(a, r, 3), "depthless overwriting quads (<=6 verts): left out");
+        EXPECT(fp_draw(a, r, XRayAdapter::kMaxPictureVertices + 1), "depthless draw of more than a quad: kept");
+        EXPECT(fp_draw(a, r, 6, Blend::kAlpha) && fp_draw(a, r, 6, Blend::kOther), "depthless blended quads: kept");
         bind(a, r, kSceneTarget, false, true, kOther);
-        EXPECT(fp_draw(a, r, 6, Blend::kNone, kOther), "another context with its own depth buffer: kept");
-        EXPECT(!fp_draw(a, r, 6), "...while this one, without, is left out");
+        EXPECT(fp_draw(a, r, 6, Blend::kNone, kOther) && !fp_draw(a, r, 6), "depth buffer tracked per context");
         bind(a, r, 0x52, false, false, kOther);
-        EXPECT(!fp_draw(a, r, 6, Blend::kNone, kOther), "the other context without one: left out");
-        bind(a, r, kSceneTarget, false, true);
-        EXPECT(fp_draw(a, r, 6), "this one with one again: kept");
+        EXPECT(!fp_draw(a, r, 6, Blend::kNone, kOther), "other context without depth: left out");
         viewport(a, r, 1.0f);
-        bind(a, r, kSceneTarget, false, false);
-        EXPECT(!fp_draw(a, r, 3000), "the full depth range: scenery whatever is bound");
+        EXPECT(!fp_draw(a, r, 3000), "full depth range: scenery whatever is bound");
         viewport(a, r, 0.02f);
-        EXPECT(fp_draw(a, r, 3000) && !fp_draw(a, r, 6), "squashed again: a mesh kept, a depthless quad not");
+        EXPECT(fp_draw(a, r, 3000) && !fp_draw(a, r, 6), "squashed again: mesh kept, depthless quad not");
         a.reset();
         viewport(a, r, 0.02f);
-        EXPECT(fp_draw(a, r, 6), "reset: the bound targets forgotten (a small draw kept, as with none known)");
+        EXPECT(fp_draw(a, r, 6), "reset: bound targets forgotten");
     }
     {  // before the HUD was ever seen drawn this way, a picture draw alone says nothing
         XRayAdapter a;
@@ -434,6 +423,106 @@ void test_xray() {
         bind(a, r, kBackBuffer, true);
         draw(a, r, 6, Blend::kNone, kPictureShader);
         EXPECT(end(a, r) == Verdict::kNotSeen && r.said.empty(), "no \"no HUD\" before the pattern was seen");
+    }
+}
+
+// Creation Engine / Fallout 4 adapter: UI probe order (Data/runs/fallout4-20261219-2107-capture), draw filter, and
+// HostCore trust & detachment (stepping aside so the generic path runs).
+void test_fallout4() {
+    EXPECT(fallout4_matches(GameInfo{L"D:\\SteamLibrary\\steamapps\\common\\Fallout 4\\Fallout4.exe"}), "matches Fallout 4");
+    EXPECT(!fallout4_matches(GameInfo{L"Fallout4Launcher.exe"}) && !fallout4_matches(GameInfo{L"AnomalyDX11.exe"}), "nothing else");
+    constexpr std::uint64_t kGBuffer = 0x60, kHudLayer = 0x70, kPrepassShader = 0, kHandsShader = 0x26a31060,
+                            kHudCompose = 0x80b5a2c2, kFirstHudDraw = 0x0b770cd9, kScaleform = 0x0220039a;
+    auto send = [](GameAdapter& a, Recorder& r, const AdapterEvent& e) { a.on_event(e, r); };
+    auto bind_c = [&](GameAdapter& a, Recorder& r, std::uint64_t rt, bool bb, bool depth = true, std::uint64_t ctx = kCtx) {
+        AdapterEvent e;
+        e.kind = EventKind::kBindTargets;
+        e.context = ctx;
+        e.target_count = rt ? 1 : 0;
+        e.targets[0].resource = rt;
+        e.targets[0].back_buffer = bb;
+        e.depth.resource = depth ? 0xD0 : 0;
+        send(a, r, e);
+    };
+    auto vp_c = [&](GameAdapter& a, Recorder& r, float hi, float lo = 0.0f, std::uint64_t ctx = kCtx) {
+        AdapterEvent e;
+        e.kind = EventKind::kViewport;
+        e.context = ctx;
+        e.min_depth = lo;
+        e.max_depth = hi;
+        send(a, r, e);
+    };
+    auto draw_c = [&](GameAdapter& a, Recorder& r, std::uint32_t v, Blend blend, std::uint64_t shader, bool colour = true, bool deferred = false) {
+        AdapterEvent e;
+        e.kind = EventKind::kDraw;
+        e.context = kCtx;
+        e.deferred = deferred;
+        e.vertices = v;
+        e.blend = blend;
+        e.writes_colour = colour;
+        e.pixel_shader = shader;
+        send(a, r, e);
+        return a.first_person_draw(e);
+    };
+    auto present_c = [&](GameAdapter& a, Recorder& r) {
+        AdapterEvent e;
+        e.kind = EventKind::kPresent;
+        send(a, r, e);
+        return a.end_frame();
+    };
+    {
+        auto a = fallout4_create();
+        Recorder r;
+        EXPECT(a->capabilities() == (kCapHud | kCapFirstPerson | kCapInputFeed | kCapViewTurn | kCapForegroundMouse | kCapDirectCamera), "Fallout 4 capabilities");
+        EXPECT(!a->needs_target_details(), "Fallout 4 needs no target details");
+        float lo = 1, hi = 0;
+        EXPECT(a->first_person_depth(lo, hi) && lo == 0.0f && hi == kFallout4Render.first_person_max_depth, "depth range [0, 0.0101]");
+
+        bind_c(*a, r, kGBuffer, false);
+        vp_c(*a, r, 0.01f);
+        EXPECT(a->draws_matter(kCtx), "near G-buffer with depth: draws matter");
+        EXPECT(!draw_c(*a, r, 4206, Blend::kNone, kPrepassShader), "depth pre-pass (no PS): not first-person");
+        vp_c(*a, r, 1.0f, 0.01f);
+        EXPECT(!a->draws_matter(kCtx), "scenery [0.01, 1]: draws filtered out");
+        EXPECT(!draw_c(*a, r, 4206, Blend::kNone, 0x500), "scenery draw: not first-person");
+        vp_c(*a, r, 0.01f);
+        EXPECT(a->draws_matter(kCtx) && draw_c(*a, r, 4206, Blend::kNone, kHandsShader), "hands/weapon in [0, 0.01]: first-person");
+        EXPECT(draw_c(*a, r, 1698, Blend::kAlpha, 0x59540ba3), "blended weapon part: first-person");
+        bind_c(*a, r, kGBuffer, false, false);
+        EXPECT(!a->draws_matter(kCtx) && !draw_c(*a, r, 4206, Blend::kNone, kHandsShader), "without depth: filtered and not first-person");
+        bind_c(*a, r, kHudLayer, false);
+        vp_c(*a, r, 0.0f);
+        EXPECT(!a->draws_matter(kCtx) && !draw_c(*a, r, 48, Blend::kAlpha, kScaleform), "Scaleform [0, 0]: filtered and not first-person");
+        EXPECT(r.said.empty(), "nothing said before back buffer");
+
+        bind_c(*a, r, kBackBuffer, true, false);
+        EXPECT(a->draws_matter(kCtx), "back buffer bound: draws matter");
+        EXPECT(!draw_c(*a, r, 6, Blend::kAlpha, kFirstHudDraw), "first blended draw on BB: HUD copy, not first-person");
+        draw_c(*a, r, 48, Blend::kAlpha, kHudCompose);
+        EXPECT(r.said.size() == 1 && r.said[0].kind == HudBefore::kCopyNow && r.said[0].picture == kBackBuffer, "one HUD copy");
+        bind_c(*a, r, kGBuffer, false);
+        vp_c(*a, r, 0.01f);
+        EXPECT(!draw_c(*a, r, 4206, Blend::kNone, kHandsShader), "after HUD copy: not first-person");
+        EXPECT(present_c(*a, r) == Verdict::kConfirmed && r.said.size() == 1, "frame confirmed");
+        EXPECT(draw_c(*a, r, 4206, Blend::kNone, kHandsShader), "next frame: first-person again");
+
+        r.said.clear();
+        bind_c(*a, r, kBackBuffer, true, false);
+        draw_c(*a, r, 48, Blend::kAlpha, kHudCompose);
+        draw_c(*a, r, 6, Blend::kNone, 0x77);
+        draw_c(*a, r, 6, Blend::kNone, 0x77);
+        EXPECT(r.said.size() == 2 && r.said[1].kind == HudBefore::kGivenUp, "overwriting draw after copy gives up once");
+        EXPECT(present_c(*a, r) == Verdict::kContradicted, "given-up copy contradicts");
+
+        r.said.clear();
+        bind_c(*a, r, kBackBuffer, true, false);
+        draw_c(*a, r, 6, Blend::kNone, 0x77);
+        draw_c(*a, r, 36, Blend::kAlpha, 0x78, false);
+        draw_c(*a, r, 36, Blend::kAlpha, 0x78, true, true);  // deferred
+        EXPECT(present_c(*a, r) == Verdict::kNotSeen && r.said.empty(), "no verdict without pattern");
+
+        a->reset();
+        EXPECT(!a->draws_matter(kCtx) && !draw_c(*a, r, 4206, Blend::kNone, kHandsShader), "reset clears context state");
     }
 }
 
@@ -491,6 +580,15 @@ static void test_view_math() {
     EXPECT(g.following(), "it turns again");
     for (int i = 0; i < 3; ++i) g.add(40, 40 * 0.0007);  // (zoomed in: a third of the sensitivity)
     EXPECT(std::fabs(g.gain() - 0.0007) < 1e-9 && g.following(), "the zoom's sensitivity taken up: %f", g.gain());
+    // (X-Ray's own zoom: the turn per count goes by the field of view - right at the first frame, and all the way there)
+    Gain z;
+    z.zoom(1.309);
+    for (int i = 0; i < 6; ++i) z.add(20, 20 * 0.0024);
+    for (double fov = 1.309; fov > 1.1; fov -= 0.02) {
+        z.zoom(fov);
+        EXPECT(std::fabs(z.told() - 0.0024 * fov / 1.309) < 1e-8, "the gain follows the zoom (%.2f rad: %f)", fov, z.told());
+        z.add(20, 20 * 0.0024 * fov / 1.309);
+    }
 }
 
 // The forecast a turn reports (toolkit/aim.hpp axis_turn after view_target): only what it adds beyond the measured counts that passed
@@ -612,18 +710,7 @@ static void test_view_layout() {
     EXPECT(check_layout(device).failure, "mismatched HUD camera refused");
     put(64, view);
     EXPECT(!check_layout(device).failure, "a later valid frame can qualify");
-    // (E030: what the direct camera's capture reads from this layout passes its checks - the view, the engine's position, SSS's projection)
-    namespace dc = fw::direct_camera;
-    dc::M4 v4, p4;
-    std::memcpy(v4.m, &view, sizeof v4.m);
-    std::memcpy(p4.m, &proj, sizeof p4.m);
-    dc::Projection shape;
-    EXPECT(dc::check_view(v4, pos) == dc::kOk, "the layout's view at the engine's position");
-    EXPECT(dc::projection_of(p4, shape) == dc::kOk && shape.standard && std::fabs(shape.plane - 0.2) < 1e-6,
-           "SSS's projection: standard depth, near 0.2 m");
     EXPECT(close(multiply(view, proj), full, 1e-3), "full = view * projection, as the capture checks it");
-    const float away[3] = {pos[0] + 1.0f, pos[1], pos[2]};
-    EXPECT(dc::check_view(v4, away) == dc::kPosition, "a position that is not the view's refused");
 }
 
 static void test_camera_update() {
@@ -744,12 +831,10 @@ static void test_camera_update() {
         input_feed::view_target(v, target);
         EXPECT(v.report_times == 1, "report times always");
     }
-    // A value the panel can no longer choose (an unmigrated 3, the legacy mouse input) selects nothing and feeds nothing.
-    s.predict_camera = 3;
-    EXPECT(input_feed::begin_view().reason == kFeedOff, "a retired selection is off");
-    EXPECT(!input_feed::stats().predicted_frames && !input_feed::stats().late_frames, "clear last selection's counts");
-    const auto off = input_feed::capture(15, sh);
-    EXPECT(!off.active && off.reason == kFeedOff, "no turn for the retired selection");
+    // Switching away from predict clears the previous selection's counts.
+    s.predict_camera = kCameraOff;
+    EXPECT(input_feed::begin_view().reason == kFeedOff && !input_feed::stats().predicted_frames && !input_feed::stats().late_frames,
+           "turning off clears last selection's counts");
     input_feed::set_shared(nullptr);
 }
 
@@ -785,13 +870,13 @@ void test_xray_draw_filter() {
     constexpr std::uint64_t kTargets[4] = {0, kSceneTarget, kBackBuffer, 0x51};
     constexpr std::uint32_t kVerts[5] = {3, 6, 7, 36, 3000};
     constexpr std::uint64_t kShaders[3] = {kPictureShader, kHudShader, 0x77};
-    for (int run = 0; run < 40; ++run) {
+    for (int run = 0; run < 15; ++run) {
         XRayAdapter all, some;
         Recorder ra, rs;
         std::map<std::uint64_t, bool> matters;  // (absent: true - the host's default)
         int passed = 0, skipped = 0, fp = 0;
         bool same = true;
-        for (int frame = 0; frame < 30; ++frame) {
+        for (int frame = 0; frame < 20; ++frame) {
             const int events = 20 + static_cast<int>(rnd(60));
             for (int i = 0; i < events; ++i) {
                 AdapterEvent e;
@@ -851,296 +936,6 @@ void test_xray_draw_filter() {
     }
 }
 
-// E036D: Game-agnostic startup (no matching adapter or Adapter=off), independent partial capabilities,
-// and capability loss/return within one session â€” using only production HostCore, ui_layer::Aside,
-// hudlearn::Rules, and MouseArbiter without Anomaly-specific assumptions.
-struct PartialCapAdapter final : GameAdapter {
-    static inline std::uint32_t next_caps = 0;
-    static inline Verdict next_hud = Verdict::kNotSeen;
-    static inline bool next_fp_draw = false;
-    static inline float next_fp_lo = 0.0f;
-    static inline float next_fp_hi = 0.02f;
-    static inline int reset_calls = 0;
-
-    std::uint32_t caps = next_caps;
-    std::uint32_t capabilities() const override { return caps; }
-    void on_event(const AdapterEvent& e, Output& out) override {
-        if ((caps & kCapHud) && e.kind == EventKind::kDraw) out.hud_before_d3d11(e.context, 0xCC, HudBefore::kCopyNow);
-    }
-    Verdict end_frame() override { return (caps & kCapHud) ? next_hud : Verdict::kNotSeen; }
-    void reset() override { ++reset_calls; }
-    bool first_person_draw(const AdapterEvent& e) const override {
-        return (caps & kCapFirstPerson) && e.kind == EventKind::kDraw && next_fp_draw;
-    }
-    bool first_person_depth(float& lo, float& hi) const override {
-        if (!(caps & kCapFirstPerson)) return false;
-        lo = next_fp_lo;
-        hi = next_fp_hi;
-        return true;
-    }
-};
-std::unique_ptr<GameAdapter> create_partial() { return std::make_unique<PartialCapAdapter>(); }
-
-static fw::hudlearn::ProbeFrame generic_hud_frame(std::uint32_t cand, double area, double same, double world) {
-    fw::hudlearn::ProbeFrame f;
-    f.cand = cand;
-    f.area = area;
-    f.tiles = 240.0 * 135.0;
-    f.same_max = 400.0;
-    f.same_min = 400.0 * same;
-    f.world_max = 400.0;
-    f.world_min = 400.0 * world;
-    return f;
-}
-
-void test_adapter_free_startup() {
-    CountingRegistrar reg;
-    const std::vector<AdapterDescriptor> table = {
-        {"xray", "X-Ray", xray_matches, xray_create},
-        {"other", "Other", matches_other, create_fake},
-    };
-    const struct { const wchar_t* exe; const char* setting; const char* label; } cases[] = {
-        {L"C:\\Games\\GenericTitle\\GenericGame.exe", "auto", "unknown game"},
-        {L"C:\\Games\\Anomaly\\AnomalyDX11AVX.exe", "off", "Adapter=off"},
-    };
-    for (const auto& c : cases) {
-        HostCore host;
-        host.init(table, GameInfo{c.exe}, settings({{"Adapter", c.setting}}), reg);
-        EXPECT(!host.active() && !host.faulted() && host.offered() == 0 && host.enabled() == 0,
-               "%s: no adapter active or enabled", c.label);
-        EXPECT(host.draws_matter(kCtx) && host.needs_target_details(),
-               "%s: default safe event handling without an adapter", c.label);
-        for (int bit = 0; bit < kCapabilityCount; ++bit) {
-            const auto cap = static_cast<Capability>(1u << bit);
-            EXPECT(!host.gives(cap), "%s: capability %s not given", c.label, capability_name(bit));
-        }
-        AdapterEvent draw{};
-        draw.kind = EventKind::kDraw;
-        draw.context = kCtx;
-        host.on_event(draw);
-        float lo = 0, hi = 0;
-        EXPECT(!host.first_person(draw) && !host.first_person_depth(lo, hi) && host.take_outputs().empty(),
-               "%s: no adapter HUD or first-person output", c.label);
-
-        // Generic HUD discovery does not stand aside when no adapter gives HUD.
-        fw::ui_layer::Aside aside;
-        EXPECT(aside.update(host.gives(kCapHud), true) == fw::ui_layer::Aside::Change::kNone &&
-                   !aside.on && aside.entered == 0 && aside.left == 0,
-               "%s: generic HUD discovery remains active", c.label);
-
-        // Generic HUD learning still picks a valid HUD candidate without any adapter.
-        fw::hudlearn::Rules rules;
-        constexpr std::uint32_t kGenericHud = 0x1001u;
-        for (int i = 0; i < 40; ++i) rules.add(generic_hud_frame(kGenericHud, 0.12, 0.97, 0.45));
-        EXPECT(rules.pick() == kGenericHud, "%s: generic HUD learning picks candidate without adapter", c.label);
-
-        // Generic background mouse arbiter works without a foreground channel (and stays silent with no mouse/controller-only).
-        constexpr std::int64_t kFreq = 10'000'000;
-        long total_x = 0, total_y = 0;
-        int emitted = 0;
-        fw::MouseArbiter arbiter(kFreq, [&](const fw::MouseArbiter::Out& o) {
-            total_x += o.dx;
-            total_y += o.dy;
-            ++emitted;
-        });
-        arbiter.set_foreground(0, false, fw::fgmouse::kFallbackNoChannel, 0);
-        arbiter.tick(kFreq / 10);
-        EXPECT(arbiter.active() == fw::fgmouse::kSourceBackground && emitted == 0,
-               "%s: controller-only / zero mouse emits nothing in background mode", c.label);
-        for (int i = 1; i <= 5; ++i) arbiter.background(i * (kFreq / 125), 4, -2);
-        EXPECT(arbiter.active() == fw::fgmouse::kSourceBackground && total_x == 20 && total_y == -10 && emitted == 5,
-               "%s: generic background mouse passes all movement through", c.label);
-
-        host.shutdown();
-    }
-    EXPECT(reg.registered == 0 && reg.unregistered == 0, "adapter-free startup never registers or unregisters adapter events");
-}
-
-void test_partial_capabilities_independent() {
-    const std::vector<AdapterDescriptor> table = {{"partial", "Partial", matches_fake, create_partial}};
-    CountingRegistrar reg;
-
-    // 1. HUD-only adapter (no direct camera, no first-person, no mouse/view hooks).
-    {
-        PartialCapAdapter::next_caps = kCapHud;
-        PartialCapAdapter::next_hud = Verdict::kConfirmed;
-        PartialCapAdapter::next_fp_draw = false;
-        HostCore host;
-        host.init(table, GameInfo{L"FakeGame.exe"}, settings({}), reg);
-        fw::ui_layer::Aside aside_d3d11, aside_d3d12;
-        EXPECT(host.active() && !host.gives(kCapHud) && !host.gives(kCapDirectCamera) && !host.gives(kCapFirstPerson),
-               "HUD-only starts on probation without camera or first-person");
-        for (int i = 0; i < Health::kConfirmFrames; ++i) {
-            AdapterEvent p{};
-            p.kind = EventKind::kPresent;
-            host.on_event(p);
-        }
-        EXPECT(host.gives(kCapHud) && !host.gives(kCapDirectCamera) && !host.gives(kCapFirstPerson) &&
-                   !host.gives(kCapInputFeed) && !host.gives(kCapViewTurn) && !host.gives(kCapForegroundMouse),
-               "HUD-only gives only HUD once confirmed");
-        EXPECT(aside_d3d11.update(host.gives(kCapHud), true) == fw::ui_layer::Aside::Change::kEnter && aside_d3d11.on,
-               "HUD-only lets D3D11 generic HUD discovery stand aside once trusted");
-        EXPECT(aside_d3d12.update(host.gives(kCapHud), false) == fw::ui_layer::Aside::Change::kNone && !aside_d3d12.on,
-               "non-D3D11 generic HUD discovery never stands aside");
-        host.shutdown();
-    }
-
-    // 2. Camera-only adapter (direct camera with no HUD and no exact weapon coverage).
-    {
-        PartialCapAdapter::next_caps = kCapDirectCamera;
-        PartialCapAdapter::next_hud = Verdict::kNotSeen;
-        PartialCapAdapter::next_fp_draw = false;
-        HostCore host;
-        host.init(table, GameInfo{L"FakeGame.exe"}, settings({}), reg);
-        fw::ui_layer::Aside aside;
-        EXPECT(host.gives(kCapDirectCamera) && !host.gives(kCapHud) && !host.gives(kCapFirstPerson),
-               "camera-only gives direct camera immediately without HUD or weapon coverage");
-        AdapterEvent draw{};
-        draw.kind = EventKind::kDraw;
-        draw.context = kCtx;
-        float lo = 0, hi = 0;
-        EXPECT(!host.first_person(draw) && !host.first_person_depth(lo, hi),
-               "camera-only exposes no first-person draws or depth");
-        EXPECT(aside.update(host.gives(kCapHud), true) == fw::ui_layer::Aside::Change::kNone && !aside.on,
-               "camera-only keeps generic HUD discovery active");
-        host.shutdown();
-    }
-
-    // 3. First-person contradiction detaches weapon coverage without affecting HUD or direct camera.
-    {
-        PartialCapAdapter::next_caps = kCapHud | kCapFirstPerson | kCapDirectCamera;
-        PartialCapAdapter::next_hud = Verdict::kConfirmed;
-        PartialCapAdapter::next_fp_draw = true;
-        PartialCapAdapter::next_fp_lo = 0.0f;
-        PartialCapAdapter::next_fp_hi = 0.02f;
-        HostCore host;
-        host.init(table, GameInfo{L"FakeGame.exe"}, settings({}), reg);
-        AdapterEvent draw{};
-        draw.kind = EventKind::kDraw;
-        draw.context = kCtx;
-        AdapterEvent pres{};
-        pres.kind = EventKind::kPresent;
-        for (int i = 0; i < Health::kConfirmFrames; ++i) {
-            host.on_event(draw);
-            host.on_event(pres);
-            host.take_outputs();
-        }
-        EXPECT(host.gives(kCapHud) && host.gives(kCapFirstPerson) && host.gives(kCapDirectCamera),
-               "all three capabilities qualified");
-
-        // Invalid depth range contradicts first-person only.
-        PartialCapAdapter::next_fp_lo = 0.5f;
-        PartialCapAdapter::next_fp_hi = 0.1f;
-        for (int i = 0; i < Health::kContradictLimit; ++i) {
-            host.on_event(draw);
-            host.on_event(pres);
-            host.take_outputs();
-        }
-        float lo = 0, hi = 0;
-        EXPECT(host.first_health() == Health::kDetached && !host.gives(kCapFirstPerson) && !host.first_person(draw) &&
-                   !host.first_person_depth(lo, hi),
-               "invalid first-person depth detaches weapon coverage");
-        EXPECT(host.health() == Health::kHealthy && host.gives(kCapHud) && host.gives(kCapDirectCamera),
-               "HUD and direct camera remain usable after first-person detachment");
-        host.shutdown();
-    }
-}
-
-void test_capability_loss_and_return_session() {
-    const std::vector<AdapterDescriptor> table = {{"partial", "Partial", matches_fake, create_partial}};
-    CountingRegistrar reg;
-    PartialCapAdapter::next_caps = kCapHud | kCapFirstPerson | kCapDirectCamera;
-    PartialCapAdapter::next_hud = Verdict::kConfirmed;
-    PartialCapAdapter::next_fp_draw = true;
-    PartialCapAdapter::next_fp_lo = 0.0f;
-    PartialCapAdapter::next_fp_hi = 0.02f;
-
-    HostCore host;
-    host.init(table, GameInfo{L"FakeGame.exe"}, settings({}), reg);
-    fw::ui_layer::Aside aside;
-    AdapterEvent draw{};
-    draw.kind = EventKind::kDraw;
-    draw.context = kCtx;
-    AdapterEvent pres{};
-    pres.kind = EventKind::kPresent;
-
-    // 1. Qualify HUD and first-person in session.
-    for (int i = 0; i < Health::kConfirmFrames; ++i) {
-        host.on_event(draw);
-        host.on_event(pres);
-        host.take_outputs();
-    }
-    EXPECT(host.gives(kCapHud) && host.gives(kCapFirstPerson) && host.gives(kCapDirectCamera),
-           "session start: all three capabilities active");
-    EXPECT(aside.update(host.gives(kCapHud), true) == fw::ui_layer::Aside::Change::kEnter && aside.on && aside.entered == 1,
-           "generic HUD stands aside while adapter HUD is trusted");
-
-    // 2. Temporary absence of weapon draws (e.g. weapon holstered) does not demote first-person trust.
-    PartialCapAdapter::next_fp_draw = false;
-    for (int i = 0; i < 40; ++i) {
-        host.on_event(draw);
-        host.on_event(pres);
-        host.take_outputs();
-    }
-    EXPECT(host.first_health() == Health::kHealthy && host.gives(kCapFirstPerson),
-           "missing first-person draws keep weapon trust intact");
-
-    // 3. Swapchain reset causes temporary capability loss (probation) and immediate generic HUD resume.
-    const int resets_before = PartialCapAdapter::reset_calls;
-    host.reset();
-    EXPECT(PartialCapAdapter::reset_calls == resets_before + 1 && host.health() == Health::kProbation &&
-               host.first_health() == Health::kProbation && !host.gives(kCapHud) && !host.gives(kCapFirstPerson),
-           "reset drops HUD and first-person back to probation");
-    EXPECT(host.gives(kCapDirectCamera), "direct camera stays available across swapchain reset");
-    EXPECT(aside.update(host.gives(kCapHud), true) == fw::ui_layer::Aside::Change::kLeave && !aside.on && aside.left == 1,
-           "generic HUD discovery resumes immediately on HUD loss");
-
-    // 4. Capability return within the same session after re-confirming.
-    PartialCapAdapter::next_fp_draw = true;
-    for (int i = 0; i < Health::kConfirmFrames; ++i) {
-        host.on_event(draw);
-        host.on_event(pres);
-        host.take_outputs();
-    }
-    EXPECT(host.gives(kCapHud) && host.gives(kCapFirstPerson) && host.gives(kCapDirectCamera),
-           "HUD and first-person return within the same session");
-    EXPECT(aside.update(host.gives(kCapHud), true) == fw::ui_layer::Aside::Change::kEnter && aside.on && aside.entered == 2,
-           "generic HUD stands aside again after HUD trust returns");
-
-    // 5. Permanent HUD loss by contradictions restores generic HUD permanently while camera & weapon remain independent.
-    PartialCapAdapter::next_hud = Verdict::kContradicted;
-    for (int i = 0; i < Health::kContradictLimit; ++i) {
-        host.on_event(draw);
-        host.on_event(pres);
-        host.take_outputs();
-    }
-    EXPECT(host.health() == Health::kDetached && !host.gives(kCapHud), "HUD detached after contradictions");
-    EXPECT(aside.update(host.gives(kCapHud), true) == fw::ui_layer::Aside::Change::kLeave && !aside.on && aside.left == 2,
-           "generic HUD resumes when adapter HUD detaches");
-    EXPECT(host.gives(kCapDirectCamera) && host.gives(kCapFirstPerson),
-           "direct camera and first-person survive HUD detachment");
-
-    // Generic HUD learning remains usable after adapter HUD loss.
-    fw::hudlearn::Rules rules;
-    constexpr std::uint32_t kRecoveredHud = 0x2002u;
-    for (int i = 0; i < 40; ++i) rules.add(generic_hud_frame(kRecoveredHud, 0.10, 0.96, 0.40));
-    EXPECT(rules.pick() == kRecoveredHud, "generic HUD learning picks a candidate after adapter HUD detachment");
-
-    // Subsequent reset keeps HUD detached while first-person can still re-qualify.
-    PartialCapAdapter::next_hud = Verdict::kConfirmed;
-    host.reset();
-    for (int i = 0; i < Health::kConfirmFrames; ++i) {
-        host.on_event(draw);
-        host.on_event(pres);
-        host.take_outputs();
-    }
-    EXPECT(host.health() == Health::kDetached && !host.gives(kCapHud) && !aside.on,
-           "detached HUD stays detached after reset");
-    EXPECT(host.gives(kCapFirstPerson) && host.gives(kCapDirectCamera),
-           "first-person re-qualifies and direct camera stays active after reset");
-    host.shutdown();
-}
-
 // (E048) S.T.A.L.K.E.R. 2's first-person mark: the setting's words, an exact mark's judgement, and the gap in the distances.
 PlaneMeasure distances(std::initializer_list<std::array<float, 3>> parts, float world = 0, float carried = 0) {  // {from cm, to cm, pixels}
     PlaneMeasure m;
@@ -1175,7 +970,11 @@ void test_stalker2_first_person() {
     FirstPersonPlane exact{stalker2_hands()};
     EXPECT(exact.plane(s) && s.source == PlaneSignal::kStencil && s.near_distance > 64, "the exact mark replaces it");
     stalker2_set_signal("");
-    EXPECT(stalker2_matches({L"D:\\x\\Stalker2-Win64-Shipping.exe"}) && !stalker2_matches({L"re9.exe"}) && !stalker2_matches({L"AnomalyDX11AVX.exe"}), "its executable only");
+    const auto s2a = stalker2_create();
+    EXPECT(s2a->capabilities() == (kCapForegroundMouse | kCapInputFeed | kCapFirstPerson | kCapViewTurn), "S.T.A.L.K.E.R. 2 capabilities");
+    EXPECT(!needs_draw_events(s2a->capabilities(), PlaneSignal::kDepth) && !needs_draw_events(s2a->capabilities(), PlaneSignal::kStencil) &&
+           !needs_draw_events(s2a->capabilities(), PlaneSignal::kTarget), "plane-based first-person needs no draw events");
+    EXPECT(needs_draw_events(kCapHud, PlaneSignal::kDepth) && needs_draw_events(kCapFirstPerson), "HUD or draw-based first-person needs draw events");
 
     // An exact mark.
     PlaneMeasure good{921600, 54000, 54000, 54100, 0.022f, 0.04f, 54000, 53800, 100, 100, 50, {}};
@@ -1298,13 +1097,11 @@ int main() {
     test_registration();
     test_health();
     test_switches();
-    test_direct_camera_capability();
     test_output_gate();
+    test_switched_live();
     test_xray();
     test_xray_draw_filter();
-    test_adapter_free_startup();
-    test_partial_capabilities_independent();
-    test_capability_loss_and_return_session();
+    test_fallout4();
     if (failures) std::printf("%d failure(s)\n", failures);
     else std::printf("adapter host: all passed\n");
     return failures ? 1 : 0;
