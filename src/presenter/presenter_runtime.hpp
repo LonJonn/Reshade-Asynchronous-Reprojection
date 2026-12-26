@@ -373,8 +373,4 @@ void save_profile();
 CameraBasis to_basis(const Camera& c);
 void sleep_until(std::int64_t target, bool precise = true);
 
-extern std::uint32_t g_features_off, g_features_before;
-extern bool g_feature_flush;
-std::string feature_names(std::uint32_t off);
-
 }  // namespace fw::presenter

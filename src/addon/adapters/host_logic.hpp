@@ -94,7 +94,7 @@ inline const char* health_name(Health::State s) {
 // (a first person told by one of the frame's planes needs none of its own: host.cpp follows a G-buffer target by the wide binds alone)
 inline bool needs_draw_events(std::uint32_t enabled, PlaneSignal::Source plane = PlaneSignal::kNone) {
     if (plane != PlaneSignal::kNone) enabled &= ~std::uint32_t(kCapFirstPerson);
-    return (enabled & (kCapHud | kCapFirstPerson | kCapSceneBehind | kCapOverlays)) != 0;
+    return (enabled & (kCapHud | kCapFirstPerson)) != 0;
 }
 
 // The ReShade events, registered only when the game has an adapter (host.cpp; the tests count the calls).

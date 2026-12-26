@@ -17,23 +17,21 @@ namespace fw::adapters {
 enum Capability : std::uint32_t {
     kCapHud = 1u << 0,          // where the game starts drawing its 2D UI
     kCapFirstPerson = 1u << 1,  // which draws are the first-person hands / weapon
-    kCapSceneBehind = 1u << 2,  // ...and the scene's G-buffer just before them (the world behind the hands)
-    kCapOverlays = 1u << 3,     // screen-fixed overlays (a gas mask's cracks, a scope's mask)
-    kCapInputFeed = 1u << 4,    // the game's mouse reads observed, never changed (addon/input_feed.hpp): what each frame read and
+    kCapInputFeed = 1u << 2,    // the game's mouse reads observed, never changed (addon/input_feed.hpp): what each frame read and
                                 // what waits unread; offered only for a game that reads its mouse once a frame and applies it at
-                                // once (no smoothing). (The name is the protocol's: it once fed counts in - retired in E020.)
-    kCapViewTurn = 1u << 5,     // the rendered camera turned on its own: the predicted camera without moving the game's aim
+                                // once (no smoothing).
+    kCapViewTurn = 1u << 3,     // the rendered camera turned on its own: the predicted camera without moving the game's aim
                                 // (needs kCapInputFeed's mouse reads)
-    kCapForegroundMouse = 1u << 6,  // the game's own raw mouse input observed as it arrives, never changed, for the presenter's pose
+    kCapForegroundMouse = 1u << 4,  // the game's own raw mouse input observed as it arrives, never changed, for the presenter's pose
                                     // and the predictive feed between game frames (shared/foreground_mouse.hpp, E022); the presenter
                                     // keeps its background source wherever this is off, unproven or failing
-    kCapDirectCamera = 1u << 7,  // the engine's own verified world view and projection captured as each frame's rendering starts, sent with
+    kCapDirectCamera = 1u << 5,  // the engine's own verified world view and projection captured as each frame's rendering starts, sent with
                                  // that frame (shared/direct_camera.hpp, E030): proven by the presenter against the frame's motion, it stands
                                  // in for the camera search and the fit; whatever does not hold goes the generic way
-    kCapabilityCount = 8,
+    kCapabilityCount = 6,
 };
 inline const char* capability_name(int bit) {
-    static const char* names[kCapabilityCount] = {"Hud", "FirstPerson", "SceneBehind", "Overlays", "InputFeed", "ViewTurn", "ForegroundMouse",
+    static const char* names[kCapabilityCount] = {"Hud", "FirstPerson", "InputFeed", "ViewTurn", "ForegroundMouse",
                                                   "DirectCamera"};
     return bit >= 0 && bit < kCapabilityCount ? names[bit] : "?";
 }
@@ -76,6 +74,7 @@ struct AdapterEvent {
     std::uint32_t vertices = 0;
     Blend blend = Blend::kNone;
     bool writes_colour = true;       // render target 0's write mask not empty (occlusion queries draw with it empty)
+    bool keeps_opacity = false;      // blended so that its opacity can be read back from the target's alpha (blend_keeps_opacity)
     std::uint64_t pixel_shader = 0;  // the pixel shader bound (its native handle: which one, not what it does)
     std::uint64_t resource = 0;
     std::uint64_t streamline_frame = 0;  // the Streamline frame token at the event (0: none)
@@ -126,6 +125,7 @@ enum class HudBefore : std::uint32_t {
     kGivenUp = 3,        // the copy taken this frame is not HUD-less after all (the picture drawn again after it): drop it
     kCopyNow = 5,        // copy `picture` (a back buffer) now, before the draw about to happen: the frame's HUD-less picture
     kNoHudThisFrame = 6, // no HUD this frame: the back buffer itself, at the present, is the HUD-less picture
+    kOpacityKept = 7,    // all of this frame's HUD was drawn so that its opacity is left in the back buffer's alpha (E107)
 };
 class Output {
 public:
@@ -165,7 +165,7 @@ public:
 // What the core does differently for one game, whatever its adapter gives and whether or not that is switched on (Adapter=off too): looked up
 // by the game alone (host_logic.hpp game_traits). All off for a game nobody has looked at.
 struct GameTraits {
-    bool keeps_extra_devices = false;  // the graphics devices the game makes beside its own are kept alive ([FrameWarp] KeepExtraDevices=0: not)
+    bool keeps_extra_devices = false;  // the graphics devices the game makes beside its own are kept alive
 };
 
 struct AdapterDescriptor {

@@ -38,7 +38,7 @@ enum Flags : std::uint32_t {
 // Why a frame has no direct camera (the add-on's at a present, the presenter's for a frame). Counted on both sides (Shared::direct).
 enum Reason : std::uint32_t {
     kOk = 0,
-    kOff,               // opted out ([FrameWarp] AdapterDirectCamera=0, or fw_bench's switch), or the adapter gives it no more
+    kOff,               // opted out ([FrameWarp] AdapterDirectCamera=0), or the adapter gives it no more
     kUnavailable,       // no capture: the hooks are not in, the game has no adapter that captures, nothing rendered yet
     kLayout,            // the engine's camera layout not verified (yet)
     kNoWorld,           // the camera at the world's origin (a loading screen, a menu)

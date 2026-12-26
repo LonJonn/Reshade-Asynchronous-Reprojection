@@ -459,6 +459,76 @@ int main() {
             else EXPECT(!held && !letters_held && not_scenery, "scope: not trusted from another source");
         }
 
+        // === E107: a HUD over most of the screen - a scope's grey body, a half see-through dark panel - whose opacity the game left in the
+        // picture's alpha (1 - a + a^2): by it the body is solid, by the colours alone the scenery shows through ===
+        for (const int before : {-1, 255, 0}) {  // (the alpha before the HUD; -1: not told)
+            const bool told = before >= 0;
+            const double B = before == 0 ? 0 : 1;
+            const auto opacity = [&](UINT x, UINT y) { return lens(x, y) ? (x < W / 2 ? 0.0 : 0.3) : 1.0; };
+            marked = [&](UINT x, UINT y) { const double a = opacity(x, y); return int((B * (1 - a) + a * a) * 255 + 0.5); };
+            write(backbuffer.Get(), D3D12_RESOURCE_STATE_PRESENT, [&](UINT x, UINT y, int c) { const double a = opacity(x, y); return int(k * ((lens(x, y) ? 0 : 110) * a + scenery(x, y, c) * (1 - a)) + 0.5); });
+            marked = [&](UINT, UINT) { return before == 0 ? 0 : 255; };
+            write(hudless.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, [&](UINT x, UINT y, int c) { return k * scenery(x, y, c); });
+            marked = [](UINT, UINT) { return 255; };
+            const int slot = publish(true, false);
+            const_cast<SlotMeta&>(sh.slots[slot]).hudless_exact = told ? 2 : 1;
+            Renderer r;  // (nothing kept from a frame before)
+            fw_test::TestWindow own(L"FwDeferTest", int(W), int(H));
+            EXPECT(r.init(sh.adapter, own, W, H, kColour, 0, error) && r.open_session(sh.producer_pid, sh.session, error), "opacity: renderer: %s", error.c_str());
+            r.set_ui_from_hudless(true);
+            r.begin_frame();
+            const IngestedSource src = r.ingest(sh, slot);
+            EXPECT(src.valid && src.has_ui, "opacity: the layer is made");
+            r.finish_frame(false, 0);
+            r.wait_idle();
+            std::vector<std::uint16_t> layer;
+            std::uint32_t w = 0, h = 0;
+            EXPECT(r.read_back(26, layer, w, h) && w == W && h == H, "opacity: read back");
+            double body = 0; int bodies = 0, wrong = 0;
+            for (UINT y = 0; y < H; ++y) for (UINT x = 0; x < W; ++x) {
+                const float a = half_to_float(layer[(std::size_t(y) * W + x) * 4 + 3]);
+                if (lens(x, y)) wrong += x < W / 2 ? a > 0 : std::fabs(a - 0.3f) > 0.06f;
+                else ++bodies, body += 1 - a;
+            }
+            std::printf("opacity %s: the body %.1f%% see-through, %d pixels in the lens wrong\n", told ? before ? "told" : "told, over none" : "guessed", 100 * body / bodies, wrong);
+            if (told && kColour != DXGI_FORMAT_R10G10B10A2_UNORM) EXPECT(body / bodies < 0.01 && !wrong, "opacity: the body solid, the panel as faint as it is");
+            else if (!told) EXPECT(body / bodies > 0.1, "opacity: by the colours alone it is not");
+        }
+
+        // === E109: a nearly solid grey HUD over scenery that comes to look like it: two opacities fit then, the frame before tells which. Right
+        // of it a half see-through black over the dark, where a step of rounding is all of the blue. In the last frame both are gone ===
+        if (kColour != DXGI_FORMAT_R10G10B10A2_UNORM) {
+            Renderer r;
+            fw_test::TestWindow own(L"FwDeferTest", int(W), int(H));
+            EXPECT(r.init(sh.adapter, own, W, H, kColour, 0, error) && r.open_session(sh.producer_pid, sh.session, error), "two opacities: renderer: %s", error.c_str());
+            r.set_ui_from_hudless(true);
+            const int dark[3] = {13, 7, 1}, halved[3] = {6, 4, 0}, dim[3] = {55, 69, 44}, dimmed[3] = {31, 40, 25};  // (dim, along the top: a pixel of Anomaly's)
+            for (int i = 0; i < 3; ++i) {
+                const int under = i ? 14 : 200;
+                const double a = i < 2 ? 0.97 : 0;
+                marked = [&](UINT x, UINT y) { return i == 2 ? 255 : y < 16 ? 193 : x < W / 2 ? int((1 - a + a * a) * 255 + 0.5) : 191; };
+                write(backbuffer.Get(), D3D12_RESOURCE_STATE_PRESENT, [&](UINT x, UINT y, int c) { return y < 16 ? (i == 2 ? dim[c] : dimmed[c]) : x < W / 2 ? int(16 * a + under * (1 - a) + 0.5) : i == 2 ? dark[c] : halved[c]; });
+                marked = [](UINT, UINT) { return 255; };
+                write(hudless.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, [&](UINT x, UINT y, int c) { return y < 16 ? dim[c] : x < W / 2 ? under : dark[c]; });
+                const int slot = publish(true, false);
+                const_cast<SlotMeta&>(sh.slots[slot]).hudless_exact = 2;
+                r.begin_frame();
+                const IngestedSource src = r.ingest(sh, slot);
+                EXPECT(src.valid && src.has_ui, "two opacities: the layer is made");
+                r.finish_frame(false, 0);
+                r.wait_idle();
+                std::vector<std::uint16_t> layer;
+                std::uint32_t w = 0, h = 0;
+                EXPECT(r.read_back(26, layer, w, h) && w == W && h == H, "two opacities: read back");
+                const float left = half_to_float(layer[(std::size_t(H / 2) * W + W / 4) * 4 + 3]), right = half_to_float(layer[(std::size_t(H / 2) * W + W * 3 / 4) * 4 + 3]);
+                const float top = half_to_float(layer[(std::size_t(8) * W + W / 2) * 4 + 3]);
+                std::printf("two opacities, frame %d: %.3f, %.3f and %.3f\n", i, left, right, top);
+                if (i < 2) EXPECT(std::fabs(left - 0.97f) < 0.03f && std::fabs(right - 0.5f) < 0.06f && std::fabs(top - 0.42f) < 0.03f, "two opacities: the right one");
+                else EXPECT(left == 0 && right == 0 && top == 0, "two opacities: nothing kept of a HUD that is gone");
+            }
+            write(hudless.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, [&](UINT x, UINT y, int c) { return k * scenery(x, y, c); });  // (as the next case takes it)
+        }
+
         // === Case E: E061, the game's own marking of its HUD in the picture's alpha - used once proven, never where it means something else ===
         wide = false;
         const auto dim = [](UINT x, UINT y) { return y >= 140 && y < 150 && x >= 100 && x < 180; };  // (a HUD's faint grey bar that looks as sharpening does)

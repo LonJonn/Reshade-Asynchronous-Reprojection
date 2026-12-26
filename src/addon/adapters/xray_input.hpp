@@ -3,8 +3,8 @@
 // addon/input_feed.hpp). The buffered read entry of IDirectInputDevice8 (A and W: GetDeviceData) is patched in its tables,
 // which every device of that kind shares - so it does not matter when the game made its mouse. Only reads of a mouse with
 // relative axes are noted (GetCapabilities and its axis mode, at each read), and every read is passed on unchanged: what the
-// game reads is never modified (the legacy mouse input that added counts to it, and its GetDeviceState hook, were retired in
-// E020). The add-on is pinned in the process (AddonInit), so the patched entry never points at code that is gone.
+// game reads is never modified.
+// The add-on is pinned in the process (AddonInit), so the patched entry never points at code that is gone.
 // Game-specific (the adapter rule): which API carries the game's camera input is the engine's.
 #include <cstdint>
 
@@ -22,7 +22,7 @@ const char* install();
 // follows the engine's menus, so a Windows cursor left showing (a ShowCursor count off by one) says nothing about who has the mouse. All
 // from xray-monolith's source (Xr_input.cpp, device.cpp); nothing here reads or writes the engine's memory. DirectInput keeps its raw mouse
 // registration only while the mouse is acquired. The evidence is this hook's: each consuming read, whether it succeeded, and what it
-// received; toolkit/mouse_capture.hpp judges it. [FrameWarp] XRayInputCapture=0 switches the claim off.
+// received; toolkit/mouse_capture.hpp judges it.
 const char* install_mouse();
 
 // Read and peek the same buffered relative device. A peek never consumes input.

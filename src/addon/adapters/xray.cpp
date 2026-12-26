@@ -50,11 +50,13 @@ void XRayAdapter::drawn(const AdapterEvent& e, Output& out) {
     // (X-Ray's rule: before the copy, only a draw of a full-screen quad or less is the picture; after it, any overwriting
     // draw is judged by its shader - the picture's drawn again gives the copy up, another's is an opaque part of the HUD)
     const bool overwriting = e.blend == Blend::kNone && (s.step == 2 || e.vertices <= kMaxPictureVertices);
+    if (s.step == 2 && !e.keeps_opacity) opacity_kept_ = false;
     switch (fw::fourth::step(s, overwriting, e.blend == Blend::kAlpha, e.pixel_shader)) {
     case fw::fourth::Act::Take:
         seen_ = true;
         hud_context_ = e.context;
         took_ = true;
+        opacity_kept_ = e.keeps_opacity;
         out.hud_before_d3d11(e.context, bb, HudBefore::kCopyNow);
         break;
     case fw::fourth::Act::GiveUp:
@@ -69,6 +71,9 @@ void XRayAdapter::presented(Output& out) {
     // (a back buffer the picture was drawn onto with no HUD after it: no HUD this frame - once the HUD has been seen drawn
     // this way at all, so a game that never draws one like this is never told "no HUD")
     std::uint64_t no_hud = 0;
+    if (took_ && !gave_up_ && opacity_kept_)
+        for (const auto& [bb, s] : steps_)
+            if (s.step == 2) out.hud_before_d3d11(hud_context_, bb, HudBefore::kOpacityKept);
     for (const auto& [bb, s] : steps_)
         if (s.step == 1 && seen_ && hud_context_) no_hud = bb;
     steps_.clear();
@@ -90,7 +95,7 @@ bool XRayAdapter::first_person_draw(const AdapterEvent& e) const {
 
 Verdict XRayAdapter::end_frame() {
     const Verdict v = gave_up_ ? Verdict::kContradicted : (took_ || none_) ? Verdict::kConfirmed : Verdict::kNotSeen;
-    took_ = gave_up_ = none_ = false;
+    took_ = gave_up_ = none_ = opacity_kept_ = false;
     return v;
 }
 
@@ -101,7 +106,7 @@ void XRayAdapter::reset() {
     steps_.clear();
     seen_ = false;
     hud_context_ = 0;
-    took_ = gave_up_ = none_ = false;
+    took_ = gave_up_ = none_ = opacity_kept_ = false;
 }
 
 // S.T.A.L.K.E.R. Anomaly's Direct3D 11 executables (AnomalyDX11.exe, AnomalyDX11AVX.exe; the modded ones keep the names).

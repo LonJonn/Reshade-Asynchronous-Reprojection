@@ -7,7 +7,7 @@
 //   script.csv   the scripted turn, each mouse report
 //   refresh.csv  each refresh the presenter drew (bench::Refresh)
 //   picture.csv  some of the presented pictures against the room drawn exactly for the camera the warp aimed at, and for the game frame's
-// FrameWarpTestGame.exe <seconds> [case=plain|resize|reload|bars|generic|killed|second|splash] [load=<n>] [lists=<n>] [cpu=<ms>] [swing=<percent>] [look=1] [api=d3d12|d3d11] [leave=1]
+// FrameWarpTestGame.exe <seconds> [case=plain|resize|reload|bars|generic|killed|second|splash] [load=<n>] [lists=<n>] [cpu=<ms>] [swing=<percent>] [look=1] [api=d3d12|d3d11] [leave=1] [x=<n> y=<n>]
 //   resize: another window size a third of the way, and back. reload: the device let go half-way and made again, on which ReShade unloads
 //   and loads its add-ons. bars: the room between black bars. generic: nothing handed over as Streamline does (depth and camera are found).
 //   killed: ended from outside at the end, a frame still on the GPU.
@@ -18,6 +18,7 @@
 //   at=<s>:<what>, any number of them (E089): <Setting>=<value> as the panel sets it (kSettings), size=<w>x<h>, minimize, restore,
 //   stall=<ms>: the game does nothing at all for that long, its window's messages included; loading=1: it presents, but hands nothing over (0: again).
 //   leave=1: the process exits in the middle of its play, nothing let go, as many games do.
+//   x, y: the corner of the display to run on; with them never the primary one.
 //   lists: how many submissions the load is made in (12). In one alone the GPU lets the presenter in once a frame, not once a refresh.
 #include <windows.h>
 #include <timeapi.h>
@@ -154,6 +155,7 @@ std::int64_t now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); return v.Quad
 std::int64_t g_freq, g_start;
 double since(std::int64_t q) { return double(q - g_start) / double(g_freq); }
 std::string g_case = "plain";
+POINT g_at{};  // (the corner of the display it runs on)
 bool g_loading = false;
 std::atomic<bool> g_stop{false};
 std::atomic<std::int64_t> g_counts{0};  // the mouse so far: x in the high half, y in the low one
@@ -253,7 +255,7 @@ bool another_window(IUnknown* presents_with, ComPtr<IDXGISwapChain1>& chain) {
     ComPtr<IDXGIFactory4> factory;
     DXGI_SWAP_CHAIN_DESC1 sd{}; sd.Width = 320; sd.Height = 200; sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM; sd.SampleDesc.Count = 1;
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; sd.BufferCount = 2; sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    const HWND window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"FwTestGame", L"another window", WS_POPUP, 0, 0, 320, 200, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    const HWND window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"FwTestGame", L"another window", WS_POPUP, g_at.x, g_at.y, 320, 200, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))) || FAILED(factory->CreateSwapChainForHwnd(presents_with, window, &sd, nullptr, nullptr, &chain))) return false;
     for (int i = 0; i < 3; ++i) chain->Present(0, 0);
     return true;
@@ -323,7 +325,7 @@ struct Game {
     bool resize(HWND window, UINT width, UINT height) {
         idle();
         for (auto& b : back) b.Reset();
-        SetWindowPos(window, nullptr, 0, 0, int(width), int(height), SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(window, nullptr, g_at.x, g_at.y, int(width), int(height), SWP_NOZORDER | SWP_NOACTIVATE);
         const HRESULT hr = chain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0);
         if (FAILED(hr)) { std::printf("ResizeBuffers: %08lx\n", static_cast<unsigned long>(hr)); return false; }
         return targets(width, height);
@@ -562,7 +564,7 @@ struct Game11 {
     }
     bool resize(HWND window, UINT width, UINT height) {
         context->ClearState(); back.Reset(); idle();
-        SetWindowPos(window, nullptr, 0, 0, int(width), int(height), SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(window, nullptr, g_at.x, g_at.y, int(width), int(height), SWP_NOZORDER | SWP_NOACTIVATE);
         const HRESULT hr = chain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0);
         if (FAILED(hr)) { std::printf("ResizeBuffers: %08lx\n", static_cast<unsigned long>(hr)); return false; }
         return targets(width, height);
@@ -884,7 +886,7 @@ int main(int argc, char** argv) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     Run run;
-    bool d3d11 = false;
+    bool d3d11 = false, elsewhere = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a.rfind("case=", 0) == 0) g_case = a.substr(5);
@@ -894,6 +896,8 @@ int main(int argc, char** argv) {
         else if (a.rfind("at=", 0) == 0 && a.find(':') != std::string::npos) run.events.push_back({std::atof(a.c_str() + 3), a.substr(a.find(':') + 1)});
         else if (a == "look=1") run.look = true;
         else if (a == "leave=1") run.leave = true;
+        else if (a.rfind("x=", 0) == 0) g_at.x = std::atoi(a.c_str() + 2), elsewhere = true;
+        else if (a.rfind("y=", 0) == 0) g_at.y = std::atoi(a.c_str() + 2), elsewhere = true;
         else if (a.rfind("api=", 0) == 0) d3d11 = a == "api=d3d11";
         else if (a.rfind("load=", 0) == 0) run.load = UINT(std::atoi(a.c_str() + 5));
         else run.seconds = std::atoi(a.c_str());
@@ -905,8 +909,12 @@ int main(int argc, char** argv) {
     g_picture = csv("picture.csv", "serial,flags,source_frame,room,room_still,weapon,weapon_b,hud,hud_b,bars,bars_b");
     WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"FwTestGame";
     RegisterClassW(&wc);
-    const UINT w = UINT(std::min(1920, GetSystemMetrics(SM_CXSCREEN))), h = UINT(std::min(1080, GetSystemMetrics(SM_CYSCREEN)));
-    HWND window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wc.lpszClassName, L"FrameWarp test game", WS_POPUP, 0, 0, int(w), int(h), nullptr, nullptr, wc.hInstance, nullptr);
+    // (asked to run on another display: never on the primary one, whatever Windows did with the other meanwhile)
+    MONITORINFO on{sizeof(on)};
+    const HMONITOR monitor = MonitorFromPoint(g_at, MONITOR_DEFAULTTONULL);
+    if (!monitor || !GetMonitorInfoW(monitor, &on) || (elsewhere && (on.dwFlags & MONITORINFOF_PRIMARY))) { std::printf("no other display at %ld,%ld: not run\n", g_at.x, g_at.y); return 3; }
+    const UINT w = UINT(std::min(1920L, on.rcMonitor.right - on.rcMonitor.left)), h = UINT(std::min(1080L, on.rcMonitor.bottom - on.rcMonitor.top));
+    HWND window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wc.lpszClassName, L"FrameWarp test game", WS_POPUP, g_at.x, g_at.y, int(w), int(h), nullptr, nullptr, wc.hInstance, nullptr);
     ShowWindow(window, SW_SHOWNOACTIVATE);
     timeBeginPeriod(1);
     SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED);  // (a display that is on stays on for the run)

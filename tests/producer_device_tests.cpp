@@ -155,10 +155,14 @@ void test_adapter_copy_marked() {
     for (std::uint64_t id = 1; id <= 2 * kSlots; ++id) {
         const bool copied = id % 3 != 0;
         if (copied) p.on_hud_before_d3d11(g.back().Get(), 5, g.context.Get());
+        const bool opacity = id % 3 != 1;  // (E107: said without a copy it means nothing, and it holds for one frame)
+        if (opacity) p.on_hud_before_d3d11(g.back().Get(), 7, g.context.Get());
+        const bool effects = id == 5;  // (E109: ReShade's effects over it: its colours are no longer what was blended)
+        p.set_effects_drawn(effects);
         EXPECT(frame11(p, g, id), "frame %d published", int(id));
         const SlotMeta* m = published(p, id);
         if (!m) continue;
-        EXPECT((m->hudless_exact != 0) == copied && (m->tex[kHudless].valid != 0) == copied, "frame %d: marked %u, a HUD-less picture %u", int(id), m->hudless_exact, unsigned(m->tex[kHudless].valid));
+        EXPECT(m->hudless_exact == (copied ? opacity && !effects ? 2u : 1u : 0u) && (m->tex[kHudless].valid != 0) == copied, "frame %d: marked %u, a HUD-less picture %u", int(id), m->hudless_exact, unsigned(m->tex[kHudless].valid));
         const_cast<SlotMeta*>(m)->state = kFree;
     }
 }

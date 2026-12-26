@@ -35,13 +35,11 @@ enum Capture : LONG {
     kCaptureUnknown = 0,  // not judged yet
     kCaptureEngine = 1,   // the engine holds the mouse: a visible Windows cursor is not a menu or another window
     kCaptureNot = 2,      // not shown (State::why): the cursor decides
-    kCaptureOff = 3,      // switched off ([FrameWarp] XRayInputCapture=0): the cursor decides
 };
 // Why not (State::why), in the order checked.
 enum Why : LONG {
     kWhyNone = 0,
-    kWhyOff,             // switched off
-    kWhyNoHook,          // the engine's mouse reads are not observed (the hook not installed, or failed)
+    kWhyNoHook = 2,      // the engine's mouse reads are not observed (the hook not installed, or failed)
     kWhyNotForeground,   // the game's window is not the foreground window
     kWhyMinimized,       // ...or it is minimized
     kWhyNoRegistration,  // the engine's mouse is not acquired (no raw mouse registration in the game's process)
@@ -54,7 +52,6 @@ enum Why : LONG {
 inline const char* why_text(LONG w) {
     switch (w) {
         case kWhyNone: return "the engine holds the mouse";
-        case kWhyOff: return "switched off (XRayInputCapture=0)";
         case kWhyNoHook: return "the engine's mouse reads are not observed";
         case kWhyNotForeground: return "the game is not the foreground window";
         case kWhyMinimized: return "the game is minimized";

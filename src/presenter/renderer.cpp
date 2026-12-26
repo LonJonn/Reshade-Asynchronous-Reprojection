@@ -66,8 +66,7 @@ constexpr UINT kXVmCharSrv = kXHudGateUav + 2, kXVmCharUav = kXVmCharSrv + 6;
 constexpr UINT kXBarsSrv = kXVmCharUav + 2, kXBarsUav = kXBarsSrv + 6;
 constexpr UINT kW = kXBarsUav + 2;
 enum WTable : UINT {
-                     kWStill, kWHoldInit, kWHoldAB, kWHoldBA, kWHoldFinal, kWHoldFill, kWHoldFillFinal, kWGrowInit, kWGrowAB, kWGrowBA,
-                     kWGrowFinal, kWShareMeasure, kWShareH, kWShareV, kWShareBins, kWShareUp, kWAttHist,
+                     kWShareMeasure, kWShareH, kWShareV, kWShareBins, kWShareUp, kWAttHist,
                      kWTables };
 constexpr UINT kWSrv(UINT table) { return kW + table * kWTableSize; }
 constexpr UINT kWUav(UINT table) { return kW + table * kWTableSize + kWSrvCount; }
@@ -351,7 +350,8 @@ struct DispatchProfile {
         }
         n = 0;
     }
-    ~DispatchProfile() {
+    ~DispatchProfile() { print(); }
+    void print() {
         if (!on || acc.empty()) return;
         auto sorted = acc;
         std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.second.ms > b.second.ms; });
@@ -362,6 +362,7 @@ struct DispatchProfile {
             std::printf("  %-24s %9.2f ms %6.1f%% %8llu calls %8.4f ms each\n", a.first.c_str(), a.second.ms, 100.0 * a.second.ms / total,
                         (unsigned long long)a.second.calls, a.second.ms / double(a.second.calls));
         std::fflush(stdout);
+        acc.clear();
     }
 };
 DispatchProfile g_profile;
@@ -565,6 +566,8 @@ bool Renderer::resize(std::uint32_t width, std::uint32_t height) {
     return resized;
 }
 
+void Renderer::print_dispatch_profile() { g_profile.print(); }
+
 bool Renderer::set_output_effects(OutputEffects* fx) {
     if (fx_ == fx) return !fx || fx->attached();
     if (fx_) { wait_idle(); fx_->detach(); }
@@ -668,14 +671,13 @@ bool Renderer::create_pipelines(std::string& error) {
     D3D12_ROOT_SIGNATURE_DESC wrs{4, wp, 1, &linear, D3D12_ROOT_SIGNATURE_FLAG_NONE};
     if (!root_signature(wrs, root_w_, "warp root signature")) return false;
     struct { const char* entry; ComPtr<ID3D12PipelineState>* pso; } ws[] = {
-        {"cs_obj_join_init", &cs_obj_join_init_}, {"cs_obj_join", &cs_obj_join_}, {"cs_obj_join_final", &cs_obj_join_final_}, {"cs_still", &cs_still_}, {"cs_hold_fill", &cs_hold_fill_}, {"cs_grow_init", &cs_grow_init_}, {"cs_grow_clear", &cs_grow_clear_}, {"cs_grow", &cs_grow_}, {"cs_grow_final", &cs_grow_final_}, {"cs_share_measure", &cs_share_measure_}, {"cs_share_blur", &cs_share_blur_}, {"cs_share_bins", &cs_share_bins_}, {"cs_share_final", &cs_share_final_}, {"cs_share_up", &cs_share_up_}, {"cs_att_hist", &cs_att_hist_},
+        {"cs_share_measure", &cs_share_measure_}, {"cs_share_blur", &cs_share_blur_}, {"cs_share_bins", &cs_share_bins_}, {"cs_share_final", &cs_share_final_}, {"cs_share_up", &cs_share_up_}, {"cs_att_hist", &cs_att_hist_},
     };
     for (auto& x : ws) if (!pipeline(x.entry, *x.pso, root_w_, kShadersX)) return false;
     const struct { ComPtr<ID3D12Resource>& buffer; UINT64 bytes; bool readback; const char* what; } buffers[] = {
         {sums_, 2 * 16, false, "motion fit buffer"},
         {hud_counts_, 16 + 3 * kHudTileHalf, false, "HUD counter buffer"},  // (the counts, the sparse detection's tile marks and levels - see cs_hud_count)
         {hud_gate_args_, 24, false, "HUD gate buffer"},                     // (cs_hud_gate: two dispatches' args)
-        {grow_counts_, 16, false, "held area buffer"},                      // (cs_grow_init)
         {seam_counts_, 32, false, "HUD layer seam buffer"},                 // (the blend space's seam sums, the layer's colour against the frame: cs_layer_unblend)
         {marking_counts_, 48, false, "HUD marking buffer"},                 // (what differs, what the game marks, its proof kept: cs_hudless_trust)
         {layer_counts_, 16, false, "HUD layer check buffer"},               // (cs_layer_check)
@@ -684,7 +686,7 @@ bool Renderer::create_pipelines(std::string& error) {
         {share_bins_, 288 * 4, false, "follow share bands buffer"},         // (cs_share_bins)
         {scene_fit_, kSceneFitBytes, false, "scene HUD buffer"},
         {probe_sums_, 64, false, "HUD learning buffer"},
-        {fit_readback_, kRing * 32, true, "motion fit readback"}, {grow_readback_, kRing * 4, true, "held area readback"},
+        {fit_readback_, kRing * 32, true, "motion fit readback"},
         {probe_readback_, kRing * 64, true, "HUD learning readback"}, {layer_readback_, kRing * 16, true, "HUD layer check readback"},
         {seam_readback_, kRing * 32, true, "HUD layer seam readback"}, {marking_readback_, kRing * 16, true, "HUD marking readback"},
         {hud_readback_, kRing * 16, true, "HUD counter readback"}, {ret_args_readback_, kRing * 32, true, "sight window count readback"},
@@ -817,7 +819,7 @@ XConstants Renderer::depth_constants(const IngestedSource& src, const float clip
 }
 
 void Renderer::fill_from_camera(const float clip_to_prev_clip[16], float scale_x, float scale_y) {
-    const bool own = camera_scenery_ && own_motion_ && !partial_motion_;  // (development: see set_camera_scenery)
+    const bool own = own_motion_ && !partial_motion_;  // (no vectors from the game: XPAR's own estimate)
     if ((!partial_motion_ && !own) || (!own && !private_[kPMotionGame].texture) || !private_[kPMotion].texture || !private_[kPDepth].texture || scale_x == 0 || scale_y == 0) return;
     const UINT w = private_[kPMotion].width, h = private_[kPMotion].height;
     XConstants c{};
@@ -907,143 +909,14 @@ void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_pre
 }
 
 // The projection's depth terms (row vectors: clip z = vz a + b, clip w = vz c + e) for view_w in the shaders.
-static void projection_terms(const float view_to_clip[16], float out[4]) {
-    out[0] = view_to_clip[10]; out[1] = view_to_clip[14]; out[2] = view_to_clip[11]; out[3] = view_to_clip[15];
-}
 
 void Renderer::release_reticle_layers() {
     ret_window_seen_ = false;
     ret_seen_bits_ = 0;
 }
 
-void Renderer::hold_characters(const IngestedSource& src, const float clip_to_prev_clip[16], const float view_to_clip[16], bool scale_valid,
-                                bool depth_inverted) {
-    const auto& depth = private_[kPDepth];
-    if (!src.has_depth || !src.has_motion || !object_valid_ || !private_[kPObject].texture || !depth.texture) return;
-    const UINT w = depth.width, h = depth.height;
-    if (private_[kPObject].width != w || private_[kPObject].height != h) return;
-    const bool fresh = !private_[kPStill].texture || private_[kPStill].width != w || private_[kPStill].height != h;
-    if (!ensure_private(kPStill, w, h, DXGI_FORMAT_R16_FLOAT) || !ensure_private(kPObjKindA, w, h, DXGI_FORMAT_R16_FLOAT) ||
-        !ensure_private(kPObjKindB, w, h, DXGI_FORMAT_R16_FLOAT))
-        return;
-    float wc[kWConstants] = {};
-    projection_terms(view_to_clip, wc + 16);
-    // How much each spot has stayed in place lately (cs_still).
-    XConstants c = depth_constants(src, clip_to_prev_clip);
-    c.flags = (scale_valid ? 1u : 0u) | (depth_inverted ? 16u : 0u) | (fresh || still_reset_ ? 8u : 0u);
-    if (own_motion_ && private_[kPFlowB].texture) { c.flags |= 2u; c.out_size[0] = std::max(1u, w / 2); c.out_size[1] = std::max(1u, h / 2); }
-    still_reset_ = false;
-    for (UINT i = 0; i < kWSrvCount; ++i) set_x_srv(kWSrv(kWStill) + i, kPDepth);
-    set_x_srv(kWSrv(kWStill) + 0, kPObject);
-    set_x_srv(kWSrv(kWStill) + 1, kPDepth);
-    if (c.flags & 2u) set_x_srv(kWSrv(kWStill) + 2, kPFlowB);
-    set_x_uav(kWUav(kWStill) + 0, kPStill); set_x_uav(kWUav(kWStill) + 1, kPStill);
-    transition(private_[kPStill], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    w_dispatch(cs_still_.Get(), &c, wc, kWStill, (c.rect[2] + 7) / 8, (c.rect[3] + 7) / 8);
-    transition(private_[kPStill], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    // One character, held whole (cs_obj_join with the score): written back into the analysis before the mask is built.
-    XConstants j{};
-    j.grid[0] = w; j.grid[1] = h;
-    j.rect[1] = 1;
-    auto table = [&](UINT t, PrivateId kind_in, PrivateId out) {
-        for (UINT i = 0; i < kWSrvCount; ++i) set_x_srv(kWSrv(t) + i, kPDepth);
-        set_x_srv(kWSrv(t) + 0, kPObject);
-        set_x_srv(kWSrv(t) + 1, kind_in);
-        set_x_srv(kWSrv(t) + 2, kPDepth);
-        set_x_srv(kWSrv(t) + 3, kPStill);
-        set_x_uav(kWUav(t) + 0, out); set_x_uav(kWUav(t) + 1, out);
-    };
-    auto barrier = [&](PrivateId id) {
-        uav_barrier(private_[id].texture.Get());
-    };
-    table(kWHoldInit, kPObjKindB, kPObjKindA);
-    table(kWHoldAB, kPObjKindA, kPObjKindB);
-    table(kWHoldBA, kPObjKindB, kPObjKindA);
-    transition(private_[kPObjKindA], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    w_dispatch(cs_obj_join_init_.Get(), &j, wc, kWHoldInit, (w + 7) / 8, (h + 7) / 8);
-    bool in_a = true;
-    for (const UINT step : {64u, 32u, 16u, 8u, 4u, 2u, 1u}) {
-        const PrivateId from = in_a ? kPObjKindA : kPObjKindB, to = in_a ? kPObjKindB : kPObjKindA;
-        transition(private_[from], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        transition(private_[to], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        barrier(to);
-        j.rect[0] = step;
-        w_dispatch(cs_obj_join_.Get(), &j, wc, in_a ? kWHoldAB : kWHoldBA, (w + 7) / 8, (h + 7) / 8);
-        in_a = !in_a;
-    }
-    const PrivateId result = in_a ? kPObjKindA : kPObjKindB;
-    transition(private_[result], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    table(kWHoldFinal, result, kPObject);
-    transition(private_[kPObject], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    w_dispatch(cs_obj_join_final_.Get(), &j, wc, kWHoldFinal, (w + 7) / 8, (h + 7) / 8);
-    transition(private_[kPObject], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    // Holes in what is held (cs_hold_fill): 3% of the render height, in 12 steps.
-    const UINT reach = std::max(4u, static_cast<UINT>(std::lround(0.03 * double(c.rect[3]))));
-    XConstants f = j;
-    f.rect[0] = std::max(1u, (reach + 11) / 12); f.rect[1] = std::min(12u, reach);
-    const PrivateId scratch = in_a ? kPObjKindB : kPObjKindA;  // (the one the join did not end in)
-    table(kWHoldFill, kPDepth, scratch);
-    transition(private_[scratch], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    w_dispatch(cs_hold_fill_.Get(), &f, wc, kWHoldFill, (w / 2 + 8) / 8, (h / 2 + 8) / 8);
-    transition(private_[scratch], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    table(kWHoldFillFinal, scratch, kPObject);
-    transition(private_[kPObject], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    w_dispatch(cs_obj_join_final_.Get(), &j, wc, kWHoldFillFinal, (w + 7) / 8, (h + 7) / 8);
-    transition(private_[kPObject], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    // Growing along depth where the motion is unknown (cs_grow_*): only with XPAR's own motion estimate, on the half grid
-    // (its size); as many passes as a tenth of the held area's size (its cell count, read back a few frames ago).
-    const UINT hw = std::max(1u, w / 2), hh = std::max(1u, h / 2);
-    // (the estimate's texture holds its level 0 - half the render grid - at its origin, the coarser levels beside and below)
-    if (!(c.flags & 2u) || private_[kPFlowB].width < hw || private_[kPFlowB].height < hh ||
-        !ensure_private(kPGrowA, hw, hh, DXGI_FORMAT_R16G16_FLOAT) || !ensure_private(kPGrowB, hw, hh, DXGI_FORMAT_R16G16_FLOAT))
-        return;
-    const UINT passes = std::min(24u, static_cast<UINT>(std::lround(0.1 * std::sqrt(double(grow_cells_)))));
-    XConstants g{};
-    g.grid[0] = w; g.grid[1] = h;
-    g.out_size[0] = hw; g.out_size[1] = hh;
-    g.flags = c.flags & 16u;
-    g.groups_x = 1;
-    auto gtable = [&](UINT t, PrivateId half_in, PrivateId out) {
-        for (UINT i = 0; i < kWSrvCount; ++i) set_x_srv(kWSrv(t) + i, kPDepth);
-        set_x_srv(kWSrv(t) + 0, kPObject);
-        set_x_srv(kWSrv(t) + 2, kPDepth);
-        set_x_srv(kWSrv(t) + 4, kPFlowB);
-        set_x_srv(kWSrv(t) + 5, half_in);
-        set_x_uav(kWUav(t) + 0, out);
-    };
-    gtable(kWGrowInit, kPGrowB, kPGrowA);
-    XConstants gi = g;
-    if (private_[kPMask].texture) { set_x_srv(kWSrv(kWGrowInit) + 1, kPMask); gi.flags |= 32u; }  // (not from the HUD)
-    raw_uav(kWUav(kWGrowInit) + 1, grow_counts_.Get(), 4);
-    transition(private_[kPGrowA], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    w_dispatch(cs_grow_clear_.Get(), &g, wc, kWGrowInit, 1, 1);
-    uav_barrier(grow_counts_.Get());
-    w_dispatch(cs_grow_init_.Get(), &gi, wc, kWGrowInit, (hw + 7) / 8, (hh + 7) / 8);
-    read_later(grow_readback_.Get(), 4, grow_counts_.Get(), 0, 4);
-    grow_pending_[frame_index_] = true;
-    gtable(kWGrowAB, kPGrowA, kPGrowB);
-    gtable(kWGrowBA, kPGrowB, kPGrowA);
-    for (UINT kWG : {kWGrowAB, kWGrowBA}) set_x_uav(kWUav(kWG) + 1, kWG == kWGrowAB ? kPGrowB : kPGrowA);
-    set_x_uav(kWUav(kWGrowInit) + 0, kPGrowA);
-    bool grow_a = true;  // (the result is in A)
-    for (UINT n = 0; n < passes; ++n) {
-        const PrivateId from = grow_a ? kPGrowA : kPGrowB, to = grow_a ? kPGrowB : kPGrowA;
-        transition(private_[from], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        transition(private_[to], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        w_dispatch(cs_grow_.Get(), &g, wc, grow_a ? kWGrowAB : kWGrowBA, (hw + 7) / 8, (hh + 7) / 8);
-        grow_a = !grow_a;
-    }
-    const PrivateId grown = grow_a ? kPGrowA : kPGrowB;
-    transition(private_[grown], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    gtable(kWGrowFinal, grown, kPObject);
-    set_x_uav(kWUav(kWGrowFinal) + 1, kPObject);
-    transition(private_[kPObject], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    w_dispatch(cs_grow_final_.Get(), &g, wc, kWGrowFinal, (w + 7) / 8, (h + 7) / 8);
-    transition(private_[kPObject], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-}
-
 void Renderer::follow_share(const IngestedSource& src, const float clip_to_prev_clip[16], bool scale_valid, bool depth_inverted,
-                            bool whole_motion, int share_mode) {
+                            int share_mode) {
     share_built_ = false;
     const auto& depth = private_[kPDepth];
     if (!src.has_depth || !src.has_motion || !object_valid_ || !private_[kPObject].texture || !depth.texture) return;
@@ -1061,7 +934,7 @@ void Renderer::follow_share(const IngestedSource& src, const float clip_to_prev_
     // (the game's vectors, for what moves on its own - game_px)
     c.mv_size[0] = private_[kPMotion].width; c.mv_size[1] = private_[kPMotion].height;
     c.mv_scale[0] = analyzed_mv_scale_[0]; c.mv_scale[1] = analyzed_mv_scale_[1];
-    c.flags = (scale_valid ? 1u : 0u) | (whole_motion ? 4u : 0u) | (depth_inverted ? 16u : 0u) | (fresh || share_reset_ ? 8u : 0u) |
+    c.flags = (scale_valid ? 1u : 0u) | (depth_inverted ? 16u : 0u) | (fresh || share_reset_ ? 8u : 0u) |
               (projection_changed_ ? 1024u : 0u);
     if (own_motion_ && private_[kPFlowB].texture) { c.flags |= 2u; c.out_size[0] = std::max(1u, w / 2); c.out_size[1] = std::max(1u, h / 2); }
     if (share_mode) c.flags |= 32u | (share_mode == 1 ? 64u : 0u);
@@ -1134,7 +1007,6 @@ void Renderer::follow_share(const IngestedSource& src, const float clip_to_prev_
         b.flags |= 8192u;
     }
     if (game_vectors_) b.flags |= 1024u;  // (not on XPAR's own estimate: it does not find the gun, synthetic attached +57-89%)
-    if (whole_motion && game_vectors_) b.flags |= 64u;  // (see cs_share_up)
     att_hist_valid_ = att_hist;
     transition(private_[kPShare], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     w_dispatch(cs_share_up_.Get(), &b, wc, kWShareUp, (c.rect[2] + 7) / 8, (c.rect[3] + 7) / 8);
@@ -1458,18 +1330,15 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
         transition(private_[kPAttached], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     // Sight reticles drawn without depth (option): where a sight's window is, for the mask to hold the reticle in it (cs_mask).
-    // With the character/weapon held and a previous game frame's picture (the HUD-less one when the previous one is HUD-less).
+    // With the character/weapon held: from this frame's analysis and depth.
     UINT sight_cell = 0;  // (the sight windows found this frame: their cells' size - 0, none looked for)
     // (a window in the last 8 game frames - cs_ret_args' count, read back every frame)
     const bool window_lately = (ret_seen_bits_ & 0xFFull) != 0;
-    if (reticles && keep_att && previous_valid_ && private_[kPPrevious].texture && private_[kPPrevious].width == ow &&
-        private_[kPPrevious].height == oh) {
-        const PrivateId current = previous_from_hudless_ ? kPHudless : kPBackbuffer;
+    if (reticles && keep_att) {
         // cells of 0.55% of the render height (4 px at 720p)
         const UINT cell = std::max(1u, static_cast<UINT>(std::lround(0.0055 * double(c.rect[3]))));
         const UINT cw = (c.rect[2] + cell - 1) / cell, ch = (c.rect[3] + cell - 1) / cell;
-        if (private_[current].texture && private_[current].width == ow && private_[current].height == oh &&
-            ensure_private(kPRetCells, cw, ch, DXGI_FORMAT_R16G16B16A16_FLOAT) &&
+        if (ensure_private(kPRetCells, cw, ch, DXGI_FORMAT_R16G16B16A16_FLOAT) &&
             ensure_private(kPRetEncl, cw, ch, DXGI_FORMAT_R16G16B16A16_FLOAT)) {
             sight_cell = cell;
             XConstants k = c;
@@ -1779,7 +1648,7 @@ bool Renderer::rotate_previous_colour(PrivateId from) {
     return true;
 }
 
-static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "ObjKindA", "ObjKindB", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "HudLearned", "HudTiles", "Still", "GrowA", "GrowB", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "ShareT2", "ShareHalf", "RecColour", "RecUi", "AttHist", "MotionProbe", "MotionGame", "ProbeFoot", "VmCover", "Whole"};
+static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "HudLearned", "HudTiles", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "ShareT2", "ShareHalf", "RecColour", "RecUi", "AttHist", "MotionProbe", "MotionGame", "ProbeFoot", "VmCover", "Whole"};
 
 void Renderer::transition(Private& p, D3D12_RESOURCE_STATES to) {
     if (p.state == to) return;
@@ -1949,11 +1818,6 @@ ID3D12GraphicsCommandList* Renderer::begin_frame() {
         read_slot<std::uint64_t>(scene_stamps_readback_.Get(), kSceneStamps, [&](const std::uint64_t* t) {
             for (UINT i = 0; i + 1 < kSceneStamps; ++i)
                 if (t[i + 1] >= t[i]) hud_stats_.scene_pass_ms[i] += double(t[i + 1] - t[i]) * 1000.0 / double(timestamp_frequency_);
-        });
-    }
-    if (std::exchange(grow_pending_[frame_index_], false)) {
-        read_slot<std::uint32_t>(grow_readback_.Get(), 1, [&](const std::uint32_t* v) {
-            grow_cells_ = v[0];
         });
     }
     // (the blend space: each way's misfit along the layer's faint edges, summed over the frames with a decay - see
@@ -2151,12 +2015,11 @@ void Renderer::convert(ID3D12Resource* source, DXGI_FORMAT source_format, int sl
             D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0, D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0);
     sv.Texture2D.MipLevels = 1;
     const UINT index = kSrcSrv + slot * kTexCount + kind;
-    if (srv_resource_[index] != source || (kind == kMotion && motion_channels_ != srv_motion_channels_)) {
-        // A frame still in flight may read this descriptor: only rewrite it once the GPU is idle.
-        if (srv_resource_[index]) wait_idle();
+    if (srv_resource_[index] != source || (kind == kMotion && motion_channels_ != srv_motion_channels_[slot])) {
+        // (frames in flight read their own copies of it - see table; a texture itself is let go of in shared_texture)
         device_->CreateShaderResourceView(source, &sv, cpu(index));
         srv_resource_[index] = source;
-        if (kind == kMotion) srv_motion_channels_ = motion_channels_;
+        if (kind == kMotion) srv_motion_channels_[slot] = motion_channels_;
     }
     auto& p = private_[target];
     transition(p, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -2458,7 +2321,7 @@ const SlotMeta& Renderer::between_bars(const Shared& shared, const SlotMeta& m, 
         // (every picture changes size: nothing kept of the frames before)
         wait_idle();
         ingested_ = previous_valid_ = ui_synth_last_ = false;
-        reset_hud_detection(); reset_share(); reset_still(); reset_layer_trust();
+        reset_hud_detection(); reset_share(); reset_layer_trust();
         if (!bars_.has_bars()) retire(kPWhole);
         char note[160];
         std::snprintf(note, sizeof(note), "black bars: the game's picture is %ux%u at %u,%u of its %ux%u back buffer", p.w, p.h, p.x, p.y, bb.width, bb.height);
@@ -2577,6 +2440,9 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
             previous_from_hudless_ = last_had_hudless_;
         }
     }
+    // (not wanted for 300 frames - a trusted HUD layer: 20 MB at 3440x1440 let go of)
+    if (keep_previous_) previous_idle_ = 0;
+    else if (++previous_idle_ == 300) retire(kPPrevious);
     if (!written_later) convert(sources[kBackbuffer], static_cast<DXGI_FORMAT>(bb.format), slot, kBackbuffer, kPBackbuffer, bb.width, bb.height);
     const auto& whole = taken.tex[kBackbuffer];
     if (bars_.has_bars()) convert(sources[kBackbuffer], static_cast<DXGI_FORMAT>(bb.format), slot, kBackbuffer, kPWhole, whole.width, whole.height);
@@ -2595,7 +2461,7 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
     const DXGI_FORMAT ui_source = static_cast<DXGI_FORMAT>(ui.format);
     const DXGI_FORMAT ui_format = ui_source == DXGI_FORMAT_R8_UNORM ? DXGI_FORMAT_R8_UNORM
                                   : ui_source == DXGI_FORMAT_R8G8B8A8_UNORM ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R16G16B16A16_FLOAT;
-    // (set_ui_tag_hdr_skip, on by default since 2026-11-29: an 8-bit UI layer on an HDR picture - RE Requiem with DLSS frame generation in HDR tags
+    // (left out: an 8-bit UI layer on an HDR picture - RE Requiem with DLSS frame generation in HDR tags
     // its UI in SDR values (white 0.72 stored) while it lays it at 0.54 in PQ: laid as stored, the menu came out far too bright,
     // capture 5. With a HUD-less picture beside it the layer is taken from that one and the frame instead - cs_hudless_split,
     // exact in the frame's own encoding)
@@ -2603,7 +2469,7 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
     const bool hdr_picture = bb_srv == DXGI_FORMAT_R10G10B10A2_UNORM || bb_srv == DXGI_FORMAT_R16G16B16A16_FLOAT;
     const bool ui_8bit = ui_srv == DXGI_FORMAT_R8G8B8A8_UNORM || ui_srv == DXGI_FORMAT_B8G8R8A8_UNORM;
     const bool hudless_beside = sources[kHudless] && m.tex[kHudless].width == bb.width && m.tex[kHudless].height == bb.height;
-    const bool ui_skipped = ui_tag_hdr_skip_ && hdr_picture && ui_8bit && hudless_beside;
+    const bool ui_skipped = hdr_picture && ui_8bit && hudless_beside;
     if (sources[kUi] && !ui_skipped && ui.width == bb.width && ui.height == bb.height && ensure_private(kPUi, bb.width, bb.height, ui_format)) {
         convert(sources[kUi], static_cast<DXGI_FORMAT>(ui.format), slot, kUi, kPUi, bb.width, bb.height);
         out.has_ui = true;
@@ -2730,7 +2596,7 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
         // (flag 8: the HUD-less picture in R11G11B10_FLOAT - Cyberpunk in HDR: differences within its
         // rounding are none - see cs_hudless_split)
         const bool hudless_float = static_cast<DXGI_FORMAT>(m.tex[kHudless].format) == DXGI_FORMAT_R11G11B10_FLOAT;
-        h.flags = (ui_before ? 1u : 0u) | (hudless_float ? 8u : 0u) | (m.hudless_exact ? 16u : 0u);  // (16: see cs_hudless_split)
+        h.flags = (ui_before ? 1u : 0u) | (hudless_float ? 8u : 0u) | (m.hudless_exact ? 16u : 0u) | (m.hudless_exact == 2 ? 32u : 0u);  // (16: see cs_hudless_split)
         D3D12_SHADER_RESOURCE_VIEW_DESC counted{};
         counted.ViewDimension = D3D12_SRV_DIMENSION_BUFFER; counted.Format = DXGI_FORMAT_R32_TYPELESS;
         counted.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -2973,24 +2839,22 @@ void Renderer::finish_frame(bool warped, int marker, bool newest) {
         list_->DrawInstanced(3, 1, 0, 0);
         // The frame counter (see set_fps_counter): the same pass again, its counter bits on, only over the counter's own
         // rectangle (the scissor) - the full-screen draw above never draws it (its bits off: one bit test a pixel), the
-        // counter's pixels are drawn twice. Its place as the shader works it out (fps_counter): 48 (72 with the frame
-        // generation row) x (9 rows - 1) units of height / 2160 px times its size, 6 units from the corner. Bits 7-8 how
+        // counter's pixels are drawn twice. Its place as the shader works it out (fps_counter): 48 x (9 rows - 1)
+        // units of height / 2160 px times its size, 6 units from the corner. Bits 7-8 how
         // bright its text is: 1 HDR10 PQ, 2 scRGB, 0 SDR.
         fps_word_drawn_ = fps_word_;
         fps_extra_drawn_ = fps_extra_;
-        fps_extra2_drawn_ = fps_extra2_;
         if (fps_word_) {
-            const LONG rows = 2 + LONG(fps_extra2_ & 1u) + ((fps_extra_ & 4u) ? 2 : 0);
-            const LONG unit = LONG(std::max(1u, height_ / 2160u) * ((fps_extra_ & 3u) + 1u)), bw = ((fps_extra2_ & 1u) ? 72 : 48) * unit,
+            const LONG rows = 2 + ((fps_extra_ & 4u) ? 2 : 0);
+            const LONG unit = LONG(std::max(1u, height_ / 2160u) * ((fps_extra_ & 3u) + 1u)), bw = 48 * unit,
                        bh = (rows * 9 - 1) * unit, m = 6 * unit;
             const std::uint32_t corner = (fps_word_ >> 4) & 7u;
             const LONG x = (corner == 2 || corner == 4) ? LONG(width_) - m - bw : m, y = corner >= 3 ? LONG(height_) - m - bh : m;
             const D3D12_RECT box{std::max(0L, x), std::max(0L, y), std::min(LONG(width_), x + bw), std::min(LONG(height_), y + bh)};
             if (box.right > box.left && box.bottom > box.top) {
                 constants[2] |= fps_word_ | ((color_space_ == 12 ? 1u : color_space_ == 1 ? 2u : 0u) << 7);
-                const std::uint32_t extra[2] = {fps_extra_, fps_extra2_};
                 list_->SetGraphicsRoot32BitConstants(0, 4, constants, 0);
-                list_->SetGraphicsRoot32BitConstants(0, 2, extra, 4);
+                list_->SetGraphicsRoot32BitConstants(0, 1, &fps_extra_, 4);
                 list_->RSSetScissorRects(1, &box);
                 list_->DrawInstanced(3, 1, 0, 0);
             }

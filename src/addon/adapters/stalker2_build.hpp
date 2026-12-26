@@ -7,7 +7,6 @@ namespace fw::adapters {
 
 inline constexpr unreal5::Description kStalker2Build = {
     "S.T.A.L.K.E.R. 2",
-    "Stalker2Probe",
     L"stalker2",  // (stalker2_view.csv, stalker2_cameras.csv, stalker2_components.txt: Research/automation reads them)
     "UGSCLocalPlayer",
     {

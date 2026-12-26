@@ -120,6 +120,7 @@ std::unordered_set<std::uint64_t> g_back_buffers;
 struct BlendInfo {
     Blend blend = Blend::kNone;
     bool writes_colour = true;
+    bool keeps_opacity = false;
 };
 std::unordered_map<std::uint64_t, BlendInfo> g_blend_states;
 // (E030) Per context, kept by the thread recording on it (a Direct3D 11 context is used by one thread at a time): the blend
@@ -202,6 +203,7 @@ bool dispatch(AdapterEvent& event, ContextState* context = nullptr) {
             const BlendInfo b = it != g_blend_states.end() ? it->second : BlendInfo{};
             event.blend = b.blend;
             event.writes_colour = b.writes_colour;
+            event.keeps_opacity = b.keeps_opacity;
         } else if (event.kind == EventKind::kBindTargets) {
             for (std::uint32_t i = 0; i < event.target_count; ++i)
                 event.targets[i].back_buffer = event.targets[i].resource && g_back_buffers.count(event.targets[i].resource) != 0;
@@ -315,7 +317,7 @@ void on_init_pipeline(device*, pipeline_layout, uint32_t count, const pipeline_s
         if (subobjects[i].type == pipeline_subobject_type::blend_state && subobjects[i].data) {
             const auto& b = *static_cast<const blend_desc*>(subobjects[i].data);
             std::lock_guard lock(g_mutex);
-            g_blend_states[p.handle] = {static_cast<Blend>(blend_kind(b)), b.render_target_write_mask[0] != 0};
+            g_blend_states[p.handle] = {static_cast<Blend>(blend_kind(b)), b.render_target_write_mask[0] != 0, blend_keeps_opacity(b)};
         }
 }
 void on_destroy_pipeline(device*, pipeline p) {

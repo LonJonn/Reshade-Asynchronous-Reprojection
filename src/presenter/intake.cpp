@@ -39,9 +39,7 @@ bool LoopState::take_in_start(int newest, const Settings& settings) {
     // The previous frame's colour feeds the learned HUD detector; not needed while the HUD comes from
     // the upscaler's output.
     const bool hud_from_output = settings.hud_from_scene == 1 && m.tex[kScene].valid;  // (combined: 2 needs it)
-    // (sight reticles, option: compared with the previous frame too)
-    renderer.set_keep_previous_colour((settings.no_warp_mask != 0 && !game_has_hud_layers && !hud_from_output) ||
-                                      (settings.hold_reticles != 0 && settings.keep_attached != 0));
+    renderer.set_keep_previous_colour(settings.no_warp_mask != 0 && !game_has_hud_layers && !hud_from_output);
     renderer.set_ui_from_hudless(settings.use_ui_tags != 0);
     // (before the first ingest, so frame 0 captures kPVmCover)
     renderer.set_viewmodel(settings.viewmodel_mask != 0);
@@ -59,7 +57,7 @@ bool LoopState::take_in_start(int newest, const Settings& settings) {
     intake.s = renderer.ingest(sh, newest, [&](const IngestedSource& early) {
         bool want = wants_samples;
         // (E030: a direct camera proven and holding for the frame needs no samples - but one frame in a few, to go on checking it)
-        if (wants_samples && !dev_off(settings, kDevDirectCamera)) {
+        if (wants_samples) {
             intake.direct = DirectCameraGate::prepare(m.matrix, std::min(m.matrices, kMatrixCandidates), m.camera.depth_inverted != 0,
                                                       early.depth_rect.w, early.depth_rect.h);
             want = direct_gate.wants_samples(intake.direct) || early.motion_candidate != 0;
@@ -242,7 +240,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                         motion_samples.push_back(p);
                     }
                 const double t0 = now_seconds();
-                // The camera search (camera_search.hpp). What moved is compared with the motion measured, before CameraUse puts anything in its place: judged against
+                // The camera search (camera_search.hpp). What moved is compared with the motion measured, before a camera found puts anything in its place: judged against
                 // what it predicts itself, it scored 1.00 whatever it was. On its own thread: over 20 ms a frame in the intake was a shake when running in Cyberpunk.
                 std::uint32_t camera_count = std::min(m.matrices, kMatrixCandidates);
                 // (E030: the direct camera's block leads the values - never one of the search's)
@@ -256,7 +254,8 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                 const float camera_size = camera_values.size() >= 32 ? CameraSearch::median(camera_values) : 0.0f;
                 const bool camera_moving_now = camera_size >= CameraSearch::kMovingPx, camera_follows = camera_last_frame && camera_last_frame + 1 == m.frame_id;
                 if (direct.present) {
-                    const DirectCameraGate::Judged judged = direct_gate.judge(direct, camera_some, rw, rh);
+                    // (not in play the picture's motion is the menu's: Fallout 4's Pip-Boy had the camera rejected for the 10 s of play after it, E113)
+                    const DirectCameraGate::Judged judged = not_in_play() ? DirectCameraGate::kNotJudged : direct_gate.judge(direct, camera_some, rw, rh);
                     direct_used = direct_gate.use(direct, judged, direct_reason);
                 }
                 // (the places that win go back to the add-on, which then reads them every frame: Shared::camera_held)
@@ -267,7 +266,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                 }
                 // (and on a frame that does not move, nothing to search for: the search judges only frames that move. A miss before standing still kept Enshrouded
                 // searching whole frames all through it - 164 of 300)
-                if (const LONG worker = camera_worker.held_state.load(std::memory_order_acquire), state = camera_use && camera_use_state && worker ? (camera_moving_now ? camera_use_state : 1) : worker; sh.camera_held_state != state)
+                if (const LONG worker = camera_worker.held_state.load(std::memory_order_acquire), state = camera_use_state && worker ? (camera_moving_now ? camera_use_state : 1) : worker; sh.camera_held_state != state)
                     InterlockedExchange(&sh.camera_held_state, state);
                 if (!direct_used && camera_count && camera_follows && camera_moving_now && !camera_worker.busy.load(std::memory_order_acquire)) {
                     camera_worker.before2 = camera_previous2;
@@ -277,10 +276,10 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                     camera_worker.w = rw; camera_worker.h = rh;
                     camera_worker.start();
                 }
-                // A camera found (CameraUse=1): the estimate is given the motion that camera alone makes, not what the pictures or the game's vectors show - the value
+                // A camera found: the estimate is given the motion that camera alone makes, not what the pictures or the game's vectors show - the value
                 // that agrees best with the motion measured, this frame's values or the frame before's (CameraSearch::pick), and none if none agrees.
                 camera_cur.assign(camera_at, camera_at + camera_count);
-                if (!direct_used && camera_use && !m.camera.reset && camera_follows && (!camera_cur.empty() || !camera_previous.empty()) && camera_some.size() >= 32) {
+                if (!direct_used && !m.camera.reset && camera_follows && (!camera_cur.empty() || !camera_previous.empty()) && camera_some.size() >= 32) {
                     std::uint32_t places[CameraSearch::kPlaces];
                     for (std::size_t k = 0; k < CameraSearch::kPlaces; ++k) places[k] = camera_worker.places[k].load(std::memory_order_acquire);
                     const bool turned = camera_worker.turned.load(std::memory_order_acquire);
@@ -295,7 +294,6 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                     const int pairs = picked.pairs;
                     const bool agrees = best && best_error <= limit;
                     camera_have_last = agrees;
-                    camera_agrees_now = agrees;
                     if (agrees) camera_last = *best;
                     // (followed on frames that move only: on a still one any matrix agrees - AC6 took one with a field of view of 174 degrees, kept for the frames after)
                     camera_found = agrees && camera_moving_now && CameraSearch::motion_of(CameraSearch::form_of(*best, turned), CameraSearch::matrix_of(*best), CameraSearch::matrix_of(*best_last), camera_motion);
@@ -378,7 +376,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                     if (s.motion_estimated)
                         std::snprintf(own, sizeof(own), "; own motion vectors: %.0f%% of samples confident, %.0f%% of frames fitted by consensus",
                                       counted * 100.0, by_consensus * 100.0);
-                    logf("camera found and followed on %llu of %d frames; the search's part (pairs tried, CameraUse) %.2f ms a frame",
+                    logf("camera found and followed on %llu of %d frames; the search's part (pairs tried, the camera used) %.2f ms a frame",
                          static_cast<unsigned long long>(camera_followed), estimator_runs, camera_ms_sum / estimator_runs);
                     camera_followed = 0;
                     camera_ms_sum = 0;
@@ -489,8 +487,6 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         frame_times.emplace_back(m.frame_id, source_time);
         if (frame_times.size() > 8) frame_times.pop_front();
         g_app.model.set_camera_trusted((!cam.estimated || estimate_trusted) && !overlay_frame);
-        if (!cam.estimated || camera_followed_now || camera_agrees_now) game_camera_t = now_seconds();  // (the game's camera: see measured_orbit)
-        camera_agrees_now = false;
         if (!cam.estimated) sh.presenter.estimate_unreliable_pct = 0;
         const CameraBasis aim = aim_basis(basis, update, g_app.model.world_up());
         g_app.model.add_source(m.frame_id, source_time, seconds(qpc_now()), aim, cam.reset != 0, now_seconds(), cam.position_epoch);
@@ -624,16 +620,13 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         sh.presenter.hud_learn_fail = renderer.hud_learn_fail();
         // Whole characters held (option): before the mask and the moving objects, which both read the analysis.
         int rec_share_mode = -1;  // (for the sequence recording: the share step's mode this frame, -1 not run)
-        bool rec_orbit = false;
         {
-            static bool was_holding = false, was_sharing = false;
-            rec_share_mode = -1; rec_orbit = false;
-            // (or by the share of the turn each spot follows, Settings::follow_share: against the camera's whole motion
-            // when the warp turns around an orbit, as it does then)
+            static bool was_sharing = false;
+            rec_share_mode = -1;
+            // (or by the share of the turn each spot follows, Settings::follow_share)
             const bool sharing = settings.follow_share != 0 && attached_mask;
             if (sharing) {
                 if (!was_sharing) renderer.reset_share();
-                const bool orbit_warp = measured_orbit() && g_app.model.orbit() > 0;
                 // (two shares, Settings::share_from_input: this frame's turn the input's if there was any input since a
                 // little before the frame the motion is measured from - the game's previous frame for its own motion
                 // vectors, the previous one taken for XPAR's estimate - otherwise the rest's: a car's steering, a camera
@@ -646,7 +639,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                         prev_t = source_time - g_app.model.frame_interval();
                     share_mode = g_app.model.input_active(prev_t - PoseModel::kInputLately, source_time) ? 1 : 2;
                 }
-                rec_share_mode = share_mode; rec_orbit = orbit_warp;
+                rec_share_mode = share_mode;
                 // (the share measured against the camera's whole motion - its matrix explains the scenery, turn and movement
                 // alike; see share_measure_at. An estimated camera too: measured against the turn alone, the scenery
                 // of a camera moving as it turns came out 0.7 and followed that much of the turn, a fast turn's scenery 41 px
@@ -657,15 +650,9 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                 renderer.set_projection_changed(prev_sx != 0.0f && (std::fabs(sx - prev_sx) > 1e-5f * std::fabs(prev_sx) ||
                                                                      std::fabs(sy - prev_sy) > 1e-5f * std::fabs(prev_sy)));
                 prev_sx = sx; prev_sy = sy;
-                renderer.follow_share(s, cam.clip_to_prev_clip, mv_scale.valid, cam.depth_inverted != 0, orbit_warp, share_mode);
+                renderer.follow_share(s, cam.clip_to_prev_clip, mv_scale.valid, cam.depth_inverted != 0, share_mode);
             }
             was_sharing = sharing;
-            const bool holding = !sharing && settings.hold_characters != 0 && attached_mask && mv_scale.valid;
-            if (holding) {
-                if (!was_holding) renderer.reset_still();
-                renderer.hold_characters(s, cam.clip_to_prev_clip, cam.view_to_clip, mv_scale.valid, cam.depth_inverted != 0);
-            }
-            was_holding = holding;
         }
         renderer.pass_stamp(Renderer::kPassAnalyze);
         if (mask) {
@@ -760,7 +747,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                 "ui %d hudless %d share_mode %d orbit %d motion_estimated %d view_to_clip", static_cast<unsigned long long>(m.frame_id), source_time,
                 s.color_rect.x, s.color_rect.y, s.color_rect.w, s.color_rect.h, s.depth_rect.x, s.depth_rect.y, s.depth_rect.w,
                 s.depth_rect.h, mv_scale.scale(0, s.depth_rect.w), mv_scale.scale(1, s.depth_rect.h), int(mv_scale.valid),
-                cam.depth_inverted, cam.estimated, int(s.has_ui), int(s.has_hudless), rec_share_mode, int(rec_orbit), int(s.motion_estimated));
+                cam.depth_inverted, cam.estimated, int(s.has_ui), int(s.has_hudless), rec_share_mode, 0, int(s.motion_estimated));
             for (float v : cam.view_to_clip) len += std::snprintf(line + len, sizeof(line) - len, " %.9g", v);
             len += std::snprintf(line + len, sizeof(line) - len, " clip_to_prev_clip");
             for (float v : cam.clip_to_prev_clip) len += std::snprintf(line + len, sizeof(line) - len, " %.9g", v);
@@ -769,7 +756,6 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             ++g_rec.dropped;
         }
         ++stat_sources;
-        if (s.per_frame > 0) { fg_per_frame = s.per_frame; fg_per_frame_t = now_seconds(); }
         source = s;
         render_history.advance(source_basis, source_update, shown_frame, update, source_frame,
                                cam.reset || cam.position_epoch != source_camera.position_epoch);

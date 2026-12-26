@@ -23,7 +23,6 @@ struct MemoryGuard {
     double before_mb[3] = {}, freed_mb[3] = {};  // (the use when it stepped up to each level, and what that step freed)
     bool measuring = false;
     // (the retry - see above)
-    bool retry_on_toggle = true;
     int retry_level = 0;
     double retry_until = -1, retry_hold = 5.0;
     static constexpr double kRetryWindow = 10.0;
@@ -35,7 +34,7 @@ struct MemoryGuard {
     bool retrying(double now) const { return retry_until > now; }
     // (reprojection turned back on: true when the level changed - everything back)
     bool retry(double now) {
-        if (!retry_on_toggle || level == 0) return false;
+        if (level == 0) return false;
         retry_level = level; retry_hold = hold;
         if (log) log("video memory: reprojection turned back on - everything back (was: %s let go of), checked again for %.0f s", what(level), kRetryWindow);
         level = 0; changed = now; roomy_since = -1; measuring = false;

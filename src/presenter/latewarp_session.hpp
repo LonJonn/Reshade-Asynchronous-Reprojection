@@ -18,7 +18,6 @@ struct LatewarpSession {
     // NVIDIA Latewarp 310.7 or later is the only warp (E038): found, checked on disk, loaded, checked again. Where any of it fails the
     // presenter steps aside and the game's own picture shows - see latewarp_state.hpp.
     LatewarpState latewarp_state;
-    int hybrid_ui_premul = -1;
     bool hybrid_module_logged = false;
     NvidiaHybridLogState hybrid_log_state{};
     ModuleExpectation hybrid_expect{};

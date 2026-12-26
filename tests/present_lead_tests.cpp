@@ -130,6 +130,18 @@ int main() {
         for (int i = 0; i < 100000; ++i) { c.lead.finished(6.0); c.lead.settle(); }
         EXPECT(c.lead.ready.size() <= 480, "times without matched presents do not pile up");
     }
+    // Frames that never fit before a refresh are taken in all the same after waiting one - also when the game is faster than the display and
+    // the newest is always a new one (looked at every ms, 240 Hz).
+    {
+        fw::presenter::FrameWait wait;
+        const double period = 4167;
+        int taken = 0;
+        for (std::int64_t t = 1; t <= 1000000; t += 1000)
+            if (wait.overdue(t, period)) { ++taken; wait.taken(); }
+        EXPECT(taken >= 150, "a game faster than the display is taken in all the time");
+        fw::presenter::FrameWait one;
+        EXPECT(!one.overdue(1000, period) && !one.overdue(5000, period) && one.overdue(5200, period), "due after one refresh, not before");
+    }
     std::printf(g_failed ? "%d FAILED\n" : "all passed\n", g_failed);
     return g_failed ? 1 : 0;
 }

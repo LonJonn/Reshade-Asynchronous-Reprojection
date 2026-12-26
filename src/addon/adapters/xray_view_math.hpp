@@ -176,4 +176,34 @@ private:
     int next_ = 0, misses_ = 0;
 };
 
+// Whether the game has stopped turning with the mouse: a menu, an inventory, a cutscene (E107, Shared::game_play). X-Ray turns by the counts in
+// the very frame that reads them, so three it did not turn by at all are enough - the presenter's own judge, for any game, waits for 40 counts
+// and 0.15 s, and the picture went on turning behind the inventory until then. Over at the first turn, or once the camera has gone on for a while with the mouse at rest: walking on with
+// the inventory open is no play, and a step alone ending it had the picture turn and stop 15 times within a second (E108).
+// (7 recorded sessions, 130193 frames: 256 menus told, no frame in play looked at was taken for one)
+class IgnoredMouse {
+public:
+    static constexpr long kIgnored = 3;
+    static constexpr int kWalked = 12;  // frames
+    static constexpr double kDrift = 5e-5;  // radians a frame: a cutscene's camera drifting; one count turns it by 1.7e-4 and more, scoped too
+    // One frame: the counts read, how far the aim turned (radians) and the camera moved (metres), and where the aim's pitch is.
+    bool add(long dx, long dy, double yaw, double pitch, double moved, double at_pitch) {
+        // (vertical counts alone say nothing near straight up or down, where the game stops turning)
+        const long counts = std::labs(dx) + (std::fabs(at_pitch) < 1.0 ? std::labs(dy) : 0);
+        walked_ = moved > 0.003 && !counts ? walked_ + 1 : 0;
+        if (std::fabs(yaw) > kDrift || std::fabs(pitch) > kDrift || walked_ >= kWalked) ignored_ = 0;
+        else if (ignored_ < kIgnored) ignored_ += counts;
+        return ignored_ >= kIgnored;
+    }
+    void reset() { ignored_ = 0; walked_ = 0; }
+
+private:
+    long ignored_ = 0;
+    int walked_ = 0;
+};
+
+// Whether a frame no mouse was read for is one X-Ray warms a level up with, behind the loading screen (E113; dwPrecacheFrame): it looks along
+// (sin, 0, cos), a turn of 6 degrees a frame. The presenter's own judge takes a camera that turns for play, and dragged the loading screen about.
+inline bool loading_view(const Vec& forward) { return std::fabs(forward.y) < 1e-5; }
+
 }  // namespace fw::adapters::xray_view

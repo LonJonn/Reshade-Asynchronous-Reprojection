@@ -183,7 +183,6 @@ Without one for the game, the tab says so. See [docs/game-adapters.md](docs/game
 | **Character/weapon by how much it follows the turn** | On by default. Uses per-region follow-share history to build the generic character/weapon mask. |
 | **...measured against the turn from your input** | On by default. Separates input-driven turns from camera turns the game makes on its own. |
 | **Keep still what the camera turns around (third-person)** | On by default. Identifies third-person characters that move little on screen during camera turns. |
-| **Hold the whole character** | On by default; used only when *Character/weapon by how much it follows the turn* is off. |
 | **Hold sight reticles** | On by default. Adds sight-window pixels enclosed by a held weapon to the generic mask. |
 
 *Timing and input*
@@ -235,7 +234,7 @@ graphics settings; FrameWarp resumes automatically.
 **Panel warns that video memory is nearly full**: lower the game's texture quality or resolution (for
 HDR, prefer HDR10/PQ over scRGB if available). When video memory runs short, the memory guard first
 releases the sight window search and the remembered scenery behind the weapon, then pauses FrameWarp
-until there is room; turning **Enabled** off and on retries immediately (disable with `VramRetryOnToggle=0`).
+until there is room; turning **Enabled** off and on retries immediately.
 
 **Output stuck at a low frame rate**: check **Background Application Max Frame Rate** in NVIDIA
 Control Panel (Manage 3D settings). Because FrameWarp's overlay window is never focused, the driver
@@ -269,12 +268,14 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-**The whole of it, without playing:** `python -I tools/test_game.py` runs a made-up Direct3D 12 (or, with `--api d3d11`, 11) game for 30 s in a temporary
+**The whole of it, without playing:** `python -I tools/test_game.py` runs a made-up game for 15 s in Direct3D 12 and again in 11 (`--api d3d11`: only that), in a temporary
 folder, under the real ReShade with the add-on, the presenter and Latewarp, turned by a scripted mouse (yours is not touched).
 It then says pass or fail with numbers: refreshes missed, game frames lost, the shown turn against the script, the shown pictures
 against the scene drawn exactly, GPU time, and whether everything left cleanly. `--case plain resize reload bars generic killed` picks
 what is tried, `--build <folder>` another build, `--reshade` and `--latewarp` where the two DLLs are; `--keep <new folder>` keeps
-the recordings. It needs a display, and nothing else using the GPU, so it is not one of the ctest tests.
+the recordings. It runs on a virtual display (the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver), set up
+beforehand), joined to the desktop for the run; `tools/virtual_display.py on` and `off` keep it there over several runs. `--display main` takes the
+monitor instead, and only there are missed refreshes judged. Nothing else may use the GPU, so it is not one of the ctest tests.
 
 To run FrameWarp, supply a verified `nvngx_latewarp.dll` (version 310.7) via `third_party\latewarp\`
 (or `-DLATEWARP_DLL=<path>`), `FW_LATEWARP_DIR`, or the installer. `tools\package.ps1` builds, tests,

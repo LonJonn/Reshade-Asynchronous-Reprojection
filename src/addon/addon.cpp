@@ -29,7 +29,6 @@
 #include "addon/viewmodel_cover.hpp"
 #include "addon/input_feed.hpp"
 #include "addon/direct_camera.hpp"
-#include "shared/dev_keys.hpp"
 #include "shared/game_input.hpp"
 #include "shared/input_feed.hpp"
 #include <d3d12.h>
@@ -184,32 +183,16 @@ void launch_presenter() {
     exe_dir = exe_dir.substr(0, exe_dir.find_last_of(L"\\/"));
     const std::wstring candidates[] = {g_presenter_path, exe_dir + L"\\FrameWarp\\FrameWarpPresenter.exe"};
     const std::wstring args = L" --pid " + std::to_wstring(GetCurrentProcessId());
-    // (development, [FrameWarp] keys in ReShade.ini, for an A/B in a game - handed to the presenter in its environment; see
-    // dev_keys.hpp, and the presenter's log lines for what each does)
-    for (const fw::DevKey& key : fw::kDevKeys) {
-        char value[8] = {};
-        size_t size = sizeof(value);
-        char c = 0;
-        if (reshade::get_config_value(nullptr, "FrameWarp", key.ini, value, &size)) {
-            c = fw::dev_key_value(key, value[0]);
-        } else {
-            // Preserve an existing single-digit process env var (e.g. FW_CAMERA_USE=0 set by a launcher)
-            // when the corresponding [FrameWarp] INI key is absent; validated via dev_key_value (no arbitrary strings).
-            wchar_t existing[4] = {};
-            if (GetEnvironmentVariableW(key.wenv, existing, 4) == 1 && existing[0] < 128)
-                c = fw::dev_key_value(key, static_cast<char>(existing[0]));
-        }
-        const wchar_t text[2] = {static_cast<wchar_t>(c), 0};
-        SetEnvironmentVariableW(key.wenv, c ? text : nullptr);
-    }
+    // ([FrameWarp] TestBench=1, development: every refresh handed to the test game's scorer - src/shared/test_bench.hpp)
+    char bench[4] = {};
+    size_t bench_size = sizeof(bench);
+    const bool test_bench = reshade::get_config_value(nullptr, "FrameWarp", "TestBench", bench, &bench_size) && bench[0] == '1';
+    SetEnvironmentVariableW(L"FW_TESTBENCH", test_bench ? L"1" : nullptr);
     // (detailed diagnostics on at launch: the presenter's log from its first line - see its set_diagnostics)
     SetEnvironmentVariableW(L"FW_DIAG", g_producer && g_producer->shared() && g_producer->shared()->settings.record_diagnostics ? L"1" : nullptr);
     // (the same switches on the command line for a presenter Explorer starts - its environment is Explorer's)
     std::wstring env_args;
-    for (const fw::DevKey& key : fw::kDevKeys) {
-        wchar_t v[2] = {};
-        if (GetEnvironmentVariableW(key.wenv, v, 2) == 1) env_args += L" --env " + std::wstring(key.wenv) + L"=" + v;
-    }
+    if (test_bench) env_args += L" --env FW_TESTBENCH=1";
     if (g_producer && g_producer->shared() && g_producer->shared()->settings.record_diagnostics) env_args += L" --env FW_DIAG=1";
     DWORD error = ERROR_FILE_NOT_FOUND;
     for (const auto& path : candidates) {
@@ -262,11 +245,6 @@ bool presenter_running() {
 // keep: also kept over an update (how big the panel and the counter are drawn - a reader who needs them bigger needs them so
 // after every update too; and the predictive view with its strength and horizon, chosen by the player for this game: E020 kept
 // a saved CameraUpdate=2 on, where an update used to switch it off).
-// Retired keys, ignored where an old ReShade.ini still has them (E020): PredictUseMargin, PredictReportTimes
-// and ViewmodelMask (automatic where the game adapter supports it - Settings::viewmodel_mask); and what
-// went with XPAR's own warp engine (E038): WarpEngine, ForwardSplatWarp, ObjectInterpolation, BackgroundMemory, MemoryResolution,
-// EdgeFill, WholePixels, Overscan, StretchWidth, FillBehindHud, FloorRelease; and (E094) LatencySmoothness, RotationExtrapolation,
-// MaxExtrapolation, EdgeLimit, EdgeUnlimited, SteadyBalanced and the AutoLatency values 0 to 4.
 struct Persisted { const char* key; std::uint32_t fw::Settings::*u; float fw::Settings::*f; bool keep = false; };
 constexpr Persisted kPersisted[] = {
     {"UseMouse", &fw::Settings::use_mouse, nullptr},
@@ -276,7 +254,6 @@ constexpr Persisted kPersisted[] = {
     {"HudLearn", &fw::Settings::hud_learn, nullptr},
     {"FollowShare", &fw::Settings::follow_share, nullptr},
     {"ShareFromInput", &fw::Settings::share_from_input, nullptr},
-    {"HoldWholeCharacter", &fw::Settings::hold_characters, nullptr},
     {"PresentLead", nullptr, &fw::Settings::present_lead_ms},
     {"PresentLeadAuto", &fw::Settings::present_lead_auto, nullptr},
     {"FrameCap", &fw::Settings::frame_cap, nullptr},
@@ -743,7 +720,6 @@ bool g_finish_present_seen = false;
 // second entry breaks the driver's shader cache for the game's device: a fault in D3DSCache.dll or D3D12Core.dll on a driver thread, or a
 // hang. It does so without ReShade and the add-on too (tests/device_churn_harness.cpp). So a device made beside the game's is kept: one
 // reference each, never given back. Direct3D has one device per adapter, so the game gets the same one the next time: one per adapter.
-// [FrameWarp] KeepExtraDevices=0: off.
 bool g_keep_extra_devices = false;
 std::mutex g_devices_mutex;
 int g_d3d12_devices = 0;
@@ -930,7 +906,7 @@ void on_finish_present(command_queue* queue, swapchain* chain) {
         fw::frame_cap_after_present(queue, sh->settings.frame_cap != 0 && sh->settings.enabled != 0 && sh->presenter.frame_generation != 1);
         const fw::FrameCapStatus cap = fw::frame_cap_status();
         sh->hooks.cap_active = cap.active; sh->hooks.cap_reflex = cap.reflex; sh->hooks.cap_gpu_bound = cap.gpu_bound;
-        sh->hooks.cap_fps = cap.cap_fps; sh->hooks.cap_game_fps = cap.game_fps;
+        sh->hooks.cap_game_fps = cap.game_fps;
         sh->hooks.cap_present_to_done_ms = cap.present_to_done_ms; sh->hooks.cap_start_to_done_ms = cap.start_to_done_ms;
         sh->hooks.cap_wait_ms = cap.wait_ms; sh->hooks.cap_queued_pct = cap.queued_pct;
     }
@@ -950,13 +926,14 @@ void on_reshade_present(effect_runtime* runtime) {
     g_frame_presented.store(true, std::memory_order_release);
     command_queue* queue = runtime->get_command_queue();
     if (!g_producer || !g_producer->ready() || !queue) return;
+    // (asked before the next lines change it for the next picture)
+    g_producer->set_effects_drawn(g_producer->shared()->reshade_fx_active && !fw::output_effects::game_effects_off());
     // (the game's ReShade effects on the presenter's picture: its preset handed over, its own effects off while the presenter draws them)
     {
         fw::game_cost::Scope cost(fw::game_cost::kOutputEffects);
         fw::output_effects::after_present(runtime, g_producer->shared(), presenter_running());
     }
     if (queue->get_device()->get_api() == device_api::vulkan) {
-        if (!g_producer->shared()->game_vulkan) InterlockedExchange(&g_producer->shared()->game_vulkan, 1);
         if (g_producer->vulkan()) present_vulkan(runtime, queue);
         return;
     }
@@ -1031,11 +1008,7 @@ void register_callbacks() {
     int probe = 0;  // (any Direct3D 12 game, only with [FrameWarp] HandsMarkProbe=1 - nothing is registered otherwise: it listens to every
     reshade::get_config_value(nullptr, "FrameWarp", "HandsMarkProbe", probe);  // draw and writes up to 290 MB a capture)
     fw::fp_probe::init(probe == 1, g_producer.get());
-    if (traits.keeps_extra_devices) {
-        int keep = 1;
-        reshade::get_config_value(nullptr, "FrameWarp", "KeepExtraDevices", keep);
-        g_keep_extra_devices = keep != 0;
-    }
+    g_keep_extra_devices = traits.keeps_extra_devices;
     fw::mv_probe::init();
     fw::camera_search::init();
     fw::shader_scan::init();
@@ -1171,7 +1144,7 @@ __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE reshade_modul
         const fw::Shared* sh = g_producer ? g_producer->shared() : nullptr;
         if (!sh) return;
         const fw::Settings& s = sh->settings;
-        v = {1, s.enabled, s.show_original, s.dev_features_off, s.frame_cap, s.predict_camera, s.game_hud_layers, s.hud_learn,
+        v = {1, s.enabled, s.show_original, s.frame_cap, s.predict_camera, s.game_hud_layers, s.hud_learn,
              s.record_diagnostics, static_cast<std::uint32_t>(sh->overlay_open)};
     });
     CreateDirectoryW((dir + L"\\FrameWarp\\profiles").c_str(), nullptr);

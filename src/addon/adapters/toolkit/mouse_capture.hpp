@@ -43,12 +43,10 @@ inline void note_engine_read(EngineReads& engine, std::int64_t qpc, long hr, lon
     }
 }
 
-// What an adapter gives the judge (mouse_observer::install): its engine's reads and the hook on them, the switch, and the log.
+// What an adapter gives the judge (mouse_observer::install): its engine's reads and the hook on them, and the log.
 struct Evidence {
     const char* engine = "";                   // for the log
-    const char* switch_key = "";               // the switch's name in [FrameWarp], for the log
     EngineReads* reads = nullptr;
-    bool (*enabled)() = nullptr;               // (nullptr: on)
     const char* (*install_reads)() = nullptr;  // the engine's mouse reads observed (once; nullptr: installed, else why not)
     void (*log)(bool warning, const char* text) = nullptr;  // the add-on's diagnostics log (only while recording)
 };
@@ -56,7 +54,7 @@ struct Evidence {
 // One pass's observations.
 struct Pass {
     std::int64_t qpc = 0, freq = 0;
-    bool enabled = true, hooked = false;
+    bool hooked = false;
     bool foreground = false, minimized = false, registration = false;
     std::int64_t raw_counts = 0;  // the game's raw mouse movement so far (|dx| + |dy|)
     std::int64_t reads = 0, ok_qpc = 0, failures = 0, fail_qpc = 0, counts = 0;  // EngineReads, as read
@@ -79,7 +77,6 @@ public:
         const std::int64_t d_counts = first ? 0 : p.counts - last_.counts;
         last_ = p;
         have_ = true;
-        if (!p.enabled) { reset(); r.capture = gameinput::kCaptureOff; r.why = gameinput::kWhyOff; return r; }
         if (!p.hooked) { reset(); r.why = gameinput::kWhyNoHook; return r; }
         if (!p.foreground) { reset(); r.why = gameinput::kWhyNotForeground; return r; }
         if (p.minimized) { reset(); r.why = gameinput::kWhyMinimized; return r; }

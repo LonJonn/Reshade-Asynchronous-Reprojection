@@ -27,7 +27,9 @@ using CacheXformFn = void (*)(void* self, Matrix& view, Matrix& projection);
 
 // The engine build this knows (IRenderDeviceRender's and CHUDManager's virtual functions, in their declared order).
 constexpr int kDeviceFunctions = 36, kSlotBegin = 28, kSlotEnd = 30, kSlotCacheXform = 32, kSlotCacheXformPrev = 33;
-constexpr std::uint32_t kCacheXformLength = 41;
+// (41 bytes: up to the builds of December 2026. 25: the ones that record on several threads, where it goes on to every thread's context - E114.
+// The camera is turned before their threads start, in Begin, and put back once they have all finished, before the HUD: r4_R_render.cpp)
+constexpr std::uint32_t kCacheXformLengths[] = {41, 25};
 constexpr int kHudFunctions = 16, kSlotRenderUI = 15;
 constexpr double kRadians = 3.14159265358979 / 180.0;
 
@@ -55,6 +57,8 @@ bool g_turned = false;
 Matrix g_view, g_inverse_view, g_full, g_inverse_full, g_saved_view, g_saved_full;  // as the game made them, while turned
 Gain g_yaw, g_pitch;
 bool g_have_aim = false;
+IgnoredMouse g_ignored;
+Vec g_aim_position{};
 double g_aim_yaw = 0, g_aim_pitch = 0;
 std::int64_t g_logged = 0;
 void* g_render_device = nullptr;  // (the device object, for the restore at the HUD manager's RenderUI)
@@ -109,7 +113,11 @@ void restore(void* self) {
     g_original.cache_xform(self, at(0), at(kProjection));
 }
 
+// (u.reason kViewUnpaired: no frame reached the presenter from the last view - a pause menu, the upscaler at rest. Nothing is turned, but
+// whether the game follows the mouse is watched on: the ReShade feed took that menu for a scene - E114)
 void try_turn(void* self, CameraUpdate& u, const xray_input::Reads& reads) {
+    const bool watch_only = u.reason == kViewUnpaired;
+    if (watch_only && !g_layout.view_saved) return;  // (the camera's places are looked for in play only)
     u.reason = kViewLayout;
     if (!g_device) return;
     if (!g_layout.view_saved) {
@@ -132,16 +140,23 @@ void try_turn(void* self, CameraUpdate& u, const xray_input::Reads& reads) {
     const double yaw = yaw_of(aim), pitch = pitch_of(aim);
     const double fov = 2.0 * std::atan(1.0 / double(at(kProjection).m[1][1]));
     g_yaw.zoom(fov); g_pitch.zoom(fov);
+    const Vec position = device_vector(g_device, kCameraPosition);
+    bool ignored = false;
     if (g_have_aim) {
+        const Vec moved = position + g_aim_position * -1.0;
+        ignored = g_ignored.add(reads.dx, reads.dy, wrapped(yaw - g_aim_yaw), pitch - g_aim_pitch, std::sqrt(dot(moved, moved)), pitch);
         g_yaw.add(reads.dx, wrapped(yaw - g_aim_yaw));
         g_pitch.add(reads.dy, pitch - g_aim_pitch);
     }
-    g_have_aim = true; g_aim_yaw = yaw; g_aim_pitch = pitch;
+    else g_ignored.reset();
+    input_feed::set_game_play(ignored ? kPlayNot : kPlayUnknown);
+    g_have_aim = true; g_aim_yaw = yaw; g_aim_pitch = pitch; g_aim_position = position;
     // (what the presenter times and turns the image by, turned here or not: the gain it learns itself is an average over the zooms, seconds
     // behind a change - E068)
     u.aim_qpc = reads.qpc;
     u.turn_per_count[0] = g_yaw.told(); u.turn_per_count[1] = g_pitch.told();
 
+    if (watch_only) return;
     double target[2]{};
     if (!input_feed::view_target(u, target)) return;
     const Gain* gain[2] = {&g_yaw, &g_pitch};
@@ -196,12 +211,15 @@ void try_turn(void* self, CameraUpdate& u, const xray_input::Reads& reads) {
 
 void turn_frame(void* self) {
     CameraUpdate u = input_feed::begin_view();
-    const auto reads = xray_input::take_reads(u.reason == kFeedOn);
-    if (u.reason == kFeedOn) {
+    const bool unpaired = u.reason == kViewUnpaired, watched = unpaired || u.reason == kFeedOn;
+    const auto reads = xray_input::take_reads(watched);
+    if (watched) {
         u.render_qpc = qpc_now();
         try_turn(self, u, reads);
     }
     else g_have_aim = false;
+    if (!g_have_aim) input_feed::set_game_play(u.reason == kViewNoRead && loading_view(column(at(0), 2)) ? kPlayNot : kPlayUnknown);
+    if (unpaired) u.reason = kViewUnpaired;
     if (view_mode(u.requested)) {
         if (!u.active) { u.applied[0] = u.applied[1] = 0; u.forecast[0] = u.forecast[1] = 0; }
         input_feed::publish_view(u);
@@ -327,14 +345,15 @@ void hook_render_ui(void* self) {
     g_original.render_ui(self);
 }
 
+bool known_length(std::uint32_t n) { return n == kCacheXformLengths[0] || n == kCacheXformLengths[1]; }
 void find_tables() {
     const HMODULE exe = GetModuleHandleW(nullptr);
     const rtti::Vtable device = rtti::find_vtable(exe, ".?AVdxRenderDeviceRender@@");
     const rtti::Vtable hud = rtti::find_vtable(exe, ".?AVCHUDManager@@");
     if (!device.table || !hud.table) { g_tables_result = "the engine's render device or HUD manager was not found"; return; }
     if (device.count != kDeviceFunctions || hud.count != kHudFunctions ||
-        rtti::function_length(device.table[kSlotCacheXform]) != kCacheXformLength ||
-        rtti::function_length(device.table[kSlotCacheXformPrev]) != kCacheXformLength) {
+        !known_length(rtti::function_length(device.table[kSlotCacheXform])) ||
+        rtti::function_length(device.table[kSlotCacheXformPrev]) != rtti::function_length(device.table[kSlotCacheXform])) {
         g_tables_result = "the engine's functions are not the ones known (another engine build)";
         return;
     }
@@ -402,6 +421,7 @@ void remove() {
         }
     }
     input_feed::set_view_status(kViewUnavailable);
+    input_feed::set_game_play(kPlayUnknown);
     input_feed::end_view();
 }
 

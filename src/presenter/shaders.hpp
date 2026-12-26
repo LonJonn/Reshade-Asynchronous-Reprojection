@@ -5,7 +5,7 @@ inline constexpr char kShaders[] = R"(
 Texture2D<float4> src : register(t0);
 RWTexture2D<float4> dst4 : register(u0);
 RWTexture2D<float> dst1 : register(u0);
-cbuffer C : register(b0) { uint2 size; uint marker; uint counter; uint extra; uint extra2; };  // (extra, extra2: the frame counter's - set_fps_counter, set_generated_row)
+cbuffer C : register(b0) { uint2 size; uint marker; uint counter; uint extra; uint extra2; };  // (extra: the frame counter's - set_fps_counter, set_latency_rows; both: a copy's offset)
 
 [numthreads(8, 8, 1)] void cs_color(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= size)) return;
@@ -23,7 +23,7 @@ float4 vs(uint id : SV_VertexID) : SV_Position {
     float2 uv = float2((id << 1) & 2, id & 2);
     return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
 }
-static const uint kFpsGlyph[29 * 7] = {  // 5x7, a row a value, the leftmost pixel the highest of 5 bits: 0-9, G A M E O U T, space, L X P R - + F W I H :
+static const uint kFpsGlyph[25 * 7] = {  // 5x7, a row a value, the leftmost pixel the highest of 5 bits: 0-9, G A M E O U T, space, L X P R - + F
     14, 17, 19, 21, 25, 17, 14,  // '0'
     4, 12, 4, 4, 4, 4, 14,  // '1'
     14, 17, 1, 2, 4, 8, 31,  // '2'
@@ -48,56 +48,39 @@ static const uint kFpsGlyph[29 * 7] = {  // 5x7, a row a value, the leftmost pix
     30, 17, 17, 30, 20, 18, 17,  // 'R'
     0, 0, 0, 31, 0, 0, 0,  // '-'
     0, 4, 4, 31, 4, 4, 0,  // '+'
-    31, 16, 16, 30, 16, 16, 16,  // 'F'
-    17, 17, 17, 21, 21, 21, 10,  // 'W'
-    14, 4, 4, 4, 4, 4, 14,  // 'I'
-    17, 17, 17, 31, 17, 17, 17,  // 'H'
-    0, 12, 12, 0, 12, 12, 0  // ':'
+    31, 16, 16, 30, 16, 16, 16  // 'F'
 };
 // The frame counter (marker bits 4-6 the corner, 1-4; 7-8 the text's brightness; 9-18 the game's frames a second, 19-28 the
 // refreshes shown; extra: bits 0-1 its size - 1, bit 2 the latency rows, bit 3 XPAR known, 4-13 FT (the game's frame time),
-// 14-23 XPAR's size, 24 XPAR negative, 25 FT known; extra2: bit 0 the frame generation row, 1 its value known, 2-11 the
-// frames a second with the game's frame generation, generated images included - see Renderer::set_fps_counter,
-// set_latency_rows, set_generated_row): "GAME nnn" (then "WITH FG: nnn" while the game's frame generation runs) over
+// 14-23 XPAR's size, 24 XPAR negative, 25 FT known - see Renderer::set_fps_counter, set_latency_rows): "GAME nnn" over
 // "OUT  nnn" (and "FT   nnn" over "XPAR-nnn"), light grey with a one-pixel shadow and no box - out of sight unless looked at
-// (user 2026-11-11: the first, boxed at 3x, was too big and too noticeable). 8 characters wide (12 with the frame generation
-// row), 6 units a character and 9 a row, of size.y / 2160 px times its size (1 up to 4K at 1x: 5 x 7 px characters), 6 units
+// (user 2026-11-11: the first, boxed at 3x, was too big and too noticeable). 8 characters wide, 6 units a character and 9 a row, of size.y / 2160 px times its size (1 up to 4K at 1x: 5 x 7 px characters), 6 units
 // from the corner.
-uint fps_rows() { return 2u + (extra2 & 1u) + ((extra & 4u) ? 2u : 0u); }
-uint fps_cols() { return (extra2 & 1u) ? 12u : 8u; }
+uint fps_rows() { return 2u + ((extra & 4u) ? 2u : 0u); }
 uint fps_digit_glyph(uint value, uint place) {  // (place 0 hundreds, 1 tens, 2 ones; no leading zeros: space)
     const uint digit = place == 0u ? value / 100u : place == 1u ? (value / 10u) % 10u : value % 10u;
     return (place == 0u && value < 100u) || (place == 1u && value < 10u) ? 17u : digit;
 }
 bool fps_lit(int2 u, uint game, uint shown) {  // (u: units from the text's top-left)
     if (any(u < 0)) return false;
-    const uint shown_row = uint(u.y) / 9u, col = uint(u.x) / 6u, gx = uint(u.x) % 6u, gy = uint(u.y) % 9u;
-    if (shown_row >= fps_rows() || col >= fps_cols() || gx > 4u || gy > 6u) return false;
-    // (row as laid out with every row on: 0 GAME, 1 WITH FG, 2 OUT, 3 FT, 4 XPAR)
-    const uint row = shown_row == 0u || (extra2 & 1u) ? shown_row : shown_row + 1u;
-    uint glyph = 17u;
-    if (row == 1u) {
-        // WITH FG: (blank number while not known)
-        static const uint kWithFg[8] = {25u, 26u, 16u, 27u, 17u, 24u, 10u, 28u};
-        if (col < 8u) glyph = kWithFg[col];
-        else if (col >= 9u && (extra2 & 2u)) glyph = fps_digit_glyph((extra2 >> 2) & 1023u, col - 9u);
-    } else if (col > 7u) {
-        return false;
-    } else if (row < 3u) {
+    const uint row = uint(u.y) / 9u, col = uint(u.x) / 6u, gx = uint(u.x) % 6u, gy = uint(u.y) % 9u;
+    if (row >= fps_rows() || col > 7u || gx > 4u || gy > 6u) return false;
+    uint glyph = 17u;  // (row: 0 GAME, 1 OUT, 2 FT, 3 XPAR)
+    if (row < 2u) {
         const uint value = row == 0u ? game : shown;
         if (col < 4u) glyph = row == 0u ? 10u + col : (col < 3u ? 14u + col : 17u);
         else if (col >= 5u) glyph = fps_digit_glyph(value, col - 5u);
     } else {
         // FT / XPAR (blank numbers while not known)
         static const uint kFt[4] = {24u, 16u, 17u, 17u}, kXpar[4] = {19u, 20u, 11u, 21u};
-        const bool known = (extra & (row == 3u ? (1u << 25) : 8u)) != 0u;
-        const uint value = row == 3u ? (extra >> 4) & 1023u : (extra >> 14) & 1023u;
-        if (col < 4u) glyph = row == 3u ? kFt[col] : kXpar[col];
+        const bool known = (extra & (row == 2u ? (1u << 25) : 8u)) != 0u;
+        const uint value = row == 2u ? (extra >> 4) & 1023u : (extra >> 14) & 1023u;
+        if (col < 4u) glyph = row == 2u ? kFt[col] : kXpar[col];
         else if (known) {
             if (col >= 5u) glyph = fps_digit_glyph(value, col - 5u);
             // (XPAR's sign right before its first digit; none at 0)
             const uint first = value >= 100u ? 5u : value >= 10u ? 6u : 7u;
-            if (row == 4u && value > 0u && col + 1u == first) glyph = (extra & (1u << 24)) ? 22u : 23u;
+            if (row == 3u && value > 0u && col + 1u == first) glyph = (extra & (1u << 24)) ? 22u : 23u;
         }
     }
     return ((kFpsGlyph[glyph * 7u + gy] >> (4u - gx)) & 1u) != 0u;
@@ -106,7 +89,7 @@ float4 fps_counter(int2 p, float4 c) {
     const uint corner = (marker >> 4) & 7u;
     if (corner == 0) return c;
     const int s = int(max(1u, size.y / 2160u) * ((extra & 3u) + 1u));
-    const int2 box = int2(int(fps_cols()) * 6, int(fps_rows()) * 9 - 1) * s;  // (the text and its shadow one unit right and down)
+    const int2 box = int2(48, int(fps_rows()) * 9 - 1) * s;  // (the text and its shadow one unit right and down)
     const int m = 6 * s;
     const int2 o = int2((corner == 2u || corner == 4u) ? int(size.x) - m - box.x : m, corner >= 3u ? int(size.y) - m - box.y : m);
     const int2 q = p - o;
@@ -334,88 +317,6 @@ cbuffer W : register(b1) {
     float4 wh0, wh1;          // (each pass's own values)
     float2 wh2;
 };
-// View distance (clip w) of a point from its stored depth, whichever way round depth is stored.
-float view_w(float d) {
-    const float den = d * wproj.z - wproj.x;
-    if (abs(den) < 1e-20) return -1;
-    const float vz = (wproj.y - d * wproj.w) / den;
-    return vz * wproj.z + wproj.w;
-}
-
-
-// Moving objects, once per game frame before anything else: one object, one way of moving. The motion analysis
-// tells pixel by pixel what moves with the camera (attached: kept still and moved along its own on-screen
-// motion) and what moves on its own (moved in the world, then warped with the camera); a third-person
-// character is often both - torso attached, legs and arms on their own - and the two ways disagree by the
-// camera's motion, tearing it apart. So what moves on its own and touches something attached at about the same
-// distance becomes attached too: jumps of 64, 32, ... 1 render px between pixels within 15% of each other's
-// distance spread it over the whole object; the result goes back into the analysis, so the mask holds it too.
-// Holding whole characters (option, rect.y 1 - see Renderer::hold_characters): the same spreading, but only into spots
-// that have stayed in place on screen lately (t3, the score of cs_still: swinging limbs do, grass, walls and floor the
-// character runs past do not - a different bit of them there every frame, moving with the camera), and spots that have
-// stayed in place for several frames are attached themselves (seeds).
-Texture2D<float4> oj_object_t : register(t0);
-Texture2D<float> oj_kind_t : register(t1);
-Texture2D<float> oj_depth_t : register(t2);
-Texture2D<float> oj_still_t : register(t3);
-RWTexture2D<float> oj_kind_u : register(u0);
-[numthreads(8, 8, 1)] void cs_obj_join_init(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= grid)) return;
-    float k = oj_object_t.Load(int3(id.xy, 0)).w;
-    if ((uint(rect.y) & 1) && oj_still_t.Load(int3(id.xy, 0)) >= 0.6) k = 2.0;
-    oj_kind_u[id.xy] = k;
-}
-[numthreads(8, 8, 1)] void cs_obj_join(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= grid)) return;
-    float k = oj_kind_t.Load(int3(id.xy, 0));
-    if (abs(k - 1.0) < 0.5 && (!(uint(rect.y) & 1) || oj_still_t.Load(int3(id.xy, 0)) >= 0.3)) {
-        const float w = view_w(oj_depth_t.Load(int3(id.xy, 0)));
-        const int step = int(rect.x);
-        [unroll] for (int y = -1; y <= 1; ++y)
-            [unroll] for (int x = -1; x <= 1; ++x) {
-                const int2 q = clamp(int2(id.xy) + int2(x, y) * step, int2(0, 0), int2(grid) - 1);
-                if (oj_kind_t.Load(int3(q, 0)) > 1.5 && w > 0 && abs(view_w(oj_depth_t.Load(int3(q, 0))) - w) <= 0.15 * w) k = 2.0;
-            }
-    }
-    oj_kind_u[id.xy] = k;
-}
-// How much each spot of the screen has stayed in place lately while the camera moved (render px; 0..1, a quarter of the way
-// towards this frame's verdict every frame the camera moves at least 2 px there; unchanged when it does not). This
-// frame's verdict: on screen under half of what the camera's motion would move it, and held the way the motion analysis
-// holds (near the camera, or carried by the camera's moving, or at the centre an orbit turns around - not an object
-// followed by turning), where the motion is known (XPAR's own motion: its trusted spots). A character jittering a few
-// pixels each frame - the camera following with lag, limbs swinging - stays in place this way; scenery passes by.
-// rect: the depth region; flags 1 scale known, 2 own motion (t2: its trust, out_size its size), 8 start over,
-// 16 depth inverted.
-Texture2D<float4> st_object_t : register(t0);
-Texture2D<float> st_depth_t : register(t1);
-Texture2D<float4> st_flow_t : register(t2);
-RWTexture2D<float> st_score_u : register(u0);
-[numthreads(8, 8, 1)] void cs_still(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= rect.zw)) return;
-    const int2 pr = int2(rect.xy + id.xy);
-    float s = (flags & 8) ? 0.0 : st_score_u[pr];
-    const float4 o = st_object_t.Load(int3(pr, 0));
-    const float d = st_depth_t.Load(int3(pr, 0));
-    const float n = (flags & 16) ? d : 1.0 - d;  // (nearness, either kind of depth - see cs_analyze)
-    const float2 uv = (float2(id.xy) + 0.5) / float2(rect.zw);
-    const float4 prev = mul(float4(uv.x * 2 - 1, 1 - uv.y * 2, d, 1), clip_to_prev);
-    const float4 far = mul(float4(uv.x * 2 - 1, 1 - uv.y * 2, (flags & 16) ? 0.0 : 1.0, 1), clip_to_prev);
-    if ((flags & 1) && prev.w > 0 && far.w > 0 && n > 1.0 / 4096.0) {
-        const float2 cam_px = (float2(prev.x / prev.w * 0.5 + 0.5, 0.5 - prev.y / prev.w * 0.5) - uv) * float2(rect.zw);
-        const float2 turn_px = (float2(far.x / far.w * 0.5 + 0.5, 0.5 - far.y / far.w * 0.5) - uv) * float2(rect.zw);
-        const float cam_len = length(cam_px), turn_len = length(turn_px);
-        if (cam_len >= 2.0) {
-            bool trusted = true;
-            if (flags & 2) trusted = st_flow_t.Load(int3(min(uint2((float2(pr) + 0.5) * float2(out_size) / float2(grid)), out_size - 1), 0)).z > 0.5;
-            const bool rig = n > 1.0 / 64.0 || length(cam_px - turn_px) >= 0.5 * cam_len || cam_len < 0.5 * turn_len;
-            const float2 screen_px = o.xy + cam_px;  // (o.xy: its own motion against the camera's, cs_analyze)
-            const bool still = trusted && rig && any(o != 0) && length(screen_px) < 0.5 * cam_len;
-            s = lerp(s, still ? 1.0 : 0.0, 0.25);
-        }
-    }
-    st_score_u[pr] = s;
-}
 // The character/weapon by how much of the camera's turn each spot follows (Settings::follow_share, Renderer::follow_share):
 // 1 the scenery, 0 what the camera carries (the third-person character it orbits or follows, the first-person weapon), in
 // between what partly does (the ground around an orbited character). The least-squares fit of a spot's motion on screen
@@ -433,8 +334,7 @@ RWTexture2D<float> st_score_u : register(u0);
 // turning, its bob while walking).
 // A frame counts less where the motion is mostly across the turn (one share: something moving on its own); not at all where
 // the motion is unknown (XPAR's own motion: its untrusted spots), far away (the sky) or without a turn.
-// flags: 1 scale known, 2 own motion (t2 its trust, out_size its size), 4 against the camera's whole motion (the warp turns
-// around an orbit), 8 start over, 16 depth inverted, 32 two shares (above). Units: 1080p px.
+// flags: 1 scale known, 2 own motion (t2 its trust, out_size its size), 8 start over, 16 depth inverted, 32 two shares (above). Units: 1080p px.
 // The scenery's shares are then taken by distance alone (bands of depth, see cs_share_bins): measured spot by spot they came
 // out in blotches where the motion estimate has few confident spots (RE2: 19-34%), and each blotch moved by its own share -
 // the scenery rippled while turning. Per spot the measurement only tells what the camera carries: under half of its band's
@@ -586,8 +486,7 @@ void share_measure_at(uint2 id) {
             // as a turn lasted, true attached 6-20%. Kept out of the memory, which froze with the light of before - RE Requiem's
             // streaks behind Leon and the rifle, seq_2)
             const bool by_turn = centre_by_turn && o.w > 0.5;
-            const bool whole_here = (flags & 4) || !by_turn;
-            const float2 whole_px = whole_here ? cam_px : turn_px;
+            const float2 whole_px = by_turn ? turn_px : cam_px;
             const bool rest = (flags & 32) && !(flags & 64);
             const float unit = 1080.0 / float(rect.w);
             const float2 r = rest ? float2(0, 0) : whole_px * unit, x = rest ? whole_px * unit : float2(0, 0), s = screen_px * unit;
@@ -833,155 +732,9 @@ RWTexture2D<float> ah_u : register(u0);
     // (w: the pixel's nearness, 32 steps per doubling of the distance as ow_near, halved - for the outline - plus 0.5 where
     // it follows under half of its band's share: carried by the camera, not scenery that follows little because the camera
     // orbits - see cs_mask)
-    // (flag 64, with the warp turning around a measured orbit: carried also where the analysis finds it attached to the
-    // camera - its share stays as measured. Under the orbit the character the camera circles measures the scenery's share:
-    // its whole motion is near none, there is nothing to tell it by - and marked nowhere, none of what keeps characters out
-    // of the scenery acted on it: the background memory took it in, and the area behind it a turn uncovers was filled with
-    // a dark copy of its silhouette, its edge drawn round it, sliding with the scenery - Enshrouded seq_2, its outline
-    // floating off it. With ow_beside_carried, replayed: false edges -3.6..-5.1%, error -0.6..-0.7%, the edge gone)
-    const bool by_kind = (flags & 64) && ((flags & 8192) ? su_att_t.Load(int3(pr, 0)) >= 0.5 : su_object_t.Load(int3(pr, 0)).w > 1.5);
     const float x = d0;
-    sf_share_u[pr] = float4(turned, turned.y, 0.5 * saturate((log2(max(x, 1e-12)) + 30.0) / 32.0) + (kept.x < 0.5 || by_kind ? 0.5 : 0.0));
+    sf_share_u[pr] = float4(turned, turned.y, 0.5 * saturate((log2(max(x, 1e-12)) + 30.0) / 32.0) + (kept.x < 0.5 ? 0.5 : 0.0));
 }
-// ...and holes in it (cs_hold_fill): a spot not held, enclosed by held pixels at its own distance (within 15%) in at least
-// 7 of 8 directions within 3% of the screen height (the frame's edge counts, a character cut off by it), before anything
-// nearer or farther comes in the way, is part of what is held. Flat skin or cloth XPAR's own motion estimate cannot
-// follow (RE2) left the character full of small holes that warped with the scenery: it fell apart into specks. The
-// floor at its feet or a wall beside it touch it on one side only; what is seen between an arm and the body is farther.
-// Into a kind texture (u0, 2 held), back into the analysis by cs_obj_join_final. rect.x: the step (render px), rect.y the
-// steps.
-static const int2 kHoldDirs[8] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(1, -1), int2(-1, 1), int2(-1, -1)};
-[numthreads(8, 8, 1)] void cs_hold_fill(uint3 id : SV_DispatchThreadID) {
-    // (one thread per 2x2 block - holes are blobs, not single pixels: a quarter of the walks; the block's pixels at its
-    // first one's distance are filled with it)
-    const int2 b = int2(id.xy) * 2;
-    if (any(b >= int2(grid))) return;
-    const float4 o = oj_object_t.Load(int3(b, 0));
-    const float w0 = view_w(oj_depth_t.Load(int3(b, 0)));
-    bool fill = false;
-    if (w0 > 0) {
-        const int step = max(1, int(rect.x)), steps = int(rect.y);
-        uint enclosed = 0, open = 0;
-        [loop] for (uint i = 0; i < 8 && open < 2; ++i) {  // (two open directions: not enclosed - most spots stop here)
-            const int2 dir = kHoldDirs[i];
-            bool hit = false;
-            [loop] for (int n = 1; n <= steps; ++n) {
-                const int2 q = b + dir * (n * step);
-                if (any(q < 0) || any(q >= int2(grid))) { hit = true; break; }
-                const float wq = view_w(oj_depth_t.Load(int3(q, 0)));
-                if (wq <= 0 || abs(wq - w0) > 0.15 * w0) break;
-                if (oj_object_t.Load(int3(q, 0)).w > 1.5) { hit = true; break; }
-            }
-            if (hit) ++enclosed; else ++open;
-        }
-        fill = enclosed >= 7;
-    }
-    [unroll] for (int k = 0; k < 4; ++k) {
-        const int2 p = b + int2(k & 1, k >> 1);
-        if (any(p >= int2(grid))) continue;
-        float kind = oj_object_t.Load(int3(p, 0)).w;
-        if (fill && kind < 1.5) {
-            const float wp = view_w(oj_depth_t.Load(int3(p, 0)));
-            if (wp > 0 && abs(wp - w0) <= 0.15 * w0) kind = 2.0;
-        }
-        oj_kind_u[p] = kind;
-    }
-}
-// Growing what is held along depth (hold_characters), only where XPAR's own motion estimate is not trusted - where the
-// motion cannot tell (dark hair, a black gun stock: RE2 has no motion vectors): held spreads, one cell of half the
-// render grid per pass, into such spots whose distance continues from a held neighbour's (within 15%: the same object -
-// what is seen behind it is farther), never into the floor (it gets nearer evenly down the screen: the ground under the
-// feet). As many passes as a tenth of the held area's size (rect.x passes; the area counted here, read back a few frames
-// later). Games with motion vectors never come here: every pixel's motion is known.
-// Cells of 2 * groups_x render px (out_size; groups_x 1: the half grid): x 1 held, 0 not held where the estimate is not
-// trusted somewhere in the cell (growable), -1 not held and trusted; y depth (of the cell's held pixel if any, else its
-// nearest). Not grown from the HUD (flag 32, t1: the last no-warp mask, 1 on the HUD): it is held too, but its depth is
-// the scenery's behind it - grown from, it spread over the grass (Dark Souls).
-Texture2D<float> og_mask_t : register(t1);
-Texture2D<float4> og_object_t : register(t0);
-Texture2D<float> og_depth_t : register(t2);
-Texture2D<float4> og_flow_t : register(t4);
-Texture2D<float2> og_half_t : register(t5);
-RWTexture2D<float2> og_half_u : register(u0);
-RWByteAddressBuffer og_count_u : register(u1);
-groupshared uint og_n;
-[numthreads(8, 8, 1)] void cs_grow_init(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
-    if (gi == 0) og_n = 0;
-    GroupMemoryBarrierWithGroupSync();
-    if (all(id.xy < out_size)) {
-        const uint f = max(groups_x, 1u), s = 2 * f;
-        float held = 0, d_held = 0, d_near = (flags & 16) ? 0.0 : 1.0;
-        uint n_held = 0;
-        [loop] for (uint k = 0; k < s * s; ++k) {
-            const int2 p = min(int2(id.xy * s + uint2(k % s, k / s)), int2(grid) - 1);
-            const float d = og_depth_t.Load(int3(p, 0));
-            d_near = (flags & 16) ? max(d_near, d) : min(d_near, d);
-            bool hud = false;
-            if (flags & 32) {
-                uint mw, mh;
-                og_mask_t.GetDimensions(mw, mh);
-                hud = og_mask_t.Load(int3(min(uint2((float2(p) + 0.5) * float2(mw, mh) / float2(grid)), uint2(mw, mh) - 1), 0)) > 0.9;
-            }
-            if (!hud && og_object_t.Load(int3(p, 0)).w > 1.5) { ++n_held; d_held = d; }
-        }
-        // (a seed: most of the cell held - a character's held parts come in patches; single blades of grass held next to
-        // it, grown from, came out as blobs of held grass)
-        held = 4 * n_held >= 3 * s * s ? 1.0 : 0.0;
-        bool open = false;
-        const int2 half_last = max(int2(grid) / 2, int2(1, 1)) - 1;
-        [loop] for (uint j = 0; j < f * f && !open; ++j)
-            open = og_flow_t.Load(int3(min(int2(id.xy * f + uint2(j % f, j / f)), half_last), 0)).z < 0.5;
-        og_half_u[id.xy] = float2(held > 0 ? 1.0 : open ? 0.0 : -1.0, held > 0 ? d_held : d_near);
-        if (held > 0 && f == 1) { uint ignored; InterlockedAdd(og_n, 1, ignored); }
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if (gi == 0 && og_n) { uint ignored; og_count_u.InterlockedAdd(0, og_n, ignored); }
-}
-[numthreads(1, 1, 1)] void cs_grow_clear(uint3 id : SV_DispatchThreadID) { og_count_u.Store(0, 0); }
-// (floor: the depth value grows down the screen, evenly - as floor_at, on the half grid)
-bool grow_floor(int2 p) {
-    const int k = max(1, int(round(float(out_size.y) / 190.0)));
-    const int2 hi = int2(out_size) - 1;
-    const float a = og_half_t.Load(int3(clamp(p - int2(0, k), int2(0, 0), hi), 0)).y;
-    const float c = og_half_t.Load(int3(p, 0)).y;
-    const float b = og_half_t.Load(int3(clamp(p + int2(0, k), int2(0, 0), hi), 0)).y;
-    const float slope = (b - a) / float(2 * k) * float(out_size.y);
-    return (flags & 16) && slope > 0 && slope > 0.6 * max(c, 1e-6) && abs(b - 2 * c + a) < 0.25 * abs(b - a);
-}
-[numthreads(8, 8, 1)] void cs_grow(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= out_size)) return;
-    float2 v = og_half_t.Load(int3(id.xy, 0));
-    if (abs(v.x) < 0.5) {
-        const float w = view_w(v.y);
-        if (w > 0 && !grow_floor(int2(id.xy))) {
-            [unroll] for (int k = 0; k < 8; ++k) {
-                const int2 q = clamp(int2(id.xy) + kHoldDirs[k], int2(0, 0), int2(out_size) - 1);
-                const float2 n = og_half_t.Load(int3(q, 0));
-                if (n.x > 0.5 && abs(view_w(n.y) - w) <= 0.15 * w) v.x = 1;
-            }
-        }
-    }
-    og_half_u[id.xy] = v;
-}
-// Back into the analysis: a pixel of a grown cell at its distance (within 15%), where the motion is not trusted.
-RWTexture2D<float4> og_object_u : register(u0);
-[numthreads(8, 8, 1)] void cs_grow_final(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= grid)) return;
-    float4 o = og_object_u[id.xy];
-    if (o.w > 1.5) return;
-    const int2 h = min(int2(id.xy) / int(2 * max(groups_x, 1u)), int2(out_size) - 1);
-    const float2 v = og_half_t.Load(int3(h, 0));
-    if (v.x < 0.5 || og_flow_t.Load(int3(min(int2(id.xy) / 2, max(int2(grid) / 2, int2(1, 1)) - 1), 0)).z >= 0.5) return;
-    const float w = view_w(og_depth_t.Load(int3(id.xy, 0))), wc = view_w(v.y);
-    if (w > 0 && wc > 0 && abs(w - wc) <= 0.15 * wc) { o.w = 2.0; og_object_u[id.xy] = o; }
-}
-RWTexture2D<float4> oj_object_u : register(u0);
-[numthreads(8, 8, 1)] void cs_obj_join_final(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= grid)) return;
-    float4 o = oj_object_u[id.xy];
-    if (o.w < 1.5 && oj_kind_t.Load(int3(id.xy, 0)) > 1.5) { o.w = 2.0; oj_object_u[id.xy] = o; }
-}
-
 // The viewmodel mask as the character source (Renderer::viewmodel_character, after cs_analyze - before anything reads the
 // analysis): each rendered pixel whose depth lies in the first-person depth range, alpha .. threshold (SlotMeta::fp_depth), is
 // attached (w 2) - the weapon and hands by their exact depth slice, not as the motion makes them out; one the analysis found
@@ -1611,27 +1364,36 @@ bool hh_matches() {
     hh_counts_u.Store(40, hh_counts_u.Load(36));
     hh_counts_u.Store(36, proof >= 30 && hh_counts_u.Load(24) * 20.0 >= area * 19.0 ? 1 : 0);
 }
-void hh_add(uint2 p) {
+// (summed per 8 x 8 group first: with a count of the whole screen's buffer per pixel, Anomaly's alpha marking every pixel, the pass took
+// 3.8 ms at 3440x1440 on captured frames, E111)
+groupshared uint hh_sum[6];
+void hh_add(uint2 p, uint i) {
+    static const uint kAt[6] = {8, 12, 16, 20, 24, 32};
     uint ignored;
-    const bool marked = hh_marked(p);
-    if (marked) {
-        hh_counts_u.InterlockedAdd(16, 1, ignored);
-        if (hh_frame(p).a > 0.5) hh_counts_u.InterlockedAdd(24, 1, ignored);
+    if (i < 6) hh_sum[i] = 0;
+    GroupMemoryBarrierWithGroupSync();
+    if (all(p < out_size)) {
+        const bool marked = hh_marked(p);
+        if (marked) {
+            InterlockedAdd(hh_sum[2], 1);
+            if (hh_frame(p).a > 0.5) InterlockedAdd(hh_sum[4], 1);
+        }
+        if (hh_differs(p)) {
+            InterlockedAdd(hh_sum[0], 1);
+            if (hh_sharpened(p)) InterlockedAdd(hh_sum[1], 1);
+            else if (marked) InterlockedAdd(hh_sum[3], 1);
+            else InterlockedAdd(hh_sum[5], 1);
+        }
     }
-    if (!hh_differs(p)) return;
-    hh_counts_u.InterlockedAdd(8, 1, ignored);
-    if (hh_sharpened(p)) hh_counts_u.InterlockedAdd(12, 1, ignored);
-    else hh_counts_u.InterlockedAdd(marked ? 20 : 32, 1, ignored);
+    GroupMemoryBarrierWithGroupSync();
+    if (i < 6 && hh_sum[i] > 0) hh_counts_u.InterlockedAdd(kAt[i], hh_sum[i], ignored);
 }
-[numthreads(8, 8, 1)] void cs_hudless_count(uint3 id : SV_DispatchThreadID) {
-    if (all(id.xy < out_size)) hh_add(id.xy);
-}
+[numthreads(8, 8, 1)] void cs_hudless_count(uint3 id : SV_DispatchThreadID, uint i : SV_GroupIndex) { hh_add(id.xy, i); }
 // The same at ingestion, where the frame is read in the game's shared texture (E072): the presenter's copy of it is made on the way.
 RWTexture2D<float4> ht_frame_u : register(u0);
-[numthreads(8, 8, 1)] void cs_hudless_take(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= out_size)) return;
-    ht_frame_u[id.xy] = hh_frame(id.xy);
-    hh_add(id.xy);
+[numthreads(8, 8, 1)] void cs_hudless_take(uint3 id : SV_DispatchThreadID, uint i : SV_GroupIndex) {
+    if (all(id.xy < out_size)) ht_frame_u[id.xy] = hh_frame(id.xy);
+    hh_add(id.xy, i);
 }
 [numthreads(8, 8, 1)] void cs_hudless_score(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= out_size)) return;
@@ -1656,6 +1418,22 @@ RWTexture2D<float4> ht_frame_u : register(u0);
 // over the whole screen and a copy before).
 RWTexture2D<float4> hu_ui_u : register(u0);
 RWTexture2D<float4> hu_hudless_u : register(u1);
+// (flag 32, E107: a game adapter saw every HUD draw blended with its opacity kept in the picture's alpha - over an alpha of B a layer of opacity
+// a leaves A = a^2 + B (1 - a), so a is one of two, and the least one the colours allow is it. Anomaly's scope body: 39-44% see-through by
+// the least that explains the colours, the scenery sliding about in it; 0.5-1% by this. b: that least, with a step of rounding allowed for.
+// (B is 1 in Anomaly, 0 in GAMMA. A low root of nothing: the HUD did draw here, so it is the other.) -1: neither fits, layers
+// over each other)
+float hu_opacity(float A, float B, float b) {
+    const float under = B * B - 4.0 * (B - A);
+    if (under < -4.0 / 255.0) return -1.0;
+    // (the low one fits if any alpha that rounds to A makes it: 261 pixels of a capture's 2.2 million off by over 0.15 without, 3 with)
+    const float r = sqrt(max(under, 0.0)), low = 0.5 * (B - r), high = 0.5 * (B + r);
+    return 0.5 * (B - sqrt(max(under - 2.0 / 255.0, 0.0))) >= b && low > 0.002 ? low : high >= b ? high : -1.0;
+}
+float hu_least(float3 d, float3 f, float3 h) {
+    const float3 need = d < 0 ? -d / max(h, 1e-4) : d / max(max(f, 1.0) - h, 1e-4);
+    return saturate(max(need.r, max(need.g, need.b)));
+}
 [numthreads(8, 8, 1)] void cs_hudless_split(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= out_size)) return;
     hh_reading = true;
@@ -1673,17 +1451,29 @@ RWTexture2D<float4> hu_hudless_u : register(u1);
     // every pixel at 0.25 or more the same, 211 pixels over 0.05 dropped)
     const float3 tol = (flags & 8) ? max(threshold, h * float3(1.0 / 64.0, 1.0 / 64.0, 1.0 / 32.0) + 0.5 / 1023.0) : threshold;
     float a = 0;
-    if (matches && any(abs(d) > tol) && !(hh_sharpens() && hh_sharpened(id.xy) && !(hh_trusted() && hh_marked(id.xy)))) {
-        const float3 top = max(f, 1.0);
-        const float3 need = d < 0 ? -d / max(h, 1e-4) : d / max(top - h, 1e-4);
-        a = saturate(max(need.r, max(need.g, need.b)));
+    // (the copy is of the same picture: a single step of difference is the HUD's. A dark rim over dark scenery differs by no more, E108)
+    const bool kept = (flags & 32) != 0;
+    if (kept) {
+        if (any(abs(d) > 0.5 / 255.0) || abs(frame.a - hudless.a) > 0.5 / 255.0) {
+            // (in the dark a step of rounding is much of the colour: blue going from 1 to 0 was taken for solid. And of two opacities that fit
+            // now, the one of the frame before that explains this one too: 36-88% fewer pixels jump between the two on Anomaly's scope, E109)
+            const float least = hu_least(sign(d) * max(abs(d) - 1.0 / 255.0, 0.0), f, h), told = hu_opacity(frame.a, hudless.a, least);
+            a = told >= 0 ? max(least, told) : hu_least(d, f, h);
+            if ((flags & 1) && hh_count(40) == 0) {
+                const float4 before = hu_ui_u[id.xy];
+                if (told < 0) a = max(a, before.a - 0.02);
+                else if (before.a > a && all(abs(f - before.rgb - h * (1.0 - before.a)) <= 1.5 / 255.0)) a = before.a;
+            }
+        }
+    } else if (matches && any(abs(d) > tol) && !(hh_sharpens() && hh_sharpened(id.xy) && !(hh_trusted() && hh_marked(id.xy)))) {
+        a = hu_least(d, f, h);
         if ((flags & 1) && hh_count(40) == 0) {  // (not a menu's, just closed)
             a = max(a, hu_ui_u[id.xy].a - 0.02);
         }
     }
     hu_ui_u[id.xy] = a > 0 ? float4(max(f - h * (1.0 - a), 0.0), a) : float4(0, 0, 0, 0);
     // (a game that sharpens: where there is no HUD the frame itself, so the sharpened picture is what turns)
-    hu_hudless_u[id.xy] = matches && !(hh_sharpens() && a <= 0) ? hudless : frame;
+    hu_hudless_u[id.xy] = matches && !(!kept && hh_sharpens() && a <= 0) ? hudless : frame;
 }
 // The scenery under a HUD layer that has its colour (the add-on's layers; not a coverage alone): the frame with the layer
 // taken back out - frame = scene (1 - a) + rgb solved for the scene - the picture the warp moves (as a game's own HUD-less
@@ -2753,7 +2543,7 @@ RWTexture2D<float2> cf_motion_u : register(u0);
     const float4 prev = mul(float4(uv.x * 2 - 1, 1 - uv.y * 2, cf_depth_t.Load(int3(id.xy, 0)), 1), clip_to_prev);
     if (prev.w <= 0) return;
     const float2 cam = (float2(prev.x / prev.w * 0.5 + 0.5, 0.5 - prev.y / prev.w * 0.5) - uv) / mv_scale;
-    // (flag 1, development - set_camera_scenery: no game vectors, the motion here is XPAR's own estimate, filled. It stays where it
+    // (flag 1: no game vectors, the motion here is XPAR's own estimate, filled. It stays where it
     // differs from the camera's by more than its own resolution - one pixel of its grid, two of the render grid: that pixel
     // moves on its own. Elsewhere the camera's, exact at the render grid)
     if (flags & 1) {

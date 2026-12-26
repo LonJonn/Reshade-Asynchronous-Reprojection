@@ -34,14 +34,13 @@ void end() {
 
 std::uint32_t take(MatrixCandidate* out, std::uint32_t capacity, Shared* shared, bool searched,
                    std::uint32_t (*search_take)(MatrixCandidate*, std::uint32_t, void*), void* ctx) {
-    const bool switched_off = shared && dev_off(shared->settings, kDevDirectCamera);
     const long verdict = shared ? shared->direct.verdict : kDirectChecking;
     Source::Take t;
     std::uint32_t reason_before;
     bool paused_before;
     {
         std::lock_guard lock(g_mutex);
-        t = g_source.take(out, capacity, g_allowed.load(std::memory_order_acquire) && !switched_off, verdict, searched);
+        t = g_source.take(out, capacity, g_allowed.load(std::memory_order_acquire), verdict, searched);
         reason_before = g_reason;
         g_reason = t.reason;
         paused_before = g_paused.load(std::memory_order_relaxed);

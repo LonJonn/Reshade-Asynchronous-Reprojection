@@ -3,10 +3,23 @@
 // replays of recorded sessions run it as it is.
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <iterator>
 #include <vector>
 
 namespace fw::presenter {
+
+// How long the game's frames have waited to be taken in (ticks): one is due after a whole refresh, whether or not it fits before the next.
+// Counted from the first frame not taken in, not from the newest: a game faster than the display has a new one every refresh, none of them
+// ever a refresh old - Anomaly's pause menu at 240 fps was shown at 1-8 a second (E114).
+struct FrameWait {
+    std::int64_t since = 0;  // (0: none waiting)
+    bool overdue(std::int64_t now, double period) {
+        if (!since) since = now;
+        return double(now - since) > period;
+    }
+    void taken() { since = 0; }
+};
 
 // Per warped frame, the time from the planned wake-up to its GPU work finished (ready, a window of them), and the refreshes from its target
 // refresh to the screen: the usual count (the most common of a window) or more (late: missed its refresh).

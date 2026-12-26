@@ -37,7 +37,7 @@ namespace gi = fw::gameinput;
 namespace {
 
 xc::EngineReads g_engine;  // (an adapter's evidence: its engine's reads, no hook on them)
-const xc::Evidence g_evidence{"a test engine", "", &g_engine};
+const xc::Evidence g_evidence{"a test engine", &g_engine};
 
 LONG64 qpc() { LARGE_INTEGER q; QueryPerformanceCounter(&q); return q.QuadPart; }
 
@@ -156,7 +156,7 @@ struct Game {
     xc::CaptureJudge judge;
     Game() {
         p.freq = kFreq; p.qpc = 100 * kFreq;
-        p.enabled = p.hooked = p.foreground = p.registration = true;
+        p.hooked = p.foreground = p.registration = true;
     }
     // One pass: the engine read `reads` times (the last just now) and received `counts`; the game's raw mouse moved `raw`.
     xc::CaptureJudge::Result pass(std::int64_t reads = 6, std::int64_t counts = 0, std::int64_t raw = 0) {
@@ -171,13 +171,10 @@ struct Game {
 
 void capture_judge_tests() {
     using R = xc::CaptureJudge::Result;
-    {   // switched off, no hook: never claimed
+    {   // no hook: never claimed
         Game g;
-        g.p.enabled = false;
+        g.p.hooked = false;
         R r = g.pass(6, 40, 40);
-        EXPECT(r.capture == gi::kCaptureOff && r.why == gi::kWhyOff, "switched off: %ld/%ld", r.capture, r.why);
-        g.p.enabled = true; g.p.hooked = false;
-        r = g.pass(6, 40, 40);
         EXPECT(r.capture == gi::kCaptureNot && r.why == gi::kWhyNoHook, "no hook on the engine's reads: %ld/%ld", r.capture, r.why);
     }
     {   // the window, its registration, the engine's reads: each one missing is a reason

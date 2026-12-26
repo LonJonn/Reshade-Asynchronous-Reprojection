@@ -239,15 +239,11 @@ using Events = EventList<FW_ON(bind_render_targets_and_depth_stencil, kMotionPro
     FW_ON(draw, kMotionProbeEvents, on_search_draw), FW_ON(draw_indexed, kMotionProbeEvents, on_search_draw_indexed),
     FW_ON(clear_render_target_view, kMotionProbeEvents, on_search_clear)>;
 void init() {
-    char value[8] = {};
-    size_t size = sizeof(value);
-    // (on by default since 2.2; MotionSearch=0 turns it off)
-    g_search = !(reshade::get_config_value(nullptr, "FrameWarp", "MotionSearch", value, &size) && value[0] == '0');
+    g_search = true;
     char target[32] = {};
-    size = sizeof(target);
-    if (g_search && reshade::get_config_value(nullptr, "FrameWarp", "MotionTarget", target, &size) && std::sscanf(target, "%u:%u", &g_saved_format, &g_saved_width) != 2)
+    size_t size = sizeof(target);
+    if (reshade::get_config_value(nullptr, "FrameWarp", "MotionTarget", target, &size) && std::sscanf(target, "%u:%u", &g_saved_format, &g_saved_width) != 2)
         g_saved_format = g_saved_width = 0;
-    if (!g_search) return;
     Events::add();
 }
 void shutdown() {

@@ -60,13 +60,13 @@ bool LoopState::wait_for_refresh(const Settings& settings, bool generation_aside
             }
             if (t >= tick) break;
             const int newest = can_take_in ? find_newest() : -1;
-            if (newest >= 0 && sh.slots[newest].frame_id != waiting_frame) { waiting_frame = sh.slots[newest].frame_id; waiting_since = t; }
-            // ...unless it has already waited a whole refresh (taking in would never fit otherwise).
-            const bool overdue = newest >= 0 && t - waiting_since > static_cast<std::int64_t>(vblank.period);
+            // ...unless frames have already waited a whole refresh (taking in would never fit otherwise).
+            const bool overdue = newest >= 0 && frame_wait.overdue(t, vblank.period);
             if (newest >= 0 && (t + budget < tick || overdue)) {
                 renderer.begin_intake();
                 const double t0 = now_seconds();
                 const bool taken = take_in_start(newest, settings);
+                if (taken) frame_wait.taken();
                 if (taken && intake.sampled) {  // the rest once the samples are back (above)
                     renderer.submit_work();
                     intake_fence = renderer.intake_submitted();

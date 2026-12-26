@@ -154,15 +154,10 @@ void do_install() {
     if (g_result) g_result = g_table_count.load() == 0 ? "no DirectInput mouse device could be made" : "buffered mouse hook failed";
 }
 
-// E030: what the judge of who holds the mouse (toolkit/mouse_capture.hpp) takes from here: the switch, this hook on the engine's reads, and
+// E030: what the judge of who holds the mouse (toolkit/mouse_capture.hpp) takes from here: this hook on the engine's reads, and
 // the log.
-bool capture_enabled() {
-    char value[8] = {};
-    size_t size = sizeof(value);
-    return !(reshade::get_config_value(nullptr, "FrameWarp", "XRayInputCapture", value, &size) && value[0] == '0');
-}
 void capture_log(bool warning, const char* text) { diag_log(warning ? reshade::log::level::warning : reshade::log::level::info, text); }
-const mouse_capture::Evidence g_evidence{"X-Ray", "XRayInputCapture", &g_engine, &capture_enabled, &install, &capture_log};
+const mouse_capture::Evidence g_evidence{"X-Ray", &g_engine, &install, &capture_log};
 
 }  // namespace
 

@@ -2,8 +2,8 @@
 // The predicted camera, in the game (Settings::predict_camera; shared/input_feed.hpp, PredictFeed). Generic: a game adapter that
 // can observe the game's mouse reads (kCapInputFeed - adapters/xray_input.cpp for X-Ray's DirectInput) and turn only the rendered
 // camera (kCapViewTurn - adapters/xray_view.cpp) asks view_target, once per rendered image, for the turn: the counts the game has
-// not read yet plus a forecast to the time the image is shown. The game's own input is never changed (the legacy mouse input that
-// did, and the running balance it repaid, were retired in E020). Everything else - the speed, the horizon, whether to forecast -
+// not read yet plus a forecast to the time the image is shown. The game's own input is never changed.
+// Everything else - the speed, the horizon, whether to forecast -
 // is here and in Shared::feed, and the turn travels with the image (CameraUpdate) so the presenter knows the camera it was
 // rendered from.
 #include "shared/protocol.hpp"

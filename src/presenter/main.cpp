@@ -87,7 +87,7 @@ void open_recordings() {
             "run_id,requested,active,reason,read_qpc,render_qpc,report_qpc,unread_x,unread_y,forecast_x,forecast_y,turn_yaw,turn_pitch,report_times,overscan_shown,aim_qpc,frame_time,told_yaw,told_pitch");
         g_app.csv_outputs = open_csv(L"outputs.csv",
             "qpc,source_frame,warped,yaw,pitch,horizon_ms,gpu_ms,mark,t_submit,t_gpu_start,t_gpu_end,last_present,present_count,present_refresh,"
-            "sync_refresh,sync_qpc,stats_hr,t_wake,cam_x,cam_y,cam_z,cam_fx,cam_fy,cam_fz,orbit_used,orbit_learned,orbit_consistent,orbit_side,orbit_lift,vm,fed_yaw,fed_pitch,pred_h,run_id,shown_frame,requested,active,reason,turn_yaw,turn_pitch,auto_mode,engine,overscan_on");
+            "sync_refresh,sync_qpc,stats_hr,t_wake,cam_x,cam_y,cam_z,cam_fx,cam_fy,cam_fz,orbit_consistent,vm,fed_yaw,fed_pitch,pred_h,run_id,shown_frame,requested,active,reason,turn_yaw,turn_pitch,auto_mode,engine,overscan_on");
     }
     g_recording.store(true, std::memory_order_release);
 }
@@ -203,32 +203,6 @@ void set_status(const char* format, ...) {
     va_end(args);
 }
 
-
-// Feature test (development - Settings::dev_features_off, set by fw_bench): each
-// category of work switched off over the settings by what it does in the picture, so that a game shows what each costs and
-// what it gives. Each change first writes the GPU lines of the time before it (main loop, g_feature_flush), then the new state.
-std::uint32_t g_features_off = 0;  // (the categories off as last applied)
-std::uint32_t g_features_before = 0;
-bool g_feature_flush = false;      // (a change: the GPU lines now, for the time before it)
-std::string feature_names(std::uint32_t off) {
-    static const std::pair<std::uint32_t, const char*> names[] = {
-        {kDevCarried, "weapon/character carried"}, {kDevHud, "HUD kept still"}};
-    std::string out;
-    for (const auto& [bit, name] : names)
-        if (off & bit) { out += out.empty() ? "off: " : ", "; out += name; }
-    return out.empty() ? "everything on, as shipped" : out;
-}
-void apply_feature_test(Settings& s, Renderer& renderer) {
-    const std::uint32_t off = s.dev_features_off & (kDevCarried | kDevHud);
-    if (off & kDevCarried) { s.keep_attached = 0; s.follow_share = 0; s.hold_characters = 0; s.hold_reticles = 0; }
-    if (off & kDevHud) { s.no_warp_mask = 0; s.use_ui_tags = 0; s.game_hud_layers = 0; s.hud_learn = 0; }
-    if (off == g_features_off) return;
-    const std::uint32_t now_off = off & ~g_features_off;
-    if (now_off & kDevCarried) renderer.release_reticle_layers();  // (made again once they are used again)
-    g_features_before = g_features_off;
-    g_features_off = off;
-    g_feature_flush = true;
-}
 
 CameraBasis to_basis(const Camera& c) {
     auto v = [](const float* f) { return Vec3{f[0], f[1], f[2]}; };
@@ -387,6 +361,19 @@ void LoopState::exit_if_device_lost() {
     ExitProcess(0);
 }
 
+void LoopState::start_effects() {
+    fx_serial = sh.reshade_preset_serial;
+    if (fx.load(g_app.base_dir.wstring()) && renderer.set_output_effects(&fx)) {
+        fx_state = 2;
+        logf("ReShade effects on the picture: the game's ReShade started on the presenter's swap chain (drawn while the game has effects on)");
+    } else {
+        fx_state = 1;
+        logf("ReShade effects on the picture: not available - %s", fx.note().c_str());
+    }
+    std::snprintf(sh.presenter.reshade_note, sizeof(sh.presenter.reshade_note), "%s", fx.note().c_str());
+    sh.presenter.reshade_state = fx_state;
+}
+
 void LoopState::run() {
     const std::uint32_t w = sh.backbuffer_width, h = sh.backbuffer_height;
     Renderer::set_shader_cache((g_app.data_dir / L"shadercache").wstring());
@@ -396,53 +383,23 @@ void LoopState::run() {
         g_app.running = false; PostMessageW(g_app.overlay, WM_CLOSE, 0, 0); return;
     }
     logf("renderer ready %ux%u, queue priority %s; %s", w, h, renderer.queue_priority(), renderer.shader_report().c_str());
-    // The game's ReShade effects on the picture (Settings::reshade_on_output, output_effects.hpp) - as the setting is at the start; not
-    // inside the game (its own ReShade is there).
-    fx_serial = sh.reshade_preset_serial;
-    if (sh.settings.reshade_on_output) {
-        if (fx.load(g_app.base_dir.wstring()) && renderer.set_output_effects(&fx)) {
-            fx_state = 2;
-            logf("ReShade effects on the picture: the game's ReShade started on the presenter's swap chain (drawn while the game has effects on)");
-        } else {
-            fx_state = 1;
-            logf("ReShade effects on the picture: not available - %s", fx.note().c_str());
-        }
-        std::snprintf(sh.presenter.reshade_note, sizeof(sh.presenter.reshade_note), "%s", fx.note().c_str());
-    }
+    // The game's ReShade effects on the picture (Settings::reshade_on_output, output_effects.hpp) - as the setting is at the start, and
+    // started once the game has an effect on (start_effects): it held up the refreshes for 85-99 ms, for nothing in a game without any, E111.
+    fx_allowed = sh.settings.reshade_on_output != 0;
     sh.presenter.reshade_state = fx_state;
     {
         const auto env_on = [](const wchar_t* name) { wchar_t v[4]{}; return GetEnvironmentVariableW(name, v, 4) && v[0] == L'1'; };
-        {   // (on by default since 2026-11-29: UiTagHdr=0 lays an 8-bit UI layer on an HDR picture as stored, as before)
-            wchar_t v[4]{};
-            if (GetEnvironmentVariableW(L"FW_UI_TAG_HDR", v, 4) && v[0] == L'0') {
-                renderer.set_ui_tag_hdr_skip(false);
-                logf("an 8-bit UI layer from the game's tags on an HDR picture: laid as stored, as before (development: UiTagHdr=0)");
-            }
-        }
-        {   // (CameraScenery, on unless =0 - FW_CAMERA_SCENERY)
-            wchar_t v[4]{};
-            const bool off = GetEnvironmentVariableW(L"FW_CAMERA_SCENERY", v, 4) && v[0] == L'0';
-            renderer.set_camera_scenery(!off);
-            if (off) logf("with XPAR's own motion estimate, the scenery's motion not from the camera found (development: CameraScenery=0)");
-        }
         if (env_on(L"FW_TESTBENCH")) { g_bench.on = true; logf("test bench on: every refresh handed to the XPAR test game's scorer (development: TestBench)"); }
     }
     vram.init(sh.adapter);
     vram.poll(now_seconds(), "start");
     memory_guard.log = logf;
-    {   // (VramRetryOnToggle, on by default: reprojection off and on again retries at once; =0 off)
-        wchar_t v[4]{};
-        memory_guard.retry_on_toggle = !(GetEnvironmentVariableW(L"FW_VRAM_RETRY", v, 4) && v[0] == L'0');
-        if (!memory_guard.retry_on_toggle) logf("video memory guard: reprojection off and on again does not retry - the guard's own timer only (development: VramRetryOnToggle=0)");
-    }
     guard_was_enabled = sh.settings.enabled != 0;
     session.initialize(renderer);
 
     last_reset = sh.settings.reset_calibration;
     stat_start = last_profile_save = now_seconds();
     InterlockedExchange(&g_app.shared->direct.verdict, kDirectChecking);  // (a presenter starting again proves it again)
-    // (on by default since 2.2: off only when CameraUse=0 passes "0")
-    camera_use = [] { wchar_t v[4] = {}; return !(GetEnvironmentVariableW(L"FW_CAMERA_USE", v, 4) && v[0] == L'0'); }();
     log_since = now_seconds();
 
     while (g_app.running) {
@@ -457,8 +414,8 @@ void LoopState::run() {
         if (!g_app.running) break;
         Settings settings = sh.settings;
         // (the memory guard: what it let go of stays off - see MemoryGuard)
-        // (reprojection turned back on while the guard holds something back: a retry - everything back, checked again at once;
-        // MemoryGuard::retry - VramRetryOnToggle=0 turns it off)
+        // (reprojection turned back on while the guard holds something back: a retry - everything back, checked again at once:
+        // MemoryGuard::retry)
         if (settings.enabled && !guard_was_enabled) session.latewarp_state.retry_now(now_seconds());
         if (settings.enabled && !guard_was_enabled && memory_guard.retry(now_seconds()))
             vram.poll(now_seconds(), "a retry");
@@ -472,9 +429,6 @@ void LoopState::run() {
             if (memory_guard.level >= 1) renderer.release_reticle_layers();
         }
         if (memory_guard.level >= 1) settings.hold_reticles = 0;
-        // (development, fw_bench - Settings::dev_features_off: categories switched off over the settings, by
-        // what they do in the picture; logged with the GPU time of the time before each change - see apply_feature_test)
-        apply_feature_test(settings, renderer);
         {
             PredictFeed& fd = sh.feed;
             const double t = now_seconds();
@@ -513,8 +467,7 @@ void LoopState::run() {
         sh.presenter.memory_guard = memory_guard.status();
         apply_gpu_priority(settings.gpu_priority);
         // The game's frame generation is on: step aside, its own picture shows.
-        auto generation_aside = [&]() { return frame_generation; };
-        const bool paced = wait_for_refresh(settings, generation_aside(), latewarp_aside);
+        const bool paced = wait_for_refresh(settings, frame_generation, latewarp_aside);
         if (!renderer.session_open(sh.session)) {
             held.clear(); source = {}; source_frame = 0; intake.slot = -1;
             if (!renderer.open_session(sh.producer_pid, sh.session, error)) {
@@ -559,14 +512,7 @@ void LoopState::run() {
         if (qpc_now() - fg_window_start >= g_qpc_frequency / 2) {
             const LONG presents = sh.presents_total, frames = sh.frames_total, calls = sh.generation_calls;
             const LONG dp = presents - fg_presents, df = frames - fg_frames, dc = calls - fg_calls;
-            const double window_s = double(qpc_now() - fg_window_start) / double(g_qpc_frequency);
             fg_presents = presents; fg_frames = frames; fg_calls = calls; fg_window_start = qpc_now();
-            {
-                const double per_frame = now_seconds() - fg_per_frame_t < 1.0 ? double(fg_per_frame) : 0.0;
-                const double images = std::max(double(std::max<LONG>(dp - df, 0)), per_frame * double(std::max<LONG>(df, 0)));
-                fg_gen_known = images > 0 && window_s > 0;
-                fg_gen_per_s = fg_gen_known ? images / window_s : 0.0;
-            }
             if (df >= 5) {  // the game is rendering (menus and loading screens present without it)
                 const double ratio = double(dp) / double(df), called = double(dc) / double(df);
                 if (ratio >= 1.6 || called >= 0.5) fg_votes = std::min(fg_votes + 1, 2);
@@ -581,7 +527,7 @@ void LoopState::run() {
                 }
             }
         }
-        const bool aside = generation_aside();
+        const bool aside = frame_generation;
         // (E089: the overlay comes back with the first new frame, not with the picture from before the menu, loading screen or other window)
         if (g_app.overlay_hid.exchange(false)) source.valid = false;
         // (no message while reprojection is off - the add-on takes frame generation's images only while it is
@@ -589,9 +535,10 @@ void LoopState::run() {
         if (settings.enabled && !was_enabled) enabled_since = now_seconds();
         was_enabled = settings.enabled != 0;
         const bool settling = !settings.enabled || now_seconds() - enabled_since < 2.0;
-        sh.presenter.frame_generation = aside ? (settling ? 0u : 1u) : frame_generation ? 2u : 0u;
+        sh.presenter.frame_generation = aside && !settling ? 1u : 0u;
         // The game's ReShade effects on the picture (output_effects.hpp): drawn while the game has any on, its ReShade menu is closed (the
         // game draws them then) and this picture is the one on screen - the add-on switches the game's own off while they are drawn.
+        if (fx_allowed && !fx_state && settings.reshade_on_output && sh.reshade_fx_active) start_effects();
         if (fx_state >= 2) {
             fx.want(settings.reshade_on_output && sh.reshade_fx_active && !sh.overlay_open && g_app.visible && g_app.has_frames && !aside && !memory_aside && !latewarp_aside);
             if (sh.reshade_preset_serial != fx_serial) { fx_serial = sh.reshade_preset_serial; fx.reload_preset(); }
@@ -612,12 +559,8 @@ void LoopState::run() {
             // (while paused, what keeps it so - every 5 s)
             if (now_seconds() - last_pause_log > 5.0) {
                 last_pause_log = now_seconds();
-                const auto latest = static_cast<std::uint64_t>(sh.latest_ready_frame);
-                int latest_generated = -1;
-                for (const auto& m : sh.slots) if (m.frame_id == latest && m.state != kFree) latest_generated = 0;
-                logf("paused: visible %d, stepped aside %d (video memory %d), reprojection %s, frame generation %d (last generated image %.1f s ago), newest frame %llu "
-                     "with %d generated images, ReShade menu %s", int(g_app.visible), int(aside), int(memory_aside), settings.enabled ? "on" : "off", int(frame_generation),
-                     now_seconds() - fg_per_frame_t, static_cast<unsigned long long>(latest), latest_generated, sh.overlay_open ? "open" : "closed");
+                logf("paused: visible %d, stepped aside %d (video memory %d), reprojection %s, frame generation %d, newest frame %llu, ReShade menu %s", int(g_app.visible), int(aside), int(memory_aside), settings.enabled ? "on" : "off", int(frame_generation),
+                     static_cast<unsigned long long>(sh.latest_ready_frame), sh.overlay_open ? "open" : "closed");
             }
             source_frame = sh.latest_ready_frame;
             pacing_paused = true;
@@ -671,10 +614,6 @@ void LoopState::run() {
             const float game_fps = sh.presenter.source_fps;
             renderer.set_latency_rows(settings.latency_counter != 0, game_fps >= 1.0f, game_fps >= 1.0f ? 1000.0f / game_fps : 0.0f,
                                       latency_rows.known, latency_rows.xpar);
-            // ("WITH FG:" under GAME, only while the game's frame generation runs - detected, or its images coming with the
-            // frames: the game's frames a second plus the images its frame generation makes - user 2026-11-18)
-            const bool gen_on = frame_generation || now_seconds() - fg_per_frame_t < 1.0;
-            renderer.set_generated_row(gen_on, gen_on && fg_gen_known, game_fps + float(fg_gen_per_s));
         }
         const bool as_is = !warped && !settings.overlay_debug && !settings.show_mask && has_frames && !g_rec.busy &&
                            !renderer.fps_counter_dirty();

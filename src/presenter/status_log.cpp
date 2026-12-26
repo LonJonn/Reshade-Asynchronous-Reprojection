@@ -45,18 +45,17 @@ void LoopState::write_output_csv(const Settings& settings, bool same_picture, bo
     if (rec(g_app.csv_outputs)) {
         const auto tm = renderer.last_timing();
         const auto pstats = renderer.present_stats();
-        // (the displayed camera too: position and forward, in the game's world; and the orbit pivot - the distance the turn
-        // is predicted around, the one measured, the one the recent turns agree on - see PoseModel::orbit)
+        // (the displayed camera too: position and forward, in the game's world; and the distance of the pivot the
+        // recent turns agree on - see PoseModel::orbit_pivot)
         const auto& dc = applied.camera;
         // (vm: this refresh's warp drew with the viewmodel mask)
         const int vm = warped && hybrid_vm_used ? 1 : 0;
         const char* engine_label = presenter_engine_label(warped, hybrid_decision);
-        wr(g_app.csv_outputs, "%lld,%llu,%d,%.6f,%.6f,%.4f,%.3f,%d,%lld,%lld,%lld,%u,%u,%u,%u,%lld,%ld,%lld,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.4f,%.4f,%.4f,%.4f,%.4f,%d,0,0,%.2f,%llu,%llu,%s,%s,%ld,%.8f,%.8f,%d,%s,%d\n",
+        wr(g_app.csv_outputs, "%lld,%llu,%d,%.6f,%.6f,%.4f,%.3f,%d,%lld,%lld,%lld,%u,%u,%u,%u,%lld,%ld,%lld,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.4f,%d,0,0,%.2f,%llu,%llu,%s,%s,%ld,%.8f,%.8f,%d,%s,%d\n",
                      qpc_now(), static_cast<unsigned long long>(source_frame), same_picture ? 2 : int(warped), applied.yaw, applied.pitch,
                      applied.horizon * 1000.0, renderer.last_gpu_ms(), mark, tm.submit, tm.gpu_start, tm.gpu_end, pstats.last_present_count,
                      pstats.present_count, pstats.present_refresh, pstats.sync_refresh, pstats.sync_qpc, static_cast<long>(pstats.hr), wake_qpc,
-                     dc.pos.x, dc.pos.y, dc.pos.z, dc.fwd.x, dc.fwd.y, dc.fwd.z, g_app.model.orbit(), g_app.model.learned_orbit(),
-                     g_app.model.consistent_orbit(), g_app.model.orbit_side(), g_app.model.orbit_lift(), vm,  // (fed_yaw, fed_pitch: 0 - retired)
+                     dc.pos.x, dc.pos.y, dc.pos.z, dc.fwd.x, dc.fwd.y, dc.fwd.z, g_app.model.consistent_orbit(), vm,  // (fed_yaw, fed_pitch: 0 - retired)
                      double(sh.feed.horizon_ms),
                      static_cast<unsigned long long>(sh.session), static_cast<unsigned long long>(shown_frame),
                      camera_mode_name(source_update.requested), camera_mode_name(source_update.active), source_update.reason,
@@ -131,17 +130,10 @@ void LoopState::publish_periodic_status(const Settings& settings, bool warped, c
         st.delay_ms = float(px.delay * 1000.0);
         st.tau_x_ms = float(std::max(0.0, px.tau) * 1000.0); st.tau_y_ms = float(std::max(0.0, py.tau) * 1000.0);  // (kNoSmoothing shown as 0)
         st.latency_ms = float(g_app.model.latency() * 1000.0);
-        st.frame_interval_ms = float(g_app.model.frame_interval() * 1000.0);
         st.effective_prediction_ms = float(g_app.model.effective_prediction() * 1000.0);
         st.mv_scale_x = mv_scale.valid ? float(mv_scale.scale(0, source.depth_rect.w)) : 0.0f;
-        st.moving_fraction = float(mv_scale.moving_fraction);
         // What the presenter costs the GPU (shared with the game), every 10 s.
-        // (the feature test changed: the lines now, for the time before the change - each block of lines one state alone)
-        if (diag() && (now - last_usage_log >= 10.0 || g_feature_flush)) {
-            const std::uint32_t features = g_feature_flush ? g_features_before : g_features_off;
-            if (g_feature_flush)
-                logf("feature test: the lines below are the last %.1f s, with %s", last_usage_log > 0 ? now - last_usage_log : 0.0,
-                     feature_names(features).c_str());
+        if (diag() && now - last_usage_log >= 10.0) {
             const Renderer::GpuUsage u = renderer.take_gpu_usage();
             const double span = last_usage_log > 0 ? now - last_usage_log : 0.0;
             last_usage_log = now;
@@ -163,7 +155,6 @@ void LoopState::publish_periodic_status(const Settings& settings, bool warped, c
                      (u.intake_ms + u.warp_ms) / (span * 10.0), u.intakes / span, u.intakes ? u.intake_ms / u.intakes : 0.0,
                      u.access_ms / n, u.depth_ms / n, u.colour_ms / n, u.rest_ms / n, u.warps / span, u.warps ? u.warp_ms / u.warps : 0.0,
                      u.skipped / span);
-                if (features) logf("feature test: %s", feature_names(features).c_str());
                 // (what the presenter's video memory holds, once a minute)
                 static int memory_reports = 0;
                 if (memory_reports++ % 6 == 0) logf("presenter memory: %s", renderer.memory_report().c_str());
@@ -175,10 +166,6 @@ void LoopState::publish_periodic_status(const Settings& settings, bool warped, c
                         if (end > at) logf("HUD learning: %s%s", at ? "  " : "", learn.substr(at, end - at).c_str());
                         at = end + 3;
                     }
-            }
-            if (g_feature_flush) {
-                logf("feature test: from now %s", feature_names(g_features_off).c_str());
-                g_feature_flush = false;
             }
         }
         {
@@ -249,14 +236,11 @@ void LoopState::publish_periodic_status(const Settings& settings, bool warped, c
                     const auto& hk = sh.hooks;
                     if (sh.settings.frame_cap && hk.cap_reflex) logf("prevent GPU queueing: standing aside, the game's NVIDIA Reflex is on");
                     else if (sh.settings.frame_cap && hk.cap_gpu_bound)
-                        logf("prevent GPU queueing: the GPU is the limit - one frame queued at most (unless QueueLimit=0) | game %.1f fps | GPU done %.1f ms after the game's present, %.1f ms after its frame start | held %.1f ms per frame | queued %.0f%%",
+                        logf("prevent GPU queueing: the GPU is the limit - one frame queued at most | game %.1f fps | GPU done %.1f ms after the game's present, %.1f ms after its frame start | held %.1f ms per frame | queued %.0f%%",
                              hk.cap_game_fps, hk.cap_present_to_done_ms, hk.cap_start_to_done_ms, hk.cap_wait_ms, hk.cap_queued_pct);
-                    else if (hk.cap_active && !hk.cap_fps)
+                    else if (hk.cap_active)
                         logf("prevent GPU queueing: nothing queues | game %.1f fps | GPU done %.1f ms after the game's present, %.1f ms after its frame start",
                              hk.cap_game_fps, hk.cap_present_to_done_ms, hk.cap_start_to_done_ms);
-                    else if (hk.cap_active)
-                        logf("prevent GPU queueing: game held to %.1f fps (now %.1f fps) | GPU done %.1f ms after the game's present, %.1f ms after its frame start | held %.1f ms per frame | queued %.0f%%",
-                             hk.cap_fps, hk.cap_game_fps, hk.cap_present_to_done_ms, hk.cap_start_to_done_ms, hk.cap_wait_ms, hk.cap_queued_pct);
                 }
                 lat_behind.clear(); lat_display.clear(); lat_age.clear(); lat_queued.clear();
                 auto_lead.late_logged = auto_lead.matched_logged = 0;

@@ -1,5 +1,5 @@
 #pragma once
-// E028 (development, opt-in): what the add-on costs on the game's own threads, by category, for fw_bench's configurations.
+// E028 (development, opt-in): what the add-on costs on the game's own threads, by category (the test game reads it).
 //
 // Off unless the game is started with FW_GAME_COST in its environment (1: every window timed; ab: timed and untimed windows
 // alternate, the untimed ones the control for what the timing itself costs). Nothing is saved, no setting or protocol field
@@ -14,8 +14,7 @@
 // the thread actually ran (the rest it was blocked: in a wait, a driver call that blocks, or preempted).
 //
 // Counters live in one slot per thread, written only by that thread with plain atomic stores (no locked instructions, no
-// allocation, no lock); a writer thread reads them every window and writes FrameWarp\logs\game_cost_*.csv. See game_cost.cpp for
-// the files, and Research/evaluation/game_cost_report.py for the analysis against fw_bench's timeline.
+// allocation, no lock); a writer thread reads them every window and writes FrameWarp\logs\game_cost_*.csv. See game_cost.cpp for the files.
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -265,7 +264,7 @@ void mark_finish_present();
 
 // The settings the windows are labelled with (read by the writer thread from the add-on's shared settings).
 struct SettingsView {
-    std::uint32_t valid, enabled, show_original, dev_off, frame_cap, predict_camera, game_hud_layers, hud_learn,
+    std::uint32_t valid, enabled, show_original, frame_cap, predict_camera, game_hud_layers, hud_learn,
         record_diagnostics, overlay_open;
 };
 using SettingsReader = void (*)(SettingsView&);

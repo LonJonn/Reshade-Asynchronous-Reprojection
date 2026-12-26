@@ -33,7 +33,6 @@ struct Pattern { const char* name; const char* bytes; };  // (name: for the log;
 enum Function { kConstructor, kCalcSceneView, kInitOptions, kProjectionData, kRenderUpdates, kSendTransform, kSceneUpdate, kPatternCount };
 struct Description {
     const char* name;          // the game, for the log
-    const char* probe_key;     // the probe's switch in [FrameWarp]
     const wchar_t* files;      // the probe's files begin with it
     const char* player_class;  // the game's ULocalPlayer class: its function table is the one hooked
     Pattern patterns[kPatternCount];  // each Function's first bytes, in that order; the first is player_class's constructor

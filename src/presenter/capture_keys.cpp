@@ -90,7 +90,7 @@ int LoopState::handle_capture_keys(const Settings& settings) {
                 std::fprintf(f, "%s frame %llu time %.6f color_rect %u %u %u %u depth_rect %u %u %u %u mv_scale %.9g %.9g %d depth_inverted %u estimated %u hudless %d generated %d per_frame %d\n",
                              kNames[i], static_cast<unsigned long long>(d.frame), d.time, d.s.color_rect.x, d.s.color_rect.y, d.s.color_rect.w,
                              d.s.color_rect.h, d.s.depth_rect.x, d.s.depth_rect.y, d.s.depth_rect.w, d.s.depth_rect.h, d.mv[0], d.mv[1],
-                             int(d.mv_valid), d.cam.depth_inverted, d.cam.estimated, int(d.s.has_hudless), d.s.generated, d.s.per_frame);
+                             int(d.mv_valid), d.cam.depth_inverted, d.cam.estimated, int(d.s.has_hudless), 0, 0);
                 std::fprintf(f, "%s view_to_clip", kNames[i]);
                 for (float v : d.cam.view_to_clip) std::fprintf(f, " %.9g", v);
                 std::fprintf(f, "\n%s clip_to_prev_clip", kNames[i]);
@@ -119,7 +119,7 @@ int LoopState::handle_capture_keys(const Settings& settings) {
                           "settings follow_share %d share_from_input %d keep_attached %d no_warp_mask %d game_hud_layers %d use_ui_tags %d "
                           "hold_reticles %d measured_orbit %d\n",
                           int(settings.follow_share), int(settings.share_from_input), int(settings.keep_attached), int(settings.no_warp_mask),
-                          int(settings.game_hud_layers), int(settings.use_ui_tags), int(settings.hold_reticles), int(measured_orbit()));
+                          int(settings.game_hud_layers), int(settings.use_ui_tags), int(settings.hold_reticles), 0);
             g_rec.start(renderer, root, header);
             logf("sequence recording started: %ls", g_rec.dir.c_str());
         } else if (g_rec.active) {

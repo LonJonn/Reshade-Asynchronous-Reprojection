@@ -149,15 +149,12 @@ struct Cap {
     std::int64_t reflex_checked = 0;
     std::int64_t reflex_off_since = 0;  // (0: Reflex seen on, or not checked yet)
 
-    FrameCapController ctrl;  // (only with [FrameWarp] QueueTrim=0 or QueueLimit=0: the rate held before E087)
     QueueTrim trim;
     double trim_ms_sum = 0;
-    std::int64_t last_release = 0;
     int frames = 0;
-    double cap_wait_ms_sum = 0;
     double queue_wait_ms_sum = 0;
     int queue_held_window = 0;
-    // One frame queued at most (QueueLimit, on unless [FrameWarp] QueueLimit=0). After a present the game goes on once
+    // One frame queued at most. After a present the game goes on once
     // its frame before has finished on the GPU - the GPU still has this one to work on while the game makes the next, so
     // a GPU-bound game keeps its rate, and no more of its work piles up in the GPU's queue: Metro 2033 Redux kept 30-47 ms
     // queued, and the presenter's work waited behind it or cut ahead of all of it (2026-11-07).
@@ -173,10 +170,9 @@ void release_queue() {
     if (g.waiter) { g.waiter->stop = true; SetEvent(g.waiter->wake); g.waiter.reset(); }
     g.queue12.Reset(); g.context11.Reset();
     g.native = nullptr; g.device = nullptr; g.failed = false;
-    g.ctrl.reset();
     g.trim.reset(); g.trim_ms_sum = 0;
-    g.last_release = 0; g.frames = 0;
-    g.cap_wait_ms_sum = 0; g.queue_wait_ms_sum = 0; g.queue_held_window = 0;
+    g.frames = 0;
+    g.queue_wait_ms_sum = 0; g.queue_held_window = 0;
     g.reflex = false; g.reflex_checked = 0; g.reflex_off_since = 0;
     g.limit_frames = g.limit_held = 0; g.limit_ms = g.limit_after_present_ms = 0;
     std::lock_guard<std::mutex> lock(g.status_mutex);
@@ -239,25 +235,7 @@ double median(std::vector<double>& v) {
     return v[v.size() / 2];
 }
 
-void log_trial(const char* what, double capped_ms, double uncapped_ms, double next_s) {
-    char text[200];
-    const double capped = capped_ms > 0 ? 1000.0 / capped_ms : 0.0, uncapped = uncapped_ms > 0 ? 1000.0 / uncapped_ms : 0.0;
-    if (next_s > 0)
-        std::snprintf(text, sizeof(text), "XPAR frame cap: %s (capped %.1f fps, uncapped %.1f fps) - next try in %.0f s", what, capped, uncapped, next_s);
-    else
-        std::snprintf(text, sizeof(text), "XPAR frame cap: %s (capped %.1f fps, uncapped %.1f fps)", what, capped, uncapped);
-    fw::diag_log(reshade::log::level::info, text);
-}
-
-bool config_on(const char* key) {  // (on unless [FrameWarp] <key>=0)
-    char value[8] = {};
-    size_t size = sizeof(value);
-    return !(reshade::get_config_value(nullptr, "FrameWarp", key, value, &size) && value[0] == '0');
-}
-bool queue_limit() { static const bool on = config_on("QueueLimit"); return on; }
-bool queue_trim() { static const bool on = queue_limit() && config_on("QueueTrim"); return on; }
-
-// Once 60 frames: the window's numbers (frames old enough for their GPU work to be done), then the cap.
+// Once 60 frames: the window's numbers (frames old enough for their GPU work to be done).
 void control(bool capping) {
     const double ms = 1000.0 / qpc_frequency();
     std::vector<double> after_present, after_start, intervals;
@@ -284,31 +262,15 @@ void control(bool capping) {
     const double e = after_start.empty() ? 0.0 : median(after_start);
     const double queued_share = pairs ? double(queued) / pairs : 0.0;
 
-    FrameCapWindow w{};
-    w.capping = capping;
-    w.now_s = double(qpc()) / qpc_frequency();
-    w.frame_ms = frame;
-    w.start_to_done_ms = e;
-    w.queued_share = queued_share;
-    w.cap_wait_ms = g.cap_wait_ms_sum / std::max(g.frames, 1);
-    w.queue_held_share = double(g.queue_held_window) / std::max(g.frames, 1);
-
-    const FrameCapDecision dec = queue_trim() ? FrameCapDecision{} : g.ctrl.update(w);
-    if (dec.trial_event == FrameCapTrialEvent::Kept) {
-        log_trial("capped again - it costs the game little", dec.trial_capped_ms, dec.trial_uncapped_ms, 0);
-    } else if (dec.trial_event == FrameCapTrialEvent::StoodAside) {
-        log_trial("tried capping, standing aside again - it costs the game too much", dec.trial_capped_ms, dec.trial_uncapped_ms, dec.trial_next_wait_s);
-    }
-
+    const double held_share = double(g.queue_held_window) / std::max(g.frames, 1);
     std::lock_guard<std::mutex> lock(g.status_mutex);
-    g.status.active = capping && (queue_trim() || g.ctrl.interval() > 0.0);
-    g.status.gpu_bound = capping && (queue_trim() ? w.queue_held_share > 0.25 : g.ctrl.aside());
-    g.status.cap_fps = g.ctrl.interval() > 0.0 ? float(1.0 / g.ctrl.interval()) : 0.0f;
+    g.status.active = capping;
+    g.status.gpu_bound = capping && held_share > 0.25;
     g.status.game_fps = frame > 0 ? float(1000.0 / frame) : 0.0f;
     g.status.present_to_done_ms = float(l);
     g.status.start_to_done_ms = float(e);
-    g.status.wait_ms = float((g.cap_wait_ms_sum + g.queue_wait_ms_sum + g.trim_ms_sum) / std::max(g.frames, 1));
-    g.status.queued_pct = float(std::max(queued_share, w.queue_held_share) * 100.0);
+    g.status.wait_ms = float((g.queue_wait_ms_sum + g.trim_ms_sum) / std::max(g.frames, 1));
+    g.status.queued_pct = float(std::max(queued_share, held_share) * 100.0);
 }
 
 }  // namespace
@@ -345,19 +307,9 @@ void frame_cap_after_present(command_queue* queue, bool enabled) {
     const bool reflex_off = g.reflex_off_since && now - g.reflex_off_since > static_cast<std::int64_t>(5.0 * qpc_frequency());
     const bool capping = enabled && reflex_off;
     std::int64_t release = now;
-    double cap_wait_ms = 0.0;
-    if (capping && g.ctrl.interval() > 0.0 && g.last_release) {
-        const std::int64_t target = g.last_release + static_cast<std::int64_t>(g.ctrl.interval() * qpc_frequency());
-        // (more than a whole interval late: no wait, and no debt carried into the next frames)
-        if (target > now) {
-            sleep_until(target);
-            release = qpc();
-            cap_wait_ms = double(release - now) * 1000.0 / qpc_frequency();
-        }
-    }
-    // (one frame queued at most - unconditional when capping and QueueLimit != 0 - see Cap::limit_event)
+    // (one frame queued at most: see Cap::limit_event)
     double queue_wait_ms = 0.0;
-    if (capping && queue_limit() && v >= g.waiter->first + 1) {
+    if (capping && v >= g.waiter->first + 1) {
         if (!g.limit_event) g.limit_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         const std::uint64_t before = v - 1;
         const bool done = g.waiter->fence12 ? g.waiter->fence12->GetCompletedValue() >= before : g.waiter->fence11->GetCompletedValue() >= before;
@@ -377,7 +329,7 @@ void frame_cap_after_present(command_queue* queue, bool enabled) {
         }
         if (!reached) {
             g.trim.reset();  // (a stall says nothing about the frames after it, and must not be made longer)
-        } else if (queue_trim()) {
+        } else {
             const Entry& prev = g_ring[before % kRing];
             const std::int64_t prev_done = prev.value.load() == before ? prev.done.load() : 0;
             const double wait = g.trim.update(waited ? queue_wait_ms : prev_done ? std::min(0.0, double(prev_done - now) * 1000.0 / qpc_frequency()) : 0.0);
@@ -388,8 +340,8 @@ void frame_cap_after_present(command_queue* queue, bool enabled) {
                 g.trim_ms_sum += double(release - from) * 1000.0 / qpc_frequency();
             }
         }
-        if (queue_trim() ? waited : g.ctrl.aside()) {
-            if (waited) ++g.limit_held;
+        if (waited) {
+            ++g.limit_held;
             const Entry& prev = g_ring[before % kRing];
             if (prev.value.load() == before && prev.done.load() > prev.present.load())
                 g.limit_after_present_ms += double(prev.done.load() - prev.present.load()) * 1000.0 / qpc_frequency();
@@ -406,13 +358,10 @@ void frame_cap_after_present(command_queue* queue, bool enabled) {
         g.trim.reset();  // (what it found is old by the time it is needed again)
     }
     e.release = release;
-    g.cap_wait_ms_sum += cap_wait_ms;
     g.queue_wait_ms_sum += queue_wait_ms;
-    g.last_release = release;
     if (++g.frames >= 60) {
         control(capping);
         g.frames = 0;
-        g.cap_wait_ms_sum = 0;
         g.queue_wait_ms_sum = 0;
         g.trim_ms_sum = 0;
         g.queue_held_window = 0;

@@ -29,7 +29,6 @@ struct __declspec(uuid("7c6363c7-f94e-437a-9160-141782c44a98")) generic_depth_da
     resource selected_depth_stencil = {0};
     resource override_depth_stencil = {0};
     resource_view selected_shader_resource = {0};
-    bool using_backup_texture = false;
 };
 
 struct Candidate {

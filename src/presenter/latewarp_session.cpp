@@ -4,13 +4,6 @@ namespace fw::presenter {
 
 void LatewarpSession::initialize(Renderer& renderer) {
     {
-        wchar_t v[8]{};
-        if (GetEnvironmentVariableW(L"FW_NVIDIA_HYBRID_UI_PREMUL", v, 8) > 0) {
-            if (v[0] == L'0') hybrid_ui_premul = 0;
-            else if (v[0] == L'1') hybrid_ui_premul = 1;
-        }
-    }
-    {
         std::filesystem::path env_dir;
         {
             wchar_t dir_buf[MAX_PATH * 4]{};
@@ -23,7 +16,7 @@ void LatewarpSession::initialize(Renderer& renderer) {
                                                       (n > 0 && n < std::size(sha_buf)) ? std::string(sha_buf) : std::string(kLatewarp310_7Sha256),
                                                       inspect_latewarp_file);
         hybrid_expect = choice.expect;
-        logf("E033 NVIDIA hybrid: always on (dir=%s, source=%s, ui_premul=%d, strict=1)", choice.dir.u8string().c_str(), choice.source, hybrid_ui_premul);
+        logf("E033 NVIDIA hybrid: always on (dir=%s, source=%s, strict=1)", choice.dir.u8string().c_str(), choice.source);
         std::string line;
         if (!choice.check.ok) {
             line = latewarp_state.unavailable("no verified 310.7 runtime: " + choice.check.reason, false);
@@ -93,7 +86,6 @@ WarpResult LoopState::evaluate_latewarp(ID3D12GraphicsCommandList* list, const S
             settings.viewmodel_mask != 0,
             source_masked,
             source.ui_from_hudless,
-            session.hybrid_ui_premul,
             renderer.viewmodel_cover_mask(source),
             source_masked ? renderer.no_warp_mask() : nullptr,
             source.color_rect,

@@ -1,12 +1,18 @@
 """The whole of FrameWarp without a person (E084): a made-up game under the real ReShade and add-on, with the real presenter and its
 overlay, turned by a scripted mouse (Windows' own mouse is never touched), then judged by what they recorded.
 
-  python -I tools/test_game.py [--case plain resize reload bars generic killed second splash switches window cycles] [--build build/Release] [--api d3d11] [--seconds 30] [--load n] [--keep folder]
+  python -I tools/test_game.py [--case plain resize reload bars generic killed second splash switches window cycles] [--build build/Release] [--api d3d12 d3d11] [--seconds n] [--load n] [--keep folder] [--display virtual|main]
+
+It runs on a virtual display (virtual_display.py), joined to the desktop for the run only. For
+several runs switch it on before (virtual_display.py on) and off after the last: then it stays. --display main takes the whole of the monitor in
+use: for the refresh timing, which a virtual display does not have. Ask whoever uses the computer first.
+
+Alone it runs the plain case on Direct3D 12 and 11, 15 s each: enough after a change. The other cases only where the change is in what they
+test, and all of them before main: generic 45 s (ReShade takes about 25 to find the depth), window 52, cycles 68, switches 80.
 
 --build is the build judged, from any checkout; the game itself (build/test_game) comes from this one. --load repeats an earlier run's GPU
 load (printed), to compare two builds. ReShade's dxgi.dll and nvngx_latewarp.dll come from the FrameWarp folder this checkout belongs to,
-or from --reshade and --latewarp. It needs a display that is awake, an NVIDIA GPU and nothing else using it. The generic
-case needs 45 seconds (ReShade takes about 25 to find the depth). Exit code: 0 pass, 1 fail, 2 could not be run. Details: result.json and
+or from --reshade and --latewarp. It needs a display that is awake, an NVIDIA GPU and nothing else using it. Exit code: 0 pass, 1 fail, 2 could not be run. Details: result.json and
 the recordings, in the folder given with --keep.
 
 E089: switches (settings changed while it runs, as the panel does), window (minimised, resized, stalled, loading) and cycles (the same over and
@@ -46,7 +52,7 @@ EVENTS = {
 }
 EVENTS = {case: [(t + 5, what) for t, what in events] for case, events in EVENTS.items()}  # (the first warp comes some 6 s in)
 HIDES = {"minimize": "restore", "Enabled=0": "Enabled=1", "ShowOriginal=1": "ShowOriginal=0", "loading=1": "loading=0"}  # (the warped picture away, and back)
-LENGTH = {"switches": 80, "window": 52, "cycles": 68}
+LENGTH = {"generic": 45, "switches": 80, "window": 52, "cycles": 68}  # (others 15 s: 6 to the first warp, 3 to settle, 5 judged - E107)
 
 
 class Watch:
@@ -132,9 +138,9 @@ def run(args, case, folder):
     settings = [f"SettingsVersion={version}+{stamp:08x}"] + ([] if any(s.startswith("FrameCap=") for s in args.set) else ["FrameCap=0"]) + args.set
     (folder / "ReShade.ini").write_text("[GENERAL]\nEffectSearchPaths=.\\reshade-shaders\\Shaders\\**\nTextureSearchPaths=\n[OVERLAY]\nTutorialProgress=4\n"
                                         "[FrameWarp]\nTestBench=1\nDiagnosticsOn=1\nRecordDiagnostics=1\n" + "".join(s + "\n" for s in settings))
-    command = [str(folder / "FrameWarpTestGame.exe"), str(args.seconds), f"case={case}"] + ([f"load={args.load}"] if args.load else []) + [f"api={args.api}"] + args.game + [f"at={t:.3f}:{what}" for t, what in events_of(args, case)]
+    command = [str(folder / "FrameWarpTestGame.exe"), str(args.seconds), f"case={case}"] + ([f"load={args.load}"] if args.load else []) + [f"api={args.api}"] + ([f"x={args.at_xy[0]}", f"y={args.at_xy[1]}"] if args.at_xy else []) + args.game + [f"at={t:.3f}:{what}" for t, what in events_of(args, case)]
     presenter, seen = folder / "FrameWarp/FrameWarpPresenter.exe", {}
-    began, watch, seconds = time.time(), Watch(), args.seconds or LENGTH.get(case, 30)
+    began, watch, seconds = time.time(), Watch(), args.seconds or LENGTH.get(case, 15)
     command[1] = str(seconds)
     with open(folder / "game.log", "w") as log:
         game = subprocess.Popen(command, cwd=folder, stdout=log, stderr=log, stdin=subprocess.DEVNULL, env={**os.environ, "FW_GAME_COST": "1"}, creationflags=HIGH)
@@ -196,7 +202,10 @@ def judge(folder, case, seconds, res):
     if not good: return checks, notes + log.splitlines()[-15:]
     # --- never an old picture: what the overlay shows, against the frames the game has presented by then (E089)
     presented = [r["qpc_present"] for r in game]
-    def behind(r, q): return game[max(0, bisect.bisect_right(presented, q) - 1)]["frame"] - r["source_frame"]
+    def apart(r, q): return game[max(0, bisect.bisect_right(presented, q) - 1)]["frame"] - r["source_frame"]
+    # (generic: nothing hands the game's own frame numbers over, the add-on counts by itself from another start - against the newest it ever was)
+    start_apart = min((apart(r, r["present_call"]) for r in good), default=0) if case == "generic" else 0
+    def behind(r, q): return apart(r, q) - start_apart
     calls, old = [r["present_call"] for r in refresh], []
     for m in re.finditer(r"^overlay 1 ([\d.]+)", said, re.M):  # (as it comes back it still holds what was presented last)
         q = start + float(m[1]) * freq
@@ -244,7 +253,7 @@ def judge(folder, case, seconds, res):
         total, missed = sum(s[0] for s in steps), sum(max(0, s[0] - s[1]) for s in steps)
         queued = sum(max(0, s[1] - s[0]) for s in steps)
         res["missed_pct"] = round(100 * missed / max(1, total), 2)
-        check("refreshes missed", missed < 0.03 * total, f"{missed} of {total} showed the picture before again ({res['missed_pct']} %), {queued} presents never on screen (Windows' statistics)")
+        check("refreshes missed", None if res["display"] == "virtual" else missed < 0.03 * total, ("not judged on a virtual display: Windows counts by the monitor's clock - " if res["display"] == "virtual" else "") + f"{missed} of {total} showed the picture before again ({res['missed_pct']} %), {queued} presents never on screen (Windows' statistics)")
     else:
         gaps = [(b["present_call"] - a["present_call"]) / freq * hz for a, b in zip(window, window[1:])]
         gaps = [g for g in gaps if g < 200]
@@ -358,19 +367,38 @@ def main():
     root = Path(subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=SOURCE, capture_output=True, text=True).stdout.strip() or SOURCE).parent.parent
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--case", nargs="+", default=["plain"], choices=["plain", "resize", "reload", "bars", "generic", "killed", "splash", *EVENTS])
-    p.add_argument("--build", default=SOURCE / "build/Release"); p.add_argument("--api", default="d3d12", choices=["d3d12", "d3d11"]); p.add_argument("--seconds", type=int, default=0, help="30, or what the case needs"); p.add_argument("--load", type=int, default=0)
+    p.add_argument("--build", default=SOURCE / "build/Release"); p.add_argument("--api", nargs="+", default=["d3d12", "d3d11"], choices=["d3d12", "d3d11"]); p.add_argument("--seconds", type=int, default=0, help="15, or what the case needs"); p.add_argument("--load", type=int, default=0)
     p.add_argument("--reshade", default=root / "Games/Anomaly/bin/dxgi.dll"); p.add_argument("--latewarp", default=root / "Data/dependencies/latewarp/310.7/nvngx_latewarp.dll")
     p.add_argument("--game", action="append", default=[], help="passed to the game: look=1 saves pictures, lists=<n> how it submits its load")
     p.add_argument("--at", action="append", default=[], metavar="seconds:what", help="something to happen, as in EVENTS")
     p.add_argument("--set", action="append", default=[], metavar="Key=value", help="a [FrameWarp] setting of ReShade.ini"); p.add_argument("--keep", help="keep the recordings in this new folder")
-    args, worst = p.parse_args(), 0
-    for case in args.case:
+    p.add_argument("--display", default="virtual", choices=["virtual", "main"]); p.add_argument("--hz", type=int, default=120, help="the virtual display's rate: the nearest it has")
+    args, args.at_xy = p.parse_args(), None
+    if args.display == "main": return cases(args)
+    sys.path.insert(0, str(SOURCE / "tools"))
+    import virtual_display
+    stays = virtual_display.is_on()  # (switched on before, for several runs: left on)
+    at = virtual_display.on(args.hz)
+    try:
+        if isinstance(at, str): print("cannot run:", at); return 2
+        args.at_xy = at[:2]
+        print(f"on the virtual display: {at[2]}x{at[3]}, {at[4]} Hz")
+        if not stays: time.sleep(2)  # (Windows and the driver settle)
+        return cases(args)
+    finally:
+        if not stays: virtual_display.off()
+
+
+def cases(args):
+    worst, began, apis = 0, time.time(), args.api
+    for args.api, case in [(api, case) for case in args.case for api in apis]:
         scratch = Path(tempfile.mkdtemp(prefix="fw_test_game_"))
         folder = scratch / case
         try:
             res = run(args, case, folder)
             if res is None: return 2
-            checks, notes = judge(folder, case, args.seconds or LENGTH.get(case, 30), res)
+            res["display"] = args.display
+            checks, notes = judge(folder, case, args.seconds or LENGTH.get(case, 15), res)
             failed = sum(c[1] is False for c in checks)
             print(f"\n{case}: {'too busy to judge' if res.get('busy') else 'FAIL' if failed else 'pass'}  ({args.api}, {args.build})")
             for name, ok, text in checks: print(f"  {'?   ' if ok is None else 'ok  ' if ok else 'FAIL'} {name}: {text}")
@@ -380,9 +408,10 @@ def main():
             (folder / "result.json").write_text(json.dumps({"case": case, "api": args.api, "build": str(args.build), "checks": checks, "numbers": res, "notes": notes}, indent=1))
             if args.keep:
                 Path(args.keep).mkdir(parents=True, exist_ok=True)
-                shutil.copytree(folder, Path(args.keep) / case, ignore=shutil.ignore_patterns("*.exe", "*.dll", "*.addon64"))
+                shutil.copytree(folder, Path(args.keep) / f"{case}-{args.api}", ignore=shutil.ignore_patterns("*.exe", "*.dll", "*.addon64"))
             worst = max(worst, 2 if res.get("busy") else 1 if failed else 0)
         finally: shutil.rmtree(scratch, ignore_errors=True)
+    print(f"\n{time.time() - began:.0f} s in all")
     return worst
 
 

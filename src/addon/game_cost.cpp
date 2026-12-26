@@ -42,7 +42,7 @@ void read_settings(SettingsReader reader, SettingsView& v) {
     if (reader) reader(v);
 }
 bool same(const SettingsView& a, const SettingsView& b) {
-    return a.valid == b.valid && a.enabled == b.enabled && a.show_original == b.show_original && a.dev_off == b.dev_off &&
+    return a.valid == b.valid && a.enabled == b.enabled && a.show_original == b.show_original &&
            a.frame_cap == b.frame_cap && a.predict_camera == b.predict_camera &&
            a.game_hud_layers == b.game_hud_layers && a.hud_learn == b.hud_learn && a.record_diagnostics == b.record_diagnostics &&
            a.overlay_open == b.overlay_open;
@@ -129,7 +129,7 @@ void run(Writer* w) {
         g_timing.store(false);
         return;
     }
-    std::fprintf(windows, "window,qpc0,qpc1,timed,settings_changed,valid,enabled,show_original,dev_off,frame_cap,predict_camera,warp_engine,"
+    std::fprintf(windows, "window,qpc0,qpc1,timed,settings_changed,valid,enabled,show_original,frame_cap,predict_camera,warp_engine,"
                           "game_hud_layers,hud_learn,record_diagnostics,overlay_open,presents,finishes,present_span_us,frame_interval_us,"
                           "frame_interval_max_us,ticks_per_us\n");
     std::fprintf(costs, "window,tid,present_thread,cat,calls,excl_us,incl_us,cycles_us\n");
@@ -176,9 +176,9 @@ void run(Writer* w) {
         const std::uint64_t max_interval = g_frames.interval_max.exchange(0, std::memory_order_relaxed);
         SettingsView s1;
         read_settings(w->reader, s1);
-        std::fprintf(windows, "%llu,%llu,%llu,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%llu,%llu,%.1f,%.1f,%.1f,%.3f\n",
+        std::fprintf(windows, "%llu,%llu,%llu,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%llu,%llu,%.1f,%.1f,%.1f,%.3f\n",
                      static_cast<unsigned long long>(window), static_cast<unsigned long long>(q0), static_cast<unsigned long long>(q1),
-                     timed ? 1 : 0, same(s0, s1) ? 0 : 1, s1.valid, s1.enabled, s1.show_original, s1.dev_off, s1.frame_cap,
+                     timed ? 1 : 0, same(s0, s1) ? 0 : 1, s1.valid, s1.enabled, s1.show_original, s1.frame_cap,
                      s1.predict_camera, 0u, s1.game_hud_layers, s1.hud_learn, s1.record_diagnostics, s1.overlay_open,
                      static_cast<unsigned long long>(f1.presents - f0.presents), static_cast<unsigned long long>(f1.finishes - f0.finishes),
                      double(f1.span - f0.span) / tpu, double(f1.interval - f0.interval) / tpu, double(max_interval) / tpu, tpu);

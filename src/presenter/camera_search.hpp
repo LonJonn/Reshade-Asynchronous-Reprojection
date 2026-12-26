@@ -185,7 +185,7 @@ public:
         const float size = median(sizes);
         return size > 0 ? 1.0f - median(errors) / size : 0.0f;
     }
-    // CameraUse, each frame: the value of the places that win, with what that place held the frame before, that agrees best with the motion measured. A place
+    // The camera used, each frame: the value of the places that win, with what that place held the frame before, that agrees best with the motion measured. A place
     // holds other views too (a shadow's, a reflection's), and turns of 38 degrees from one frame to the next threw the whole picture across the screen.
     // Values a frame ahead: this frame's camera came with the frame before, its last with the one before that. Both ways are tried on every frame and the one
     // that agrees best is taken: whose frame the values bound before a frame is shown are can change while a game runs - Enshrouded's were its own frame's for

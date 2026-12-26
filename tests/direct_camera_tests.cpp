@@ -546,9 +546,9 @@ static void test_addon_take() {
     EXPECT(n == dc::kEntries + 2 && dc::leading(out, n) == dc::kEntries && out[dc::kEntries].key == 0x77 && sh->direct.addon_reason == dc::kOk,
            "the block, then the search's values");
     EXPECT(sh->direct.sent == 1 && sh->direct.captured == 2 && sh->direct.addon_fallback == 1 && sh->direct.addon_by_reason[dc::kOff] == 1, "counts in the shared block");
-    sh->settings.dev_features_off |= kDevDirectCamera;
+    dc::set_allowed(false);
     EXPECT(frame(true) == 2 && sh->direct.addon_reason == dc::kOff, "the switch while playing: the search's values alone");
-    sh->settings.dev_features_off = 0;
+    dc::set_allowed(true);
     sh->direct.verdict = kDirectProven;
     bool paused = false;
     for (int i = 0; i < dc::Source::kSteadyBeforePause + 1; ++i) { frame(true); paused = paused || dc::search_paused(); }

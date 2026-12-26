@@ -22,10 +22,6 @@ void step_aside(fw::MemoryGuard& g, double& t) {
 }  // namespace
 
 int main() {
-    {  // on by default
-        fw::MemoryGuard g;
-        EXPECT(g.retry_on_toggle, "the retry on by default");
-    }
     {  // Preserve the grace period and shared status values.
         fw::MemoryGuard g;
         double t = 0;
@@ -34,22 +30,12 @@ int main() {
         EXPECT(!g.update(at(t + 4, 990), t + 4) && g.status() == 1, "no intermediate step");
         EXPECT(g.update(at(t + 8, 990), t + 8) && g.aside() && g.status() == 3, "stepped aside after 8 s");
     }
-    {  // the key off: turning reprojection back on changes nothing
+    {  // nothing held back: nothing to retry
         fw::MemoryGuard g;
-        g.retry_on_toggle = false;
-        double t = 0;
-        step_aside(g, t);
-        EXPECT(!g.retry(t) && g.aside(), "key off: still aside");
-        EXPECT(!g.retrying(t), "key off: no retry window");
-    }
-    {  // the key on, nothing held back: nothing to retry
-        fw::MemoryGuard g;
-        g.retry_on_toggle = true;
         EXPECT(!g.retry(0) && g.level == 0, "nothing held back: no retry");
     }
     {  // retry with room: everything back at once, stays back, the wait from 5 s again
         fw::MemoryGuard g;
-        g.retry_on_toggle = true;
         double t = 0;
         step_aside(g, t);
         g.hold = 20.0;  // (backed off after earlier shortages)
@@ -61,7 +47,6 @@ int main() {
     }
     {  // retry still short: straight back where it was in one step, its wait as before
         fw::MemoryGuard g;
-        g.retry_on_toggle = true;
         double t = 0;
         step_aside(g, t);
         g.hold = 20.0;
@@ -74,7 +59,6 @@ int main() {
     }
     {  // retry, short only after the window: the usual one step at a time
         fw::MemoryGuard g;
-        g.retry_on_toggle = true;
         double t = 0;
         step_aside(g, t);
         EXPECT(g.retry(t), "retry");
@@ -83,7 +67,6 @@ int main() {
     }
     {  // a second retry from a lower level brings back what that level held
         fw::MemoryGuard g;
-        g.retry_on_toggle = true;
         double t = 0;
         g.update(at(t, 990), t);  // (level 1)
         EXPECT(g.retry(t + 1) && g.level == 0, "level 1: back");

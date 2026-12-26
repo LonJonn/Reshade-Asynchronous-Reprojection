@@ -97,7 +97,7 @@ static void even_walk(bool ahead) {
     for (int t = 2; t < 60; ++t) search.judge(frame(t - 2), frame(t - 1), frame(t), motion(camera(t), camera(t - 1), rng, false), kW, kH);
     EXPECT(search.ahead() == ahead, "an even walk, ahead %d: the values' frame taken wrong", int(ahead));
 }
-// CameraSearch::pick, frame by frame as CameraUse runs it: the camera's values on time, a frame ahead, or changing between the two every 50 frames (Enshrouded),
+// CameraSearch::pick, frame by frame as the presenter runs it: the camera's values on time, a frame ahead, or changing between the two every 50 frames (Enshrouded),
 // in a place that also holds a shadow's view, with motion measured to half a pixel. Each frame the pair taken must give the camera's own motion: on frames
 // where the other way's would be a pixel or more off, it must be the right way.
 static void pick_each_frame(int mode) {  // 0 on time, 1 ahead, 2 changing

@@ -589,6 +589,26 @@ int main(int argc, char** argv) {
             renderer.wait_idle();
             return s;
         };
+        // Motion found in other channels (SlotMeta::motion_channels) belongs to the slot it came with: two slots by turns, one of them swapped.
+        for (int round = 0; round < 2; ++round) {
+            const int a = publish(190 + round * 2, 0.1f, 0, false, false), b = publish(191 + round * 2, 0.1f, 0, false, false);
+            EXPECT(a >= 0 && b >= 0 && a != b, "two slots (%d, %d)", a, b);
+            if (a < 0 || b < 0) break;
+            producer.shared()->slots[b].motion_channels = 2u | 1u << 8;
+            float at[2][2] = {};
+            for (int k = 0; k < 2; ++k) {
+                renderer.begin_frame();
+                renderer.ingest(sh, k ? b : a);
+                renderer.finish_frame(false, 0);
+                std::vector<std::uint16_t> mv;
+                std::uint32_t mw = 0, mh = 0;
+                EXPECT(renderer.read_back(4, mv, mw, mh), "the motion read");
+                if (mv.empty()) break;
+                const std::size_t i = (std::size_t(mh / 8) * mw + mw / 8) * 4;
+                at[k][0] = half_to_float(mv[i]); at[k][1] = half_to_float(mv[i + 1]);
+            }
+            EXPECT(at[0][0] != at[0][1] && at[0][0] == at[1][1] && at[0][1] == at[1][0], "round %d: the channels of each slot its own (%g %g, %g %g)", round, at[0][0], at[0][1], at[1][0], at[1][1]);
+        }
         // (A) first-person weapon from motion vectors.
         renderer.reset_hud_detection();
         IngestedSource weapon_src = ingest_frame(publish(200, 0.1f, 0, true, false), false, true);

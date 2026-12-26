@@ -75,7 +75,6 @@ struct Making {
     EngineView rendered;
     Rotation by;
     bool wanted = false, read = false, fault = false, turned = false, paired = false, trusted = false, same_player = false;
-    double aim_change[2]{};  // radians, since the view before
     long counts[2]{};        // taken by the game since the view before
     double off_turned = 0, off_plain = 0;
     int looks = 0;
@@ -129,7 +128,7 @@ struct Probe {
     ZoomGain gain[2];
     Ledger ledger;
     AimTime aim_time;
-    PlayCheck play;
+    PlayCheck play{20, 0.06};  // (its counts and aim are the engine's own, two views apart at most: menus told in 80 ms, not 163 - E108)
     std::int64_t watched_qpc = 0;  // (the mouse, last)
     SceneCheck arms, weapon;
     std::uint32_t scene_matrix = 0, scene_from = 0x40;
@@ -159,8 +158,8 @@ std::atomic<Probe*> g_probe{nullptr};  // (never freed: a game thread may still 
 std::atomic<bool> g_started{false}, g_running{false}, g_stopping{false};
 std::atomic<std::uint64_t> g_presents{0};
 std::atomic<const char*> g_hook_error{nullptr};
-std::atomic<bool> g_wanted{false}, g_probe_allowed{true};  // the predictive view was switched on; the game's switch (Description::probe_key)
-bool probing() { return diag() && g_probe_allowed.load(std::memory_order_relaxed); }
+std::atomic<bool> g_wanted{false};  // the predictive view was switched on
+bool probing() { return diag(); }
 constexpr std::size_t kBuffer = 8u << 20;
 
 // (a view being made on this thread)
@@ -1003,9 +1002,6 @@ void remove_view_turn() {
 
 void start(const Description& game) {
     g_game = &game;
-    char value[8]{};
-    size_t size = sizeof value;
-    g_probe_allowed = !(reshade::get_config_value(nullptr, "FrameWarp", game.probe_key, value, &size) && value[0] == '0');
     g_stopping = false;
     g_started = false;  // (after a stop: looked at again, once the last run has ended)
     frame_points::g_observer.store(&on_point);

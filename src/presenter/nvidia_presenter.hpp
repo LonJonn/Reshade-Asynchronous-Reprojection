@@ -23,7 +23,6 @@ struct NvidiaFramePrepInput {
     bool viewmodel_enabled = false;
     bool source_masked = false;
     bool source_ui_from_hudless = false;
-    int hybrid_ui_premul = -1;  // -1: auto from source_ui_from_hudless; 0: off; 1: on
     ID3D12Resource* exact_viewmodel_mask = nullptr;
     ID3D12Resource* standard_no_warp_mask = nullptr;
     Rect2 color_rect{};
@@ -63,7 +62,7 @@ inline NvidiaFramePrepResult prepare_nvidia_frame(LatewarpInputs& inputs,
         log_state.last_mode = out.decision.mask_mode;
     }
     if (out.decision.active) {
-        inputs.ui_premultiplied = in.hybrid_ui_premul >= 0 ? (in.hybrid_ui_premul != 0) : in.source_ui_from_hudless;
+        inputs.ui_premultiplied = in.source_ui_from_hudless;
         if (out.decision.mask_mode == HybridMaskMode::kExactViewmodel) {
             inputs.no_warp_mask = in.exact_viewmodel_mask;
             inputs.mask_rect = in.color_rect;

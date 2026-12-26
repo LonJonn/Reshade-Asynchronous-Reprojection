@@ -227,7 +227,7 @@ std::vector<std::string> lines_of(const std::string& s) {
     return out;
 }
 
-void reader(gc::SettingsView& v) { v = {1, 1, 0, 0, 1, 2, 1, 1, 0, 0}; }
+void reader(gc::SettingsView& v) { v = {1, 1, 0, 1, 2, 1, 1, 0, 0}; }
 
 void writer_end_to_end() {
     SetEnvironmentVariableW(L"FW_GAME_COST", nullptr);
@@ -277,12 +277,12 @@ void writer_end_to_end() {
         if (sscanf_s(windows[i].c_str(), "%llu,%llu,%llu,%d,%d", &w, &q0, &q1, &t, &changed) != 5) continue;
         timed_of.push_back(t);
         (t ? timed : untimed)++;
-        EXPECT(windows[i].find(",1,1,0,0,1,2,0,1,1,0,0,") != std::string::npos,
+        EXPECT(windows[i].find(",1,1,0,1,2,0,1,1,0,0,") != std::string::npos,
                "settings columns retain the NVIDIA warp_engine value before the HUD flags");
-        // presents: the 17th column
+        // presents: the 16th column
         int col = 0;
         size_t pos = 0;
-        while (col < 16 && pos != std::string::npos) { pos = windows[i].find(',', pos); if (pos != std::string::npos) ++pos; ++col; }
+        while (col < 15 && pos != std::string::npos) { pos = windows[i].find(',', pos); if (pos != std::string::npos) ++pos; ++col; }
         if (pos != std::string::npos) pres = std::strtoull(windows[i].c_str() + pos, nullptr, 10);
         presents += int(pres);
         EXPECT(q1 > q0 && changed == 0, "a window's span; the settings did not change");

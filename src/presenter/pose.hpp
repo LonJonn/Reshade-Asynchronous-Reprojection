@@ -384,9 +384,6 @@ inline double velocity_term(double tau, double w, double h) {
 struct PoseSettings {
     bool use_mouse = true;
     double rotation_extrapolation = 1.0;  // scales the camera-velocity term
-    double orbit_distance = 0.0;          // > 0: manual orbit pivot distance; 0: the measured one when use_measured_orbit, else none
-    bool use_measured_orbit = false;      // turn around the measured pivot (orbit_fit_; games whose camera XPAR estimates)
-    double translation_extrapolation = 1.0;
     // The most refreshes after a game frame over which the position (walking, strafing) glides to that frame's from the frame
     // before; the input's turn is not limited. 0: none, movement steps at the game's frame rate; < 0: no limit (the whole interval).
     int movement_refreshes = -1;
@@ -521,23 +518,10 @@ public:
     double effective_prediction() const {
         return settings_.auto_fraction > 0 && frame_interval_ > 0 ? -settings_.auto_fraction * frame_interval_ : settings_.prediction;
     }
-    // Orbit pivot distance used for rotations: the manual one, or the measured one where asked for (games without a
-    // camera of their own: Black Flag's camera circles the character ~40 units ahead, and turning on the spot held
-    // the ground at his feet and swung the foreground). Not for games' own cameras: on E33 the camera's measured
-    // velocity already contains the orbit motion and predicts position better (recorded sessions), and a fixed
-    // orbit in RE9 shook everything.
-    // The measured pivot is used only while it is consistent (orbit_consistent_, see add_source), gliding in and out.
-    double orbit() const {
-        if (settings_.orbit_distance > 0) return settings_.orbit_distance;
-        return settings_.use_measured_orbit ? orbit_used_ : 0.0;
-    }
-    // The pivot's offset beside (right) and above (up) the view axis, with the measured pivot only (a manual distance is on the axis).
-    double orbit_side() const { return settings_.orbit_distance <= 0 && settings_.use_measured_orbit ? orbit_side_used_ : 0.0; }
-    double orbit_lift() const { return settings_.orbit_distance <= 0 && settings_.use_measured_orbit ? orbit_lift_used_ : 0.0; }
-    // The point the turn is predicted around (the camera itself without an orbit).
-    Vec3 orbit_pivot() const { return src_.basis.pos + src_.basis.fwd * orbit() + src_.basis.right * orbit_side() + src_.basis.up * orbit_lift(); }
-    double learned_orbit() const { return orbit_fit_; }
-    // The measured pivot when the recent turns agree on one (0: they do not - a first-person camera).
+    // The pivot the camera turns around, once the recent turns agree on one (consistent_orbit 0: they do not - a first-person camera): its
+    // part of the movement goes with the turn (shown_movement). The turn itself is always predicted around the camera: turned around the
+    // pivot, the character juddered wherever the pivot was a little wrong (off since 2.2, gone since E112).
+    Vec3 orbit_pivot() const { return src_.basis.pos + src_.basis.fwd * orbit_used_ + src_.basis.right * orbit_side_used_ + src_.basis.up * orbit_lift_used_; }
     double consistent_orbit() const { return orbit_consistent_; }
     void seed(const AxisParams& yaw, const AxisParams& pitch) { params_[0] = yaw; params_[1] = pitch; ++generation_; }
     // The frames' times turn out to lie `lag` seconds earlier than they were given (EngineClock): all that is known moves with them, so
@@ -561,8 +545,8 @@ public:
     // orientations have nothing in common, so the history starts over. The fitted calibration stays.
     void reset_history() {
         frames_.clear(); since_fit_ = 0; up_ = WorldUp{}; have_source_ = false; follows_ = true;
-        blend_[0] = blend_[1] = 0; blend_pos_ = {}; velocity_ = {};
-        orbit_num_ = orbit_den_ = orbit_fit_ = 0; orbit_samples_.clear(); orbit_moves_.clear(); orbit_consistent_ = orbit_used_ = 0; orbit_active_ = false;
+        blend_[0] = blend_[1] = 0; blend_pos_ = {};
+        orbit_samples_.clear(); orbit_moves_.clear(); orbit_consistent_ = orbit_used_ = 0; orbit_active_ = false;
         orbit_side_consistent_ = orbit_lift_consistent_ = orbit_side_used_ = orbit_lift_used_ = 0;
         intervals_.clear(); frame_interval_ = 0; latencies_.clear();
     }
@@ -625,13 +609,8 @@ public:
             std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
             frame_interval_ = sorted[sorted.size() / 2];
             src_.prev_pos = a.pos;
-            // Orbit fit: for a camera orbiting a pivot d ahead, pos_b - pos_a = d * (fwd_a - fwd_b).
             const Vec3 moved = f.pos - a.pos, u = a.fwd - f.fwd;
-            constexpr double decay = 0.995;
-            orbit_num_ = orbit_num_ * decay + dot(moved, u);
-            orbit_den_ = orbit_den_ * decay + dot(u, u);
-            if (orbit_den_ > 1e-3) orbit_fit_ = std::clamp(orbit_num_ / orbit_den_, 0.0, 2000.0);
-            // Is there an orbit at all? Each frame that clearly turns (0.3 degrees or more) implies a pivot distance;
+            // Is there an orbit at all (a pivot d ahead: pos_b - pos_a = d * (fwd_a - fwd_b))? Each frame that clearly turns (0.3 degrees or more) implies a pivot distance;
             // only frames whose move that pivot explains (90% or more of it: not walking or strafing) count. Over
             // the last 60 of them the pivot is taken as real when they agree - spread (interquartile range) under
             // 15% of their median to start, under 25% to stay. Black Flag (a camera circling the character): 40.5
@@ -693,10 +672,6 @@ public:
                 orbit_side_used_ += ((orbit_active_ ? orbit_side_consistent_ : 0.0) - orbit_side_used_) * glide;
                 orbit_lift_used_ += ((orbit_active_ ? orbit_lift_consistent_ : 0.0) - orbit_lift_used_) * glide;
             }
-            // Translation the orbit does not explain (walking, camera lag) becomes a velocity.
-            const Vec3 residual = (moved - u * orbit() - (a.right - f.right) * orbit_side() - (a.up - f.up) * orbit_lift()) * (1.0 / src_.dt);
-            const double a_v = std::clamp(src_.dt / 0.05, 0.0, 1.0);
-            velocity_ = velocity_ + (residual - velocity_) * a_v;
             for (int k = 0; k < 2; ++k) { src_.w[k] = (f.theta[k] - a.theta[k]) / src_.dt; src_.prev_theta[k] = a.theta[k]; }
         }
         have_source_ = true;
@@ -725,7 +700,6 @@ public:
         // Blend: keep the output continuous across the source change.
         blend_[0] = blend_[1] = 0;
         blend_pos_ = {};
-        if (!f.consecutive) velocity_ = {};
         if (had && f.consecutive) {
             const Prediction p = predict(now + display_ahead_);
             const double off[2] = {old_abs[0] - (src_.theta[0] + p.yaw), old_abs[1] - (src_.theta[1] + p.pitch)};
@@ -743,8 +717,7 @@ public:
     // keys - 2026-10-29/30), every stop, start and turn-around was overshot and snapped back, and the strip the move
     // uncovers beside the hand and near things was as wide as ~50-85 ms of movement - none of it ever drawn (the user:
     // "the more we try to predict the worse it gets").
-    // Around a pivot (a third-person camera turning round the character: orbit(), or the pivot the recent turns agree on even
-    // with the orbit option off) part of the position comes with the turn: that part is the turn's - ahead with it - and the
+    // Around a pivot (a third-person camera turning round the character: the one the recent turns agree on) part of the position comes with the turn: that part is the turn's - ahead with it - and the
     // rest, walking, is interpolated as above. Interpolated whole, the camera stood a frame back on its circle while it looked
     // ahead along it: in RE Requiem everything beside Leon slid and wobbled against him while turning (the user, 2026-10-30).
     // delta: the turn shown, from the newest frame. What to add to the camera turned by it.
@@ -752,13 +725,12 @@ public:
         const Vec3 world_up = up_.get();
         const double tau = position_tau();
         Vec3 moved = position_at(tau) - src_.basis.pos;
-        const double r = orbit() > 0 ? orbit() : orbit_used_;  // (the agreed pivot, gliding in and out as it comes and goes)
-        if (r > 0) {
+        if (orbit_used_ > 0) {  // (gliding in and out as it comes and goes)
             double th[2];
             theta_at(tau, th);
-            const Vec3 pv = orbit() > 0 ? orbit_pivot() : src_.basis.pos + src_.basis.fwd * r + src_.basis.right * orbit_side_used_ + src_.basis.up * orbit_lift_used_;
+            const Vec3 pv = orbit_pivot();
             moved = moved - (apply_rotation(src_.basis, world_up, th[0] - src_.theta[0], th[1] - src_.theta[1], pv).pos - src_.basis.pos);
-            if (orbit() <= 0) moved = moved + (apply_rotation(src_.basis, world_up, delta[0], delta[1], pv).pos - src_.basis.pos);
+            moved = moved + (apply_rotation(src_.basis, world_up, delta[0], delta[1], pv).pos - src_.basis.pos);
         }
         return moved;
     }
@@ -808,7 +780,7 @@ public:
             }
             const double fade = std::exp(-(now - blend_t_) / std::max(settings_.blend_tau, 1e-4));
             for (int k = 0; k < 2; ++k) delta[k] = theta[k] - src_.theta[k] + blend_[k] * fade;
-            out.camera = apply_rotation(src_.basis, up_.get(), delta[0], delta[1], orbit_pivot());
+            out.camera = apply_rotation(src_.basis, up_.get(), delta[0], delta[1], src_.basis.pos);
             // (the position as below, not at the turn's time: the two ways round here took turns from one game frame to the next
             // as the displayed time crossed the newest frame, a frame's movement apart - RE2's scenery wobbled walking, up to 8
             // units back and forth a refresh, and a turn starting after a pause smeared across the screen, 2026-10-30)
@@ -854,7 +826,7 @@ public:
                 paced_last_ = true;
             }
         }
-        out.camera = apply_rotation(src_.basis, up_.get(), delta[0], delta[1], orbit_pivot());
+        out.camera = apply_rotation(src_.basis, up_.get(), delta[0], delta[1], src_.basis.pos);
         out.camera.pos = out.camera.pos + shown_movement(delta) + blend_pos_ * std::exp(-(now - blend_t_) / std::max(settings_.blend_tau, 1e-4));
         out.yaw = delta[0]; out.pitch = delta[1]; out.horizon = h;
         return out;
@@ -1450,8 +1422,7 @@ private:
     double display_ahead_ = 0;  // set_display_ahead
     double position_clock_ = 0;  // set_position_clock
     double refresh_interval_ = 0;  // set_refresh_interval
-    Vec3 blend_pos_{}, velocity_{};
-    double orbit_num_ = 0, orbit_den_ = 0, orbit_fit_ = 0;
+    Vec3 blend_pos_{};
     std::deque<double> orbit_samples_;            // per-frame pivot distances of clear turns the pivot explains
     double orbit_consistent_ = 0, orbit_used_ = 0;  // the agreed pivot (0: none), and the one in use (glides to it)
     struct OrbitMove { Vec3 d_right, d_up, d_fwd, moved; };  // (each sample's basis change a -> b and move: the pivot's offset fit)

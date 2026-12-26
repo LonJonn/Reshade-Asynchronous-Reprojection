@@ -13,15 +13,15 @@ Each layer knows only those above it. A second Unreal 5 game should need a new l
 |---|---|---|
 | Core | no game and no engine | `src/addon`, `src/presenter`, `src/shared` |
 | Toolkit | no engine: rules and an observer that an adapter puts to use | `adapters/toolkit` |
-| Engine | one engine, given a description of the game's build | `adapters/unreal5_*`, `adapters/xray_*` |
-| Game | the exe's name, class names, byte signatures, marks, settings' names | `adapters/stalker2*`; for Anomaly in `adapters/xray*` |
+| Engine | one engine, given a description of the game's build | `adapters/unreal5_*`, `adapters/xray_*`, `adapters/creation*` |
+| Game | the exe's name, class names, byte signatures, marks, settings' names | `adapters/stalker2*`, `adapters/fallout4*`; for Anomaly in `adapters/xray*` |
 
 The core never asks for a game's executable. The adapter table in `host.cpp` is the only place that names games to it. What the core
 does differently for one game is in that adapter's **traits** (`GameTraits`), all off for any other game:
 
 | Trait | Effect | On for |
 |---|---|---|
-| `keeps_extra_devices` | graphics devices the game makes beside its own are kept alive (`KeepExtraDevices=0`: not) | S.T.A.L.K.E.R. 2 |
+| `keeps_extra_devices` | graphics devices the game makes beside its own are kept alive | S.T.A.L.K.E.R. 2 |
 
 Traits go by the game alone. `Adapter=off` does not take them away, and an adapter forced on another game does not bring them.
 
@@ -34,13 +34,14 @@ Traits go by the game alone. `Adapter=off` does not take them away, and an adapt
 | `rtti.hpp` | Finding a C++ class's function table by its name in the exe |
 | **Toolkit** | |
 | `toolkit/view.hpp` | A view, rotations, the turn of a view (the world's up axis is an argument: `Up::kY` or `Up::kZ`) |
-| `toolkit/aim.hpp` | `ExactGain`, `AimTime`, `Ledger`, the pending pitch and `axis_turn`: the mouse and the aim |
+| `toolkit/aim.hpp` | `ExactGain`, `ZoomGain`, `AimTime`, `Ledger`, the pending pitch and `axis_turn`: the mouse and the aim |
 | `toolkit/bytes.hpp` | The exe as mapped, byte patterns written as text, strings by their contents |
 | `toolkit/images.hpp` | `ViewCheck` (the engine's view against the camera received) and `Pairing` (which image shows which view) |
 | `toolkit/scene_check.hpp` | `SceneCheck`: whether the renderer holds the hands where they were sent |
 | `toolkit/play_check.hpp` | `PlayCheck`: whether the player is in play, with or without knowing of a body |
 | `toolkit/first_person.*` | `FirstPersonPlane`: judges a mark, or a gap in depth, from the host's measurements (centimetres) |
 | `toolkit/mouse_observer.*` | The foreground mouse observer, for any game with raw mouse input |
+| `toolkit/table_hook.hpp` | Replacing one entry of a function table, and putting it back |
 | `toolkit/mouse_capture.hpp` | Whether the engine holds the mouse, from `Evidence` the adapter may give |
 | **Unreal 5** | |
 | `unreal5_engine.hpp` | `Description`, finding the engine by it, reading its view and its components' places |
@@ -48,6 +49,10 @@ Traits go by the game alone. `Adapter=off` does not take them away, and an adapt
 | **S.T.A.L.K.E.R. 2** | |
 | `stalker2.*` | What it offers, the hands' mark with its evidence, its traits |
 | `stalker2_build.hpp` | The `Description` of its Unreal 5.5.4 build |
+| **Creation Engine (Fallout 4)** | |
+| `creation.*` | HUD and hands from the draws |
+| `creation_engine.hpp`, `creation_view.*` | Finding the engine; its camera, mouse and view turn |
+| `fallout4.*`, `fallout4_build.hpp` | The game's part and the `Description` of 1.11.240 |
 | **X-Ray (Anomaly)** | |
 | `xray.*` | The adapter: the worked example |
 | `xray_input.*` | Its mouse hook (DirectInput 8), and that as evidence for the mouse observer |
@@ -73,32 +78,30 @@ fitted mouse gain, and the warp itself.
 
 ## Capabilities
 
-| Capability | The adapter tells | Used for | State |
-|---|---|---|---|
-| `kCapHud` | where the game starts drawing its HUD | the HUD-less picture | Direct3D 11 |
-| `kCapFirstPerson` | which draws are the hands and weapon, and their depth range; on Direct3D 12 the value that marks them (`PlaneSignal`) | [the viewmodel mask](viewmodel-mask-and-predicted-camera.md) | X-Ray (Direct3D 11), S.T.A.L.K.E.R. 2 (Direct3D 12) |
-| `kCapInputFeed` | where the game reads the mouse (observed, never changed) | [the predictive view](viewmodel-mask-and-predicted-camera.md) | any API |
-| `kCapViewTurn` | how to turn only the rendered camera (with the mouse reads) | the predictive view without moving the game's aim | X-Ray, S.T.A.L.K.E.R. 2 (unproven in play) |
-| `kCapForegroundMouse` | the game's own raw mouse input, observed as it arrives (never changed) | every mouse report for the pose and the predictive feed while the game is in the foreground (E022) | X-Ray, S.T.A.L.K.E.R. 2 |
-| `kCapDirectCamera` | the engine's own verified world view and projection matrices | follow the game's camera directly without camera search or fitting (E030) | X-Ray |
-| `kCapSceneBehind`, `kCapOverlays` | the G-buffer behind the hands, screen-fixed overlays | nothing yet | reserved |
+| Capability | The adapter tells | Offered by |
+|---|---|---|
+| `kCapHud` | where the game starts drawing its HUD (Direct3D 11 only) | X-Ray, Fallout 4 |
+| `kCapFirstPerson` | which draws are the hands and weapon, and their depth range; on Direct3D 12 the value that marks them (`PlaneSignal`) | all three |
+| `kCapInputFeed` | where the game reads the mouse (observed, never changed) | all three |
+| `kCapViewTurn` | how to turn only the rendered camera | all three |
+| `kCapForegroundMouse` | the game's own raw mouse input, observed as it arrives | all three |
+| `kCapDirectCamera` | the engine's own world view and projection, followed without camera search or fitting | X-Ray, Fallout 4 |
+
+What the first two and the view turn are for: [viewmodel mask and predictive view](viewmodel-mask-and-predicted-camera.md).
 
 Each can be switched off in `[FrameWarp]`: `AdapterHud=0`, `AdapterFirstPerson=0`, `AdapterInputFeed=0`, `AdapterViewTurn=0`,
-`AdapterForegroundMouse=0`, `AdapterDirectCamera=0`. The panel's *Adapter* tab has the same switches; all are read when the game starts.
+`AdapterForegroundMouse=0`, `AdapterDirectCamera=0`. The panel's *Adapter* tab has the same switches. They work while the game runs, except
+that what was off at the start comes on after a restart.
 `Adapter=off` disables adapters; `Adapter=<id>` forces one on a game it does not match.
 
 ### What a trusted adapter spares the game's render thread (E030)
 
 - **Draw filter.** After each bind and viewport the host asks `draws_matter(context)`. Draws on a context where the
   adapter has no use for them are stopped before any lock or event. X-Ray uses only a back buffer bound (the HUD) or
-  the near viewport (first person). Pipeline binds keep only handles; blend states are looked up for draws passed on.
-  `needs_target_details() == false` spares every target description at binds. The default (`true`,
-  every draw) keeps other adapters unchanged.
+  the near viewport (first person). `needs_target_details() == false` spares every target description at binds.
 - **Generic HUD paths.** While the adapter gives the HUD (`kCapHud`, trusted), ui_layer's own Direct3D 11 discovery
   stands aside (`ui_layer_aside.hpp`) and HUD learning is paused. On probation after a resize, after being let go
   or when switched off, discovery resumes from a fresh start.
-
-With diagnostics on, the log notes each change of what stands aside.
 
 ## Trust
 
@@ -114,51 +117,26 @@ the camera layout, buffered reads, fitted sensitivity and presenter state.
 A failed view check cannot authorize changing input. A fault caught by
 the host disables all adapter output for the run.
 
-## S.T.A.L.K.E.R. 2
+**An adapter's own HUD-less copy is believed as it is** (`SlotMeta::hudless_exact`). One the core finds is rejected when it differs from the
+picture over more than half the screen, as another frame's; the black surround of a scope does that on a wide screen.
 
-`stalker2` matches `Stalker2-Win64-Shipping.exe` (Unreal 5.5.4, Direct3D 12). Its camera and HUD-less picture come from
-Streamline and are not offered again. An adapter that offers nothing told from draws gets no draw events
-(`needs_draw_events`), so the game's recording threads pay nothing.
+**How see-through the HUD is** can only be bounded from the two pictures. Where every HUD draw blends source alpha over one minus source alpha, alpha
+included (`AdapterEvent::keeps_opacity`), the finished picture's alpha tells it: say `kOpacityKept` at the present. X-Ray does.
+Check it against the true opacity first (two captured frames, scenery changed under a still HUD: 1 - frame's change / scenery's change), not by
+whether an opacity fits: an alpha left at 1 always fits "solid". Fallout 4's panels are 10-50% solid with an alpha of 1, so it does not say it.
 
-- **Foreground mouse:** the toolkit's observer, without evidence of the engine's own reads. Unreal may take its reports once a frame. The
-  presenter then keeps the background source (section 4b).
-- **First person:** the game's own mark (`stalker2.cpp`), judged by `FirstPersonPlane`. `AdapterFirstPersonSignal` in `[FrameWarp]`
-  names another signal.
-- **Predictive view:** the view and the hands turned together, below. Off until switched on in the panel. Not yet proven in play.
+## What an adapter tells of the mouse
 
-**The probe (E048).** While detailed diagnostics are on, `unreal5_view.cpp` observes `ULocalPlayer::CalcSceneView` and the
-`GetProjectionData` inside it, on the game's thread, through `UGSCLocalPlayer`'s function table. It changes nothing in the
-engine but those two table entries. `Stalker2Probe=0` in `[FrameWarp]` switches the recording off. The predictive view uses the same two
-entries, with or without diagnostics. Offsets are looked up by class and property name in the exe's own tables. Any mismatch ends the probe with
-its reason in `ReShade.log` ("S.T.A.L.K.E.R. 2 probe"). The engine's view goes through the same trust rule as an adapter
-(`Health`), against Streamline's camera on turning frames only. `stalker2_engine_tests <exe>` runs the
-finding on the game's exe without starting it.
+Each image is told when the mouse was last read into its aim (`CameraUpdate::aim_qpc`), the turn per count, and how far its camera's pitch lags
+the aim, whether the view is turned or not. The presenter times the image by that read (`EngineClock`). `ExactFrameTime=0`, or the panel's
+*Exact mouse timing*, goes back.
 
-**The view turn (E048).** The rotation `GetProjectionData` returns is turned, only inside `CalcSceneView`. Culling, shadows and
-Streamline's constants derive from it. The location and rotation `CalcSceneView` hands its caller come from the view point and stay
-as they were, so aiming never sees the turn.
+**The turn per count** is the aim's change over the counts taken in the same view; two measurements must agree (`ExactGain`). A zoom changes it
+at once, and not in proportion to the magnification: Fallout 4's scope magnifies 6 times and turns 10 times less. `ZoomGain` remembers it by
+the zoom at rest. X-Ray's is worked out from the field of view.
 
-- **Hands and weapon.** They are ordinary meshes that follow the camera, so a turn of the view alone would leave them behind. After
-  the view is made, still on the game's thread, the adapter writes the turned place of each part, calls the engine's own
-  `SendRenderTransform_Concurrent`, and puts the places back before it returns. When turning stops they are sent once more, unturned.
-  A part with a send function of its own (a light, an effect) is left alone and stays with the true aim.
-- **Proof before use.** Nothing turns until Streamline's camera has confirmed the engine's view, the images are told apart, and the
-  renderer has been seen to hold the hands where they were sent. If it stops following, the turn is off for the run.
-- **Gain.** The game does not smooth the mouse. The aim's change over the counts taken in the same view is the exact gain; two
-  measurements must agree. Counts that move nothing mean a menu: no turn. The camera's pitch is the aim's one view late, and
-  that known part is added to the forecast.
-- **Which image is which.** Streamline's constants come about two views late. `Pairing` keeps the views in flight and tells each image's
-  by its turned camera and its frame number (`input_feed::bind_image`). An image that may be a turned view and is not surely one
-  is not handed over, as an image without a camera.
-- **When not.** Another view target than the player's pawn, a camera away from the aim, a cut, a scope moving, no first-person body, or a
-  part about to be made again: that view is not turned. The log and the panel give the reason.
-
-**Exact mouse timing (E056).** Turned or not, each image is told when the mouse was last read into its aim (`CameraUpdate::aim_qpc`),
-the turn per count, and how far its camera's pitch lags the aim. The presenter times the image by that read instead of when it
-came (`EngineClock`). `ExactFrameTime=0` in `[FrameWarp]`, or the checkbox under the predictive view, goes back.
-
-**Their signs (E093).** `turn_per_count` and `pending_pitch` are in the presenter's sense, not the engine's own angles. A wrong sign makes
-the picture turn against the hand.
+**Signs.** `turn_per_count` and `pending_pitch` are in the presenter's sense, not the engine's own angles. A wrong sign makes the picture turn
+against the hand.
 
 | | Above 0 means | So told |
 |---|---|---|
@@ -167,26 +145,47 @@ the picture turn against the hand.
 | `turn_per_count[1]`, any axes | looking up; counts grow downwards | below 0, unless the player inverts it |
 | `pending_pitch`, any axes | the aim is higher than the image's camera | either |
 
-What counts is the camera the presenter **receives** (`sources.csv`), not the engine's. Fallout 4's own camera is right-handed and its yaw falls
-to the right, but the presenter estimates one in left-handed axes: there the engine's gain is negated. `signals.py` in Research's
-`automation` says which it is from a recorded session.
+What counts is the camera the presenter **receives** (`sources.csv`), not the engine's. `signals.py` in Research's `automation` says which it is
+from a recorded session.
 
-X-Ray (E068) tells the read and the turn per count. Its images were timed by that read already, within 0.1 ms, so what is new there is the
-turn per count: right within a few moving frames of a zoom, where the learned one stays wrong for seconds.
+**Without an adapter** the same is learned from the game's camera against the raw mouse counts (`MouseClock`), used once proven and dropped on
+contradiction. `LearnedFrameTime=0` turns it off. The wait from read to image is learned in frames of the game, not in time; where the game marks
+its simulation's start and the read is that mark, only the turn per count is learned. Not learned: an estimated camera, and under the game's
+frame generation.
 
-`toolkit_tests` checks the rules one by one.
+## The three adapters
 
-**Without an adapter (E066, E071).** The same is learned from the game's camera against the raw mouse counts (`MouseClock`), used once
-proven and dropped on contradiction. An adapter's word always goes first. On by default; `LearnedFrameTime=0` in `[FrameWarp]`, or the
-checkbox in the adapter section, turns it off.
-- The read lies at a fixed point of the game's own frames (S.T.A.L.K.E.R. 2: about 2.5 before the image), not a fixed time before it, so
-  the wait is learned in frames.
-- A game that marks its simulation's start is learned by that mark. Where the learned read is the mark (X-Ray), the mark's own time is used and
-  only the turn per count is learned. In S.T.A.L.K.E.R. 2 it is not.
-- Not learned: an estimated camera, and the game's frame generation (found badly or not at all).
-- In replays of S.T.A.L.K.E.R. 2 and Anomaly (E071) Newest loses most of its lag. Balanced and Neutral change little. Not yet tried in play.
+### S.T.A.L.K.E.R. 2 (Unreal 5.5.4, Direct3D 12)
 
-`stalker2_turn_tests` runs the real hooks on a made-up game. With a recorded `stalker2_view.csv` as argument it also checks the gain on it.
+Camera and HUD-less picture come from Streamline and are not offered again. Nothing is told from draws (`needs_draw_events`), so the game's
+recording threads pay nothing.
+
+- **Hooks:** `ULocalPlayer::CalcSceneView` and the `GetProjectionData` inside it, through `UGSCLocalPlayer`'s function table. Offsets are looked up by
+  class and property name. A mismatch ends the probe with its reason in `ReShade.log`. `stalker2_engine_tests <exe>` runs the finding without the game.
+- **The turn:** the rotation `GetProjectionData` returns, only inside `CalcSceneView`. Culling, shadows and Streamline's constants follow it. What
+  `CalcSceneView` hands its caller stays as it was, so aiming never sees the turn.
+- **Hands and weapon** are ordinary meshes in the world. After the view is made the adapter writes each part's turned place, calls the engine's
+  `SendRenderTransform_Concurrent`, and puts the places back. Lights and effects have a send function of their own and stay with the true aim.
+- **Proof before use:** Streamline's camera agrees with the engine's view, the images are told apart, and the renderer holds the hands where they
+  were sent (`SceneCheck`). If it stops following, the turn is off for the run.
+- **Which image is which:** Streamline's constants come about two views late. `Pairing` tells each image's view by its turned camera and frame number.
+  An image that may be turned and is not surely one goes out as one without a camera.
+- **Not turned:** another view target than the player's pawn, a camera away from the aim, a cut, a zoom on its way, no first-person body.
+- `stalker2_turn_tests` runs the real hooks on a made-up game; with a recorded `stalker2_view.csv` it also checks the turn per count.
+
+### Fallout 4 (Creation Engine 1.11.240, Direct3D 11)
+
+- **Hooks:** `NiCamera::UpdateWorldData` in its function table, and `GetRawInputData` in the exe's import table.
+- **The camera:** the world's is told from the first-person one by its near plane and by being updated three times a frame. In a scope it is updated
+  twice, so once known it is kept while it is updated at all. Other threads update cameras too: only the one that reads the mouse counts.
+- **The turn:** the camera is turned as it is updated and put back at Present, after checking that it is still a camera and holds what was written.
+- **Hands and weapon** are posed for the unturned view but drawn through the turned one. Their own camera constants get the game's view back as they
+  are written (`constants_written`).
+
+### X-Ray (Anomaly, Direct3D 11)
+
+The worked example. The mouse is read through DirectInput 8, the view turned at the engine's own render call, and the hands have matrices of their
+own. How the turn is checked: [predictive view](viewmodel-mask-and-predicted-camera.md#predictive-view).
 
 ## Whether the player is in play
 
@@ -203,10 +202,12 @@ cutscene whose camera moves. An adapter for a game with such screens should set 
 
 ## Writing one for another game
 
+This is the code side. What to look for, in which order, and how to prove it is in Research, `research/adapter-guide.md`.
+
 For another **Unreal 5** game, write a `Description` as in `stalker2_build.hpp`: the names, the functions' first bytes and the slots of
-its build. Give it to `unreal5_view::start`, and register the same `unreal5_view` functions. The rest has been tried on 5.5.4 only.
-Another version may lay out the view or the scene differently; the live checks then keep the turn off. For **another engine**, start from
-the toolkit and `xray.cpp`.
+its build. Give it to `unreal5_view::start`, and register the same `unreal5_view` functions. Only 5.5.4 has been tried: where another
+version lays out the view or the scene differently, the live checks keep the turn off. For **another engine**, start from the toolkit and
+`xray.cpp`, or `creation*` for one without Streamline.
 
 ### 1. Look at a frame
 
@@ -216,7 +217,7 @@ use "Capture in 5 seconds" below it, which presses it for you while you play.
 depth test and write, pixel shader hashes, copies, clears and where the upscaler ran. Take captures with and without
 a weapon out, with the upscaler on and off, and in a menu. From them, find:
 
-- **First person:** what sets the weapon's draws apart. X-Ray: viewport 0's `MaxDepth` is 0.02.
+- **First person:** what sets the weapon's draws apart. X-Ray: viewport 0's `MaxDepth` is 0.02. Fallout 4: 0.01.
 - **HUD:** the first draw of the HUD, and on which target.
 - **Order:** whether a full-resolution weapon draw exists. The viewmodel mask only takes draws at the back buffer's
   size.
@@ -287,40 +288,21 @@ then asks `fw::input_feed::view_target` once per rendered image for the turn: th
 plus the forecast. It turns only the rendered camera and restores it before the UI. Hook only the mouse, and only
 relative movement. See `xray_input.cpp` and `xray_view.cpp`.
 
-Never change what the game reads. FrameWarp used to add counts to the game's mouse reads ("legacy mouse input"). E020
-retired that path.
+Never change what the game reads.
 
 ### 4b. Foreground mouse (optional)
 
-Windows merges raw mouse input for a background receiver - the presenter's own registration - into coarser reports, while
-the foreground game gets every report. An adapter whose game takes its mouse from raw input
-in its own process can offer `kCapForegroundMouse` (descriptor: `install_foreground_mouse`, `remove_foreground_mouse`). The
-toolkit's observer (`toolkit/mouse_observer.cpp`, `mouse_observer::install`) finds the game's raw mouse
-registration (`GetRegisteredRawInputDevices`) and puts a
-thread-specific `WH_GETMESSAGE` hook on the thread its `WM_INPUT` reaches - in the game's process only, no global hook. It
-counts a `WM_INPUT` only as it is removed (`PM_REMOVE`), reads it with `GetRawInputData`, passes it on untouched, and
-writes foreground (`RIM_INPUT`) relative motion to its channel (`shared/foreground_mouse.hpp`). It never registers,
-re-registers or consumes anything. A maintenance thread follows the registration every 100 ms, because DirectInput drops
-and remakes it on focus and menus.
+Windows merges raw mouse input for a background receiver, the presenter's own registration, into reports about 8 ms apart. The foreground game
+gets every report. An adapter whose game takes raw input in its own process can offer `kCapForegroundMouse` (descriptor:
+`install_foreground_mouse`, `remove_foreground_mouse`) with the toolkit's observer (`mouse_observer::install`). It puts a thread-specific
+`WH_GETMESSAGE` hook on the thread the game's `WM_INPUT` reaches, reads each message as it is removed, and passes it on untouched. It never
+registers or consumes anything, and follows the game's registration when that is remade.
 
-The presenter decides which source to use (`presenter/mouse_arbiter.hpp`), and only it writes the pose's mouse and
-`PredictFeed::raw`. It takes the foreground source only at a rest, and only once that source's time-weighted interval
-beats the background's. That also catches a game that retrieves its input only once a frame. It gives the source up
-mid-movement when the game loses the focus, the observer re-hooks or goes silent, the reader overflows or reports arrive
-stale. Neither repeated nor stale counts reach the pose. Every other game, and every failure, keeps the background source.
-
-Once proven, the foreground source stays in use across rests, slow sparse movement and short hitches (E023). Only its
-delivery counts after that: the gap before reports that arrive together, never a gap with no movement in it. A
-game that keeps reading its input once a frame, for half a second of movement, loses the source at the next rest. A
-short background report the foreground has not matched within 12 ms is recovered once, at its own time. The
-foreground stays in use, with no back-off. If the foreground reports the same counts later, they are not passed on
-again. Only three unmatched background reports in a row, rests included, count as a silent observer. That forces the
-background source and starts the back-off. Background counts still owed when a movement ends are absorbed when
-they arrive.
-
-The panel (*Advanced > Camera model and input*) shows the source in use, both rates and why the foreground one is not in use. The presenter
-log notes each change of source with its reason, each recovery (counts, delay, later matches) and each slow judgement. `tests/mouse_arbiter_tests.cpp` covers the rules; `tests/foreground_mouse_tests.cpp` runs the real
-observer on a real registration. Set FW_TEST_MOUSE_MOVES=1 to include injected relative moves that briefly move the cursor.
+The presenter picks the source (`presenter/mouse_arbiter.hpp`, whose comments and tests hold the rules). It takes the foreground source only at a rest and
+only once it delivers sooner than the background's, so a game that pumps its input once a frame keeps the background source. It gives it
+up when the game loses the focus, or the observer goes silent, re-hooks or lags. Neither repeated nor stale counts reach the pose.
+*Advanced > Timing and input* and the presenter's log say which is in use and why. `tests/foreground_mouse_tests.cpp` runs the observer on a real registration;
+`FW_TEST_MOUSE_MOVES=1` adds injected moves that briefly move the cursor.
 
 ### 5. Test
 

@@ -34,7 +34,6 @@ std::atomic<bool> g_accept_sink{false};
 // presenter (shared/game_input.hpp). The state is made with the channel and, like it, never released while the process lives.
 gameinput::State* g_capture = nullptr;
 const mouse_capture::Evidence* g_evidence = nullptr;  // (the adapter's, if it has any - set once, before the maintenance thread starts)
-bool g_capture_enabled = true;        // (its switch: read once, at install)
 const char* g_capture_hook = "not installed";  // (the engine's reads observed: nullptr, else why not)
 std::atomic<std::int64_t> g_raw_counts{0};     // the game's raw mouse movement observed (|dx| + |dy|), for the judge
 
@@ -171,7 +170,6 @@ void capture_pass(mouse_capture::CaptureJudge& judge, CaptureLog& cl, bool regis
     mouse_capture::Pass p;
     p.qpc = qpc();
     p.freq = f.QuadPart;
-    p.enabled = g_capture_enabled;
     static const mouse_capture::EngineReads none;
     const mouse_capture::EngineReads& e = g_evidence && g_evidence->reads ? *g_evidence->reads : none;
     p.hooked = e.hooked.load(std::memory_order_relaxed);
@@ -361,27 +359,22 @@ void make_capture_state() {
     g_capture = st;  // (the mapping's handle is kept open for the process's life)
 }
 
-// E030: the adapter's switch and hook on the engine's mouse reads - once; without evidence the reads are not observed and nothing is claimed.
+// E030: the adapter's hook on the engine's mouse reads - once; without evidence the reads are not observed and nothing is claimed.
 void bind_capture(const mouse_capture::Evidence* b) {
     static bool bound = false;
     if (bound) return;
     bound = true;
     g_evidence = b;
-    g_capture_enabled = !b || !b->enabled || b->enabled();
     if (!b || !b->install_reads) g_capture_hook = "not available in this build";
-    else if (g_capture_enabled) g_capture_hook = b->install_reads();
-    else g_capture_hook = "switched off";
+    else g_capture_hook = b->install_reads();
     char text[240];
-    if (!g_capture_enabled)
-        std::snprintf(text, sizeof text, "FrameWarp: %s input capture - switched off (%s=0): the Windows cursor alone decides the mouse gate",
-                      engine_name(), b->switch_key);
-    else if (g_capture_hook)
+    if (g_capture_hook)
         std::snprintf(text, sizeof text, "FrameWarp: %s input capture - the engine's mouse reads not observed (%s): nothing claimed, "
                       "the Windows cursor decides", engine_name(), g_capture_hook);
     else
         std::snprintf(text, sizeof text, "FrameWarp: %s input capture - the engine's mouse reads observed (passed on unchanged), "
                       "judged every %u ms with the foreground and the game's raw mouse", engine_name(), kMaintainMs);
-    capture_log(text, g_capture_enabled && g_capture_hook != nullptr);
+    capture_log(text, g_capture_hook != nullptr);
 }
 
 const char* start(const mouse_capture::Evidence* evidence) {

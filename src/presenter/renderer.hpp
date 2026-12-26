@@ -45,8 +45,6 @@ struct IngestedSource {
     bool has_motion = false;  // game motion vectors converted into the private motion texture
     bool motion_estimated = false;  // ...or none from the game: XPAR's own, estimated from the picture
     std::uint32_t motion_candidate = 0;  // the motion search: the candidate in kPMotionProbe (0: none)
-    // Frame generation (the game's own): images published with this frame, of per_frame per frame (they are not taken in).
-    int generated = 0, per_frame = 0;
     // HUD learning (the add-on's hud_learn): where the final picture differs from a copy taken at a candidate point.
     bool has_probe = false;
     std::uint32_t hud_candidate = 0;
@@ -174,18 +172,14 @@ public:
         }
         fps_extra_ = e;
     }
-    // The "WITH FG:" row under GAME, while the game's frame generation runs (on): the frames a second with it, its generated
-    // images included (known false: blank).
-    void set_generated_row(bool on, bool known, float per_second) {
-        fps_extra2_ = on ? 1u | (known ? 2u | (std::min(999u, static_cast<std::uint32_t>(per_second + 0.5f)) << 2) : 0u) : 0u;
-    }
     bool fps_counter_dirty() const {
-        return fps_word_ != fps_word_drawn_ || (fps_word_ && (fps_extra_ != fps_extra_drawn_ || fps_extra2_ != fps_extra2_drawn_));
+        return fps_word_ != fps_word_drawn_ || (fps_word_ && fps_extra_ != fps_extra_drawn_);
     }
     // The game's ReShade effects on the presented pictures (output_effects.hpp; Settings::reshade_on_output): attached to the swap chain
     // here (false: it could not start - fx->note() says why), driven around the final pass, made again when the swap chain's buffers or
     // colour space change. Set after init; outlives the renderer or is set back to null before it goes.
     bool set_output_effects(OutputEffects* fx);
+    static void print_dispatch_profile();  // (development, FW_PROFILE: now, for a program that ends without destructors)
     // Nothing new to show this refresh (the picture presented last is still the right one): no warp, no blit
     // and no present - the composition keeps showing the last picture. What the refresh recorded so far (a frame taken in,
     // for one) is submitted; recorded = false: nothing was, and nothing is submitted (an empty submission still costs the
@@ -270,31 +264,18 @@ public:
     // (viewmodel_cover_mask). It is also the character source (viewmodel_character, character_source() 2): the motion analysis'
     // attached pixels near the camera are the first-person depth slice, so what is held and the follow share have their outline.
     void set_viewmodel(bool on) { viewmodel_ = on; }
-    // (UiTagHdr, on by default: an 8-bit UI layer from the game's tags beside a HUD-less picture, on an HDR
-    // picture, left out - the layer taken from the HUD-less picture and the frame instead, in the frame's own encoding)
-    void set_ui_tag_hdr_skip(bool on) { ui_tag_hdr_skip_ = on; }
-    // (development, CameraScenery: with XPAR's own motion estimate and the camera known, fill_from_camera gives the scenery the
-    // camera's motion - the estimate's kept where it moves on its own, see cs_camera_fill flag 1)
-    void set_camera_scenery(bool on) { camera_scenery_ = on; }
     // Sequence recording (development, see record_frame): queue the frame just taken in; collect finished ones.
     static constexpr int kRecSlots = 16;  // (with frame generation up to 5 a game frame: the frame, 3 generated images, a display)
     bool record_frame(std::uint64_t tag, bool ui);
     bool take_recorded(RecordedFrame& out);
     bool recording_in_flight() const { for (const auto& r : rec_) if (r.state.load() != 0) return true; return false; }
     // The character/weapon by how much of the camera's turn each spot follows (Settings::follow_share): measured on every
-    // game frame with depth and motion, before the mask (build_no_warp_mask with share). whole_motion: against the camera's
-    // whole motion (the warp turns around an orbit), otherwise its turn alone. reset_share: start over.
+    // game frame with depth and motion, before the mask (build_no_warp_mask with share). reset_share: start over.
     // share_mode: 0 one share; two shares (Settings::share_from_input) - 1 this frame's turn was the input's, 2 the rest's.
-    void follow_share(const IngestedSource& src, const float clip_to_prev_clip[16], bool scale_valid, bool depth_inverted, bool whole_motion,
+    void follow_share(const IngestedSource& src, const float clip_to_prev_clip[16], bool scale_valid, bool depth_inverted,
                       int share_mode = 0);
     void reset_share() { share_reset_ = true; }
     bool learning_stalled() const { return learning_stalled_; }
-    // Whole characters held (option), once per game frame after analyze_motion: what has stayed in place on screen lately
-    // while the camera moved (cs_still) is attached, and so is what moves on its own, touches it at about the same distance
-    // and has stayed in place too (cs_obj_join) - the character's swinging limbs, not the grass or walls it passes.
-    void hold_characters(const IngestedSource& src, const float clip_to_prev_clip[16], const float view_to_clip[16], bool scale_valid,
-                         bool depth_inverted);
-    void reset_still() { still_reset_ = true; }
     // The check of the game's HUD layer (see layer_trust_): its verdict, and starting it over (another texture taken as
     // the layer, or the option turned off).
     int layer_trust() const { return layer_trust_; }
@@ -389,7 +370,7 @@ private:
         DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
         D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     };
-    enum PrivateId { kPBackbuffer, kPHudless, kPUi, kPDepth, kPMotion, kPZeroUi, kPOutput, kPObject, kPObjKindA, kPObjKindB, kPPrevious, kPHudScore, kPMask, kPScene, kPAttached, kPWorld, kPHudKind, kPStashColor, kPStashDepth, kPStashMotion, kPStashHudless, kPStash2Color, kPStash2Hudless, kPStash2Depth, kPStash2Motion, kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB, kPRetCells, kPRetEncl, kPHudLearned, kPHudTiles, kPStill, kPGrowA, kPGrowB, kPProbe, kPProbeTilesA, kPProbeTilesB, kPShareA, kPShareB, kPShareT, kPShare, kPShareT2, kPShareHalf, kPRecColour, kPRecUi, kPAttHist, kPMotionProbe, kPMotionGame, kPProbeFoot, kPVmCover, kPWhole, kPCount };
+    enum PrivateId { kPBackbuffer, kPHudless, kPUi, kPDepth, kPMotion, kPZeroUi, kPOutput, kPObject, kPPrevious, kPHudScore, kPMask, kPScene, kPAttached, kPWorld, kPHudKind, kPStashColor, kPStashDepth, kPStashMotion, kPStashHudless, kPStash2Color, kPStash2Hudless, kPStash2Depth, kPStash2Motion, kPLumaA, kPLumaB, kPFeat, kPFlowA, kPFlowB, kPRetCells, kPRetEncl, kPHudLearned, kPHudTiles, kPProbe, kPProbeTilesA, kPProbeTilesB, kPShareA, kPShareB, kPShareT, kPShare, kPShareT2, kPShareHalf, kPRecColour, kPRecUi, kPAttHist, kPMotionProbe, kPMotionGame, kPProbeFoot, kPVmCover, kPWhole, kPCount };
 
     static const PrivateId kCapture[];
     bool create_pipelines(std::string& error);
@@ -450,7 +431,6 @@ private:
     int flow_luma_ = 0;            // which brightness pyramid holds the previous frame
     bool flow_previous_ = false;   // ...and whether it does (false: no motion this frame)
     bool own_motion_ = false;      // the current frame's motion vectors are XPAR's own (samples: confident ones only)
-    bool camera_scenery_ = false;
     bool partial_motion_ = false;  // ...the game's where it drew them, XPAR's own elsewhere (kPMotionGame: the game's as drawn)
     float partial_clear_[2] = {};  // (the game's value where nothing is drawn)
     Rect2 last_depth_rect_{};      // (its depth's valid region)
@@ -467,7 +447,7 @@ private:
     ComPtr<ID3D12RootSignature> root_, root_x_, root_w_;
     // Passes with the second constant block and 10 SRVs (the XPAR warp and the moving objects).
     void w_dispatch(ID3D12PipelineState* pso, const void* constants, const float w[kWConstants], UINT table, UINT groups_x, UINT groups_y);
-    ComPtr<ID3D12PipelineState> cs_hudless_clear_, cs_hudless_trust_, cs_hudless_count_, cs_hudless_score_, cs_layer_hud_, cs_layer_check_clear_, cs_layer_check_, cs_obj_join_init_, cs_obj_join_, cs_obj_join_final_, cs_still_, cs_hold_fill_, cs_grow_init_, cs_grow_clear_, cs_grow_, cs_grow_final_;
+    ComPtr<ID3D12PipelineState> cs_hudless_clear_, cs_hudless_trust_, cs_hudless_count_, cs_hudless_score_, cs_layer_hud_, cs_layer_check_clear_, cs_layer_check_;
     bool viewmodel_ = false;  // set_viewmodel
     FillBehind fill_;
     // Black bars (E078)
@@ -487,18 +467,13 @@ private:
     bool vm_character_ = false;   // (the last analysis took the viewmodel mask as the character - viewmodel_character)
     bool object_valid_ = false;   // (E036B: kPObject was written by the last analyze_motion; false on fit-only)
     bool rig_check_ = false;   // set_rig_check
-    bool still_reset_ = false; // hold_characters: the score starts over
-    // hold_characters' growing along depth: the held area's size on the half grid (read back), its buffers
-    ComPtr<ID3D12Resource> grow_counts_, grow_readback_;
-    bool grow_pending_[kRing] = {};
-    std::uint32_t grow_cells_ = 0;
     // The learned HUD detection learning here (combined detection's confirmation, see build_no_warp_mask): frames learned
     // from of the last 300; stalled (fewer than a tenth, and before the first 300) - no confirmation.
     std::uint32_t learn_frames_ = 0, learn_learned_ = 0;
     bool flow_ui_ = false, flow_ui_masked_ = false;  // (the motion estimate this frame: the HUD layer given / left out - fl_under_hud)
     bool ui_synth_last_ = false;  // (kPUi holds the layer cs_hudless_split made from the last frame)
     bool att_hist_valid_ = false, ui_from_hudless_ = true, game_vectors_ = false;
-    std::uint32_t motion_channels_ = 0, srv_motion_channels_ = 0;  // (SlotMeta::motion_channels now, and in the view made)
+    std::uint32_t motion_channels_ = 0, srv_motion_channels_[kSlots] = {};  // (SlotMeta::motion_channels now, and in each slot's view)
     bool projection_changed_ = false;
     std::uint32_t hud_sparse_turn_ = 0;
     bool hud_marks_valid_ = false;  // (see cs_hud_count's flag 4096)
@@ -517,6 +492,7 @@ private:
     float analyzed_mv_scale_[2] = {0.0f, 0.0f};  // (the game's vector -> uv of the last analyze_motion: the share passes read the vectors too)
     bool learning_stalled_ = true;
     std::uint32_t detection_idle_ = 0;  // game frames since the HUD was last detected (build_no_warp_mask)
+    std::uint32_t previous_idle_ = 0;   // game frames since the previous colour was last wanted (ingest)
     std::uint32_t scene_idle_ = 0;      // game frames since the upscaler's output last came (ingest)
     ComPtr<ID3D12PipelineState> cs_attached_, cs_analyze_, cs_reduce_, cs_hud_, cs_mask_, cs_clear_score_, cs_hud_count_, cs_clear_counts_, cs_hud_apply_, cs_hud_gate_, cs_sample_, cs_tint_, cs_hud_tiles_, cs_hud_spread_, cs_scene_clear_, cs_scene_accum_, cs_scene_finish_, cs_scene_tiles_, cs_scene_hud_, cs_scene_grey_, cs_scene_grey_finish_, cs_scene_wash_, cs_scene_wash_finish_, cs_hudless_take_, cs_hudless_split_, cs_layer_unblend_, cs_layer_seam_clear_, cs_flow_luma_, cs_flow_feat_, cs_flow_search_, cs_flow_search_par_, cs_flow_lk_, cs_flow_median_, cs_flow_motion_, cs_flow_fill_, cs_camera_fill_, cs_probe_tiles_, cs_probe_clear_, cs_probe_score_, cs_share_measure_, cs_share_blur_, cs_share_bins_, cs_share_final_, cs_share_up_, cs_att_hist_, cs_rec_down_, cs_vm_character_;
     // Sight reticles (option): where a sight's window is (see cs_ret_enclose).
@@ -581,7 +557,6 @@ private:
     bool blend_linear_ = false, layer_linear_ = false;
     int layer_trust_ = 0;
     bool layer_cover_only_[kRing] = {};  // (that readback: the coverage alone - see build_no_warp_mask)
-    bool ui_tag_hdr_skip_ = true;  // (see set_ui_tag_hdr_skip - on by default since 2026-11-29)
     bool layer_full_ = false;            // ...the latest one read back: 90% of the screen or more
     bool layer_taken_ = false;           // ...one read back with some of it, under 90%: taken as the HUD, unchecked
     bool layer_learned_ = false;         // the last layer was the add-on's learned HUD point's (its absence: no word on the HUD)
@@ -616,7 +591,6 @@ private:
     std::uint32_t color_space_ = 0;
     std::uint32_t fps_word_ = 0, fps_word_drawn_ = 0;  // (see set_fps_counter)
     std::uint32_t fps_extra_ = 0, fps_extra_drawn_ = 0;  // (its size and latency rows - set_fps_counter, set_latency_rows)
-    std::uint32_t fps_extra2_ = 0, fps_extra2_drawn_ = 0;  // (its "WITH FG:" row - set_generated_row)
     OutputEffects* fx_ = nullptr;  // (see set_output_effects)
     void apply_color_space(std::uint32_t color_space);
     ComPtr<ID3D12DescriptorHeap> heap_, rtv_heap_;

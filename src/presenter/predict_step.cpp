@@ -17,8 +17,6 @@ void LoopState::configure_pose(const Settings& settings) {
     // by), and showing the moment between the last two frames instead held the view on the camera
     // (slow wander in a replay: 11 px with a quarter, 3 px with a whole frame).
     ps.auto_fraction = settings.auto_prediction == 7 ? 0.0 : source_motion_estimated ? 1.0 : game_has_hud_layers ? 0.5 : 0.25;
-    ps.orbit_distance = 0.0;
-    ps.use_measured_orbit = measured_orbit();
     const double moved_back = g_app.model.moved_back();  // (set by when the images come: EngineClock's times lie before that)
     ps.max_horizon = 0.1 + moved_back;
     ps.manual_gain = settings.manual_gain != 0;

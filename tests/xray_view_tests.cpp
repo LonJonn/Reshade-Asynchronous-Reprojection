@@ -74,9 +74,47 @@ void test_mid_frame() {
     xv::remove();
     EXPECT(game_s_own(), "out");
 }
+// A pause menu, no frame reaching the presenter: nothing is turned, and that the game ignores the mouse is told all the same (E114).
+void test_menu_told() {
+    static fw::Shared shared{};
+    fw::input_feed::set_shared(&shared);
+    fw::input_feed::set_allowed(true);
+    std::memset(g_camera, 0, sizeof g_camera);
+    xv::g_device = g_camera + 512;
+    xv::g_layout.view_saved = 1024; xv::g_layout.inverse_view = 2560;
+    for (int i = 0; i < 4; ++i) xv::at(0).m[i][i] = xv::at(xv::kProjection).m[i][i] = 1;
+    xv::g_have_aim = false;
+    std::uint8_t before[sizeof g_camera];
+    std::memcpy(before, g_camera, sizeof before);
+    auto frame = [&](long dx) {
+        fw::CameraUpdate u{};
+        u.reason = fw::kViewUnpaired;
+        fw::adapters::xray_input::Reads reads{};
+        reads.qpc = fw::qpc_now(); reads.dx = dx; reads.peeked = true;
+        xv::try_turn(nullptr, u, reads);
+        EXPECT(!u.active && !xv::g_turned, "nothing turned");
+    };
+    for (int i = 0; i < 3; ++i) frame(0);
+    EXPECT(shared.game_play == fw::kPlayUnknown, "the mouse at rest tells nothing (%ld)", shared.game_play);
+    for (int i = 0; i < 3; ++i) frame(5);
+    EXPECT(shared.game_play == fw::kPlayNot, "a menu told (%ld)", shared.game_play);
+    for (int i = 0; i < 700; ++i) frame(0);
+    EXPECT(shared.game_play == fw::kPlayNot, "and still, the mouse at rest again (%ld)", shared.game_play);
+    EXPECT(!std::memcmp(before, g_camera, sizeof before), "the engine's camera untouched");
+    // Closed: the game turns with the mouse again.
+    xv::Matrix& view = xv::at(0);
+    const float s = std::sin(0.012f), c = std::cos(0.012f);
+    view.m[0][0] = c; view.m[0][2] = s; view.m[2][0] = -s; view.m[2][2] = c;
+    frame(5);
+    EXPECT(shared.game_play == fw::kPlayUnknown, "closed (%ld)", shared.game_play);
+    fw::input_feed::set_allowed(false);
+    fw::input_feed::set_shared(nullptr);
+    xv::g_have_aim = false; xv::g_device = nullptr; xv::g_layout = {};
+}
 }  // namespace
 
 int main() {
+    test_menu_told();
     EXPECT(xv::install_camera() != nullptr, "no X-Ray engine in this program: refused");
     g_device_functions[xv::kSlotBegin] = reinterpret_cast<void*>(&begin);
     g_device_functions[xv::kSlotEnd] = reinterpret_cast<void*>(&end);

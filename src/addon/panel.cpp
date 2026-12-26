@@ -209,16 +209,7 @@ void Panel::warnings() {
                            "It starts again by itself once there is room. Lower the game's texture quality to make room.");
     else if (alive && p.memory_guard)
         ImGui::TextColored(kWarn, "FrameWarp paused the sight window search and the scenery behind the weapon because video memory is low.");
-    // (VramRetryOnToggle, on by default - reprojection off and on again retries at once - the presenter's
-    // MemoryGuard::retry. The key reaches this process's environment at the presenter's launch - see launch_presenter)
-    if (alive && p.memory_guard) {
-        static int vram_retry = -1, vram_retry_frames = 0;
-        if (vram_retry < 0 || ++vram_retry_frames % 300 == 0) {
-            wchar_t v[4]{};
-            vram_retry = GetEnvironmentVariableW(L"FW_VRAM_RETRY", v, 4) && v[0] == L'0' ? 0 : 1;
-        }
-        if (vram_retry) ImGui::TextDisabled("To try again now, turn Enabled (Overview) off and on.");
-    }
+    if (alive && p.memory_guard) ImGui::TextDisabled("To try again now, turn Enabled (Overview) off and on.");
     if (alive && p.vram_pressure && p.memory_guard < 3) {
         if (p.vram_adapter_mb > 0 && p.vram_adapter_size_mb > 0)
             ImGui::TextColored(kWarn, "Video memory is nearly full (%.1f of %.1f GB in use): the game and FrameWarp don't both fit,",
@@ -352,14 +343,8 @@ void Panel::feel() {
         else if (st.gpu_bound)
             ImGui::TextDisabled("The GPU is the limit: one frame queued at most | game %.1f fps, GPU done %.1f ms after present, held %.1f ms",
                                 st.game_fps, st.present_to_done_ms, st.wait_ms);
-        else if (st.active && !st.cap_fps)
-            ImGui::TextDisabled("Nothing queues | game %.1f fps, GPU done %.1f ms after present", st.game_fps, st.present_to_done_ms);
-        else if (st.active && st.game_fps < 0.97f * st.cap_fps)  // (the cap rises while no queue forms: a game locked lower never reaches it)
-            ImGui::TextDisabled("Cap %.1f fps, not reached: the game runs at %.1f | GPU done %.1f ms after present | held %.1f ms", st.cap_fps,
-                                st.game_fps, st.present_to_done_ms, st.wait_ms);
         else if (st.active)
-            ImGui::TextDisabled("Game held to %.1f fps, now %.1f | GPU done %.1f ms after present | held %.1f ms", st.cap_fps, st.game_fps,
-                                st.present_to_done_ms, st.wait_ms);
+            ImGui::TextDisabled("Nothing queues | game %.1f fps, GPU done %.1f ms after present", st.game_fps, st.present_to_done_ms);
         else
             ImGui::TextDisabled("Measuring; not for Vulkan yet");
         ImGui::Unindent(ImGui::GetFrameHeight());
@@ -463,7 +448,7 @@ void Panel::picture() {
         if (on && alive) {
             const char* note = p.reshade_note[0] ? p.reshade_note : "";
             switch (p.reshade_state) {
-                case 0: ImGui::TextDisabled("  Applies from the presenter's next start."); break;
+                case 0: ImGui::TextDisabled("  %s", sh.reshade_fx_active ? "Starting, or applies from the presenter's next start." : "Not drawing: no effect is on in the game."); break;
                 case 1: ImGui::TextColored(kWarn, "  Not available: %s", note); break;
                 case 2:
                     ImGui::TextDisabled("  Not drawing: %s", sh.reshade_fx_active ? "loading effects, or the picture not shown" : "no effect is on in the game");
@@ -720,11 +705,9 @@ void Panel::detection() {
 
     ImGui::SeparatorText("Weapon and character");
     const bool attached = s.keep_attached != 0;
-    const bool sharing = attached && s.follow_share != 0;
     const char* const why_character = !attached ? "\"Keep still while turning\" in Picture is off"
                                     : hud_from_game && s.viewmodel_mask && p.viewmodel_state == 1 ? "the game adapter gives the exact outline"
                                     : hud_from_game && !s.viewmodel_mask && !s.hands_by_motion ? "the weapon is not looked for in this game (Picture)" : nullptr;
-    const char* const why_shared = sharing ? "\"Character/weapon by how much it follows the turn\" is on - each spot moves by its share instead" : nullptr;
     auto first = [](std::initializer_list<const char*> whys) -> const char* {
         for (const char* w : whys) if (w) return w;
         return nullptr;
@@ -748,8 +731,7 @@ void Panel::detection() {
             ImGui::EndDisabled();
             hint("Each spot is moved by the share of the camera's turn it has followed on screen lately (the character the camera "
                  "orbits or follows: none; the scenery: all of it; the ground around the character: part of it) instead of being "
-                 "held or not. No edge for it to split along, and much lighter. Holding the whole character is "
-                 "not used with it. Remembered per game.", why_character);
+                 "held or not. No edge for it to split along. Remembered per game.", why_character);
         }
         {
             const char* const why = first({why_character, !share ? "\"Character/weapon by how much it follows the turn\" is off" : nullptr});
@@ -770,17 +752,6 @@ void Panel::detection() {
             }
             ImGui::EndDisabled();
             hint("For over-the-shoulder cameras that circle the character: what barely moves on screen while turning is held.", why_character);
-        }
-        bool whole = s.hold_characters != 0;
-        {
-            const char* const why = first({why_character, why_shared});
-            ImGui::BeginDisabled(why != nullptr);
-            if (ImGui::Checkbox("Hold the whole character", &whole)) s.hold_characters = whole;
-            ImGui::EndDisabled();
-            hint("A character the camera follows - running, its limbs swinging, the camera lagging a little - is held as one: "
-                 "what stays in place on screen over several frames while the camera moves, and its moving parts touching it. "
-                 "Grass, walls and floor it passes are not (they slide by). Objects followed by turning the camera are not held. "
-                 "Remembered per game.", why);
         }
         bool reticles = s.hold_reticles != 0;
         {

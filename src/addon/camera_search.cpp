@@ -890,11 +890,7 @@ using Events = EventList<FW_ON(init_device, kOther, vk::on_init_device), FW_ON(i
     FW_ON(map_buffer_region, kCameraSearchEvents, on_map), FW_ON(unmap_buffer_region, kCameraSearchEvents, on_unmap),
     FW_ON(update_buffer_region, kCameraSearchEvents, on_update_buffer), FW_ON(destroy_resource, kResourceEvents, on_destroy)>;
 void init() {
-    char value[8] = {};
-    size_t size = sizeof(value);
-    // (on by default since 2.2; CameraSearch=0 turns it off)
-    g_on = !(reshade::get_config_value(nullptr, "FrameWarp", "CameraSearch", value, &size) && value[0] == '0');
-    if (!g_on) return;
+    g_on = true;
     Events::add();
 }
 void shutdown() {

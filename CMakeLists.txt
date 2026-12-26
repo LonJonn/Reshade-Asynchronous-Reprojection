@@ -45,10 +45,6 @@ target_include_directories(FrameWarpAddon SYSTEM PRIVATE third_party/reshade/inc
 set_target_properties(FrameWarpAddon PROPERTIES OUTPUT_NAME "FrameWarp" PREFIX "" SUFFIX ".addon64"
                       MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-# Development: a repeatable in-game measurement - scripted camera turns while XPAR's configuration is switched (E027).
-add_executable(fw_bench src/bench/fw_bench.cpp)
-target_link_libraries(fw_bench PRIVATE fw_options pdh winmm)
-
 # Out-of-process presenter (dynamic CRT to match NVIDIA's nvsdk_ngx_d.lib).
 add_library(fw_presenter_core STATIC src/presenter/renderer.cpp src/presenter/fill_behind.cpp src/presenter/object_motion.cpp src/presenter/latewarp12.cpp src/presenter/output_effects.cpp)
 target_link_libraries(fw_presenter_core PUBLIC fw_options d3d12 dxgi dcomp d3dcompiler

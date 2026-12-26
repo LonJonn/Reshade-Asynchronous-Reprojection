@@ -239,6 +239,8 @@ struct LoopState {
     Renderer renderer;
     std::string error;
     std::uint32_t fx_state = 0;
+    bool fx_allowed = false;  // (the setting was on at the start: the game's ReShade was copied next to the presenter)
+    void start_effects();
     LONG fx_serial = 0;
     bool fx_drawing = false;
     VramMonitor vram;
@@ -302,17 +304,6 @@ struct LoopState {
     CameraCheck camera_check;        // the game's own camera against its motion vectors
     int poor_estimate_windows = 0;   // ...and, once it was found unusable, whether the estimate does any better
     bool have_source_kind = false, source_was_estimated = false, source_motion_estimated = false;
-    // Turns predicted around the measured orbit pivot (PoseModel::orbit), automatically, while the camera is the game's own - handed over, or
-    // found in its buffers by the camera search and agreeing within the last half second (a stopgap span; flipping per frame would switch the
-    // pivot on and off) - and, within PoseModel, only while the turns agree on one pivot. Estimated cameras: never - the pivot wandered.
-    // Never on Vulkan games (the user, 2026-11-06): Enshrouded's character juddered in turns with the pivot on whatever was tried that day -
-    // its camera exact, a gate on the pivot's miss against the cost of holding the character (the pivot 0.01% off and it still juddered) -
-    // as it had before orbit went off by default on 2026-10-22.
-    // OFF in every game since 2.2 (the user, 2026-11-06, after all seven games): Dark Souls looked pristine without it - with it the
-    // camera's distance changes and the character judders when the pivot is wrong. kMeasuredOrbit = true restores the rule above.
-    static constexpr bool kMeasuredOrbit = false;
-    double game_camera_t = -1.0;
-    bool measured_orbit() const { return kMeasuredOrbit && !sh.game_vulkan && have_source_kind && game_camera_t >= 0.0 && now_seconds() - game_camera_t < 0.5; }
     double last_usage_log = 0;
     bool game_has_hud_layers = false, mask_logged = false, source_masked = false, hudless_hud_logged = false, reticles_logged = false;
     bool layer_hud_logged = false;
@@ -344,7 +335,6 @@ struct LoopState {
     std::uint64_t intake_fence = 0;  // submission carrying the motion samples of the frame in `intake`
     std::vector<MotionSample> motion_samples;
     CameraSearchWorker camera_worker;
-    bool camera_use = true;
     std::vector<MatrixCandidate> camera_previous;  // (last frame's)
     std::vector<MatrixCandidate> camera_previous2;  // (the frame's before that, when the frames follow: for values a frame ahead - CameraSearch::judge)
     std::vector<MatrixCandidate> camera_cur;  // (the values that came with this frame)
@@ -352,16 +342,12 @@ struct LoopState {
     std::map<std::uint32_t, int> camera_from;  // (the places the used frames came from, for the log)
     bool camera_found = false, camera_have_last = false;
     bool camera_followed_now = false;  // (this frame's camera is the game's own, found: the scenery's motion can come from it - Renderer::fill_from_camera)
-    // (this frame's held camera agrees with the motion - also on a frame that does not move, where it is not followed: what keeps
-    // measured_orbit on. By camera_followed_now alone it went off after half a second without turning, and each turn then began
-    // without the pivot and took it up a frame or two in: Enshrouded on the ReShade feed, the orbit 0 <-> ~300 every few seconds)
-    bool camera_agrees_now = false;
     MatrixCandidate camera_last{};  // (the value the camera was found in last frame)
     std::vector<float> camera_errors_now;
     CameraSearch::Motion camera_motion{};
     double camera_ms_sum = 0;
     std::uint64_t camera_followed = 0;
-    // (CameraUse=1: whether the camera in use agreed with the last frame that moved - 1 yes, 2 no, 0 not known. What tells the add-on to search whole frames: the search's own
+    // (whether the camera in use agreed with the last frame that moved - 1 yes, 2 no, 0 not known. What tells the add-on to search whole frames: the search's own
     // score of the place held fell under kWin on 100-210 frames of 300 in Enshrouded, against motion estimated from the pictures, while the camera used agreed on 282 of 300 -
     // a whole frame searched each time at 4-6.5 ms in the hooks, for nothing)
     LONG camera_use_state = 0;
@@ -373,15 +359,7 @@ struct LoopState {
     int fg_votes = 0;
     LONG fg_presents = 0, fg_frames = 0, fg_calls = 0;
     std::int64_t fg_window_start = 0;
-    // The frame counter's "WITH FG:" row (the game's frames a second plus these): the images the game's frame generation
-    // makes a second, per window - the larger of
-    // the presents beyond the rendered frames and the frames times the images the game makes for each (per_frame of a frame
-    // taken in, kept 1 s; where ReShade sees only the rendered frames' presents). Not known (blank): neither gives any.
-    std::uint32_t fg_per_frame = 0;
-    double fg_per_frame_t = -1e9, fg_gen_per_s = 0;
-    bool fg_gen_known = false;
-    std::uint64_t waiting_frame = 0;  // newest game frame seen while waiting for a refresh, and since when
-    std::int64_t waiting_since = 0;
+    FrameWait frame_wait;
     std::uint64_t intakes = 0;
     // Where the refresh loop is held (per status window, and per 5 s for the log): the swapchain wait (the GPU
     // still busy with earlier refreshes) and the Present call (a frame rate cap of the graphics driver holds

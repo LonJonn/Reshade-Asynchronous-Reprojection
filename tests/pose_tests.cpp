@@ -26,9 +26,6 @@ static CameraBasis camera_at(double yaw, double pitch) {
 // The measured pivot must land on it - the side and lift too, not only the distance.
 static void orbit_pivot_off_axis() {
     PoseModel model;
-    PoseSettings ps;
-    ps.use_measured_orbit = true;
-    model.configure(ps);
     const Vec3 pivot{500.0, -200.0, 150.0};
     const double dist = 16.9, side = -4.3, lift = -1.5;
     for (int i = 0; i < 400; ++i) {
@@ -39,8 +36,7 @@ static void orbit_pivot_off_axis() {
         model.add_source(i + 1, t, t + 0.02, c, false, t + 0.02);
     }
     const double off = length(model.orbit_pivot() - pivot);
-    EXPECT(model.orbit() > 0 && off < 0.05 * dist, "off-axis pivot: distance %.2f side %.2f lift %.2f, %.2f from the true pivot", model.orbit(),
-           model.orbit_side(), model.orbit_lift(), off);
+    EXPECT(model.consistent_orbit() > 0 && off < 0.05 * dist, "off-axis pivot: distance %.2f, %.2f from the true pivot", model.consistent_orbit(), off);
 }
 
 static void rotation_conventions() {

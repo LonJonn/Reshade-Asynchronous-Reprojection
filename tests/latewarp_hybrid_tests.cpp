@@ -1,7 +1,6 @@
 // Pure CPU unit tests for E033/E035 NVIDIA hybrid runtime verification, presenter preparation/submission, and routing safeguards.
 #include "presenter/nvidia_hybrid.hpp"
 #include "presenter/nvidia_presenter.hpp"
-#include "shared/dev_keys.hpp"
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -101,22 +100,6 @@ int main() {
 
         std::error_code ec;
         std::filesystem::remove(tmp, ec);
-    }
-
-    // 4. Explorer-safe single-digit dev keys reject arbitrary strings and survive Explorer forwarding.
-    {
-        const DevKey* premul_key = nullptr;
-        for (const auto& k : kDevKeys) {
-            if (std::strcmp(k.ini, "NvidiaHybridUiPremul") == 0) premul_key = &k;
-        }
-        EXPECT(premul_key != nullptr && std::strcmp(premul_key->env, "FW_NVIDIA_HYBRID_UI_PREMUL") == 0,
-               "NvidiaHybridUiPremul present in kDevKeys");
-        if (premul_key) {
-            EXPECT(dev_key_value(*premul_key, '0') == '0' && dev_key_value(*premul_key, '1') == '1',
-                   "NvidiaHybridUiPremul accepts 0 and 1");
-            EXPECT(dev_key_value(*premul_key, '2') == 0 && dev_key_value(*premul_key, ';') == 0,
-                   "NvidiaHybridUiPremul rejects arbitrary chars");
-        }
     }
 
     // 6. Bounded permanent 310.7 directory discovery and presenter-adjacent 310.2 shadowing detection.
@@ -221,7 +204,6 @@ int main() {
         base.viewmodel_enabled = true;
         base.source_masked = true;
         base.source_ui_from_hudless = true;
-        base.hybrid_ui_premul = -1;
         base.exact_viewmodel_mask = kVmMask;
         base.standard_no_warp_mask = kStdMask;
         base.color_rect = kColorRect;
@@ -246,23 +228,23 @@ int main() {
             EXPECT(!r2.state_changed, "prep exact: steady state does not re-log");
         }
 
-        // HUD-only (no viewmodel coverage): clears standard mask to null and respects explicit premul override 0.
+        // HUD-only (no viewmodel coverage): clears standard mask to null; a HUD layer as the game made it is not premultiplied.
         {
             LatewarpInputs inputs{};
             inputs.no_warp_mask = kStdMask;
             inputs.ui_premultiplied = true;
             NvidiaFramePrepInput hud_only = base;
             hud_only.exact_viewmodel_mask = nullptr;
-            hud_only.hybrid_ui_premul = 0;
+            hud_only.source_ui_from_hudless = false;
             NvidiaHybridLogState log_state{};
             const auto r = prepare_nvidia_frame(inputs, hud_only, log_state);
             EXPECT(r.decision.active && r.decision.mask_mode == HybridMaskMode::kTrustedHudOnly,
                    "prep hud-only: kTrustedHudOnly active");
             EXPECT(!r.hybrid_vm_used && inputs.no_warp_mask == nullptr, "prep hud-only: clears no_warp_mask to null");
-            EXPECT(!inputs.ui_premultiplied, "prep hud-only: explicit hybrid_ui_premul=0 overrides auto");
+            EXPECT(!inputs.ui_premultiplied, "prep hud-only: premul off with the game's own layer");
         }
 
-        // No coverage (no trusted HUD, no standard mask): keeps no_warp_mask null and applies explicit premul=1.
+        // No coverage (no trusted HUD, no standard mask): keeps no_warp_mask null.
         {
             LatewarpInputs inputs{};
             NvidiaFramePrepInput no_cov = base;
@@ -271,13 +253,11 @@ int main() {
             no_cov.source_ui_from_hudless = false;
             no_cov.exact_viewmodel_mask = nullptr;
             no_cov.standard_no_warp_mask = nullptr;
-            no_cov.hybrid_ui_premul = 1;
             NvidiaHybridLogState log_state{};
             const auto r = prepare_nvidia_frame(inputs, no_cov, log_state);
             EXPECT(r.decision.active && r.decision.mask_mode == HybridMaskMode::kStandard,
                    "prep no-coverage: active with kStandard");
             EXPECT(!r.hybrid_vm_used && inputs.no_warp_mask == nullptr, "prep no-coverage: no_warp_mask remains null");
-            EXPECT(inputs.ui_premultiplied, "prep no-coverage: explicit hybrid_ui_premul=1 applied");
         }
 
         // The game's frame generation: inputs untouched, inactive.

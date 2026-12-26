@@ -210,9 +210,10 @@ void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, 
     // world: Enshrouded on an 8 GB card at 6-8 fps for a minute after loading. A 3D scene: depth buffers bound, and the choice among them made -
     // one holds a scene that is not one value everywhere (its orientation read), or none stands out (as a game whose depth reads empty: the
     // feed runs on as far away). Not a count of binds: Dark Souls' world binds 11-15 a frame, a menu of Enshrouded's 8, 20 kept Dark Souls
-    // waiting for ever. Once running, the feed stays on through menus and pauses.
+    // waiting for ever. Nor while the game's adapter says it is not in play: a pause menu, its upscaler at rest, can bind a depth buffer too
+    // (Anomaly's multithreaded engine, E114). Once running, the feed stays on through menus and pauses.
     if (g.waited < 600) {
-        const bool scene = depth_binds_per_frame() > 0.0 && (oriented || (!choosing && !depth_usable()));
+        const bool scene = p->shared()->game_play != kPlayNot && depth_binds_per_frame() > 0.0 && (oriented || (!choosing && !depth_usable()));
         g.waited = scene ? g.waited + 1 : 0;
         if (g.waited == 600) {
             choose_depth_again(runtime);

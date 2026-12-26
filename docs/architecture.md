@@ -1,6 +1,6 @@
 # Architecture
 
-Reviewed against the working tree on 2026-12-24. This describes the current source; it is not a claim that every path has been validated in game. Settings and implementation details are defined by the linked source files. Release snapshots describe their own versions.
+How the current source works. Settings and details are defined by the linked files.
 
 ## Processes and frame transport
 
@@ -47,7 +47,7 @@ With no usable scene depth, only camera rotation can be reprojected. Data source
 
 The display clock uses the active display mode and DXGI statistics. Automatic present lead adjusts when rendering starts to meet refreshes. Neither queue priority nor a fixed amount of GPU work guarantees a particular refresh rate under all game loads.
 
-The D3D11/D3D12 frame cap in [frame_cap.cpp](../src/addon/frame_cap.cpp) keeps a GPU-bound game from queueing frames: after each present it waits for the preceding game frame's fence, with a bounded wait, and then as much longer (`QueueTrim`) as still leaves the next frame ready 2 ms before the GPU gets to it. It does nothing while the game's NVIDIA Reflex is on or the CPU is the limit. `QueueTrim=0` goes back to `FrameCapController`, which holds the game to a rate just below the GPU's and stands aside when that costs too much; `QueueLimit=0` also drops the wait for the fence. The add-on filters present callbacks to those associated with a ReShade game frame.
+The D3D11/D3D12 frame cap in [frame_cap.cpp](../src/addon/frame_cap.cpp) keeps a GPU-bound game from queueing frames: after each present it waits for the preceding game frame's fence, with a bounded wait, and then as much longer (`QueueTrim`) as still leaves the next frame ready 2 ms before the GPU gets to it. It does nothing while the game's NVIDIA Reflex is on or the CPU is the limit. The add-on filters present callbacks to those associated with a ReShade game frame.
 
 ## Warp and image handling
 
@@ -97,4 +97,4 @@ Routine diagnostics and log-only measurements are opt-in. Log rotation occurs wh
 
 ## Game adapters and the features that need them
 
-FrameWarp is game-agnostic first. What cannot be found generically in one engine comes from an optional [game adapter](game-adapters.md). The [viewmodel mask (built in where supported) and the predictive view (optional)](viewmodel-mask-and-predicted-camera.md) both rely on one.
+What cannot be found generically in one engine comes from an optional [game adapter](game-adapters.md). The [viewmodel mask and the predictive view](viewmodel-mask-and-predicted-camera.md) both rely on one.

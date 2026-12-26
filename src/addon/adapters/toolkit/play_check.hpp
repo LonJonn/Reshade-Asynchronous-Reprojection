@@ -15,6 +15,9 @@ class PlayCheck {
 public:
     // Without knowing of a body (kUnknown) it goes by the aim alone: a menu over a hidden world whose camera follows the mouse is then taken
     // for play. Every other menu is told as with one.
+    // (how many counts the aim must ignore, and for how long: fewer where the engine tells both exactly and the aim answers within two views.
+    // In Fallout 4 the quicker one was wrong 51 times over 19 sessions, for a moment each, the slower 2)
+    explicit PlayCheck(long counts = 40, double seconds = 0.15) : need_(counts), wait_(seconds) {}
     enum class Body { kUnknown, kNone, kThere };
     // One view: the player's body near the camera, its aim's yaw (degrees), the sideways counts the game took since the view before.
     bool add(Body body, double yaw, long counts, std::int64_t now, std::int64_t freq) {
@@ -33,12 +36,14 @@ public:
             ignored_ = 0;
             still_ = 0;
         } else if (++still_ > 3) alone_ = 0;
-        if (!turned && ignored_ > 40 && double(now - since_) > 0.15 * double(freq)) play_ = false;
+        if (!turned && ignored_ > need_ && double(now - since_) > wait_ * double(freq)) play_ = false;
         return play_;
     }
-    void reset() { *this = PlayCheck(); }
+    void reset() { *this = PlayCheck(need_, wait_); }
 
 private:
+    long need_;
+    double wait_;
     bool play_ = false, seen_ = false;
     double yaw_ = 0;
     long ignored_ = 0, before_[2]{};  // counts the aim has not followed; those of the two views before

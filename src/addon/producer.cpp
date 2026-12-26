@@ -40,7 +40,6 @@ void default_settings(Settings& s) {
     s.frame_cap = 1;  // prevent GPU queueing, standing aside while the game's Reflex is on
     s.hold_reticles = 1;  // look for sight windows to hold reticles drawn without depth
     s.game_hud_layers = 1;  // the HUD from the game's own HUD layer / final picture where found
-    s.hold_characters = 1;  // whole characters held
     s.hud_learn = 1;  // learn where the game draws its HUD
     s.follow_share = 1;  // the character/weapon by the share of the turn it follows
     s.share_from_input = 1;  // ...of the turn the input explains
@@ -217,7 +216,7 @@ void Producer::release_textures() {
     d11_depth_cs_.Reset(); d11_depth_r32_.Reset();
     d11_probe_before_.Reset(); d11_probe_cov_.Reset(); d11_probe_picture_.Reset(); d11_probe_taken_ = false;
     d11_motion_cs_.Reset(); d11_motion_small_.Reset(); d11_motion_held_ = nullptr;
-    d11_before_taken_ = d11_cs_failed_ = d11_none_ = d11_confirmed_ = d11_bb_ = d11_none_bb_ = false;
+    d11_before_taken_ = d11_cs_failed_ = d11_none_ = d11_confirmed_ = d11_bb_ = d11_none_bb_ = d11_opacity_ = false;
     for (auto& r : retired_) {
         if (vk_) vk_->destroy(r.vk);
         if (r.handle) CloseHandle(r.handle);
@@ -843,10 +842,14 @@ void Producer::on_hud_before_d3d11(ID3D11Resource* picture, std::uint32_t kind, 
     game_cost::Scope cost(game_cost::kHudIntake);  // (E028)
     std::lock_guard lock(mutex_);
     if (!ready() || !d11_ || !context) return;
-    // (kinds 0-4 come from ui_layer; 3, 5 and 6 from a game adapter that knows its game draws the HUD straight onto the back
+    // (kinds 0-4 come from ui_layer; 3, 5, 6 and 7 from a game adapter that knows its game draws the HUD straight onto the back
     // buffer - adapters/adapter.hpp HudBefore, e.g. adapters/xray.cpp)
     if (kind == 1 || kind == 6) {  // (no HUD this frame; a copy taken this frame comes first. 6: on a back buffer)
         if (!d11_before_taken_) { d11_none_ = true; d11_none_bb_ = kind == 6; }
+        return;
+    }
+    if (kind == 7) {
+        d11_opacity_ = d11_before_taken_ && d11_bb_ && picture == d11_picture_.Get();
         return;
     }
     if (kind == 2) {
@@ -905,7 +908,7 @@ void Producer::on_hud_before_d3d11(ID3D11Resource* picture, std::uint32_t kind, 
     d11_before_taken_ = true;
     // (0: the third pattern's copy, compared at the present with the picture then - its coverage handed over. 5: a copy of a
     // back buffer before the HUD - handed over at the present as the frame's HUD-less picture, see d3d11_cover)
-    d11_none_ = d11_none_bb_ = false;
+    d11_none_ = d11_none_bb_ = d11_opacity_ = false;
     d11_bb_ = d11_confirmed_ = kind == 5;
     if (kind == 5) {
         ++shared_->hooks.hudless_copies;
@@ -1158,8 +1161,8 @@ void Producer::d3d11_cover(ID3D11DeviceContext* context, int slot, ID3D11Resourc
     // (under the lock; the game's compute stage is restored after)
     const bool none = d11_none_ && !d11_before_taken_;
     const bool confirmed = d11_confirmed_;
-    const bool none_bb = none && d11_none_bb_, of_bb = d11_bb_;
-    d11_none_ = d11_confirmed_ = d11_none_bb_ = d11_bb_ = false;
+    const bool none_bb = none && d11_none_bb_, of_bb = d11_bb_, opacity = d11_opacity_;
+    d11_none_ = d11_confirmed_ = d11_none_bb_ = d11_bb_ = d11_opacity_ = false;
     // A back buffer (a game adapter's kinds 5/6): the copy before the HUD - or the back buffer itself, no HUD this frame - is
     // the frame's HUD-less picture, at the back buffer's size and format (see adapters/xray.cpp).
     if (none_bb || (of_bb && d11_before_taken_ && confirmed && d11_picture_ && d11_before_)) {
@@ -1172,7 +1175,10 @@ void Producer::d3d11_cover(ID3D11DeviceContext* context, int slot, ID3D11Resourc
         auto& t = textures_[slot][kHudless];
         copy_d3d11(context, hudless, t.d11.Get());
         describe(slot, kHudless);
-        m.hudless_exact = 1;
+        // (the opacity only from 8 bits as they are blended: 2 bits of alpha round a faint layer away, sRGB is blended in other values - E109)
+        const DXGI_FORMAT format = static_cast<DXGI_FORMAT>(m.tex[kBackbuffer].format);
+        const bool eight = format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_R8G8B8A8_TYPELESS || format == DXGI_FORMAT_B8G8R8A8_TYPELESS;
+        m.hudless_exact = opacity && !none_bb && eight && !effects_drawn_ ? 2 : 1;
         ++shared_->hooks.hudless_handed;
         return;
     }

@@ -265,6 +265,14 @@ void test_play() {
     c.reset();
     EXPECT(!run(11, true, 0.4, 0) && run(50, true, 0.4, 0) >= 48, "a controller's stick: play after a moment");
 
+    PlayCheck quick{20, 0.06};  // (E108: as S.T.A.L.K.E.R. 2 is judged)
+    int told = 0;
+    for (int i = 0; i < 20; ++i) quick.add(PlayCheck::Body::kThere, yaw += 0.5, 9, t += kView, kSecond);
+    while (told < 60 && quick.add(PlayCheck::Body::kThere, yaw, 9, t += kView, kSecond)) ++told;
+    EXPECT(told >= 3 && told <= 6, "an inventory told after %d views", told);
+    quick.reset();
+    EXPECT(quick.add(PlayCheck::Body::kThere, yaw += 0.5, 9, t += kView, kSecond) == false, "reset");
+
     // Without knowing of a body: by the aim alone.
     const auto unknown = [&](int views, double turn, long counts) {
         int on = 0;

@@ -11,7 +11,7 @@ inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); re
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
 constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
-constexpr std::uint32_t kVersion = 127;  // 127: E100: SlotMeta::hudless_exact. 126: E096: Settings::adapter_off. 125: E094: seven settings nobody needs gone from Settings, PresenterStatus::objects_state. 124: 25 December 2026: Settings::capture_presses, steady_balanced, black_bars, carry_objects, hands_by_motion, PresenterStatus::picture_w and _h, less in HookStats, PresenterStatus, DirectStatus and Shared (123 was never installed). 122: E071, Settings::learned_frame_time. 118 to 121 were used by E070. 117: E065, Settings::hold_menus. 116: E064: PresenterStatus::fill_state, viewmodel_mask 2. 115: E062: Shared::game_play. 114: E049, Settings::fill_behind. 113: E056, CameraUpdate::aim_qpc. 112: E048, PredictFeed::ahead_ms. 111: E038, NVIDIA-only layout. 110 was used by E042/E043.
+constexpr std::uint32_t kVersion = 130;  // (raised with every change of layout; 110, 118 to 121 and 123 are taken by parked or dropped builds)
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -95,7 +95,7 @@ struct CameraUpdate {
 
 struct SlotMeta {
     volatile LONG state;
-    std::uint32_t hudless_exact;  // kHudless is this very frame copied right before its HUD, by a game adapter (E100): right however much the HUD covers
+    std::uint32_t hudless_exact;  // kHudless is this very frame copied right before its HUD, by a game adapter (E100): right however much the HUD covers. 2: and the HUD's opacity is in kBackbuffer's alpha (E107)
     std::uint64_t frame_id;     // Streamline frame token
     std::uint64_t fence_value;  // game-side shared fence value that completes this slot's copies
     std::int64_t qpc_sim_start;  // PCL simulation-start marker for frame_id (0 if unknown)
@@ -147,12 +147,10 @@ struct Settings {
     std::uint32_t frame_cap;           // default on: prevent GPU queueing (hold the game just below its GPU rate) while its NVIDIA Reflex is off (add-on; saved per game)
     std::uint32_t game_hud_layers;     // default on: the HUD from the game's own HUD layer / a HUD-less copy of its final picture where the add-on
                                        // finds one (Direct3D 11, Direct3D 12 and Vulkan; ui_layer.hpp); off: HUD detection only (add-on; saved per game)
-    std::uint32_t hold_characters;     // default on: what stays in place on screen over several frames while the camera moves is
-                                       // held, and the character's limbs with it (Renderer::hold_characters; saved per game)
     std::uint32_t hud_learn;           // default on: learn where the game draws its HUD (hud_learn.hpp) and take the HUD from there
     std::uint32_t hud_relearn;         // incremented by the panel: learn again
     std::uint32_t follow_share;        // default on: the character/weapon by how much of the camera's turn each spot follows
-                                       // (Renderer::follow_share) instead of held whole (hold_characters; saved per game)
+                                       // (Renderer::follow_share; saved per game)
     std::uint32_t share_from_input;    // default on: ...measured against the turn the input explains (what the warp applies), not
                                        // the game camera's whole turn (a car's steering, a gun's own animation; saved per game)
     std::uint32_t fps_counter;         // the presenter's frame counter in a corner of its picture - the game's frames and the
@@ -170,9 +168,6 @@ struct Settings {
     std::uint32_t even_pacing;         // default on: while the controller's right stick turns the camera, the turn shown goes with the stick,
                                        // fitted to the game's camera over its last frames, not with when the game's frames came - even at any
                                        // frame rate, also where frames carry uneven game time (PoseSettings::input_paced; saved per game)
-    std::uint32_t dev_features_off;    // development (fw_bench; never saved, 0 each launch):
-                                       // categories of work switched off by what they do in the picture - DevFeature bits, applied over the
-                                       // settings above by the presenter (main.cpp, apply_feature_test) and the add-on's HUD capture
     std::uint32_t movement_frames;     // default kMovementNoLimit: the most refreshes after a game frame over which walking and strafing are
                                        // interpolated; the camera's turns always are. 0: none - movement steps at the game's frame rate
                                        // (PoseSettings::movement_refreshes; saved per game)
@@ -206,21 +201,11 @@ struct Settings {
     std::uint32_t adapter_off;         // the game adapter's capabilities switched off now (bits: addon/adapters/adapter.hpp Capability; all of
                                        // them: the whole adapter), E096: the panel's, from [FrameWarp] Adapter and Adapter<Name>
 };
-constexpr std::uint32_t kAdapterTiming = (1u << 4) | (1u << 5);  // (kCapInputFeed, kCapViewTurn: when the game read the mouse for an image)
-// (Settings::dev_features_off: each bit one category, by what it does in the final picture)
-enum DevFeature : std::uint32_t {
-    kDevCarried = 1u,    // the weapon / character carried with the camera moves with it (follow share, attached, hold, sight reticles)
-    kDevHud = 4u,        // the HUD kept still (game HUD layers, HUD detection and learning)
-    // (a category since E030 - set: off) the engine's own camera handed with each frame (shared/direct_camera.hpp): proven, the camera
-    // search skipped in the game and followed in the presenter without discovery or fitting; off: the search and the fit as before
-    kDevDirectCamera = 8192u,
-};
+constexpr std::uint32_t kAdapterTiming = (1u << 2) | (1u << 3);  // (kCapInputFeed, kCapViewTurn: when the game read the mouse for an image)
 // The latency modes there are: 5 Newest, 6 Balanced (default), 7 Neutral; anything else, from an older ReShade.ini, is Balanced.
 inline std::uint32_t latency_mode(std::uint32_t saved) { return saved >= 5 && saved <= 7 ? saved : 6; }
-inline bool dev_off(const Settings& s, std::uint32_t bit) { return (s.dev_features_off & bit) != 0; }
-// (the add-on's HUD capture - the game's HUD layers and HUD learning - as the feature test leaves it)
-inline bool hud_layers_on(const Settings& s) { return s.game_hud_layers != 0 && !dev_off(s, kDevHud); }
-inline bool hud_learn_on(const Settings& s) { return s.hud_learn != 0 && !dev_off(s, kDevHud); }
+inline bool hud_layers_on(const Settings& s) { return s.game_hud_layers != 0; }
+inline bool hud_learn_on(const Settings& s) { return s.hud_learn != 0; }
 
 // Settings::carry_objects, PresenterStatus::objects_state: whether things that move by themselves are moved on, else why not.
 enum ObjectsState : std::uint32_t { kObjectsOff, kObjectsOn, kObjectsGenerated, kObjectsMemory, kObjectsNoVectors, kObjectsNoCamera, kObjectsNoOutline, kObjectsMask };
@@ -247,10 +232,9 @@ struct PresenterStatus {
     std::uint32_t calibrated_x, calibrated_y;
     std::uint32_t frame_generation;  // 1: the game presents more images than it renders (frame generation): stepped aside
     float tau_x_ms, tau_y_ms, latency_ms;
-    float frame_interval_ms, effective_prediction_ms;
+    float effective_prediction_ms;
     float display_hz;  // measured refresh rate of the display the overlay is on (0 = not measured yet)
     float mv_scale_x;  // fitted game motion vector -> uv scale (0: not fitted)
-    float moving_fraction;         // share of pixels flagged as moving objects
     std::uint32_t latewarp;        // NVIDIA Latewarp: 0 starting, 1 unavailable (message says why), 2 ready
     // Video memory nearly full (within the last 10 s): Windows left the presenter less than a quarter more than
     // it uses, as when the game and XPAR together need more than the GPU has. MB: the adapter's total use (all
@@ -333,7 +317,7 @@ struct HookStats {
     // (fps); the GPU done after the present / after the frame's start (medians, ms); held back per frame (ms).
     std::uint32_t cap_active, cap_reflex;  // (cap_reflex: the game's Reflex is on, the cap stands aside)
     std::uint32_t cap_gpu_bound;          // (the cap stands aside: the GPU is the limit, see frame_cap.hpp)
-    float cap_fps, cap_game_fps, cap_present_to_done_ms, cap_start_to_done_ms, cap_wait_ms, cap_queued_pct;
+    float cap_game_fps, cap_present_to_done_ms, cap_start_to_done_ms, cap_wait_ms, cap_queued_pct;
     // The game's own HUD layer (ui_layer.hpp), for the panel: the last one found (size, DXGI format; 0: none), how many
     // frames it was taken on and how many of them reached a frame handed over; its coverage pass: 0 not built yet, 1
     // working, 2 failed.
@@ -487,8 +471,6 @@ struct Shared {
     // ...and calls the game made to its frame generation (DLSS FG evaluations, FSR frame generation
     // dispatches): frame generation is on even where ReShade sees only the rendered frames' presents.
     volatile LONG generation_calls;
-    // 1: the game runs on Vulkan (the add-on, at its present) - the measured orbit pivot is never used there (main.cpp measured_orbit).
-    volatile LONG game_vulkan;
     // The motion search's result, written by the presenter (motion_search.hpp): the add-on then hands that target over as the motion.
     volatile LONG motion_found;
     std::uint32_t motion_candidate, motion_channel_x, motion_channel_y;

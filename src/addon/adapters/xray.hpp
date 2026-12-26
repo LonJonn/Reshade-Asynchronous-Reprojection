@@ -10,6 +10,8 @@
 // producer:
 // - the first alpha-blended draw after the picture draw: the HUD's turn - copy the back buffer now (HudBefore::kCopyNow);
 // - the picture's pixel shader drawing again after that copy: the copy is not HUD-less after all (kGivenUp);
+// - every draw after that copy blended with its opacity kept in the back buffer's alpha: said at the present (kOpacityKept). A scope is such
+//   a draw, a picture over most of the screen: from the two pictures alone it came out 40% see-through (E107);
 // - a picture draw and no HUD before the present: the back buffer itself is HUD-less (kNoHudThisFrame).
 // Draws writing no colour (X-Ray's occlusion queries draw onto the back buffer that way) are left out.
 // Verdict per frame: confirmed when the sequence held (a copy kept, or no HUD), contradicted when a copy had to be given
@@ -73,6 +75,7 @@ private:
     bool seen_ = false;               // the HUD has been seen drawn this way (before that, "no HUD" is never said)
     std::uint64_t hud_context_ = 0;   // the context the HUD was last drawn on
     bool took_ = false, gave_up_ = false, none_ = false;  // this frame
+    bool opacity_kept_ = false;  // ...every draw since the copy kept its opacity
 };
 
 bool xray_matches(const GameInfo& game);

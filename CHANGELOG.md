@@ -2,106 +2,71 @@
 
 ## Unreleased
 
-**NVIDIA Latewarp 310.7 is the only warp.** An NVIDIA RTX GPU and a user-supplied `nvngx_latewarp.dll` version 310.7
-(verified by version and SHA-256) are required; version 310.2 is rejected. Where Latewarp is unavailable or fails 3
-evaluations in a row, the presenter hides its overlay so the game's own picture shows unwarped, and the XPAR panel says
-why (evaluation failures retry automatically after 1, 2, 5, 10, then every 30 s, or immediately on resize or toggling
-reprojection off and on).
+**NVIDIA Latewarp 310.7 is the only warp.** An NVIDIA RTX GPU and a user-supplied `nvngx_latewarp.dll` version 310.7 (checked by version and
+SHA-256) are required; 310.2 is rejected. Where it is missing or fails 3 times in a row, the game's own picture shows unwarped, the panel says
+why, and it is tried again. The installer needs the file too and never bundles it.
 
-* **Fallout 4, the predictive view: the hands and weapon stay still.** The game draws them through the turned camera though they are posed for its
-  own: they jumped by every change of the turn. Their own camera constants get the game's view back as they are written.
-* **A scope's frame and the HUD stand still** (Fallout 4, Anomaly): with a HUD over more than half the screen - a scope's black surround on a wide
-  screen - the game's HUD-less picture was taken for another frame's, and frame and HUD moved with the scenery. A game adapter's own copy is trusted now.
-* **Fallout 4: the game's own camera and the predictive view through a scope.** With the hands put away the game updates its camera twice a frame,
-  not three times or more, and it was not found.
-* **The first turn after scoping in or out no longer jumps** (Fallout 4): the turn per count is remembered by zoom, not learned anew each time.
-* **The game's own camera no longer refused as "malformed"** while the camera search ran out of its budget: both marked their values with the same bit.
-* **Runtime lookup and installer:** `nvngx_latewarp.dll` is searched in `FW_LATEWARP_DIR` (if set, it alone counts),
-  then beside `FrameWarpPresenter.exe` (only if verified as 310.7), then `Data\dependencies\latewarp\310.7` in up to 6
-  parent folders. `tools/install.ps1` and `tools/release/install.bat` now require a verified 310.7 DLL supplied by the
-  user and reject 310.2 with a clear message; `tools/package.ps1` never bundles NVIDIA's DLL.
-* **Exact viewmodel mask and generic fallback:** the NVIDIA Latewarp path is always active. With trusted HUD layers and
-  a game adapter's exact viewmodel coverage (`kCapFirstPerson`), Latewarp receives that R8 coverage as `NoWarpMask`;
-  without trusted HUD layers, FrameWarp falls back to the generic no-warp mask (HUD detection/learning, follow share,
-  character rules, and sight-window search).
-* **The weapon found by its motion in games that hand over their HUD** (off by default, `HandsByMotion=1`, or the switch in the panel): without
-  a game adapter nothing kept the weapon still there. Costs up to about 0.7 ms of graphics time more per game frame at 3440x1440.
-* **Fallout 4 adapter** (1.11.240): the HUD apart, an exact mask of hands and weapon, exact mouse timing, play state and the predictive view.
-  Any other version of the game's engine code hooks nothing.
-* **Fixed: the panel said "Camera estimated"** while the game adapter's own camera was in use.
-* **Fallout 4: the game's own camera.** Estimated from the picture, it had the up-down angle 5-13 degrees wrong and missed the wider view of
-  sprinting: turns leaned over and were put right by the next frame. Its exact camera is now handed over with every frame.
-* **An estimated camera finds how far up or down it looks** from the way it turns, in every game without a camera of its own.
-* **Zooming and sprinting:** the turn per count is right while the view is still changing, not only after it (S.T.A.L.K.E.R. 2, Anomaly, Fallout 4).
-* **Fixed: a Direct3D 11 game that exits without letting go of its device could crash on the way out** (after the picture was gone).
-* **Remember the scenery behind the weapon** is automatic in every game now: it starts by itself where the game gives what it
-  takes, also with the game's own HUD layer, and the panel says why where it does not. `FillBehindWeapon=0` switches it off. A HUD beside the weapon no longer tints it.
-* **Timed captures:** with detailed diagnostics on, *Advanced > Recording* takes captures 5 seconds after a click and
-  then every 3 seconds, so no keys have to be held while moving. `sources.csv` also records the turn per count an adapter tells.
-* **Games without an adapter: the mouse timing is learned.** From the camera and the mouse FrameWarp learns when the game reads the mouse
-  and how far it turns, and uses it once it is sure. Much less lag in Newest. Not with the game's frame generation. `LearnedFrameTime=0`, or
-  the switch in the panel, goes back to timing each image by when it comes. The view passes the end of a turn less, and looking up and down no
-  longer jumps before its own timing is learned.
-* **Direct3D 12 games where ReShade has nothing to draw showed an old picture:** with no effect on, the game's picture was no longer copied
-  once ReShade's banner had gone, and FrameWarp warped the last one it had. The copy now always runs (the same for Vulkan, by reading only).
-* **Fixed: an old picture for a moment on coming back** from another window, a minimised game or a loading screen, or on switching FrameWarp on
-  again: the one from before it went, however long ago. It comes back with the first new picture now.
-* **Prevent GPU queueing holds no rate any more.** While the GPU is the limit, each frame of the game starts just late enough to be ready 2 ms
-  before the GPU gets to it. In a test game at 62 fps the pictures are 13 ms fresher at the same frame rate; the rate held before cost 3 to
-  8 % of it, or stood aside and left a whole frame waiting. `QueueTrim=0` in `[FrameWarp]` brings the old way back.
-* **Fixed: after one frame of more than a tenth of a second** (a loading screen) *Prevent GPU queueing* could take every later frame for done
-  one frame too early, for the rest of the session.
-* **Automatic present lead made anew:** it aims at the refresh itself and never at more than one refresh ahead. On displays above
-  about 210 Hz it went to 8 ms after a heavy moment and stayed there, and a few pictures in a hundred came a refresh late.
-  Switch *Automatic present lead* off and set 3.8 ms for what 240 Hz displays mostly had before.
-  A display that shows every picture a refresh late gets a longer lead, tried once and given up where it does not help; under a GPU
-  too slow for one refresh no refresh is skipped for it any more.
-* **Balanced is steadier with the predictive view on:** the turn is shown a steady, shorter time behind the mouse. In replays of S.T.A.L.K.E.R. 2
-  about 14 ms less lag, less than half the unevenness and overshoot, and a little more uncovered at the screen's edge; in Anomaly about as
-  before. Without the predictive view Balanced is as it was.
-* **The adapter switches while the game runs:** *Use this adapter* and each part of it, off and on again, to compare with and without. One that was
-  off when the game started still needs a restart. Off, its hooks stay in but nothing they say is used, so the frame rate differs a little from a
-  start without it.
-* **Version 3.0.0**, shown in the panel with the newest change in the build and its commit, as in `3.0.0-E096 (1a2b3c4)`.
-* **Fewer settings.** *Advanced* has four sections instead of ten: Recording, Detection, Timing and input, Upscaler readout. *Move people and
-  vehicles at every refresh* is in *Adapter*. Gone, their values in an old
-  `ReShade.ini` ignored: the latency modes Auto, 1, 1/2, 1/4 and Off with their slider (such a saved mode becomes Balanced), the two edge
-  limits, Rotation extrapolation, Max extrapolation, Invert warp and Feature test.
-* **Fixed: the camera search in Direct3D 12 games** no longer stops reading an upload buffer that the game destroyed and made again at
-  the same address (after a level load or a resolution change).
-* **Fixed: FSR 3.0 games that upscale through `ffx_fsr3_x64.dll`** give their depth and motion vectors: a diagnostic detour hid that call.
-* Less code in the presenter, with the same picture: `CameraDump` and `LayerCheckMotion` are ignored in an old `ReShade.ini`,
-  `logs\share.csv` is no longer written, and comparison switches read from the environment (`FW_SKIP`, `FW_HUD_*`, `FW_DEV_OFF`) are gone.
-* Removed development switches, ignored in an old `ReShade.ini`: `MotionProbe`, `HudlessFloat`, `FinalUnarmedEnd`,
-  `D3D11BackBufferHud`, `FeedGridKey`, `AdapterFastEvents`, `HudDiscoveryAside`, `HudLearnAside`.
-* **Black bars, in any game:** where the game's picture does not fill the screen (16:9 on a 21:9 display, a letterbox), only the picture
-  between the bars is turned, by the right amount, and the bars stay put. Found from the camera's shape and the black beside it; not sure:
-  as before. `BlackBars=0`, or *Find black bars* in the panel, switches it off.
-* **Trial, off by default: people and vehicles at every refresh.** What moves in the scene by itself used to step at the game's frame
-  rate while the view turned at the display's. It is moved on between the game's frames by its own motion, where the game gives motion
-  vectors, its own camera and the weapon's exact outline. *Move people and vehicles at every refresh* in the *Adapter* tab, `CarryMovingThings=1`.
-* Removed with XPAR's own warp engine, their saved values in `ReShade.ini` ignored: Warp engine, Forward-splat warp,
-  XPAR Frame Generation, Background memory and its resolution, Uncovered screen edges, Whole pixels, Overscan, Stretch
-  around character/weapon, Fill behind the HUD, Let the ground around the character move with the orbit, Weapon outline
-  view.
-* **Menus and loading screens held in any game:** where the camera ignores the mouse, the game's own picture is shown instead of a
-  turned one. On by default; `HoldMenus=0` in `[FrameWarp]` switches it off.
-* **Fixed: after ReShade reloads its add-ons** (its own reload, or a game that makes its graphics device anew) the predictive view stayed off
-  in S.T.A.L.K.E.R. 2 and X-Ray games until the game was restarted.
-* **Fixed, Direct3D 11:** a game could fail to change its resolution from a menu, and a game that made its graphics device anew could go on
-  with old pictures. **Direct3D 12:** a texture replaced at a change of resolution could be freed while the GPU was still to use it.
-* **New panel layout:** five tabs - *Overview*, *Feel*, *Picture*, *Adapter* and *Advanced*. Everything that only works with
-  a game adapter is in *Adapter*: whether it is used, the predictive view, and a switch for each thing it provides. `ShowAllSettings` is gone: the settings it showed are in *Advanced*. Saved settings keep
-  their names and values. *Reset all settings* also resets the adapter's switches.
-* The game's own frame generation pauses XPAR and shows the game's own picture; its generated images are no longer
-  captured.
-* Removed the in-process presenter DLL target (`FrameWarpPresenterDll`), stencil capture, and the queue-load prototype.
-* Removed experiments that were off by default: FlowLight, MaskSmooth, AttachedEstimated, AttachedAbsolute, MotionReference
-  and AlwaysWarp.
-* Removed development keys: QueueLoad; InProcessPresenter, ShadowIntake, IntakeInGame and IntakeAtPresent; StencilDump and
-  StencilMask; ClaimsReuse, BesideMoved, MemoryTwoLayers, CarriedFree, MemoryPositions, ClaimsBesideHeld, EdgeDitherNoBand,
-  DitherHoles, IntakeBetweenWarps, FieldBlocksBySpeed, TetherLimit, TetherWidth, TetherDetail, TetherFill, TetherOutline,
-  ContinuousWarp and NvidiaHybrid (always on now).
+### Game adapters
+
+* **Optional adapters** for S.T.A.L.K.E.R. 2, Anomaly (X-Ray) and Fallout 4 (1.11.240) give what cannot be found from outside. Any other version of a
+  game's engine code hooks nothing.
+* **Exact weapon outline:** the hands and weapon are held by their own shape, not by a guess from depth and motion.
+* **The scenery behind the weapon is remembered** and fills what a turn uncovers. Automatic in every game that gives what it takes; the panel
+  says why where it does not. `FillBehindWeapon=0` switches it off.
+* **Predictive view** (off by default): the game renders each frame turned by the mouse input it has not read yet, plus a forecast. With it on,
+  Balanced shows the turn a steady, shorter time behind the mouse.
+* **Exact mouse timing:** the game's own mouse read and turn per count, right through zooms, scopes and sprinting.
+* **The *Adapter* tab** switches the adapter and each part of it while the game runs, to compare. What was off at the start comes on after a restart.
+* **Trial, off by default: people and vehicles at every refresh.** What moves in the scene by itself is moved on between the game's frames
+  (*Move people and vehicles at every refresh*, `CarryMovingThings=1`).
+
+### In any game
+
+* **The mouse timing is learned** from the camera and the mouse where no adapter tells it. Much less lag in Newest. Not with the game's frame
+  generation. `LearnedFrameTime=0` switches it off.
+* **Menus and loading screens** show the game's own picture where the camera ignores the mouse. `HoldMenus=0` switches it off.
+* **Menus no longer drop to a few frames a second** in a game that runs faster than the display there.
+* **Black bars** (16:9 on a 21:9 display, a letterbox) stay put, and the picture between them turns by the right amount. `BlackBars=0` switches it off.
+* **Prevent GPU queueing holds no rate any more:** each frame starts just late enough to be ready 2 ms before the GPU gets to it.
+* **Automatic present lead made anew:** it no longer sticks at 8 ms on displays above about 210 Hz.
+* **An estimated camera finds how far up or down it looks** from the way it turns.
+* **The weapon found by its motion** in games that hand over their HUD and have no adapter (off by default, `HandsByMotion=1`).
+* **The game's own frame generation pauses XPAR**, and the game's own picture shows.
+* **Timed captures:** *Advanced > Recording > Capture in 5 seconds*, with detailed diagnostics on.
+
+### Panel
+
+* Five tabs: *Overview*, *Feel*, *Picture*, *Adapter*, *Advanced*. Saved settings keep their names. `ShowAllSettings` is gone.
+* The version shows the newest change and its commit, as in `3.0.0-E096 (1a2b3c4)`.
+
+### Fixes
+
+* An old picture after coming back from another window, a minimised game or a loading screen, and in Direct3D 12 games where ReShade had nothing to draw.
+* Direct3D 11: a resolution change from a menu could fail; a device made anew could leave old pictures; a crash on exit.
+* Direct3D 12: a texture replaced at a resolution change could be freed while still in use; the camera search could go blind after a level load.
+* FSR 3.0 games that upscale through `ffx_fsr3_x64.dll` give their depth and motion vectors.
+* The queue limit could take every later frame for done too early after one frame of over a tenth of a second.
+
+* Anomaly: a scope's body stays solid while turning. The scenery shone through it and slid about, most of all along the lens.
+* Anomaly: the inventory and other menus stop turning with the mouse at the first frame, not after 0.15 to 0.35 s. S.T.A.L.K.E.R. 2: after about 0.08 s, not 0.16.
+* Anomaly: the loading screen is no longer dragged about while the engine turns its camera behind it.
+* A menu's own picture no longer has the game's camera rejected for the 10 s after it (seen in Fallout 4).
+* Lighter: Anomaly's HUD took up to 3 ms of GPU time a game frame to tell apart, now about 0.2 ms (3440x1440). No more hitch of about 0.09 s at the
+  start in a game with no ReShade effect on. 20 MB of video memory less with an exact HUD.
+
+### Removed
+
+Old values in `ReShade.ini` are ignored.
+
+* XPAR's own warp engine and its settings: Warp engine, Forward-splat warp, XPAR Frame Generation, Background memory, Uncovered screen edges,
+  Whole pixels, Overscan, Stretch around character/weapon, Fill behind the HUD, Let the ground around the character move with the orbit.
+* *Hold the whole character*, a second way to do what *Character/weapon by how much it follows the turn* does, off since that came. And the
+  frame counter's *WITH FG:* row: XPAR pauses while the game generates frames.
+* `fw_bench` (development): the logs and the test game measure what it did.
+* The latency modes Auto, 1, 1/2, 1/4 and Off with their slider (saved ones become Balanced), Rotation extrapolation, Max extrapolation, Invert
+  warp, Feature test, and all development switches of 2.5.0's experiments.
+* The `ReShade.ini` switches that only brought an older behaviour back: `CameraSearch`, `CameraUse`, `CameraScenery`, `MotionSearch`, `QueueLimit`,
+  `UiTagHdr`, `VramRetryOnToggle`. What they switched is always on.
 
 ## 2.5.0
 

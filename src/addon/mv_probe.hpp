@@ -7,7 +7,7 @@ namespace fw { class Producer; }
 namespace fw::mv_probe {
 void init();
 void shutdown();
-// (on by default; [FrameWarp] MotionSearch=0 turns it off) The motion search's side in the game, asked once a frame by the ReShade feed: every large render target of
+// The motion search's side in the game, asked once a frame by the ReShade feed: every large render target of
 // a format that can hold motion is tried in turn - `probe`, the presenter judges it (presenter/motion_search.hpp) - until `motion` is the
 // one found, with nothing assumed about formats, channels or units. 0 both: nothing to hand over this frame.
 // lost: the target found is gone or no longer drawn: the search has to start over.

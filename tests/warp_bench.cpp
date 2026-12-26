@@ -247,6 +247,8 @@ public:
 
     void frame(const std::string& prefix, const std::string& cameras, const std::string& which, const double (&b)[12]) {
         g_lap.start();
+        Pictures& held = pictures_[prefix];  // (read and uploaded once)
+        if (!held.depth) {
         const Half4 hudless = load(prefix + "hudless.f16"), picture = fs::exists(prefix + "frame.f16") ? load(prefix + "frame.f16") : hudless, depth = load(prefix + "depth.f16");
         Half4 motion = load(prefix + "motion.f16");
         need(picture.w == w_ && picture.h == h_ && hudless.w == w_ && hudless.h == h_ && depth.w == tw_ && depth.h == th_ && motion.w == tw_ && motion.h == th_, "the frame's sizes");
@@ -255,9 +257,11 @@ public:
             motion.w = dw_; motion.h = dh_; motion.v.resize(std::size_t(dw_) * dh_ * 4);
         }
         g_lap.end("reading");
-        auto ht = upload_picture(g_, hudless), pt = fs::exists(prefix + "frame.f16") ? upload_picture(g_, picture) : ht;
-        auto dt = upload_floats<float, 1>(g_, depth, DXGI_FORMAT_R32_FLOAT, half);
-        auto mt = upload_floats<std::uint16_t, 2>(g_, motion, DXGI_FORMAT_R16G16_FLOAT, [](std::uint16_t v) { return v; });
+        held.hudless = upload_picture(g_, hudless); held.picture = fs::exists(prefix + "frame.f16") ? upload_picture(g_, picture) : held.hudless;
+        held.depth = upload_floats<float, 1>(g_, depth, DXGI_FORMAT_R32_FLOAT, half);
+        held.motion = upload_floats<std::uint16_t, 2>(g_, motion, DXGI_FORMAT_R16G16_FLOAT, [](std::uint16_t v) { return v; });
+        }
+        const auto &ht = held.hudless, &pt = held.picture, &dt = held.depth, &mt = held.motion;
         const GameCamera c = read_camera(cameras, which);
 
         Camera cam{};
@@ -386,6 +390,8 @@ private:
     fs::path latewarp_dir_, out_;
     std::uint32_t w_ = 0, h_ = 0, dw_ = 0, dh_ = 0, tw_ = 0, th_ = 0;
     Gpu g_;
+    struct Pictures { ComPtr<ID3D12Resource> hudless, picture, depth, motion; };
+    std::map<std::string, Pictures> pictures_;
     HWND window_ = nullptr;
     Producer producer_;
     Renderer renderer_;
@@ -446,6 +452,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     bench->end();
     g_lap.print();
+    Renderer::print_dispatch_profile();
     std::printf("DONE\n");
     std::fflush(stdout);
     std::_Exit(0);  // (the window, NGX and the shared memory go with the process)

@@ -106,6 +106,8 @@ public:
     void forget_motion_held() { std::lock_guard lock(mutex_); d11_motion_held_ = nullptr; }
     void on_tag_d3d11(std::uint64_t frame, Tex kind, ID3D11Resource* source, std::uint32_t ext_x, std::uint32_t ext_y,
                       std::uint32_t ext_w, std::uint32_t ext_h, ID3D11DeviceContext* context);
+    // Whether ReShade drew the user's effects into the picture about to be handed over: its alpha then says nothing of its colours (E109).
+    void set_effects_drawn(bool drawn) { effects_drawn_ = drawn; }
     std::uint64_t begin_present_d3d11(ID3D11Resource* backbuffer, ID3D11DeviceContext* context);
     void finish_present_d3d11(ID3D11DeviceContext* context, std::uint64_t token);
     void set_swapchain(HWND hwnd, std::uint32_t width, std::uint32_t height, DXGI_FORMAT format, std::uint32_t color_space);
@@ -302,6 +304,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> d11_depth_r32_;
     bool d11_depth_to_r32(ID3D11DeviceContext* context, ID3D11Resource* source, DXGI_FORMAT view_format, std::uint32_t width, std::uint32_t height);
     bool d11_before_taken_ = false, d11_cs_failed_ = false, d11_none_ = false, d11_confirmed_ = false;
+    std::atomic<bool> effects_drawn_{false};
+    bool d11_opacity_ = false;  // (its HUD's opacity is in the back buffer's alpha: HudBefore::kOpacityKept)
     bool d11_bb_ = false, d11_none_bb_ = false;  // (a game adapter's: the copy is of a back buffer; no HUD on one this frame)
     void d3d11_cover(ID3D11DeviceContext* context, int slot, ID3D11Resource* backbuffer);
     void d3d11_layer(ID3D11DeviceContext* context, int slot);
@@ -342,7 +346,6 @@ private:
     std::uint32_t hud_given_ = 0;    // frames in a row with the game's HUD handed over (begin_present)
     std::uint32_t game_hud_frames_ = 0, game_hud_missing_ = 0;
 public:
-    std::uint32_t hud_given() const { return hud_given_; }
     void hud_giver_changed() { game_hud_frames_ = 0; }  // (the adapter switched: HUD learning does not wait the 600 frames out)
     bool game_gives_hud() const { return game_hud_frames_ >= 60; }  // (HUD learning paused, see begin_present)
     // Relearn: what the producer learned of the game's HUD forgotten (ui_layer::forget's part here: the layer's share lately)

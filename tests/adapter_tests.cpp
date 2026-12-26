@@ -105,7 +105,7 @@ void test_registration() {
 }
 
 void test_health() {
-    EXPECT(std::string(capability_name(7)) == "DirectCamera" && kCapDirectCamera == (1u << 7) && kCapabilityCount == 8, "DirectCamera name and bit");
+    EXPECT(std::string(capability_name(5)) == "DirectCamera" && kCapDirectCamera == (1u << 5) && kCapabilityCount == 6, "DirectCamera name and bit");
     EXPECT(XRayAdapter().capabilities() & kCapDirectCamera, "the X-Ray adapter offers DirectCamera");
 
     CountingRegistrar reg;
@@ -124,7 +124,7 @@ void test_health() {
     EXPECT(host.health() == Health::kProbation, "not trusted before %d confirmed frames", Health::kConfirmFrames);
     present(host, Verdict::kConfirmed);
     EXPECT(host.health() == Health::kHealthy && host.gives(kCapHud) && !host.gives(kCapFirstPerson), "HUD alone trusted after HUD evidence");
-    EXPECT(!host.gives(kCapSceneBehind), "a capability it does not offer is never given");
+    EXPECT(!host.gives(Capability(1u << 6)), "a capability it does not offer is never given");
     EXPECT(aside.update(host.gives(kCapHud), true) == fw::ui_layer::Aside::Change::kEnter && aside.on, "trusted HUD on D3D11: discovery aside");
     EXPECT(aside.update(host.gives(kCapHud), true) == fw::ui_layer::Aside::Change::kNone && aside.on, "stays aside while trusted");
 
@@ -286,8 +286,9 @@ void bind(XRayAdapter& a, Recorder& r, std::uint64_t target, bool back_buffer, b
     if (depth) e.depth.resource = 0xD0;
     a.on_event(e, r);
 }
-void draw(XRayAdapter& a, Recorder& r, std::uint32_t vertices, Blend blend, std::uint64_t shader, bool writes_colour = true) {
+void draw(XRayAdapter& a, Recorder& r, std::uint32_t vertices, Blend blend, std::uint64_t shader, bool writes_colour = true, bool keeps_opacity = false) {
     AdapterEvent e;
+    e.keeps_opacity = keeps_opacity;
     e.kind = EventKind::kDraw;
     e.context = kCtx;
     e.vertices = vertices;
@@ -351,6 +352,17 @@ void test_xray() {
         EXPECT(end(a, r) == Verdict::kConfirmed && r.said.size() == 1 && r.said[0].kind == HudBefore::kNoHudThisFrame &&
                    r.said[0].picture == kBackBuffer,
                "no HUD: said at the present");
+
+        for (int other = 0; other < 3; ++other) {  // E107: the HUD's opacity said to be in the picture's alpha only when every draw left it there
+            r.said.clear();
+            bind(a, r, kBackBuffer, true);
+            draw(a, r, 6, Blend::kNone, kPictureShader);
+            draw(a, r, 6, Blend::kAlpha, kHudShader, true, other != 1);
+            draw(a, r, 6, other == 2 ? Blend::kOther : Blend::kAlpha, kHudShader, true, other != 2);
+            draw(a, r, 36, Blend::kNone, 0x3, false);  // (writes no colour: no matter)
+            end(a, r);
+            EXPECT(r.said.size() == (other ? 1u : 2u) && (other || (r.said[1].kind == HudBefore::kOpacityKept && r.said[1].picture == kBackBuffer)), "opacity, case %d: said %zu", other, r.said.size());
+        }
 
         r.said.clear();  // the picture drawn again after the copy: given up
         bind(a, r, kBackBuffer, true);
@@ -566,6 +578,21 @@ static void test_view_math() {
     for (int i = 0; i < 4; ++i) identity.m[i][i] = 1.0f;
     EXPECT(inverse(full, inv) && close(multiply(full, inv), identity, 1e-2), "the full transform's inverse");
 
+    {  // E107: a menu told in the first frame that ignores three counts, or by the third of single ones; over at the first turn or step
+        IgnoredMouse m;
+        EXPECT(!m.add(40, 3, 0.09, 0.0, 0, 0) && !m.add(0, 0, 0, 0, 0, 0), "turning, and standing still: in play");
+        EXPECT(m.add(-3, 0, 0, 0, 0.0003, 0) && m.add(0, 0, 0, 0, 0, 0), "three counts ignored: not in play, and so while the mouse rests");
+        EXPECT(!m.add(1, 0, -0.00017, 0, 0, 0), "the first count that turns it, scoped");
+        EXPECT(!m.add(1, 0, 0, 0, 0, 0) && !m.add(0, 1, 0, 0, 0, 0) && m.add(1, 0, 0, 0, 0, 0), "single counts add up");
+        for (int i = 0; i < 40; ++i) EXPECT(m.add(i % 3, 0, 0, 0, 0.015, 0), "walking on with the inventory open: held throughout (frame %d)", i);
+        EXPECT(m.add(20, 0, 0.00002, 0, 0, 0), "a drift is no turn");
+        int n = 0;
+        while (n < 100 && m.add(0, 0, 0, 0, 0.02, 0)) ++n;
+        EXPECT(n < IgnoredMouse::kWalked, "walking with the mouse at rest: in play after %d frames", n);
+        EXPECT(!m.add(0, 30, 0, 0, 0, 1.4), "looking straight up, the game stops there itself: says nothing");
+        EXPECT(m.add(0, 30, 0, 0, 0, 0.2), "elsewhere it does");
+        EXPECT(loading_view({std::sin(1.3), 0, std::cos(1.3)}) && !loading_view({0.8, 0.0002, 0.6}), "a level warmed up is looked at level");
+    }
     Gain g;
     EXPECT(!g.following() && g.gain() == 0.0, "nothing measured yet");
     for (int i = 0; i < 6; ++i) g.add(20 + i, (20 + i) * 0.0021);
