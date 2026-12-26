@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.1
+
+* **Anomaly (X-Ray): a HUD that starts with glowing parts** is taken whole. ROMEO's health bar was left in the scenery and moved with the view.
+* **Anomaly (X-Ray): the HUD separation comes back after the picture is set up again** (a changed video setting) also with the HUD hidden.
+  It waited until some HUD was drawn, and moving people and vehicles at every refresh waited with it.
+
 ## 3.0.0
 
 **A new name: LARR, LonJonn's Asynchronous Reprojection ReShade.** It goes its own way from here. It is built on FrameWarp (XPAR) by xPoiler up to

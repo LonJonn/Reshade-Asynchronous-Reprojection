@@ -51,7 +51,10 @@ void XRayAdapter::drawn(const AdapterEvent& e, Output& out) {
     // draw is judged by its shader - the picture's drawn again gives the copy up, another's is an opaque part of the HUD)
     const bool overwriting = e.blend == Blend::kNone && (s.step == 2 || e.vertices <= kMaxPictureVertices);
     if (s.step == 2 && !e.keeps_opacity) opacity_kept_ = false;
-    switch (fw::fourth::step(s, overwriting, e.blend == Blend::kAlpha, e.pixel_shader)) {
+    // (E117: the HUD may start with any blending, ROMEO's health bar is additive)
+    const fw::fourth::Act act = fw::fourth::step(s, overwriting, e.blend != Blend::kNone, e.pixel_shader);
+    if (s.step == 1) hud_context_ = e.context;  // (the picture's: what "no HUD" is said with)
+    switch (act) {
     case fw::fourth::Act::Take:
         seen_ = true;
         hud_context_ = e.context;
@@ -104,7 +107,7 @@ void XRayAdapter::reset() {
     last_ = nullptr;
     last_id_ = 0;
     steps_.clear();
-    seen_ = false;
+    // (E117: seen_ stays, it is about the game, not the swap chain. Forgotten, a game with its HUD hidden was never trusted again)
     hud_context_ = 0;
     took_ = gave_up_ = none_ = opacity_kept_ = false;
 }

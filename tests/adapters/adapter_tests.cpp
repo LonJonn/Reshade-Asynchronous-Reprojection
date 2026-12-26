@@ -337,7 +337,6 @@ void test_xray() {
         bind(a, r, kBackBuffer, true);
         draw(a, r, 36, Blend::kNone, 0x3, false);  // (an occlusion query on the back buffer: writes no colour)
         draw(a, r, 6, Blend::kNone, kPictureShader);
-        draw(a, r, 6, Blend::kOther, 0x4);  // (an additive draw after the picture: neither the picture nor the HUD)
         EXPECT(r.said.empty(), "nothing said before the HUD starts");
         draw(a, r, 120, Blend::kAlpha, kHudShader);
         draw(a, r, 60, Blend::kAlpha, kHudShader);
@@ -428,6 +427,32 @@ void test_xray() {
         a.reset();
         viewport(a, r, 0.02f);
         EXPECT(fp_draw(a, r, 6), "reset: bound targets forgotten");
+    }
+    {  // E117, ROMEO (ui_probe_2): the HUD starts with additive draws, its health bar - the copy is taken before them
+        XRayAdapter a;
+        Recorder r;
+        bind(a, r, kBackBuffer, true);
+        draw(a, r, 6, Blend::kOther, 0x4);  // (before the picture: nothing)
+        draw(a, r, 6, Blend::kNone, kPictureShader);
+        EXPECT(r.said.empty(), "additive before the picture: not the HUD");
+        draw(a, r, 48, Blend::kOther, 0x4);
+        EXPECT(r.said.size() == 1 && r.said[0].kind == HudBefore::kCopyNow, "the copy at the first additive draw");
+        draw(a, r, 18, Blend::kAlpha, kHudShader, true, true);
+        EXPECT(end(a, r) == Verdict::kConfirmed && r.said.size() == 1, "one copy, its opacity not said to be kept (said %zu)", r.said.size());
+    }
+    {  // E117: a resize with the HUD hidden (ROMEO): still known to be drawn this way, so "no HUD" is said and confirms the adapter
+        XRayAdapter a;
+        Recorder r;
+        bind(a, r, kBackBuffer, true);
+        draw(a, r, 6, Blend::kNone, kPictureShader);
+        draw(a, r, 120, Blend::kAlpha, kHudShader);
+        end(a, r);
+        a.reset();
+        r.said.clear();
+        bind(a, r, kBackBuffer, true);
+        draw(a, r, 6, Blend::kNone, kPictureShader);
+        EXPECT(end(a, r) == Verdict::kConfirmed && r.said.size() == 1 && r.said[0].kind == HudBefore::kNoHudThisFrame && r.said[0].context == kCtx,
+               "after a reset, no HUD: said and confirmed");
     }
     {  // before the HUD was ever seen drawn this way, a picture draw alone says nothing
         XRayAdapter a;

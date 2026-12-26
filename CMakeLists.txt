@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(LARR VERSION 3.0.0 LANGUAGES CXX)
+project(LARR VERSION 3.0.1 LANGUAGES CXX)
 
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "LARR requires Windows, MSVC and x64.")

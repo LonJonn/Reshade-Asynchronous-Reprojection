@@ -3,12 +3,13 @@
 // replay event sequences into it.
 //
 // HUD (kCapHud): X-Ray draws the finished picture onto the back buffer with one full-screen draw (6 vertices or fewer, no
-// blending), then alpha-blends its HUD straight onto it, a depth buffer bound all along. That is the fourth HUD pattern
+// blending), then blends its HUD straight onto it, a depth buffer bound all along. That is the fourth HUD pattern
 // (fourth_pattern.hpp), whose steps this adapter shares - but ui_layer's own Direct3D 11 use of it takes only draws without
 // a depth buffer bound, to tell a HUD from transparent 3D drawn into the back buffer, and X-Ray binds one. The stand-in rule
 // here (the picture is a draw of 6 vertices or fewer) is tuned on Anomaly alone, so it lives in this adapter. It tells the
 // producer:
-// - the first alpha-blended draw after the picture draw: the HUD's turn - copy the back buffer now (HudBefore::kCopyNow);
+// - the first blended draw after the picture draw, alpha-blended or additive (E117): the HUD's turn - copy the back buffer now
+//   (HudBefore::kCopyNow);
 // - the picture's pixel shader drawing again after that copy: the copy is not HUD-less after all (kGivenUp);
 // - every draw after that copy blended with its opacity kept in the back buffer's alpha: said at the present (kOpacityKept). A scope is such
 //   a draw, a picture over most of the screen: from the two pictures alone it came out 40% see-through (E107);
@@ -72,8 +73,8 @@ private:
     mutable std::uint64_t last_id_ = 0;
     mutable Ctx* last_ = nullptr;
     std::unordered_map<std::uint64_t, fw::fourth::State> steps_;  // per back buffer, this frame
-    bool seen_ = false;               // the HUD has been seen drawn this way (before that, "no HUD" is never said)
-    std::uint64_t hud_context_ = 0;   // the context the HUD was last drawn on
+    bool seen_ = false;               // the HUD has been seen drawn this way (before that, "no HUD" is never said); kept over a reset
+    std::uint64_t hud_context_ = 0;   // the context the picture or the HUD was last drawn on
     bool took_ = false, gave_up_ = false, none_ = false;  // this frame
     bool opacity_kept_ = false;  // ...every draw since the copy kept its opacity
 };
