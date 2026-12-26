@@ -1,4 +1,5 @@
 # Which build this is, for the panel's version: the newest experiment in the history and the commit (+: with uncommitted changes).
+# A release (tools/package.ps1 sets FW_RELEASE; nothing uncommitted) is the version alone.
 # Run at every build; the header is written only when it changes.
 set(id "dev")
 execute_process(COMMAND git -C "${SOURCE}" rev-parse --short=7 HEAD OUTPUT_VARIABLE commit OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE failed)
@@ -12,6 +13,11 @@ if(NOT failed)
     string(APPEND commit "+")
   endif()
   set(id "${id} (${commit})")
+endif()
+if("$ENV{FW_RELEASE}" AND NOT failed AND NOT changed)
+  set(id "")
+else()
+  set(id "-${id}")
 endif()
 set(text "#define FW_BUILD_ID \"${id}\"\n")
 if(EXISTS "${HEADER}")

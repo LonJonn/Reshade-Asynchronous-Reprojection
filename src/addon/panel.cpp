@@ -1004,6 +1004,6 @@ void Panel::upscaler_diagnostics() {
 
 }  // namespace
 
-const char* fw::build_name() { return FW_VERSION "-" FW_BUILD_ID; }
+const char* fw::build_name() { return FW_VERSION FW_BUILD_ID; }
 
 void fw::draw_panel(const PanelHost& host) { Panel(host).draw(); }

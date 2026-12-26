@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.0.0
 
 **NVIDIA Latewarp 310.7 is the only warp.** An NVIDIA RTX GPU and a user-supplied `nvngx_latewarp.dll` version 310.7 (checked by version and
 SHA-256) are required; 310.2 is rejected. Where it is missing or fails 3 times in a row, the game's own picture shows unwarped, the panel says
@@ -37,7 +37,6 @@ why, and it is tried again. The installer needs the file too and never bundles i
 ### Panel
 
 * Five tabs: *Overview*, *Feel*, *Picture*, *Adapter*, *Advanced*. Saved settings keep their names. `ShowAllSettings` is gone.
-* The version shows the newest change and its commit, as in `3.0.0-E096 (1a2b3c4)`.
 
 ### Fixes
 

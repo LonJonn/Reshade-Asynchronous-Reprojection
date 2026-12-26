@@ -39,7 +39,7 @@ target_include_directories(FrameWarpAddon PRIVATE "${CMAKE_BINARY_DIR}/generated
 target_link_libraries(FrameWarpAddon PRIVATE fw_options d3d12 dxgi d3dcompiler ole32 oleaut32 advapi32)
 # Symbols (FrameWarp.pdb, kept in the build folder): the fault log's offsets resolve to functions and lines (fault_log.cpp)
 target_compile_options(FrameWarpAddon PRIVATE /Zi)
-target_link_options(FrameWarpAddon PRIVATE /DEBUG /OPT:REF /OPT:ICF)
+target_link_options(FrameWarpAddon PRIVATE /DEBUG /OPT:REF /OPT:ICF /PDBALTPATH:%_PDB%)  # (the file name alone in the add-on, not the path it was built in)
 # NGX headers only (no library); Khronos Vulkan headers for Vulkan games.
 target_include_directories(FrameWarpAddon SYSTEM PRIVATE third_party/reshade/include third_party/imgui third_party/vulkan/include "${FW_NGX_INCLUDE}")
 set_target_properties(FrameWarpAddon PROPERTIES OUTPUT_NAME "FrameWarp" PREFIX "" SUFFIX ".addon64"

@@ -7,7 +7,8 @@ $root = Split-Path -Parent $PSScriptRoot
 $version = [regex]::Match((Get-Content -Raw (Join-Path $root "CMakeLists.txt")), 'project\(FrameWarp VERSION ([0-9.]+)').Groups[1].Value
 if (-not $version) { throw "Version not found in CMakeLists.txt" }
 
-cmake --build (Join-Path $root "build") --config Release
+$env:FW_RELEASE = "1"  # (the panel says the version alone: cmake\build_id.cmake)
+try { cmake --build (Join-Path $root "build") --config Release } finally { $env:FW_RELEASE = $null }
 if ($LASTEXITCODE) { throw "Build failed" }
 ctest --test-dir (Join-Path $root "build") -C Release --output-on-failure
 if ($LASTEXITCODE) { throw "Tests failed" }
