@@ -369,7 +369,9 @@ void draw_event(command_list* cmd, const viewmodel_cover::Draw& draw) {
     // the only context kind the replay knows; the replay takes only those at the back buffer's size)
     if (dispatch(e, &c) && !e.deferred && cmd->get_device()->get_api() == device_api::d3d11 && g_vm_wanted && g_vm_wanted()) {
         game_cost::Scope cost(game_cost::kWeaponReplay);  // (E028)
-        viewmodel_cover::before_draw(e.context, draw);
+        viewmodel_cover::Draw again = draw;
+        again.blended = e.blend != Blend::kNone;
+        viewmodel_cover::before_draw(e.context, again);
     }
 }
 bool on_draw(command_list* cmd, uint32_t vertices, uint32_t instances, uint32_t first_vertex, uint32_t first_instance) {

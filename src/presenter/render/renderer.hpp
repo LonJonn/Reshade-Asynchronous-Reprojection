@@ -5,6 +5,7 @@
 #include "presenter/detect/black_bars.hpp"
 #include "presenter/detect/hud_learn_rules.hpp"
 #include "presenter/render/fill_behind.hpp"
+#include "presenter/render/world_marks.hpp"
 #include "presenter/render/object_motion.hpp"
 #include "shared/fill_rule.hpp"
 #include "presenter/latewarp/latewarp12.hpp"
@@ -140,6 +141,11 @@ public:
     void skip_filled() { filled_ = false; fill_.forget(); }  // (this frame has none)
     void release_filled();                                   // (switched off)
     const std::string& fill_note() const { return fill_.note(); }
+    // E118 (Settings::carry_marks): the HUD's marks on things in the world laid on the picture that turns, once a game frame, after
+    // fill_behind_hands and before find_objects - see world_marks.hpp. false: not for this frame.
+    bool carry_marks(const IngestedSource& src, const Camera& cam, const CameraUpdate& update, bool cut);
+    void release_marks();
+    const std::string& marks_note() const { return marks_.note(); }
     // E077 (Settings::carry_objects): what moves by itself, found once a game frame after fill_behind_hands, and moved on by `t` game frames in
     // `in`'s picture and depth at each refresh - see object_motion.hpp. false: `in` as it was.
     bool find_objects(const IngestedSource& src, const float clip_to_prev_clip[16], double mv_x, double mv_y, double interval_ratio, bool depth_inverted, bool cut);
@@ -450,6 +456,7 @@ private:
     ComPtr<ID3D12PipelineState> cs_hudless_clear_, cs_hudless_trust_, cs_hudless_count_, cs_hudless_score_, cs_layer_hud_, cs_layer_check_clear_, cs_layer_check_;
     bool viewmodel_ = false;  // set_viewmodel
     FillBehind fill_;
+    WorldMarks marks_;
     // Black bars (E078)
     const SlotMeta& between_bars(const Shared& shared, const SlotMeta& m, SlotMeta& inner);
     void look_for_bars(std::uint32_t w, std::uint32_t h);

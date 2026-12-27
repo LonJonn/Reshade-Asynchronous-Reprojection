@@ -21,6 +21,7 @@ struct State {
     bool loaded = false;                // its effects have finished loading once (exported only then: nothing partial)
     bool dirty = true;                  // the preset changed since it was last written for the presenter
     bool active = false;
+    bool before_hud = false;            // the game draws them itself before its HUD: they are in every picture LARR takes
     bool counted = false, counted_user_on = true;  // (active counted again for the current change / toggle)
     std::int64_t last_export = 0;
     unsigned counter = 0;
@@ -206,7 +207,7 @@ void prepare(Shared* sh, const std::wstring& dir) {
     diag_log(reshade::log::level::info, text);
 }
 
-void after_present(effect_runtime* runtime, Shared* sh, bool presenter_alive) {
+void after_present(effect_runtime* runtime, Shared* sh, bool presenter_alive, bool before_hud) {
     if (!runtime || !game_window(sh, runtime->get_hwnd())) return;
     if (g.runtime != runtime) {
         if (g.runtime && g.off_by_us) g.runtime->set_effects_state(g.user_on);  // (a swap chain made again: the old one's back as it was)
@@ -216,9 +217,10 @@ void after_present(effect_runtime* runtime, Shared* sh, bool presenter_alive) {
     }
     const bool setting = sh->settings.reshade_on_output != 0;
     // (any of the user's techniques on: every 30 pictures, or at once after a change)
-    if ((g.dirty && !g.counted) || ++g.counter % 30 == 0 || g.user_on != g.counted_user_on) {
+    if ((g.dirty && !g.counted) || ++g.counter % 30 == 0 || g.user_on != g.counted_user_on || before_hud != g.before_hud) {
         g.counted = g.dirty; g.counted_user_on = g.user_on;
-        g.active = g.user_on && any_user_technique_on(runtime);
+        g.before_hud = before_hud;
+        g.active = g.user_on && !before_hud && any_user_technique_on(runtime);
         InterlockedExchange(&sh->reshade_fx_active, g.active ? 1 : 0);
     }
     if (!g.dirty) g.counted = false;

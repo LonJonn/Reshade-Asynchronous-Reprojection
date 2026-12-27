@@ -154,12 +154,15 @@ void test_adapter_copy_marked() {
     EXPECT(p.attach_d3d11(&g.reshade), "attached");
     for (std::uint64_t id = 1; id <= 2 * kSlots; ++id) {
         const bool copied = id % 3 != 0;
+        if (id == 8) p.on_effects_finished();  // (E118: a game that has ReShade draw before its HUD: nothing lies over the HUD)
         if (copied) p.on_hud_before_d3d11(g.back().Get(), 5, g.context.Get());
         const bool opacity = id % 3 != 1;  // (E107: said without a copy it means nothing, and it holds for one frame)
         if (opacity) p.on_hud_before_d3d11(g.back().Get(), 7, g.context.Get());
         const bool effects = id == 5;  // (E109: ReShade's effects over it: its colours are no longer what was blended)
-        p.set_effects_drawn(effects);
+        p.set_effects_drawn(effects || id == 8);
+        if (effects) p.on_effects_finished();
         EXPECT(frame11(p, g, id), "frame %d published", int(id));
+        EXPECT(p.effects_before_hud() == (id >= 8), "frame %d: the effects before the HUD: %d", int(id), int(p.effects_before_hud()));
         const SlotMeta* m = published(p, id);
         if (!m) continue;
         EXPECT(m->hudless_exact == (copied ? opacity && !effects ? 2u : 1u : 0u) && (m->tex[kHudless].valid != 0) == copied, "frame %d: marked %u, a HUD-less picture %u", int(id), m->hudless_exact, unsigned(m->tex[kHudless].valid));

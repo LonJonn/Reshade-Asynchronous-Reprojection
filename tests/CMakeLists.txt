@@ -111,6 +111,8 @@ fw_test(black_bars black_bars_tests presenter/black_bars_tests.cpp SOURCES ${pro
         BESIDE_PRESENTER TIMEOUT 120 ALONE)
 # (E049: the scenery behind the hands, remembered - GPU, no vendor files)
 fw_test(fill_behind fill_behind_tests presenter/fill_behind_tests.cpp PRESENTER TIMEOUT 60 ALONE)
+# (E118: HUD marks on things in the world, turned with the scenery - GPU, no vendor files)
+fw_test(world_marks world_marks_tests presenter/world_marks_tests.cpp PRESENTER TIMEOUT 60 ALONE)
 # (E077: things moving by themselves carried on between the game's frames - GPU, no vendor files; through Latewarp: warp_bench, "set objects 1")
 fw_test(object_motion object_motion_tests presenter/object_motion_tests.cpp PRESENTER WMAIN TIMEOUT 120 ALONE)
 

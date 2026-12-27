@@ -402,7 +402,7 @@ std::vector<ShaderJob> shader_jobs() {
     std::vector<ShaderJob> jobs = {{kShaders, "cs_color", "cs_5_0"}, {kShaders, "cs_depth", "cs_5_0"}, {kShaders, "vs", "vs_5_0"},
                                    {kShaders, "ps", "ps_5_0"}};
     for (const auto& k : kernels_of(kShadersX)) jobs.push_back({kShadersX, k, "cs_5_0"});
-    for (const char* s : {FillBehind::shaders(), ObjectMotion::shaders()})
+    for (const char* s : {FillBehind::shaders(), ObjectMotion::shaders(), WorldMarks::shaders()})
         for (const auto& k : kernels_of(s)) jobs.push_back({s, k, "cs_5_1"});
     return jobs;
 }
@@ -2740,6 +2740,36 @@ bool Renderer::use_filled(const IngestedSource& src, LatewarpInputs& in) const {
 void Renderer::release_filled() {
     filled_ = false;
     if (fill_.allocated()) fill_.release([this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
+}
+
+bool Renderer::carry_marks(const IngestedSource& src, const Camera& cam, const CameraUpdate& update, bool cut) {
+    // (the layer made from the game's two pictures alone: a game's own layer may not have its colour as it is laid over)
+    if (!src.valid || !src.ui_from_hudless || !src.has_hudless || !src.has_ui || !src.has_depth) { marks_.forget(); return false; }
+    for (const PrivateId id : {kPHudless, kPUi, kPDepth}) transition(private_[id], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    WorldMarks::Frame f;
+    f.hud = private_[kPUi].texture.Get();
+    f.scene = filled_ ? fill_.hudless() : private_[kPHudless].texture.Get();
+    f.layer = filled_ ? fill_.ui() : f.hud;
+    f.depth = private_[kPDepth].texture.Get();
+    if (viewmodel_cover_mask(src)) {
+        transition(private_[kPVmCover], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        f.cover = private_[kPVmCover].texture.Get();
+    }
+    const Rect2& r = src.depth_rect;
+    const std::uint32_t rect[4] = {r.x, r.y, r.w, r.h};
+    std::memcpy(f.depth_rect, rect, sizeof(rect));
+    std::memcpy(f.clip_to_prev, cam.clip_to_prev_clip, sizeof(f.clip_to_prev));
+    f.scale[0] = cam.view_to_clip[0]; f.scale[1] = cam.view_to_clip[5];
+    f.update = update;
+    f.cut = cut;
+    const bool ok = marks_.run(device_.Get(), list_.Get(), f, [](const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, WorldMarks::shaders()); },
+                               [this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
+    ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
+    list_->SetDescriptorHeaps(1, heaps);  // (it has its own)
+    return ok;
+}
+void Renderer::release_marks() {
+    if (marks_.allocated()) marks_.release([this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
 }
 
 bool Renderer::find_objects(const IngestedSource& src, const float clip_to_prev_clip[16], double mv_x, double mv_y, double interval_ratio, bool depth_inverted, bool cut) {

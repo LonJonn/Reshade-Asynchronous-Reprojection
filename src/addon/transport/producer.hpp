@@ -108,6 +108,10 @@ public:
                       std::uint32_t ext_w, std::uint32_t ext_h, ID3D11DeviceContext* context);
     // Whether ReShade drew the user's effects into the picture about to be handed over: its alpha then says nothing of its colours (E109).
     void set_effects_drawn(bool drawn) { effects_drawn_ = drawn; }
+    // ...unless ReShade ran before this frame's copy without the HUD: they are in that copy then, and nothing lies over the HUD (E118: the
+    // modded X-Ray engines call ReShade themselves, before their HUD).
+    void on_effects_finished() { std::lock_guard lock(mutex_); effects_ran_ = d11_before_taken_ || effects_ran_ == 2 ? 2 : 1; }
+    bool effects_before_hud() const { return effects_before_hud_; }
     std::uint64_t begin_present_d3d11(ID3D11Resource* backbuffer, ID3D11DeviceContext* context);
     void finish_present_d3d11(ID3D11DeviceContext* context, std::uint64_t token);
     void set_swapchain(HWND hwnd, std::uint32_t width, std::uint32_t height, DXGI_FORMAT format, std::uint32_t color_space);
@@ -304,7 +308,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> d11_depth_r32_;
     bool d11_depth_to_r32(ID3D11DeviceContext* context, ID3D11Resource* source, DXGI_FORMAT view_format, std::uint32_t width, std::uint32_t height);
     bool d11_before_taken_ = false, d11_cs_failed_ = false, d11_none_ = false, d11_confirmed_ = false;
-    std::atomic<bool> effects_drawn_{false};
+    std::atomic<bool> effects_drawn_{false}, effects_before_hud_{false};
+    int effects_ran_ = 0;  // (this frame: 0 not, 1 before the copy without the HUD, 2 after it)
     bool d11_opacity_ = false;  // (its HUD's opacity is in the back buffer's alpha: HudBefore::kOpacityKept)
     bool d11_bb_ = false, d11_none_bb_ = false;  // (a game adapter's: the copy is of a back buffer; no HUD on one this frame)
     void d3d11_cover(ID3D11DeviceContext* context, int slot, ID3D11Resource* backbuffer);

@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.0.2
+
+* **Anomaly mods that bring their own ReShade support (GAMMA, ROMEO): the inventory is no longer see-through** while you turn. Their engine has
+  ReShade draw before the HUD; LARR took the effects for lying over it and lost the HUD's exact opacity. LARR leaves the effects to such a game.
+* **Lasers and other light on the weapon hold still with it** (Direct3D 11, with an adapter and an upscaler).
+* **Dots, prompts and names on things in the world turn with the scenery** instead of stepping with the game's frames, where LARR has the
+  picture without its HUD. *Marks on things turn with the scenery* on the *Picture* tab, `MarksWithScenery=0` switches it off.
+* **The game's own camera is no longer let go for seconds** when something held before the eyes fills the picture.
+
 ## 3.0.1
 
 * **Anomaly (X-Ray): a HUD that starts with glowing parts** is taken whole. ROMEO's health bar was left in the scenery and moved with the view.

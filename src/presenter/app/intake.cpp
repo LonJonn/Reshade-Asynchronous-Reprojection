@@ -249,6 +249,13 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                 camera_count -= camera_first;
                 camera_some.clear();
                 for (std::size_t i = 0; i < motion_samples.size(); i += 8) if (motion_samples[i].valid > 0.5f) { const MotionSample& p = motion_samples[i]; camera_some.push_back({p.x, p.y, p.mx, p.my, p.depth}); }
+                // (E118: not the hands. They move by themselves: an item held before the eyes filled 0.8-0.98 of GAMMA's picture, and the engine's
+                // camera was let go for 9 s each time)
+                if (m.fp_depth[1] > m.fp_depth[0])
+                    camera_some.erase(std::remove_if(camera_some.begin(), camera_some.end(), [&](const CameraSearch::Point& p) {
+                        const float stored = m.camera.depth_inverted ? p.depth : 1.0f - p.depth;
+                        return stored >= m.fp_depth[0] && stored <= m.fp_depth[1];
+                    }), camera_some.end());
                 std::vector<float> camera_values;
                 for (const auto& p : camera_some) camera_values.push_back(std::hypot(p.mx, p.my));
                 const float camera_size = camera_values.size() >= 32 ? CameraSearch::median(camera_values) : 0.0f;
@@ -578,6 +585,13 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                           why != FillRule::kFailed || renderer.fill_note().empty() ? "" : (": " + renderer.fill_note()).c_str());
             }
         }
+        // The HUD's marks on things in the world (Settings::carry_marks, E118): with a camera that is the game's own, and in play.
+        if (settings.carry_marks && settings.use_ui_tags && !settings.show_mask && !frame_generation && memory_guard.level == 0) {
+            if ((direct_used || (!source_was_estimated && camera_check.verdict == CameraCheck::kTrusted)) && !not_in_play()) {
+                if (renderer.carry_marks(s, cam, m.update, cam.reset != 0 || m.frame_id != marks_frame + 1)) marks_frame = m.frame_id;
+                else if (!marks_said && !renderer.marks_note().empty()) { marks_said = true; logf("marks on things in the world: held still - %s", renderer.marks_note().c_str()); }
+            }
+        } else renderer.release_marks();
         // What moves by itself (Settings::carry_objects, E077): the game's own vectors and camera only, and the hands' exact outline.
         const std::uint32_t objects = !settings.carry_objects || !settings.use_ui_tags ? kObjectsOff
                                     : settings.show_mask ? kObjectsMask

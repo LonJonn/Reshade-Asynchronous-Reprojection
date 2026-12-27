@@ -11,7 +11,7 @@ inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); re
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
 constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
-constexpr std::uint32_t kVersion = 130;  // (raised with every change of layout; 110, 118 to 121 and 123 are taken by parked or dropped builds)
+constexpr std::uint32_t kVersion = 131;  // (raised with every change of layout; 110, 118 to 121 and 123 are taken by parked or dropped builds)
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -200,6 +200,8 @@ struct Settings {
                                        // hand over their HUD and have no adapter to tell them (viewmodel_mask 0): without it nothing is (saved per game)
     std::uint32_t adapter_off;         // the game adapter's capabilities switched off now (bits: addon/adapters/adapter.hpp Capability; all of
                                        // them: the whole adapter), E096: the panel's, from [LARR] Adapter and Adapter<Name>
+    std::uint32_t carry_marks;         // default on (E118): the parts of the HUD that sit on things in the world turn with the scenery
+                                       // (presenter/render/world_marks.hpp; saved per game)
 };
 constexpr std::uint32_t kAdapterTiming = (1u << 2) | (1u << 3);  // (kCapInputFeed, kCapViewTurn: when the game read the mouse for an image)
 // The latency modes there are: 5 Newest, 6 Balanced (default), 7 Neutral; anything else, from an older ReShade.ini, is Balanced.

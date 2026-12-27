@@ -432,6 +432,29 @@ static void test_gate() {
         }
         EXPECT(gate.verdict() == kDirectProven, "re-proven after retry cooldown");
     }
+    // E118: a camera long right, then disagreed with (an item held before the eyes) is checked again soon; wrong again at once, only after the full wait.
+    {
+        DirectCameraGate long_right;
+        Pose at = before;
+        const auto step = [&](double off) {
+            Pose now = at;
+            now.yaw += 0.02;
+            const auto v = block_of(frame_from(now, at, 1.2, 1.2));
+            const auto d = DirectCameraGate::prepare(v.data(), std::uint32_t(v.size()), false, kW, kH);
+            long_right.use(d, long_right.judge(d, measured(now, at, 1.2, 1.2, true, rng, off), kW, kH), reason);
+            at = now;
+        };
+        const auto waits = [&] {
+            for (int i = 0; i < DirectCameraGate::kRejectDisagree; ++i) step(0.03);
+            EXPECT(long_right.verdict() == kDirectRejected, "rejected");
+            int n = 0;
+            while (long_right.verdict() == kDirectRejected && n < 1000) { step(0.0); ++n; }
+            return n;
+        };
+        for (int i = 0; i < DirectCameraGate::kTrustedAgreed; ++i) step(0.0);
+        const int first = waits(), second = waits();
+        EXPECT(std::abs(first - DirectCameraGate::kRetryTrusted) <= 1 && std::abs(second - DirectCameraGate::kRetryFrames) <= 1, "checked again after %d frames, then %d", first, second);
+    }
     EXPECT(gate.used() > 0 && gate.verified() >= std::uint64_t(DirectCameraGate::kProveFrames) && gate.disagreed() >= std::uint64_t(DirectCameraGate::kRejectDisagree) &&
            gate.by_reason(dc::kRejected) > 0 && gate.by_reason(dc::kMismatch) == 0, "counts");
 }

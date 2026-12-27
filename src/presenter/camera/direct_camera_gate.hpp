@@ -6,7 +6,7 @@
 // same points and limit): it is used only on frames it agrees with until it has agreed on kProveFrames moving frames, from then on on every
 // frame it holds for - its motion samples then read on one frame in kVerifyEvery only, to go on checking it. Disagreeing on kRejectDisagree
 // of its last kWindow judged frames, it is rejected (the add-on runs the camera search again: Shared::direct.verdict) and checked again
-// after kRetryFrames frames. A cut is followed as a reset once proven.
+// after kRetryFrames frames, or kRetryTrusted where it had long agreed (E118). A cut is followed as a reset once proven.
 #include "presenter/camera/camera_search.hpp"
 #include "shared/direct_camera.hpp"
 #include <cmath>
@@ -22,6 +22,7 @@ public:
     static constexpr int kRejectDisagree = 8;
     static constexpr int kProvenDisagreeLimit = 2;  // (proving: no more than this many disagreements in the window)
     static constexpr int kRetryFrames = 600;
+    static constexpr int kRetryTrusted = 120, kTrustedAgreed = 300;
     static constexpr int kVerifyEvery = 4;
     static constexpr std::size_t kMinPoints = 32;
     static constexpr double kAspectTolerance = 0.02;
@@ -90,7 +91,7 @@ public:
 
     // The decision for the frame: true - follow it (motion, or a reset when cut); false - the generic way, and why.
     bool use(const Frame& f, Judged judged, std::uint32_t& reason) {
-        if (verdict_ == kDirectRejected && f.present && ++rejected_frames_ >= kRetryFrames) {
+        if (verdict_ == kDirectRejected && f.present && ++rejected_frames_ >= (trusted_ ? kRetryTrusted : kRetryFrames)) {
             verdict_ = kDirectChecking;
             window_.clear();
             agreed_ = 0;
@@ -133,6 +134,8 @@ private:
         if (verdict_ != kDirectRejected && against >= kRejectDisagree) {
             verdict_ = kDirectRejected;
             rejected_frames_ = 0;
+            // (long right, then wrong: something else moved the picture - unless it has gone wrong again before agreeing as long)
+            trusted_ = agreed_ >= kTrustedAgreed;
         } else if (verdict_ == kDirectChecking && agreed_ >= kProveFrames && against <= kProvenDisagreeLimit) {
             verdict_ = kDirectProven;
         }
@@ -142,6 +145,7 @@ private:
     long verdict_ = kDirectChecking;
     std::deque<bool> window_;  // (judged frames, newest last: true disagreed)
     int agreed_ = 0, rejected_frames_ = 0;
+    bool trusted_ = false;
     unsigned unsampled_ = 0;
     std::uint64_t used_ = 0, verified_ = 0, disagreed_ = 0, fallback_ = 0, cuts_ = 0, by_reason_[direct_camera::kReasonCount]{};
     float last_error_ = 0, last_size_ = 0;

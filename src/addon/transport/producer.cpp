@@ -60,6 +60,7 @@ void default_settings(Settings& s) {
     s.movement_frames = fw::kMovementNoLimit;  // walking and strafing glide over the whole game frame
     s.predict_strength = 1.0f;  // (the predictive view, when on: the whole forecast, auto horizon)
     s.exact_frame_time = 1;
+    s.carry_marks = 1;
     s.fill_behind = 1;  // (automatic: where the game's frames bring what it takes - shared/fill_rule.hpp)
     s.hold_menus = 1;
     s.black_bars = 1;
@@ -1163,6 +1164,7 @@ void Producer::d3d11_cover(ID3D11DeviceContext* context, int slot, ID3D11Resourc
     const bool confirmed = d11_confirmed_;
     const bool none_bb = none && d11_none_bb_, of_bb = d11_bb_, opacity = d11_opacity_;
     d11_none_ = d11_confirmed_ = d11_none_bb_ = d11_bb_ = d11_opacity_ = false;
+    const int ran = std::exchange(effects_ran_, 0);
     // A back buffer (a game adapter's kinds 5/6): the copy before the HUD - or the back buffer itself, no HUD this frame - is
     // the frame's HUD-less picture, at the back buffer's size and format (see adapters/xray/xray.cpp).
     if (none_bb || (of_bb && d11_before_taken_ && confirmed && d11_picture_ && d11_before_)) {
@@ -1178,7 +1180,8 @@ void Producer::d3d11_cover(ID3D11DeviceContext* context, int slot, ID3D11Resourc
         // (the opacity only from 8 bits as they are blended: 2 bits of alpha round a faint layer away, sRGB is blended in other values - E109)
         const DXGI_FORMAT format = static_cast<DXGI_FORMAT>(m.tex[kBackbuffer].format);
         const bool eight = format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_R8G8B8A8_TYPELESS || format == DXGI_FORMAT_B8G8R8A8_TYPELESS;
-        m.hudless_exact = opacity && !none_bb && eight && !effects_drawn_ ? 2 : 1;
+        if (!none_bb && ran) effects_before_hud_ = ran == 1;
+        m.hudless_exact = opacity && !none_bb && eight && (!effects_drawn_ || ran == 1) ? 2 : 1;
         ++shared_->hooks.hudless_handed;
         return;
     }

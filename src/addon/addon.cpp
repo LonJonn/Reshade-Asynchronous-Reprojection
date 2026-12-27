@@ -280,6 +280,7 @@ constexpr Persisted kPersisted[] = {
     {"LearnedFrameTime", &fw::Settings::learned_frame_time, nullptr},
     {"BlackBars", &fw::Settings::black_bars, nullptr},
     {"CarryMovingThings", &fw::Settings::carry_objects, nullptr},
+    {"MarksWithScenery", &fw::Settings::carry_marks, nullptr},
     {"HandsByMotion", &fw::Settings::hands_by_motion, nullptr},
 };
 constexpr std::size_t kPersistedCount = sizeof(kPersisted) / sizeof(kPersisted[0]);
@@ -931,7 +932,7 @@ void on_reshade_present(effect_runtime* runtime) {
     // (the game's ReShade effects on the presenter's picture: its preset handed over, its own effects off while the presenter draws them)
     {
         fw::game_cost::Scope cost(fw::game_cost::kOutputEffects);
-        fw::output_effects::after_present(runtime, g_producer->shared(), presenter_running());
+        fw::output_effects::after_present(runtime, g_producer->shared(), presenter_running(), g_producer->effects_before_hud());
     }
     if (queue->get_device()->get_api() == device_api::vulkan) {
         if (g_producer->vulkan()) present_vulkan(runtime, queue);

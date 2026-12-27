@@ -97,6 +97,7 @@ void on_reshade_reloaded_effects(effect_runtime*) { g.scanned = false; }  // (ev
 void on_reshade_finish_effects(effect_runtime* runtime, command_list* cmd_list, resource_view, resource_view) {
     Producer* p = g_producer;
     if (!p || !p->ready() || !runtime || !cmd_list || !game_window(p->shared(), runtime->get_hwnd(), true)) return;
+    p->on_effects_finished();
     ++g_presents;
     const bool searched = g_search_running;  // (the camera search ran through the frame this present shows - E030)
     device* dev = runtime->get_device();

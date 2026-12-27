@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -190,6 +191,74 @@ float4 main(uint id : SV_VertexID) : SV_Position { const float2 p = kPos[id]; re
                "viewmodel cover: more than 256 first-person draws - not trusted for the frame (%u, %s)", vc::stats().draws, vc::stats().reason);
         vc::before_draw(native, {false, 9, 1, 0, 0, 0});
         EXPECT(vc::present(native, W, H, nullptr) != 0 && vc::stats().in_use, "viewmodel cover: the next plain frame handed over again");
+    }
+    // E118: a laser - an additive draw into a half-size floating-point scene, no depth written, tested against the game's depth. Its light counts
+    // where it is a good part of the pixel's, the game's own draw is unharmed, and one that writes depth is left out.
+    {
+        D3D11_TEXTURE2D_DESC hd = sd; hd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        D3D11_TEXTURE2D_DESC ld = dd; ld.Width = W / 2; ld.Height = H / 2;
+        ComPtr<ID3D11Texture2D> scene, near_depth;
+        ComPtr<ID3D11RenderTargetView> scene_rtv;
+        ComPtr<ID3D11DepthStencilView> near_dsv;
+        dev->CreateTexture2D(&hd, nullptr, &scene);
+        dev->CreateRenderTargetView(scene.Get(), nullptr, &scene_rtv);
+        dev->CreateTexture2D(&ld, nullptr, &near_depth);
+        dev->CreateDepthStencilView(near_depth.Get(), nullptr, &near_dsv);
+        D3D11_BLEND_DESC add = bd;
+        add.RenderTarget[0].SrcBlend = add.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
+        ComPtr<ID3D11BlendState> added;
+        dev->CreateBlendState(&add, &added);
+        D3D11_DEPTH_STENCIL_DESC rd = dsd; rd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+        ComPtr<ID3D11DepthStencilState> reads;
+        dev->CreateDepthStencilState(&rd, &reads);
+        std::string beam_src(vs_src);
+        beam_src.replace(beam_src.find("kPos[id]"), 8, "kPos[id + 6]");
+        ComPtr<ID3DBlob> beam_code;
+        ComPtr<ID3D11VertexShader> beam_vs;
+        D3DCompile(beam_src.c_str(), beam_src.size(), "vs", nullptr, nullptr, "main", "vs_5_0", 0, 0, &beam_code, nullptr);
+        if (!beam_code || FAILED(dev->CreateVertexShader(beam_code->GetBufferPointer(), beam_code->GetBufferSize(), nullptr, &beam_vs))) { EXPECT(false, "viewmodel light: test shader"); return; }
+        const D3D11_VIEWPORT low_vp{0, 0, W / 2.0f, H / 2.0f, 0.0f, 0.02f};
+        // one frame: the triangle (vertices 6-8) as the laser in the scene, the rectangle (0-5) as the weapon at the picture's size
+        auto frame = [&](float around, float depth_there, bool writes, std::vector<std::uint8_t>& out) {
+            const float grey[4] = {around, around, around, 1};
+            ctx->ClearRenderTargetView(scene_rtv.Get(), grey);
+            ctx->ClearDepthStencilView(near_dsv.Get(), D3D11_CLEAR_DEPTH, depth_there, 0);
+            bind_game(rtv.Get());
+            ID3D11RenderTargetView* r = scene_rtv.Get();
+            ctx->OMSetRenderTargets(1, &r, near_dsv.Get());
+            ctx->OMSetBlendState(added.Get(), factor, 0xffffffffu);
+            ctx->OMSetDepthStencilState(writes ? dss.Get() : reads.Get(), 3);
+            ctx->RSSetViewports(1, &low_vp);
+            ctx->VSSetShader(beam_vs.Get(), nullptr, 0);
+            vc::before_draw(native, {false, 3, 1, 0, 0, 0, true});
+            ComPtr<ID3D11RenderTargetView> back_rtv;
+            ComPtr<ID3D11DepthStencilView> back_dsv;
+            ctx->OMGetRenderTargets(1, &back_rtv, &back_dsv);
+            EXPECT(back_rtv.Get() == r && back_dsv.Get() == near_dsv.Get(), "viewmodel light: the game's targets put back");
+            ctx->Draw(3, 0);
+            bind_game(rtv.Get());
+            vc::before_draw(native, {false, 6, 1, 0, 0, 0});
+            const std::uint64_t c = vc::present(native, W, H, nullptr);
+            EXPECT(c != 0, "viewmodel light: handed over");
+            if (c) read(reinterpret_cast<ID3D11Texture2D*>(c), 1, out);
+        };
+        std::vector<std::uint8_t> seen;
+        const std::size_t on_beam = 10 * W + 57, on_gun = 14 * W + 20, beside = 26 * W + 50;
+        frame(0.2f, 1.0f, false, seen);  // (the first frame after one without the models: not looked for yet, or already)
+        frame(0.2f, 1.0f, false, seen);
+        EXPECT(vc::stats().lights == 1 && vc::stats().timing_pairs == 3, "viewmodel light: one draw of light (%u, %u pairs)", vc::stats().lights, vc::stats().timing_pairs);
+        if (seen.empty()) return;
+        EXPECT(seen[on_beam] > 250 && seen[on_gun] == 255 && seen[beside] == 0, "viewmodel light: beam %u, weapon %u, beside %u", seen[on_beam], seen[on_gun], seen[beside]);
+        std::vector<std::uint8_t> half;  // (half floats: the game's picture has the beam once - red 0.2 + 1)
+        read(scene.Get(), 8, half);
+        const std::uint16_t red = *reinterpret_cast<const std::uint16_t*>(&half[(5 * (W / 2) + 28) * 8]);
+        EXPECT(red >= 0x3CC0 && red <= 0x3CD5, "viewmodel light: the game's own beam drawn once (red %04x)", red);
+        frame(20.0f, 1.0f, false, seen);
+        EXPECT(seen[on_beam] == 0 && seen[on_gun] == 255, "viewmodel light: next to nothing on a bright wall (%u)", seen[on_beam]);
+        frame(0.2f, 0.0f, false, seen);
+        EXPECT(seen[on_beam] == 0, "viewmodel light: not where the game's depth hides it (%u)", seen[on_beam]);
+        frame(0.2f, 1.0f, true, seen);
+        EXPECT(vc::stats().lights == 0 && seen[on_beam] == 0, "viewmodel light: a draw that writes depth is no light");
     }
     ctx->ClearState();
     vc::reset();

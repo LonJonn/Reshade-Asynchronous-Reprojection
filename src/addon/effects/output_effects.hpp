@@ -24,7 +24,8 @@ void unregister_events();
 void prepare(Shared* sh, const std::wstring& larr_dir);
 // The game's swap chain presented a picture (reshade_present, after ReShade's own effects): the preset written when it changed, whether
 // any effect is on, the game's effects switched off or back on for the next picture. presenter_alive: the presenter process runs.
-void after_present(reshade::api::effect_runtime* runtime, Shared* sh, bool presenter_alive);
+// before_hud: the game has ReShade draw before its HUD (E118): the effects are in every picture LARR takes, and nothing is switched off.
+void after_present(reshade::api::effect_runtime* runtime, Shared* sh, bool presenter_alive, bool before_hud);
 // For the panel: the game's effects are switched off right now (the presenter draws them).
 bool game_effects_off();
 }  // namespace fw::output_effects

@@ -107,7 +107,7 @@ struct Game {
         probe->table = table;
         live::g_probe = probe;
         EXPECT(live::put_hooks(*probe) == live::Put::kIn, "hooked");
-        g_channel = {};
+        std::memset(&g_channel, 0, sizeof g_channel);  // (= {} crashes MSVC 14.52.37025)
         g_channel.state = fgmouse::kObserverWatching;
         g_channel.thread_id = static_cast<LONG>(GetCurrentThreadId());
         Shared& s = *shared;

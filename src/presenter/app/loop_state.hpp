@@ -270,6 +270,8 @@ struct LoopState {
     bool times_learned = false, times_given_up = false;
     std::uint64_t source_frame = 0;
     std::uint64_t fill_frame = 0;  // (the last frame renderer.fill_behind_hands took)
+    std::uint64_t marks_frame = 0;    // (the last frame renderer.carry_marks took)
+    bool marks_said = false;
     std::uint64_t objects_frame = 0;  // (the last frame renderer.find_objects took)
     double objects_interval = 0;      // (from the game frame before the shown one to it, s)
     ObjectClock object_clock;

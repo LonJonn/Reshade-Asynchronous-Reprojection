@@ -428,6 +428,11 @@ void Panel::picture() {
     hint("A game whose picture does not fill the screen: only the picture between the black bars is turned, by the right amount. "
          "Off: the whole screen is turned, bars and all.");
     if (bars && alive && p.picture_w) note(("In use: the picture is " + std::to_string(p.picture_w) + "x" + std::to_string(p.picture_h) + ".").c_str());
+    bool marks = s.carry_marks != 0;
+    if (ImGui::Checkbox("Marks on things turn with the scenery", &marks)) s.carry_marks = marks;
+    hint("Dots, prompts and names the game puts on a thing in the world stay on it while you turn, instead of holding still and jumping "
+         "with each of the game's frames. Works where LARR has the picture without its HUD (Anomaly, GAMMA) and the game's own camera. "
+         "Remembered per game.");
     if (s.viewmodel_mask) {
         bool fill = s.fill_behind != 0;
         if (ImGui::Checkbox("Remember the scenery behind the weapon", &fill)) s.fill_behind = fill;
@@ -445,7 +450,9 @@ void Panel::picture() {
              "HUD. Costs the effects' GPU time once a refresh instead of once a game frame. While the ReShade "
              "menu is open the game draws them as usual. Depth-based effects get no depth on LARR's picture. Takes effect when the "
              "presenter starts. Remembered per game.");
-        if (on && alive) {
+        if (on && alive && g_producer && g_producer->effects_before_hud()) {
+            ImGui::TextDisabled("  Not needed: this game draws its effects before its HUD, so LARR's picture has them.");
+        } else if (on && alive) {
             const char* note = p.reshade_note[0] ? p.reshade_note : "";
             switch (p.reshade_state) {
                 case 0: ImGui::TextDisabled("  %s", sh.reshade_fx_active ? "Starting, or applies from the presenter's next start." : "Not drawing: no effect is on in the game."); break;
@@ -640,8 +647,8 @@ void Panel::adapter_details() {
         else if (!c.in_use)
             ImGui::TextDisabled("Weapon outline not in use: %s", c.reason);
         else
-            ImGui::TextDisabled("Weapon outline, game: %u draw%s again at %ux%u, %ux samples, GPU %.3f ms, p95 %.3f", c.draws,
-                                c.draws == 1 ? "" : "s", c.width, c.height, c.samples, c.gpu_ms_med, c.gpu_ms_p95);
+            ImGui::TextDisabled("Weapon outline, game: %u draw%s and %u of light again at %ux%u, %ux samples, GPU %.3f ms, p95 %.3f", c.draws,
+                                c.draws == 1 ? "" : "s", c.lights, c.width, c.height, c.samples, c.gpu_ms_med, c.gpu_ms_p95);
         if (p.viewmodel_state == 1)
             ImGui::TextDisabled("Weapon outline, presenter: the last 10 s, %u warps of %u refreshes", p.viewmodel_warped, p.viewmodel_refreshes);
         else if (alive && p.viewmodel_state == 2)
