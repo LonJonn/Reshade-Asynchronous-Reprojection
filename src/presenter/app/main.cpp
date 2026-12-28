@@ -397,6 +397,27 @@ void LoopState::run() {
     memory_guard.log = logf;
     guard_was_enabled = sh.settings.enabled != 0;
     session.initialize(renderer);
+    // E120: create optional D3D12 compute pipelines before the first warp while the overlay is still hidden, so first-use PSO creation
+    // does not stall visible refreshes (lazy creation in run() remains for runtime setting/capability changes).
+    if (session.latewarp_state.ready()) {
+        const Settings startup = sh.settings;
+        if (startup.enabled && startup.use_ui_tags && !startup.show_mask) {
+            if (startup.carry_marks) {
+                const double t0 = now_seconds();
+                const bool ok = renderer.prepare_marks();
+                const double ms = (now_seconds() - t0) * 1000.0;
+                if (ok) logf("optional pipelines prepared: marks on things in the world (%.2f ms)", ms);
+                else logf("optional pipelines prepare failed: marks on things in the world - %s (%.2f ms)", renderer.marks_note().c_str(), ms);
+            }
+            if (startup.fill_behind && startup.viewmodel_mask) {
+                const double t0 = now_seconds();
+                const bool ok = renderer.prepare_filled();
+                const double ms = (now_seconds() - t0) * 1000.0;
+                if (ok) logf("optional pipelines prepared: scenery behind the weapon (%.2f ms)", ms);
+                else logf("optional pipelines prepare failed: scenery behind the weapon - %s (%.2f ms)", renderer.fill_note().c_str(), ms);
+            }
+        }
+    }
 
     last_reset = sh.settings.reset_calibration;
     stat_start = last_profile_save = now_seconds();

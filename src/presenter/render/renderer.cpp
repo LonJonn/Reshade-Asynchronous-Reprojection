@@ -275,6 +275,9 @@ ComPtr<ID3DBlob> compile(const char* entry, const char* target, std::string& err
     return code;
 }
 
+ComPtr<ID3DBlob> compile_fill(const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, FillBehind::shaders()); }
+ComPtr<ID3DBlob> compile_marks(const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, WorldMarks::shaders()); }
+
 D3D12_RESOURCE_BARRIER transition_barrier(ID3D12Resource* r, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
     D3D12_RESOURCE_BARRIER b{};
     b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -2705,6 +2708,9 @@ double Renderer::fill_megabytes(const IngestedSource& src) const {
     if (!src.valid || !src.has_hudless || !src.has_depth || !p.texture || !z.texture) return 0;
     return FillRule::megabytes(p.width, p.height, p.format == DXGI_FORMAT_R16G16B16A16_FLOAT ? 8 : 4, p.format == DXGI_FORMAT_R8G8B8A8_UNORM ? 4 : 8, z.width, z.height);
 }
+bool Renderer::prepare_filled() {
+    return fill_.prepare(device_.Get(), compile_fill);
+}
 bool Renderer::fill_behind_hands(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool cut, bool tight) {
     filled_ = false;
     // (a frame without the exact mask shows the hands in the picture themselves: nothing of it may be remembered as scenery)
@@ -2724,8 +2730,7 @@ bool Renderer::fill_behind_hands(const IngestedSource& src, const float clip_to_
     std::memcpy(f.clip_to_prev, clip_to_prev_clip, sizeof(f.clip_to_prev));
     f.depth_inverted = depth_inverted;
     f.cut = cut;
-    filled_ = fill_.run(device_.Get(), list_.Get(), f, [](const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, FillBehind::shaders()); },
-                        [this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
+    filled_ = fill_.run(device_.Get(), list_.Get(), f, compile_fill, [this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
     ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
     list_->SetDescriptorHeaps(1, heaps);  // (it has its own)
     return filled_;
@@ -2742,6 +2747,9 @@ void Renderer::release_filled() {
     if (fill_.allocated()) fill_.release([this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
 }
 
+bool Renderer::prepare_marks() {
+    return marks_.prepare(device_.Get(), compile_marks);
+}
 bool Renderer::carry_marks(const IngestedSource& src, const Camera& cam, const CameraUpdate& update, bool cut) {
     // (the layer made from the game's two pictures alone: a game's own layer may not have its colour as it is laid over)
     if (!src.valid || !src.ui_from_hudless || !src.has_hudless || !src.has_ui || !src.has_depth) { marks_.forget(); return false; }
@@ -2762,8 +2770,7 @@ bool Renderer::carry_marks(const IngestedSource& src, const Camera& cam, const C
     f.scale[0] = cam.view_to_clip[0]; f.scale[1] = cam.view_to_clip[5];
     f.update = update;
     f.cut = cut;
-    const bool ok = marks_.run(device_.Get(), list_.Get(), f, [](const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, WorldMarks::shaders()); },
-                               [this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
+    const bool ok = marks_.run(device_.Get(), list_.Get(), f, compile_marks, [this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
     ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
     list_->SetDescriptorHeaps(1, heaps);  // (it has its own)
     return ok;
