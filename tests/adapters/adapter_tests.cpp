@@ -454,6 +454,41 @@ void test_xray() {
         EXPECT(end(a, r) == Verdict::kConfirmed && r.said.size() == 1 && r.said[0].kind == HudBefore::kNoHudThisFrame && r.said[0].context == kCtx,
                "after a reset, no HUD: said and confirmed");
     }
+    // E121: only a copy kept through the end of a frame establishes the HUD pattern across resets.
+    for (bool interrupted : {false, true}) {
+        XRayAdapter a;
+        Recorder r;
+        bind(a, r, kBackBuffer, true);
+        draw(a, r, 6, Blend::kNone, kPictureShader);
+        draw(a, r, 48, Blend::kOther, kHudShader);
+        EXPECT(r.said.size() == 1 && r.said[0].kind == HudBefore::kCopyNow, "the additive draw starts a copy");
+        if (!interrupted) {
+            draw(a, r, 6, Blend::kNone, kPictureShader);
+            EXPECT(end(a, r) == Verdict::kContradicted && r.said.size() == 2 && r.said[1].kind == HudBefore::kGivenUp,
+                   "the picture shader draws again and invalidates the copy");
+        }
+        a.reset();
+        for (int i = 0; i < Health::kConfirmFrames; ++i) {
+            r.said.clear();
+            bind(a, r, kBackBuffer, true);
+            draw(a, r, 6, Blend::kNone, kPictureShader);
+            EXPECT(end(a, r) == Verdict::kNotSeen && r.said.empty(), "picture alone after %s, frame %d",
+                   interrupted ? "a mid-frame reset" : "a discarded copy", i + 1);
+        }
+
+        r.said.clear();
+        bind(a, r, kBackBuffer, true);
+        draw(a, r, 6, Blend::kNone, kPictureShader);
+        draw(a, r, 48, Blend::kOther, kHudShader);
+        EXPECT(end(a, r) == Verdict::kConfirmed && r.said.size() == 1 && r.said[0].kind == HudBefore::kCopyNow,
+               "the additive HUD copy survives the frame");
+        a.reset();
+        r.said.clear();
+        bind(a, r, kBackBuffer, true);
+        draw(a, r, 6, Blend::kNone, kPictureShader);
+        EXPECT(end(a, r) == Verdict::kConfirmed && r.said.size() == 1 && r.said[0].kind == HudBefore::kNoHudThisFrame,
+               "a kept copy still establishes the HUD pattern across a reset");
+    }
     {  // before the HUD was ever seen drawn this way, a picture draw alone says nothing
         XRayAdapter a;
         Recorder r;
