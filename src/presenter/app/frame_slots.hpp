@@ -24,8 +24,11 @@ struct FrameSlots {
             if (complete(i) && slots[i].camera.valid && slots[i].frame_id < frame && stamp(i) > came && newer(i, found)) found = i;
         if (found >= 0) {
             // Leftovers from the old count would pass for newer frames once the counter restarts.
-            for (int i = 0; i < kSlots; ++i)
-                if (complete(i) && stamp(i) <= came) give_back(i);
+            for (int i = 0; i < kSlots; ++i) {
+                if (slots[i].state != kReady) continue;
+                const auto fence = slots[i].fence_value;
+                if (fence <= game_done && stamp(i) <= came) give_back(i, fence);
+            }
             frame = 0;
         }
         return found;
@@ -48,15 +51,18 @@ private:
     bool newer(int i, int than) const { return than < 0 || slots[i].frame_id > slots[than].frame_id; }
     double stamp(int i) const { return seconds(slots[i].qpc_sim_start ? slots[i].qpc_sim_start : slots[i].qpc_constants); }
     void discard_paused() {
-        for (int i = 0; i < kSlots; ++i)
-            if (complete(i) && slots[i].fence_value <= paused_through) give_back(i);
+        for (int i = 0; i < kSlots; ++i) {
+            if (slots[i].state != kReady) continue;
+            const auto fence = slots[i].fence_value;
+            if (fence <= game_done && fence <= paused_through) give_back(i, fence);
+        }
         if (game_done >= paused_through) paused_through = 0;
     }
-    void give_back(int i) {
+    void give_back(int i, std::uint64_t expected) {
         auto& m = slots[i];
-        // The producer may have reused the slot since the scan. A replacement has a later fence.
+        // A replacement stays ready. A device reset can also reclaim a slot while we hold it.
         if (InterlockedCompareExchange(&m.state, kReading, kReady) == kReady)
-            InterlockedExchange(&m.state, m.fence_value <= game_done ? kFree : kReady);
+            InterlockedCompareExchange(&m.state, m.fence_value == expected ? kFree : kReady, kReading);
     }
 };
 
