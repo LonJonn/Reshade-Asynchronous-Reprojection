@@ -56,7 +56,6 @@ void XRayAdapter::drawn(const AdapterEvent& e, Output& out) {
     if (s.step == 1) hud_context_ = e.context;  // (the picture's: what "no HUD" is said with)
     switch (act) {
     case fw::fourth::Act::Take:
-        seen_ = true;
         hud_context_ = e.context;
         took_ = true;
         opacity_kept_ = e.keeps_opacity;
@@ -98,6 +97,7 @@ bool XRayAdapter::first_person_draw(const AdapterEvent& e) const {
 
 Verdict XRayAdapter::end_frame() {
     const Verdict v = gave_up_ ? Verdict::kContradicted : (took_ || none_) ? Verdict::kConfirmed : Verdict::kNotSeen;
+    if (took_ && v == Verdict::kConfirmed) seen_ = true;  // E121: only a copy kept through the frame proves the HUD pattern.
     took_ = gave_up_ = none_ = opacity_kept_ = false;
     return v;
 }
