@@ -2,6 +2,7 @@
 #include "presenter/latewarp/latewarp_session.hpp"
 #include "presenter/detect/play_judge.hpp"
 #include "presenter/pacing/present_lead.hpp"
+#include "presenter/app/frame_slots.hpp"
 #include "presenter/app/presenter_runtime.hpp"
 #include "shared/dropout.hpp"
 
@@ -217,6 +218,7 @@ struct LoopState {
     CameraUpdate learned_times(CameraUpdate update, const SlotMeta& m, const Camera& cam, const CameraBasis& basis, const Settings& settings);
     void take_engine_time(const CameraUpdate& update, const Settings& settings);
     bool take_in_start(int newest, const Settings& settings);
+    FrameSlots frame_slots() { return {sh.slots, renderer.game_fence_completed(), seconds}; }
     int find_newest();
     bool wait_for_refresh(const Settings& settings, bool generation_aside, bool latewarp_aside);
     void resync_pacing();

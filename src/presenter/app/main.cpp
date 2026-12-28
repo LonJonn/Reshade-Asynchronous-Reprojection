@@ -563,7 +563,7 @@ void LoopState::run() {
                 logf("paused: visible %d, stepped aside %d (video memory %d), reprojection %s, frame generation %d, newest frame %llu, ReShade menu %s", int(g_app.visible), int(aside), int(memory_aside), settings.enabled ? "on" : "off", int(frame_generation),
                      static_cast<unsigned long long>(sh.latest_ready_frame), sh.overlay_open ? "open" : "closed");
             }
-            source_frame = sh.latest_ready_frame;
+            frame_slots().pass_over(sh.latest_ready_frame, now_seconds(), source_frame, source_presented);
             pacing_paused = true;
             as_is_frame = 0;  // (the window may have been hidden: drawn again when it comes back)
             presented_last = true;
