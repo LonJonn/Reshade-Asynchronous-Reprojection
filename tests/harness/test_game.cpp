@@ -7,12 +7,16 @@
 //   script.csv   the scripted turn, each mouse report
 //   refresh.csv  each refresh the presenter drew (bench::Refresh)
 //   picture.csv  some of the presented pictures against the room drawn exactly for the camera the warp aimed at, and for the game frame's
-// LARRTestGame.exe <seconds> [case=plain|resize|reload|bars|generic|killed|second|splash] [load=<n>] [lists=<n>] [cpu=<ms>] [swing=<percent>] [look=1] [api=d3d12|d3d11] [leave=1] [x=<n> y=<n>]
+// LARRTestGame.exe <seconds> [case=plain|resize|reload|bars|generic|killed|second|splash|modded] [load=<n>] [lists=<n>] [cpu=<ms>] [swing=<percent>] [look=1] [api=d3d12|d3d11] [leave=1] [x=<n> y=<n>]
 //   resize: another window size a third of the way, and back. reload: the device let go half-way and made again, on which ReShade unloads
 //   and loads its add-ons. bars: the room between black bars. generic: nothing handed over as Streamline does (depth and camera are found).
 //   killed: ended from outside at the end, a frame still on the GPU.
 //   second: a small window of the same process, there before the game's, goes on presenting through every frame, and while the game stalls.
 //   splash: such a window a third of the way in, that presents three times and stays.
+//   modded: a game drawn as GAMMA is (E119, Direct3D 11, with [LARR] Adapter=xray; from its recorded frames): the scene at three quarters of
+//   the size into an 8-bit target with more bound beside it, a laser's beam added to it, scaled up, the weapon drawn once more on top at the
+//   full size, ReShade's effects drawn by the game itself and then the HUD, with a mark that sits on a wall; for 1.5 s in every 8 an item
+//   held before the eyes fills most of the picture. late=1: ReShade left to draw its effects as it does by itself, over the HUD.
 //   cpu: the game's own work on the CPU, each frame. swing: the GPU load goes up and down by this much, changed every 1.5 s.
 //   api=d3d11: the same game in Direct3D 11, its swap chain and depth made as Anomaly's are.
 //   at=<s>:<what>, any number of them (E089): <Setting>=<value> as the panel sets it (kSettings), size=<w>x<h>, minimize, restore,
@@ -37,6 +41,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <reshade.hpp>
 #include "shared/protocol.hpp"
 #include "shared/test_bench.hpp"
 using Microsoft::WRL::ComPtr;
@@ -51,9 +56,10 @@ constexpr int kLoadDraws = 60;
 
 const char kShader[] = R"(
 struct Cam { float3 pos; float tan_x; float3 right; float tan_y; float3 up; float near_z; float3 fwd; float bars; };
-cbuffer C : register(b0) { Cam cam; Cam prev; float4x4 view_proj; uint2 size; uint load; uint look; };
+cbuffer C : register(b0) { Cam cam; Cam prev; float4x4 view_proj; uint2 size; uint load; uint look; uint item; uint modded; uint2 none; };
 Texture2D<float4> t0 : register(t0);
 Texture2D<float4> t1 : register(t1);
+SamplerState smooth : register(s0);
 void vs(uint id : SV_VertexID, out float4 pos : SV_Position, out float2 uv : UV) { uv = float2((id << 1) & 2, id & 2); pos = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); }
 float box(float3 o, float3 d, float3 lo, float3 hi, bool inside, out float3 n) {
     float3 a = (lo - o) / d, b = (hi - o) / d, near3 = min(a, b), far3 = max(a, b);
@@ -85,8 +91,29 @@ bool weapon(float2 uv, out float z, out float3 colour) {  // (fixed to the view)
     float3 d = float3(float2(uv.x * 2 - 1, 1 - uv.y * 2) * float2(cam.tan_x, cam.tan_y), 1), n;
     z = box(0, d, float3(0.12, -0.40, 0.45), float3(0.26, -0.16, 1.3), false, n);
     colour = float3(0.35, 0.3, 0.25) * (0.5 + 0.5 * dot(n, float3(0.3, 1, 0.6))) * (0.8 + 0.2 * sin(z * 60));
+    if (item) {
+        float t = box(0, d, float3(-0.42, -0.21, 0.36), float3(0.42, 0.21, 0.5), false, n);
+        if (t < z) { z = t; colour = float3(0.3, 0.35, 0.45) * (0.7 + 0.3 * sin(d.x * 40) * sin(d.y * 40)); }
+    }
     return z < 100;
 }
+// (case modded) A laser fixed to the view, its strength at a pixel; a mark on a wall, 48 pixels wide
+static const float3 beam_colour = float3(0.8, 0.08, 0.08);
+float beam(float2 uv) {
+    if (!modded || item) return 0;
+    float2 a = float2(0.10, 0.20), ab = float2(0.12, -0.32), q = (uv - 0.5) * float2(size.x / float(size.y), 1) - a;
+    return saturate((0.024 - length(q - ab * saturate(dot(q, ab) / dot(ab, ab)))) * 400);
+}
+static const float4 mark_colour = float4(1, 0.9, 0.1, 1);
+bool mark(Cam c, float2 p) {
+    float3 d = float3(3, 3.5, 13.9) - c.pos;
+    float z = dot(d, c.fwd);
+    if (!modded || item || z < 0.1) return false;
+    float2 at = float2(dot(d, c.right) / c.tan_x, -dot(d, c.up) / c.tan_y) / z * 0.5 + 0.5;
+    float2 q = abs(p - at * size);
+    return max(q.x, q.y) < 24 && (max(q.x, q.y) > 15 || min(q.x, q.y) < 5);
+}
+bool panel(float2 p) { p = abs(p - float2(0.22, 0.42) * size); return modded && p.x < 190 && p.y < 150; }  // (an inventory: grey, and nothing to be seen through it)
 float4 hud(float2 p) {
     float2 c = p - size * 0.5;
     if ((abs(c.x) < 1.5 && abs(c.y) < 14) || (abs(c.y) < 1.5 && abs(c.x) < 14)) return float4(0.2, 1, 0.3, 1);
@@ -94,6 +121,7 @@ float4 hud(float2 p) {
     if (b.x > 0 && b.y > 0 && b.x < 320 && b.y < 50) return b.x % 32 < 24 && b.x < 230 && b.y > 8 && b.y < 42 ? float4(1, 0.35, 0.2, 1) : float4(0, 0, 0, 0.6);
     b = p - float2(size.x - 260, 60);
     if (b.x > 0 && b.y > 0 && b.x < 200 && b.y < 200) return (uint(b.x / 10) * 7 + uint(b.y / 10) * 13) % 5 < 2 ? float4(0.9, 0.9, 0.6, 1) : float4(0, 0, 0, 0.6);
+    if (panel(p)) return float4(0.45, 0.42, 0.4, 1);
     return 0;
 }
 float2 inside(float2 uv) { return float2(uv.x, (uv.y - 0.5) / cam.bars + 0.5); }  // (the window to the picture between the bars)
@@ -115,7 +143,42 @@ void ps_scene(float4 pos : SV_Position, float2 uv : UV, out float4 colour : SV_T
 }
 float4 ps_hud(float4 pos : SV_Position, float2 uv : UV) : SV_Target { float4 h = hud(pos.xy); return float4(h.rgb * h.a, h.a); }
 float4 ps_compose(float4 pos : SV_Position, float2 uv : UV) : SV_Target { float4 h = t1.Load(int3(pos.xy, 0)); return float4(t0.Load(int3(pos.xy, 0)).rgb * (1 - h.a) + h.rgb, 1); }
-// cam: the camera the warp aimed at, prev: the shown game frame's. x: off the first, y: off the second, z: 1 room, 2 weapon, 3 HUD, 4 bars, 0 near an edge of these
+// --- case modded: the same, in the passes GAMMA makes of it (standard depth, the weapon and what is on it in the first 0.02)
+struct Low { float4 colour : SV_Target0; float2 motion : SV_Target1; };
+void ps_world(float4 pos : SV_Position, float2 uv : UV, out Low o, out float depth : SV_Depth) {
+    float z;
+    o.colour = float4(room(cam, uv, z), 1);
+    float2 s = float2(uv.x * 2 - 1, 1 - uv.y * 2) * float2(cam.tan_x, cam.tan_y);
+    float3 p = cam.pos + (cam.fwd + cam.right * s.x + cam.up * s.y) * z - prev.pos;
+    float2 q = float2(dot(p, prev.right), dot(p, prev.up)) / dot(p, prev.fwd) / float2(prev.tan_x, prev.tan_y);
+    o.motion = float2(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5) - uv;
+    depth = 1 - cam.near_z / z;
+}
+void vs_weapon(uint id : SV_VertexID, out float4 pos : SV_Position, out float2 uv : UV) {
+    static const uint corner[36] = {0,1,2,2,1,3, 4,6,5,5,6,7, 0,4,1,1,4,5, 2,3,6,6,3,7, 0,2,4,4,2,6, 1,5,3,3,5,7};
+    uint c = corner[id % 36];
+    float3 lo = id < 36 ? float3(0.12, -0.40, 0.45) : float3(-0.42, -0.21, 0.36), hi = id < 36 ? float3(0.26, -0.16, 1.3) : float3(0.42, 0.21, 0.5);
+    float3 v = float3(c & 1 ? hi.x : lo.x, c & 2 ? hi.y : lo.y, c & 4 ? hi.z : lo.z);
+    pos = float4(v.x / cam.tan_x, v.y / cam.tan_y, v.z - cam.near_z, v.z);
+    uv = 0;
+}
+void ps_weapon(float4 pos : SV_Position, out Low o) {
+    uint2 at; t0.GetDimensions(at.x, at.y);  // (the target's size: a picture of it is bound)
+    float z; float3 c;
+    weapon(pos.xy / at, z, c);
+    o.colour = float4(c, 1); o.motion = 0;
+}
+void vs_beam(uint id : SV_VertexID, out float4 pos : SV_Position, out float2 uv : UV) { uv = float2((id << 1) & 2, id & 2); pos = float4(uv * float2(2, -2) + float2(-1, 1), 1 - cam.near_z / 1.25, 1); }
+float4 ps_beam(float4 pos : SV_Position, float2 uv : UV) : SV_Target { return float4(beam_colour, beam(uv)); }
+float4 ps_up(float4 pos : SV_Position, float2 uv : UV) : SV_Target { return float4(t0.SampleLevel(smooth, uv, 0).rgb, 0); }
+float4 ps_onto(float4 pos : SV_Position, float2 uv : UV) : SV_Target { return float4(t0.Load(int3(pos.xy, 0)).rgb, 0); }
+float4 ps_hud_onto(float4 pos : SV_Position, float2 uv : UV) : SV_Target {
+    float4 h = hud(pos.xy);
+    if (h.a <= 0 && mark(cam, pos.xy)) h = mark_colour;
+    if (h.a <= 0) discard;
+    return h;
+}
+// cam: the camera the warp aimed at, prev: the shown game frame's. x: off the first, y: off the second, z: 1 room, 2 weapon, 3 HUD, 4 bars, 5 the mark on the wall, 6 the laser, 7 the inventory, 0 near an edge of these
 float4 ps_score(float4 pos : SV_Position, float2 uv : UV) : SV_Target {
     int2 p = int2(uv * size);
     float2 at = (p + 0.5) / size;
@@ -123,20 +186,25 @@ float4 ps_score(float4 pos : SV_Position, float2 uv : UV) : SV_Target {
     float2 e = 12.0 / size;
     for (int k = 0; k < 9; ++k) {
         float2 o = at + float2(k % 3 - 1, k / 3 - 1) * e;
-        float here = hud(o * size).a > 0 ? 3 : barred(o) ? 4 : weapon(inside(o), z, wc) ? 2 : 1;
+        float here = hud(o * size).a > 0 ? 3 : barred(o) ? 4 : weapon(inside(o), z, wc) ? 2 : beam(o) > 0 ? 6 : 1;
         if (k == 0) kind = here; else if (here != kind) kind = 0;
     }
+    bool there = mark(cam, p + 0.5), was = mark(prev, p + 0.5);
+    if (there || was) kind = kind == 1 ? 5 : 0;
     [loop] for (int i = 0; i < 9; ++i) {  // (3 x 3 pixels: an edge a pixel's fraction off counts little)
         int2 q = p + int2(i % 3 - 1, i / 3 - 1);
         float2 u = inside((q + 0.5) / size);
         float4 h = hud(q + 0.5);
         if (kind == 3 && h.a < 0.9) kind = 0;  // (the room shows through)
         drawn += h.rgb;
-        got += t0.Load(int3(q, 0)).rgb; want += room(cam, u, z); still += room(prev, u, z);
+        got += t0.Load(int3(q, 0)).rgb;
+        want += mark(cam, q + 0.5) ? mark_colour.rgb : room(cam, u, z); still += mark(prev, q + 0.5) ? mark_colour.rgb : room(prev, u, z);
     }
     if (look) return float4((look == 1 ? got : want) / 9, kind);
     if (kind == 2) { weapon(inside(at), z, wc); want = still = wc * 9; }
+    if (kind == 6) { float3 a = min(still / 9 + beam_colour * beam(at), 1) * 9; still = want; want = a; }  // (held with the weapon: as in the game's frame; else the room turned)
     if (kind == 3) want = still = drawn;
+    if (kind == 3 && panel(p + 0.5)) kind = 7;
     if (kind == 4) want = still = 0;
     return float4(dot(abs(got - want), 1) / 27, dot(abs(got - still), 1) / 27, kind, 0);
 }
@@ -144,7 +212,7 @@ float4 ps_score(float4 pos : SV_Position, float2 uv : UV) : SV_Target {
 
 using Mat = double[4][4];
 struct Cam { float pos[3], tan_x, right[3], tan_y, up[3], near_z, fwd[3], bars; };
-struct Constants { Cam cam, prev; float view_proj[16]; UINT size[2], load, look; };
+struct Constants { Cam cam, prev; float view_proj[16]; UINT size[2], load, look, item, modded, none[2]; };
 struct Token { virtual operator std::uint32_t() const { return id; } std::uint32_t id = 0; };
 // Streamline's structures, as in exit_harness.cpp
 struct SlBase { void* next = nullptr; std::uint64_t type[2] = {0x1111, 0x2222}; std::uint64_t version = 1; };
@@ -157,6 +225,9 @@ double since(std::int64_t q) { return double(q - g_start) / double(g_freq); }
 std::string g_case = "plain";
 POINT g_at{};  // (the corner of the display it runs on)
 bool g_loading = false;
+reshade::api::effect_runtime* g_effects = nullptr;
+int g_effects_drawn = 0;
+bool g_effects_late = false;  // (case modded: ReShade's, for the game to draw them itself)
 std::atomic<bool> g_stop{false};
 std::atomic<std::int64_t> g_counts{0};  // the mouse so far: x in the high half, y in the low one
 bench::Header* g_bench = nullptr;       // (the presenter's, once it is there)
@@ -218,6 +289,11 @@ void matrices(const Cam& c, Mat& view, Mat& back, Mat& proj, Mat& unproj) {
     }
     view[3][3] = back[3][3] = 1;
     proj[0][0] = 1 / c.tan_x; proj[1][1] = 1 / c.tan_y; proj[2][3] = 1; proj[3][2] = c.near_z;
+    if (g_case == "modded") {  // (standard depth: 1 - near / distance)
+        proj[2][2] = 1; proj[3][2] = -c.near_z;
+        unproj[0][0] = c.tan_x; unproj[1][1] = c.tan_y; unproj[3][2] = 1; unproj[2][3] = -1 / c.near_z; unproj[3][3] = 1 / c.near_z;
+        return;
+    }
     unproj[0][0] = c.tan_x; unproj[1][1] = c.tan_y; unproj[3][2] = 1; unproj[2][3] = 1 / c.near_z;
 }
 Cam camera(double yaw, double pitch, double t, UINT w, UINT h) {
@@ -511,6 +587,16 @@ struct Game11 {
     IUnknown* presents_with() { return device.Get(); }
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11PixelShader> load_ps, scene_ps, hud_ps, compose_ps, score_ps;
+    // (case modded)
+    ComPtr<ID3D11VertexShader> weapon_vs, beam_vs;
+    ComPtr<ID3D11PixelShader> world_ps, weapon_ps, beam_ps, up_ps, onto_ps, hud_onto_ps;
+    ComPtr<ID3D11DepthStencilState> less, less_only;
+    ComPtr<ID3D11BlendState> added, over;
+    ComPtr<ID3D11Texture2D> low, low_motion, low_depth, low_more, full, full_depth;
+    ComPtr<ID3D11RenderTargetView> low_rt, low_motion_rt, low_more_rt, full_rt;
+    ComPtr<ID3D11DepthStencilView> low_dsv, full_dsv;
+    ComPtr<ID3D11ShaderResourceView> low_srv, full_srv;
+    UINT lw = 0, lh = 0;
     ComPtr<ID3D11RasterizerState> raster;
     ComPtr<ID3D11DepthStencilState> nearer;
     ComPtr<ID3D11Buffer> constants;
@@ -560,6 +646,16 @@ struct Game11 {
         const CD3D11_DEPTH_STENCIL_VIEW_DESC dv(D3D11_DSV_DIMENSION_TEXTURE2D, DXGI_FORMAT_D24_UNORM_S8_UINT);
         device->CreateRenderTargetView(picture.Get(), nullptr, &back); device->CreateDepthStencilView(depth.Get(), &dv, &depth_view);
         device->CreateShaderResourceView(colour.Get(), nullptr, &colour_srv); device->CreateShaderResourceView(ui.Get(), nullptr, &ui_srv);
+        if (g_case == "modded") {
+            lw = w * 3 / 4; lh = h * 3 / 4;
+            low_rt.Reset(); low_motion_rt.Reset(); low_more_rt.Reset(); full_rt.Reset();
+            texture(low, lw, lh, DXGI_FORMAT_R8G8B8A8_UNORM, rt, &low_rt); texture(low_more, lw, lh, DXGI_FORMAT_R8G8B8A8_UNORM, rt, &low_more_rt);
+            texture(low_motion, lw, lh, DXGI_FORMAT_R16G16_FLOAT, rt, &low_motion_rt); texture(full, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, rt, &full_rt);
+            texture(low_depth, lw, lh, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_DEPTH_STENCIL, nullptr); texture(full_depth, w, h, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_DEPTH_STENCIL, nullptr);
+            if (!low || !low_more || !low_motion || !full || !low_depth || !full_depth) return false;
+            device->CreateDepthStencilView(low_depth.Get(), &dv, &low_dsv); device->CreateDepthStencilView(full_depth.Get(), &dv, &full_dsv);
+            device->CreateShaderResourceView(low.Get(), nullptr, &low_srv); device->CreateShaderResourceView(full.Get(), nullptr, &full_srv);
+        }
         return back && depth_view && colour_srv && ui_srv;
     }
     bool resize(HWND window, UINT width, UINT height) {
@@ -588,6 +684,21 @@ struct Game11 {
             return p && SUCCEEDED(device->CreatePixelShader(p->GetBufferPointer(), p->GetBufferSize(), nullptr, &out));
         };
         if (!pixel("ps_load", load_ps) || !pixel("ps_scene", scene_ps) || !pixel("ps_hud", hud_ps) || !pixel("ps_compose", compose_ps) || !pixel("ps_score", score_ps)) return false;
+        if (g_case == "modded") {
+            const auto a = compile("vs_weapon", "vs_5_0"), b = compile("vs_beam", "vs_5_0");
+            if (!a || !b || !pixel("ps_world", world_ps) || !pixel("ps_weapon", weapon_ps) || !pixel("ps_beam", beam_ps) || !pixel("ps_up", up_ps) || !pixel("ps_onto", onto_ps) || !pixel("ps_hud_onto", hud_onto_ps)) return false;
+            device->CreateVertexShader(a->GetBufferPointer(), a->GetBufferSize(), nullptr, &weapon_vs); device->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &beam_vs);
+            CD3D11_DEPTH_STENCIL_DESC ld(D3D11_DEFAULT);
+            device->CreateDepthStencilState(&ld, &less);
+            ld.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+            device->CreateDepthStencilState(&ld, &less_only);
+            CD3D11_BLEND_DESC bl(D3D11_DEFAULT);
+            auto& t = bl.RenderTarget[0];
+            t.BlendEnable = TRUE; t.SrcBlend = D3D11_BLEND_SRC_ALPHA; t.DestBlend = D3D11_BLEND_ONE;
+            device->CreateBlendState(&bl, &added);
+            t.DestBlend = D3D11_BLEND_INV_SRC_ALPHA; t.SrcBlendAlpha = D3D11_BLEND_SRC_ALPHA; t.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+            device->CreateBlendState(&bl, &over);
+        }
         CD3D11_RASTERIZER_DESC rd(D3D11_DEFAULT); rd.CullMode = D3D11_CULL_NONE;
         CD3D11_DEPTH_STENCIL_DESC dd(D3D11_DEFAULT); dd.DepthFunc = D3D11_COMPARISON_GREATER;
         const CD3D11_BUFFER_DESC bd(sizeof(Constants), D3D11_BIND_CONSTANT_BUFFER);
@@ -632,6 +743,56 @@ struct Game11 {
         shown_w = g_bench->width;
         return ok;
     }
+    // Case modded, from the scene to the HUD
+    template <class Tag>
+    void modded(const Constants& c, const Tag& tag) {
+        auto* l = context.Get();
+        auto view = [&](UINT vw, UINT vh, float far_end) { const D3D11_VIEWPORT v{0, 0, float(vw), float(vh), 0, far_end}; l->RSSetViewports(1, &v); };
+        auto read = [&](ID3D11ShaderResourceView* v) { l->PSSetShaderResources(0, 1, &v); };
+        auto draw = [&](ID3D11VertexShader* v, ID3D11PixelShader* p, UINT vertices) { l->VSSetShader(v, nullptr, 0); l->PSSetShader(p, nullptr, 0); l->Draw(vertices, 0); };
+        const UINT weapon = c.item ? 72 : 36;
+        ID3D11RenderTargetView* scene[4] = {low_rt.Get(), low_motion_rt.Get()};
+        ID3D11RenderTargetView* lit[4] = {low_rt.Get(), low_more_rt.Get()};
+        l->ClearDepthStencilView(low_dsv.Get(), D3D11_CLEAR_DEPTH, 1, 0); l->ClearDepthStencilView(full_dsv.Get(), D3D11_CLEAR_DEPTH, 1, 0);
+        l->OMSetDepthStencilState(less.Get(), 0);
+        read(nullptr);
+        l->OMSetRenderTargets(4, scene, low_dsv.Get());
+        view(lw, lh, 1); draw(vs.Get(), world_ps.Get(), 3);
+        // (the weapon's shader asks a bound picture for its target's size: here one of that size that is not being drawn to)
+        ComPtr<ID3D11ShaderResourceView> sized;
+        device->CreateShaderResourceView(low_more.Get(), nullptr, &sized);
+        read(sized.Get());
+        view(lw, lh, 0.02f); draw(weapon_vs.Get(), weapon_ps.Get(), weapon);
+        read(nullptr);
+        l->OMSetRenderTargets(4, lit, low_dsv.Get());
+        l->OMSetDepthStencilState(less_only.Get(), 0); l->OMSetBlendState(added.Get(), nullptr, ~0u);
+        if (!c.item) draw(beam_vs.Get(), beam_ps.Get(), 3);
+        l->OMSetBlendState(nullptr, nullptr, ~0u); l->OMSetDepthStencilState(less.Get(), 0);
+        l->OMSetRenderTargets(0, nullptr, nullptr);
+        void* const native[4] = {low_depth.Get(), low_motion.Get(), nullptr, nullptr};
+        tag(l, native, 0);
+        view(w, h, 1);
+        l->OMSetRenderTargets(1, full_rt.GetAddressOf(), nullptr);
+        read(low_srv.Get()); draw(vs.Get(), up_ps.Get(), 3);
+        l->OMSetRenderTargets(1, full_rt.GetAddressOf(), full_dsv.Get());
+        read(colour_srv.Get());
+        view(w, h, 0.02f); draw(weapon_vs.Get(), weapon_ps.Get(), weapon);
+        view(w, h, 1);
+        l->OMSetRenderTargets(1, back.GetAddressOf(), nullptr);
+        read(full_srv.Get()); draw(vs.Get(), onto_ps.Get(), 3);
+        if (g_effects && !g_effects_late) {
+            ++g_effects_drawn;
+            const reshade::api::resource_view to{reinterpret_cast<std::uint64_t>(back.Get())};
+            g_effects->render_effects(g_effects->get_command_queue()->get_immediate_command_list(), to, to);
+            l->IASetInputLayout(nullptr); l->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            l->PSSetConstantBuffers(0, 1, constants.GetAddressOf()); l->RSSetState(raster.Get());
+            view(w, h, 1);
+            l->OMSetRenderTargets(1, back.GetAddressOf(), nullptr);
+        }
+        l->OMSetDepthStencilState(nullptr, 0); l->OMSetBlendState(over.Get(), nullptr, ~0u);
+        draw(vs.Get(), hud_onto_ps.Get(), 3);
+        l->OMSetBlendState(nullptr, nullptr, ~0u); l->OMSetDepthStencilState(nearer.Get(), 0);
+    }
     template <class Tag>
     bool frame(int f, const Constants& c, int splits, const Constants* score_for, int slot, const Tag& tag) {
         auto* l = context.Get();
@@ -645,10 +806,12 @@ struct Game11 {
         l->Begin(disjoint[f].Get()); l->End(stamps[f][0].Get());
         l->UpdateSubresource(constants.Get(), 0, nullptr, &c, 0, 0);
         l->IASetInputLayout(nullptr); l->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        l->VSSetShader(vs.Get(), nullptr, 0); l->PSSetConstantBuffers(0, 1, constants.GetAddressOf());
+        l->VSSetShader(vs.Get(), nullptr, 0); l->PSSetConstantBuffers(0, 1, constants.GetAddressOf()); l->VSSetConstantBuffers(0, 1, constants.GetAddressOf());
         l->RSSetState(raster.Get()); l->OMSetDepthStencilState(nearer.Get(), 0); l->OMSetBlendState(nullptr, nullptr, ~0u);
         view(w, h, 0);
         for (int i = 0; i < splits; ++i) { draw(load_ps.Get(), {junk_rt.Get()}, nullptr, kLoadDraws / splits); l->Flush(); }
+        if (g_case == "modded") modded(c, tag);
+        else {
         l->ClearDepthStencilView(depth_view.Get(), D3D11_CLEAR_DEPTH, 0, 0);
         const UINT top = UINT(std::lround(h * (1 - c.cam.bars) / 2));
         const float black[4] = {};
@@ -663,6 +826,7 @@ struct Game11 {
         l->OMSetRenderTargets(1, back.GetAddressOf(), nullptr);
         read(colour_srv.Get(), ui_srv.Get());
         draw(compose_ps.Get(), {back.Get()}, nullptr, 1);
+        }
         if (score_for) {
             l->UpdateSubresource(constants.Get(), 0, nullptr, score_for, 0, 0);
             view(kScoreW, kScoreH, 0);
@@ -681,6 +845,7 @@ struct Run {
     UINT load = 0;           // (0: found in the first seconds)
     std::uint32_t frame = 100;
     std::int64_t taken = 0;  // refreshes read from the bench
+    bool held[256]{};        // (case modded: an item before the eyes)
     Cam made[256]{};         // (the last frames' cameras, by id: the presenter keeps positions from an origin of its own)
     double score_deadline = 0;
     int cpu = 0, swing = 0;  // (ms, percent)
@@ -804,11 +969,11 @@ bool play(Run& run, HWND window, UINT width, UINT height, double until) {
                 if (++run.looks % 2) { looking = k.e; look_slot = k.slot; }  // (the same picture once more, for what it should be)
                 else if (g_bench) g_bench->slot_busy[k.slot] = 0;
             } else if (k.slot >= 0) {
-                double sum[5][3]{};
+                double sum[8][3]{};
                 for (UINT i = 0; i < kScoreW * kScoreH; ++i, p += 4) { double* a = sum[int(p[2] + 0.5f)]; a[0] += p[0]; a[1] += p[1]; a[2] += 1; }
                 std::fprintf(g_picture, "%llu,%u,%llu", k.e.serial, k.e.flags, k.e.source_frame);
-                for (int i = 1; i < 5; ++i) std::fprintf(g_picture, ",%.5f,%.5f", sum[i][0] / std::fmax(1, sum[i][2]), sum[i][1] / std::fmax(1, sum[i][2]));
-                std::fprintf(g_picture, "\n");
+                for (int i = 1; i < 8; ++i) std::fprintf(g_picture, ",%.5f,%.5f", sum[i][0] / std::fmax(1, sum[i][2]), sum[i][1] / std::fmax(1, sum[i][2]));
+                std::fprintf(g_picture, ",%.0f\n", sum[6][2]);
                 if (g_bench) g_bench->slot_busy[k.slot] = 0;
             }
             k = {};
@@ -840,7 +1005,7 @@ bool play(Run& run, HWND window, UINT width, UINT height, double until) {
         multiply(view, proj, vp); multiply(unproj, back, a); multiply(a, view0, b); multiply(b, proj0, to_prev);
         while (since(now()) - since(k.read) < run.cpu / 1000.0) YieldProcessor();
         const int swing = run.swing * (int(since(k.read) / 1.5) % 2 ? 1 : -1);
-        Constants c{cam, before, {}, {g.w, g.h}, run.load * UINT(100 + swing) / 100, 0};
+        Constants c{cam, before, {}, {g.w, g.h}, run.load * UINT(100 + swing) / 100, 0, UINT(run.held[k.frame % 256] = g_case == "modded" && std::fmod(since(k.read), 8.0) > 6.5), UINT(g_case == "modded"), {}};
         for (int i = 0; i < 16; ++i) c.view_proj[i] = float(vp[i % 4][i / 4]);
         auto tag = [&](void* list, void* const* native, UINT top) {
             if (!set_constants || g_loading) return;
@@ -852,19 +1017,19 @@ bool play(Run& run, HWND window, UINT width, UINT height, double until) {
             put(0, proj); put(64, unproj); put(192, to_prev);
             floats(328, {1, 1}); std::memcpy(raw + 32 + 344, cam.pos, 12); std::memcpy(raw + 32 + 356, cam.up, 12); std::memcpy(raw + 32 + 368, cam.right, 12); std::memcpy(raw + 32 + 380, cam.fwd, 12);
             floats(392, {kNear, 1000, 2 * std::atan(kTanY), cam.tan_x / cam.tan_y});
-            raw[32 + 412] = 1; raw[32 + 413] = 1;  // (depth inverted, camera motion in the vectors)
+            raw[32 + 412] = g_case == "modded" ? 0 : 1; raw[32 + 413] = 1;  // (depth inverted, camera motion in the vectors)
             SlResource res[4]; SlTag tags[4];
             const std::uint32_t state[4] = {D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE}, type[4] = {0, 1, 2, 23};
             for (int i = 0; i < 4; ++i) { res[i].native = native[i]; res[i].state = state[i]; tags[i].resource = &res[i]; tags[i].type = type[i]; }
             const std::uint32_t extent[4] = {top, 0, g.w, g.h - 2 * top};  // (depth and motion: where the picture is)
             if (top) tags[0].extent = tags[1].extent = extent;
             set_constants(raw, &token, &viewport);
-            set_tag(&token, &viewport, tags, 4, list);
+            set_tag(&token, &viewport, tags, g_case == "modded" ? 2 : 4, list);  // (GAMMA's says nothing of the HUD)
         };
         Constants s{};
         if (picture) {
             const Cam& source = run.made[pick.source_frame % 256];
-            s = {aimed(pick, source), source, {}, {g.w, g.h}, 0, look};
+            s = {aimed(pick, source), source, {}, {g.w, g.h}, 0, look, UINT(run.held[pick.source_frame % 256]), UINT(g_case == "modded"), {}};
             k.slot = pick.slot; k.e = pick; k.look = look;
         }
         if (!g.frame(f, c, run.lists, picture ? &s : nullptr, pick.slot, tag)) return false;
@@ -879,7 +1044,10 @@ bool play(Run& run, HWND window, UINT width, UINT height, double until) {
     }
     return true;
 }  // (everything let go here, the device last)
+void effects_there(reshade::api::effect_runtime* r) { g_effects = r; }
+void effects_gone(reshade::api::effect_runtime* r) { if (g_effects == r) g_effects = nullptr; }
 }  // namespace
+extern "C" __declspec(dllexport) const char* NAME = "LARR test game";
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -896,6 +1064,7 @@ int main(int argc, char** argv) {
         else if (a.rfind("at=", 0) == 0 && a.find(':') != std::string::npos) run.events.push_back({std::atof(a.c_str() + 3), a.substr(a.find(':') + 1)});
         else if (a == "look=1") run.look = true;
         else if (a == "leave=1") run.leave = true;
+        else if (a == "late=1") g_effects_late = true;
         else if (a.rfind("x=", 0) == 0) g_at.x = std::atoi(a.c_str() + 2), elsewhere = true;
         else if (a.rfind("y=", 0) == 0) g_at.y = std::atoi(a.c_str() + 2), elsewhere = true;
         else if (a.rfind("api=", 0) == 0) d3d11 = a == "api=d3d11";
@@ -906,7 +1075,7 @@ int main(int argc, char** argv) {
     std::printf("qpc %lld from %lld\n", g_freq, g_start);
     g_game = csv("game.csv", "frame,qpc_read,yaw,pitch,qpc_present,gpu_ms");
     g_refresh = csv("refresh.csv", "serial,flags,present_call,target_vblank,camera_qpc,source_frame,source_present,fx,fy,fz,sx,sy,sz,px,py,pz,present_count,present_refresh,sync_refresh,sync_qpc,model_latency_ms,ahead_ms,hz_x1000");
-    g_picture = csv("picture.csv", "serial,flags,source_frame,room,room_still,weapon,weapon_b,hud,hud_b,bars,bars_b");
+    g_picture = csv("picture.csv", "serial,flags,source_frame,room,room_still,weapon,weapon_b,hud,hud_b,bars,bars_b,mark,mark_still,beam,beam_lost,panel,panel_b,beam_seen");
     WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"FwTestGame";
     RegisterClassW(&wc);
     // (asked to run on another display: never on the primary one, whatever Windows did with the other meanwhile)
@@ -918,6 +1087,11 @@ int main(int argc, char** argv) {
     ShowWindow(window, SW_SHOWNOACTIVATE);
     timeBeginPeriod(1);
     SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED);  // (a display that is on stays on for the run)
+    if (g_case == "modded") {  // (as GAMMA's engine does: an add-on of ReShade itself, that has it draw before the HUD)
+        if (!reshade::register_addon(GetModuleHandleW(nullptr))) { std::printf("ReShade does not take the game as an add-on\n"); return 2; }
+        reshade::register_event<reshade::addon_event::init_effect_runtime>(effects_there);
+        reshade::register_event<reshade::addon_event::destroy_effect_runtime>(effects_gone);
+    }
     std::thread mouse(mouse_thread);
     bool ok = true;
     const auto game = d3d11 ? &play<Game11> : &play<Game>;
@@ -930,6 +1104,7 @@ int main(int argc, char** argv) {
     g_stop = true;
     mouse.join();
     for (FILE* f : {g_game, g_refresh, g_picture}) std::fclose(f);
+    if (g_case == "modded") { std::printf("effects drawn by the game on %d frames\n", g_effects_drawn); reshade::unregister_addon(GetModuleHandleW(nullptr)); }
     DestroyWindow(window);
     std::printf("%s, leaving main\n", ok ? "done" : "FAILED");
     return ok ? 0 : 2;

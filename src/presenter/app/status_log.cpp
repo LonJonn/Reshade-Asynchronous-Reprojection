@@ -40,6 +40,31 @@ void LoopState::update_viewmodel_status(const Settings& settings) {
     }
 }
 
+void LoopState::say_dropouts(const Settings& settings, std::uint32_t hud_known, bool direct_used, bool direct_came, std::uint32_t direct_reason, int marks) {
+    const double t = now_seconds();
+    const bool play = settings.enabled && !settings.show_original && !sh.overlay_open && !not_in_play() && !frame_generation && g_app.model.mouse_gate();
+    const auto say = [&](Dropout& part, bool asked, bool there, const char* why) {
+        const std::string line = part.step(t, !play || !asked ? Dropout::kNotAsked : there ? Dropout::kThere : Dropout::kMissing, why);
+        if (!line.empty()) logf("%s", line.c_str());
+    };
+    const bool own = direct_used || (!source_was_estimated && camera_check.verdict == CameraCheck::kTrusted);
+    // (nothing has moved yet - a main menu - so there was nothing to check the camera against: no lack. One that is wrong disagrees)
+    const bool still = direct_came ? direct_reason == direct_camera::kUnproven : !source_was_estimated && camera_check.verdict == CameraCheck::kUndecided;
+    say(camera_out, !still, own, direct_came ? direct_camera::reason_text(direct_reason) : "none came with the frame that fits its motion: estimated from it");
+    say(hud_out, settings.use_ui_tags != 0, game_has_hud_layers, "none came with the frame: the HUD is looked for in the finished picture");
+    say(opacity_out, game_has_hud_layers && hud_known != kHudNotCopied && hud_known != kHudNone, hud_known == kHudOpacity, hud_known_text(hud_known));
+    // (what only lacks the camera is the camera's line, above)
+    const std::uint32_t fill = fill_rule.why();
+    say(fill_out, own && settings.viewmodel_mask != 0 && fill != FillRule::kOff && fill != FillRule::kNoHands && fill != FillRule::kProving, fill == FillRule::kOn, FillRule::text(fill));
+    say(marks_out, marks != 0, marks > 0, renderer.marks_note().c_str());
+    const std::uint32_t objects = sh.presenter.objects_state;
+    say(objects_out, own && source.has_viewmodel && objects != kObjectsOff && objects != kObjectsMask, objects == kObjectsOn, objects_text(objects));
+    // (the view not turned because nothing turns, or nobody plays, is no lack)
+    const LONG r = LONG(source_update.reason);
+    const bool turned = source_update.active == kCameraPredict || source_update.active == kCameraLate;
+    say(view_out, source_update.requested == kCameraPredict && r != kFeedNoPresenter && r != kFeedMenu && r != kFeedNothing && r != kViewStationary && r != kViewInvalid, turned, feed_reason_text(r));
+}
+
 void LoopState::write_output_csv(const Settings& settings, bool same_picture, bool warped, const Prediction& applied,
                                  const HybridDecision& hybrid_decision, bool hybrid_vm_used, int mark) {
     if (rec(g_app.csv_outputs)) {

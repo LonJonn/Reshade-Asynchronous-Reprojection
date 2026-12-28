@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.3
+
+* **GAMMA's laser holds still with the weapon.** 3.0.2 only did that where the game draws its picture in floating point; GAMMA's is 8-bit.
+* **The log says every fallback in play:** which part was missing (the game's camera, the HUD's opacity, the weapon's outline, predictive view and
+  others), why, and for how long.
+
 ## 3.0.2
 
 * **Anomaly mods that bring their own ReShade support (GAMMA, ROMEO): the inventory is no longer see-through** while you turn. Their engine has

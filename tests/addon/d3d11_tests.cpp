@@ -192,10 +192,12 @@ float4 main(uint id : SV_VertexID) : SV_Position { const float2 p = kPos[id]; re
         vc::before_draw(native, {false, 9, 1, 0, 0, 0});
         EXPECT(vc::present(native, W, H, nullptr) != 0 && vc::stats().in_use, "viewmodel cover: the next plain frame handed over again");
     }
-    // E118: a laser - an additive draw into a half-size floating-point scene, no depth written, tested against the game's depth. Its light counts
-    // where it is a good part of the pixel's, the game's own draw is unharmed, and one that writes depth is left out.
-    {
-        D3D11_TEXTURE2D_DESC hd = sd; hd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    // E118: a laser - an additive draw into the half-size scene, no depth written, tested against the game's depth. Its light counts where it
+    // is a good part of the pixel's, the game's own draw is unharmed, and one that writes depth is left out. Both kinds of scene met: a
+    // floating-point one alone, and GAMMA's (E119, from its own frames: 8 bits a channel, here with three more targets bound beside it).
+    for (const bool gamma : {false, true}) {
+        const char* kind = gamma ? "8-bit scene, four targets" : "floating-point scene";
+        D3D11_TEXTURE2D_DESC hd = sd; hd.Format = gamma ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R16G16B16A16_FLOAT;
         D3D11_TEXTURE2D_DESC ld = dd; ld.Width = W / 2; ld.Height = H / 2;
         ComPtr<ID3D11Texture2D> scene, near_depth;
         ComPtr<ID3D11RenderTargetView> scene_rtv;
@@ -204,6 +206,11 @@ float4 main(uint id : SV_VertexID) : SV_Position { const float2 p = kPos[id]; re
         dev->CreateRenderTargetView(scene.Get(), nullptr, &scene_rtv);
         dev->CreateTexture2D(&ld, nullptr, &near_depth);
         dev->CreateDepthStencilView(near_depth.Get(), nullptr, &near_dsv);
+        ComPtr<ID3D11RenderTargetView> beside_rtv[3];
+        for (auto& v : beside_rtv) {
+            ComPtr<ID3D11Texture2D> t;
+            if (gamma) { dev->CreateTexture2D(&hd, nullptr, &t); dev->CreateRenderTargetView(t.Get(), nullptr, &v); }
+        }
         D3D11_BLEND_DESC add = bd;
         add.RenderTarget[0].SrcBlend = add.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
         ComPtr<ID3D11BlendState> added;
@@ -225,16 +232,18 @@ float4 main(uint id : SV_VertexID) : SV_Position { const float2 p = kPos[id]; re
             ctx->ClearDepthStencilView(near_dsv.Get(), D3D11_CLEAR_DEPTH, depth_there, 0);
             bind_game(rtv.Get());
             ID3D11RenderTargetView* r = scene_rtv.Get();
-            ctx->OMSetRenderTargets(1, &r, near_dsv.Get());
+            ID3D11RenderTargetView* const bound[4] = {r, beside_rtv[0].Get(), beside_rtv[1].Get(), beside_rtv[2].Get()};
+            ctx->OMSetRenderTargets(gamma ? 4 : 1, bound, near_dsv.Get());
             ctx->OMSetBlendState(added.Get(), factor, 0xffffffffu);
             ctx->OMSetDepthStencilState(writes ? dss.Get() : reads.Get(), 3);
             ctx->RSSetViewports(1, &low_vp);
             ctx->VSSetShader(beam_vs.Get(), nullptr, 0);
             vc::before_draw(native, {false, 3, 1, 0, 0, 0, true});
-            ComPtr<ID3D11RenderTargetView> back_rtv;
+            ID3D11RenderTargetView* back_rtv[4] = {};
             ComPtr<ID3D11DepthStencilView> back_dsv;
-            ctx->OMGetRenderTargets(1, &back_rtv, &back_dsv);
-            EXPECT(back_rtv.Get() == r && back_dsv.Get() == near_dsv.Get(), "viewmodel light: the game's targets put back");
+            ctx->OMGetRenderTargets(4, back_rtv, &back_dsv);
+            EXPECT(std::equal(back_rtv, back_rtv + 4, bound) && back_dsv.Get() == near_dsv.Get(), "viewmodel light (%s): the game's targets put back", kind);
+            for (auto* v : back_rtv) if (v) v->Release();
             ctx->Draw(3, 0);
             bind_game(rtv.Get());
             vc::before_draw(native, {false, 6, 1, 0, 0, 0});
@@ -246,19 +255,22 @@ float4 main(uint id : SV_VertexID) : SV_Position { const float2 p = kPos[id]; re
         const std::size_t on_beam = 10 * W + 57, on_gun = 14 * W + 20, beside = 26 * W + 50;
         frame(0.2f, 1.0f, false, seen);  // (the first frame after one without the models: not looked for yet, or already)
         frame(0.2f, 1.0f, false, seen);
-        EXPECT(vc::stats().lights == 1 && vc::stats().timing_pairs == 3, "viewmodel light: one draw of light (%u, %u pairs)", vc::stats().lights, vc::stats().timing_pairs);
+        EXPECT(vc::stats().lights == 1 && vc::stats().timing_pairs == 3, "viewmodel light (%s): one draw of light (%u, %u pairs)", kind, vc::stats().lights, vc::stats().timing_pairs);
         if (seen.empty()) return;
-        EXPECT(seen[on_beam] > 250 && seen[on_gun] == 255 && seen[beside] == 0, "viewmodel light: beam %u, weapon %u, beside %u", seen[on_beam], seen[on_gun], seen[beside]);
-        std::vector<std::uint8_t> half;  // (half floats: the game's picture has the beam once - red 0.2 + 1)
-        read(scene.Get(), 8, half);
-        const std::uint16_t red = *reinterpret_cast<const std::uint16_t*>(&half[(5 * (W / 2) + 28) * 8]);
-        EXPECT(red >= 0x3CC0 && red <= 0x3CD5, "viewmodel light: the game's own beam drawn once (red %04x)", red);
-        frame(20.0f, 1.0f, false, seen);
-        EXPECT(seen[on_beam] == 0 && seen[on_gun] == 255, "viewmodel light: next to nothing on a bright wall (%u)", seen[on_beam]);
+        EXPECT(seen[on_beam] > 250 && seen[on_gun] == 255 && seen[beside] == 0, "viewmodel light (%s): beam %u, weapon %u, beside %u", kind, seen[on_beam], seen[on_gun], seen[beside]);
+        std::vector<std::uint8_t> half;  // (the game's picture has the beam once - red 0.2 + 1, in half floats; green left as it was)
+        read(scene.Get(), gamma ? 4 : 8, half);
+        const std::uint8_t* texel = &half[(5 * (W / 2) + 28) * (gamma ? 4 : 8)];
+        const std::uint16_t red = gamma ? texel[0] : *reinterpret_cast<const std::uint16_t*>(texel);
+        EXPECT(gamma ? red == 255 : red >= 0x3CC0 && red <= 0x3CD5, "viewmodel light (%s): the game's own beam drawn once (red %04x)", kind, red);
+        if (!gamma) {
+            frame(20.0f, 1.0f, false, seen);
+            EXPECT(seen[on_beam] == 0 && seen[on_gun] == 255, "viewmodel light: next to nothing on a bright wall (%u)", seen[on_beam]);
+        }
         frame(0.2f, 0.0f, false, seen);
         EXPECT(seen[on_beam] == 0, "viewmodel light: not where the game's depth hides it (%u)", seen[on_beam]);
         frame(0.2f, 1.0f, true, seen);
-        EXPECT(vc::stats().lights == 0 && seen[on_beam] == 0, "viewmodel light: a draw that writes depth is no light");
+        EXPECT(vc::stats().lights == 0 && vc::stats().lights_refused == 1 && std::strstr(vc::stats().light_refused, "depth") && seen[on_beam] == 0, "viewmodel light: a draw that writes depth is no light");
     }
     ctx->ClearState();
     vc::reset();

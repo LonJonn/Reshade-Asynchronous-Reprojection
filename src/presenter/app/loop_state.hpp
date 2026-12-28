@@ -3,6 +3,7 @@
 #include "presenter/detect/play_judge.hpp"
 #include "presenter/pacing/present_lead.hpp"
 #include "presenter/app/presenter_runtime.hpp"
+#include "shared/dropout.hpp"
 
 namespace fw::presenter {
 
@@ -226,6 +227,8 @@ struct LoopState {
     bool not_in_play() const { return sh.game_play == kPlayNot || (sh.game_play == kPlayUnknown && play_judge.held()); }
     Prediction predict_target_camera(const Settings& settings, double now);
     void update_viewmodel_status(const Settings& settings);
+    // What this frame came with, for the parts asked for and missing (shared/dropout.hpp; marks: 1 carried, 0 not asked, -1 held still).
+    void say_dropouts(const Settings& settings, std::uint32_t hud_known, bool direct_used, bool direct_came, std::uint32_t direct_reason, int marks);
     void write_output_csv(const Settings& settings, bool same_picture, bool warped, const Prediction& applied,
                           const HybridDecision& hybrid_decision, bool hybrid_vm_used, int mark);
     void poll_renderer_notes_and_fit(double now);
@@ -272,6 +275,9 @@ struct LoopState {
     std::uint64_t fill_frame = 0;  // (the last frame renderer.fill_behind_hands took)
     std::uint64_t marks_frame = 0;    // (the last frame renderer.carry_marks took)
     bool marks_said = false;
+    Dropout camera_out{"the engine's own camera"}, hud_out{"the picture without its HUD"}, opacity_out{"the HUD's exact opacity"},
+        fill_out{"scenery behind the weapon"}, marks_out{"marks on things in the world"}, objects_out{"people and vehicles moved between frames"},
+        view_out{"predictive view"};
     std::uint64_t objects_frame = 0;  // (the last frame renderer.find_objects took)
     double objects_interval = 0;      // (from the game frame before the shown one to it, s)
     ObjectClock object_clock;

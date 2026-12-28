@@ -586,10 +586,11 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             }
         }
         // The HUD's marks on things in the world (Settings::carry_marks, E118): with a camera that is the game's own, and in play.
+        int marks = 0;
         if (settings.carry_marks && settings.use_ui_tags && !settings.show_mask && !frame_generation && memory_guard.level == 0) {
             if ((direct_used || (!source_was_estimated && camera_check.verdict == CameraCheck::kTrusted)) && !not_in_play()) {
-                if (renderer.carry_marks(s, cam, m.update, cam.reset != 0 || m.frame_id != marks_frame + 1)) marks_frame = m.frame_id;
-                else if (!marks_said && !renderer.marks_note().empty()) { marks_said = true; logf("marks on things in the world: held still - %s", renderer.marks_note().c_str()); }
+                if (renderer.carry_marks(s, cam, m.update, cam.reset != 0 || m.frame_id != marks_frame + 1)) { marks_frame = m.frame_id; marks = 1; }
+                else if (marks = renderer.marks_note().empty() ? 0 : -1; marks && !marks_said) { marks_said = true; logf("marks on things in the world: held still - %s", renderer.marks_note().c_str()); }
             }
         } else renderer.release_marks();
         // What moves by itself (Settings::carry_objects, E077): the game's own vectors and camera only, and the hands' exact outline.
@@ -610,6 +611,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             else sh.presenter.objects_state = kObjectsNoOutline;
         } else if (settings.carry_objects && memory_guard.level == 0) renderer.forget_objects();
         else renderer.release_objects();
+        say_dropouts(settings, m.hudless_exact, direct_used, direct.present, direct_reason, marks);
         // (2: the viewmodel mask's first-person depth slice - Renderer::viewmodel_character, with the mask on and its coverage in)
         sh.presenter.character_source = renderer.character_source();
         {

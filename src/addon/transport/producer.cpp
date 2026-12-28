@@ -1181,7 +1181,7 @@ void Producer::d3d11_cover(ID3D11DeviceContext* context, int slot, ID3D11Resourc
         const DXGI_FORMAT format = static_cast<DXGI_FORMAT>(m.tex[kBackbuffer].format);
         const bool eight = format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_R8G8B8A8_TYPELESS || format == DXGI_FORMAT_B8G8R8A8_TYPELESS;
         if (!none_bb && ran) effects_before_hud_ = ran == 1;
-        m.hudless_exact = opacity && !none_bb && eight && (!effects_drawn_ || ran == 1) ? 2 : 1;
+        m.hudless_exact = none_bb ? kHudNone : !opacity ? kHudOpacityLost : !eight ? kHudNotEightBit : effects_drawn_ && ran != 1 ? kHudUnderEffects : kHudOpacity;
         ++shared_->hooks.hudless_handed;
         return;
     }

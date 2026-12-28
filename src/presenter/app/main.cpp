@@ -46,6 +46,7 @@ void set_diagnostics(bool on) {
         g_diag.store(true);
         LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
         logf("LARR presenter " FW_VERSION ", qpc frequency %lld", fq.QuadPart);
+        logf("fallbacks in play are said here as they begin and end (and the add-on's in ReShade.log): shared/dropout.hpp");
         if (g_app.data_dir != g_app.base_dir) logf("the LARR folder is read-only: logs and calibration are kept in %ls", g_app.data_dir.c_str());
         return;
     }

@@ -165,7 +165,7 @@ void test_adapter_copy_marked() {
         EXPECT(p.effects_before_hud() == (id >= 8), "frame %d: the effects before the HUD: %d", int(id), int(p.effects_before_hud()));
         const SlotMeta* m = published(p, id);
         if (!m) continue;
-        EXPECT(m->hudless_exact == (copied ? opacity && !effects ? 2u : 1u : 0u) && (m->tex[kHudless].valid != 0) == copied, "frame %d: marked %u, a HUD-less picture %u", int(id), m->hudless_exact, unsigned(m->tex[kHudless].valid));
+        EXPECT(m->hudless_exact == (copied ? !opacity ? fw::kHudOpacityLost : effects ? fw::kHudUnderEffects : fw::kHudOpacity : 0u) && (m->tex[kHudless].valid != 0) == copied, "frame %d: marked %u, a HUD-less picture %u", int(id), m->hudless_exact, unsigned(m->tex[kHudless].valid));
         const_cast<SlotMeta*>(m)->state = kFree;
     }
 }

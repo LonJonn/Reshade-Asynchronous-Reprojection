@@ -66,6 +66,18 @@ constexpr std::uint32_t kSearchCutShort = 16;
 // Requested (Settings::predict_camera): Off or Predict only - the panel's "Predictive view". Late is an active state only: a
 // predictive frame with no forecast still renders the measured, unread counts. Value 3 was the legacy mouse input, retired in
 // E020 together with Late as a selection; a saved 1, 3 or anything else unknown reads as Off (camera_selection).
+// SlotMeta::hudless_exact: what is known of the HUD where an adapter copied the picture right before it (0: none did). Only with kHudOpacity is
+// its opacity taken as the game blended it; why not, for the rest (E119: said in the log).
+enum HudKnown : std::uint32_t { kHudNotCopied, kHudOpacityLost, kHudOpacity, kHudUnderEffects, kHudNone, kHudNotEightBit };
+inline const char* hud_known_text(std::uint32_t k) {
+    switch (k) {
+        case kHudOpacityLost: return "a part of the HUD was drawn in a way that does not keep its opacity";
+        case kHudUnderEffects: return "ReShade effects were drawn over the HUD";
+        case kHudNotEightBit: return "the game's picture is not an 8-bit one";
+        default: return "";
+    }
+}
+
 enum CameraMode : std::uint32_t { kCameraOff, kCameraLate, kCameraPredict };
 inline bool view_mode(std::uint32_t mode) { return mode == kCameraLate || mode == kCameraPredict; }
 inline std::uint32_t camera_selection(double saved) { return saved == double(kCameraPredict) ? kCameraPredict : kCameraOff; }

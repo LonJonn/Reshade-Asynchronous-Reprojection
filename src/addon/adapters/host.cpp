@@ -19,6 +19,7 @@
 #include "addon/support/pipeline_info.hpp"
 #include "addon/upscalers/streamline_hooks.hpp"
 #include "addon/viewmodel/viewmodel_cover.hpp"
+#include "shared/dropout.hpp"
 #include "addon/diagnostics/constants_probe.hpp"
 #include "addon/viewmodel/viewmodel_cover12.hpp"
 #include <reshade.hpp>
@@ -383,6 +384,13 @@ bool on_draw_indexed(command_list* cmd, uint32_t indices, uint32_t instances, ui
     return false;
 }
 
+// A part missing in play, in the log (shared/dropout.hpp). Not in play: nothing is asked of it.
+void say_dropout(Dropout& part, Dropout::State state, const char* why) {
+    const Shared* shared = input_feed::shared();
+    if (shared && shared->game_play == kPlayNot) state = Dropout::kNotAsked;
+    const std::string line = part.step(double(GetTickCount64()) / 1000.0, state, why);
+    if (!line.empty()) diag_log(reshade::log::level::warning, ("LARR: " + line).c_str());
+}
 // The viewmodel mask at the game's present (Direct3D 11): the frame's coverage finished and handed on with the adapter's depth
 // range - or, not wanted, why not (the panel's status line).
 void viewmodel_present(command_queue* queue, swapchain* chain) {
@@ -402,6 +410,12 @@ void viewmodel_present(command_queue* queue, swapchain* chain) {
     }
     const std::uint64_t texture = viewmodel_cover::present(immediate->get_native(), bb.texture.width, bb.texture.height, why_not);
     if (texture && g_vm_sink) g_vm_sink(texture, immediate->get_native(), lo, hi);
+    {   // (first-person draws there were, at whatever size, and no outline made of them; light on the weapon left out of it)
+        static Dropout outline{"the weapon's exact outline"}, light{"light on the weapon (a laser, a muzzle flash)"};
+        const viewmodel_cover::Stats st = viewmodel_cover::stats();
+        say_dropout(outline, why_not || (!st.draws && !st.skipped) ? Dropout::kNotAsked : texture ? Dropout::kThere : Dropout::kMissing, st.reason);
+        say_dropout(light, why_not || (!st.lights && !st.lights_refused) ? Dropout::kNotAsked : st.lights_refused ? Dropout::kMissing : Dropout::kThere, st.light_refused);
+    }
     // (the log: when it starts or stops being handed over, and every 10 s while wanted - draws, size, GPU time)
     static bool was_in_use = false;
     static ULONGLONG logged_at = 0;
@@ -411,8 +425,8 @@ void viewmodel_present(command_queue* queue, swapchain* chain) {
         const viewmodel_cover::Stats st = viewmodel_cover::stats();
         char text[300];
         if (in_use)
-            std::snprintf(text, sizeof(text), "LARR: viewmodel mask - coverage handed over: %u draw(s) again at %ux%u, %ux samples, GPU %.3f ms (p95 %.3f)",
-                          st.draws, st.width, st.height, st.samples, st.gpu_ms_med, st.gpu_ms_p95);
+            std::snprintf(text, sizeof(text), "LARR: viewmodel mask - coverage handed over: %u draw(s) again at %ux%u, %ux samples, GPU %.3f ms (p95 %.3f); light: %u drawn, %u left out%s%s",
+                          st.draws, st.width, st.height, st.samples, st.gpu_ms_med, st.gpu_ms_p95, st.lights, st.lights_refused, st.lights_refused ? " - " : "", st.light_refused);
         else
             std::snprintf(text, sizeof(text), "LARR: viewmodel mask - no coverage: %s (%u first-person draw(s) at another size)", st.reason, st.skipped);
         diag_log(reshade::log::level::info, text);
@@ -433,6 +447,14 @@ void plane_present(command_queue* queue) {
     static int idle = 0;
     const viewmodel_cover12::Stats st = viewmodel_cover12::stats();
     idle = st.covered != covered_before ? 0 : idle + 1;
+    {   // (depth planes with hands in them came, and no outline was made of them)
+        static Dropout outline{"the weapon's exact outline"};
+        static std::uint32_t taken_before = 0;
+        static int quiet = 0;
+        quiet = st.taken != taken_before ? 0 : quiet + 1;
+        taken_before = st.taken;
+        say_dropout(outline, quiet >= 8 ? Dropout::kNotAsked : idle < 8 ? Dropout::kThere : Dropout::kMissing, st.reason);
+    }
     covered_before = st.covered;
     const bool in_use = st.covered && idle < 8;
     const ULONGLONG now = GetTickCount64();

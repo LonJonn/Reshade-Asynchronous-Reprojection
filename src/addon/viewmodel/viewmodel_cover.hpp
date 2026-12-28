@@ -12,7 +12,7 @@
 // of each pixel the models cover, in 1/samples steps. The host hands it to the producer with the frame (Tex kViewmodel).
 //
 // Light on them (E118): a laser's beam and dot, a muzzle flash are blended into the scene at the rendered resolution, before the upscaler,
-// and are in no draw at the picture's size. A blended first-person draw into a floating-point scene that writes no depth is drawn once more
+// and are in no draw at the picture's size. A blended first-person draw into the scene (8-bit or floating-point) that writes no depth is drawn once more
 // too, with the game's own shader, blending and depth test, into an empty target: what it adds. Where that is a good part of the light there,
 // the pixel counts as the models' (the larger of the two coverages). Only while the models themselves are drawn at the picture's size.
 //
@@ -47,6 +47,8 @@ struct Stats {
     std::uint32_t timing_pairs = 0;  // timestamp pairs issued for a complete frame, including resolve
     std::uint32_t draws = 0;    // the last frame's first-person draws drawn again
     std::uint32_t lights = 0;   // ...and blended ones at the rendered resolution, for the light they add
+    std::uint32_t lights_refused = 0;  // ...blended ones left out of it, and why the last of them was
+    const char* light_refused = "";
     std::uint32_t skipped = 0;  // ...first-person draws at another size (the rendered resolution's): not taken
     std::uint32_t width = 0, height = 0, samples = 0;
     std::uint32_t handed = 0;               // frames handed over with it (counting up)
