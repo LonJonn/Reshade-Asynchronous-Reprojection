@@ -218,7 +218,7 @@ struct LoopState {
     CameraUpdate learned_times(CameraUpdate update, const SlotMeta& m, const Camera& cam, const CameraBasis& basis, const Settings& settings);
     void take_engine_time(const CameraUpdate& update, const Settings& settings);
     bool take_in_start(int newest, const Settings& settings);
-    FrameSlots frame_slots() { return {sh.slots, renderer.game_fence_completed(), seconds}; }
+    FrameSlots frame_slots() { return {sh.slots, renderer.game_fence_completed(), seconds, paused_through}; }
     int find_newest();
     bool wait_for_refresh(const Settings& settings, bool generation_aside, bool latewarp_aside);
     void resync_pacing();
@@ -274,6 +274,7 @@ struct LoopState {
     bool engine_tells = false;       // (an adapter's word came once: never learned from then on, unless it is switched off)
     bool times_learned = false, times_given_up = false;
     std::uint64_t source_frame = 0;
+    std::uint64_t paused_through = 0;
     std::uint64_t fill_frame = 0;  // (the last frame renderer.fill_behind_hands took)
     std::uint64_t marks_frame = 0;    // (the last frame renderer.carry_marks took)
     bool marks_said = false;

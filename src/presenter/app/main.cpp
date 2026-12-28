@@ -470,7 +470,7 @@ void LoopState::run() {
         // The game's frame generation is on: step aside, its own picture shows.
         const bool paced = wait_for_refresh(settings, frame_generation, latewarp_aside);
         if (!renderer.session_open(sh.session)) {
-            held.clear(); source = {}; source_frame = 0; intake.slot = -1;
+            held.clear(); source = {}; source_frame = paused_through = 0; intake.slot = -1;
             if (!renderer.open_session(sh.producer_pid, sh.session, error)) {
                 set_status("Waiting for game: %s", error.c_str());
                 Sleep(100); continue;

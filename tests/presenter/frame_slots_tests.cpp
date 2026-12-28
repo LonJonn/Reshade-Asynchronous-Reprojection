@@ -1,6 +1,7 @@
 // Which frame is taken in next (presenter/app/frame_slots.hpp): after a pause, and when the game's frame numbers start over.
 #include "presenter/app/frame_slots.hpp"
 #include <cstdio>
+#include <memory>
 
 static int failures = 0;
 #define EXPECT(cond, msg) do { if (!(cond)) { ++failures; std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, msg); } } while (0)
@@ -13,7 +14,7 @@ double seconds(std::int64_t ticks) { return double(ticks) / 1000.0; }
 // The shared slots, and what LoopState keeps of the last frame taken in. Times in ms; a frame's fence value is its place in the order published.
 struct Game {
     SlotMeta slots[kSlots]{};
-    std::uint64_t fence = 0, done = 0, frame = 0;
+    std::uint64_t fence = 0, done = 0, frame = 0, paused_through = 0;
     double came = 0;
 
     void publish(int slot, std::uint64_t id, std::int64_t constants, std::int64_t sim_start = 0, bool complete = true) {
@@ -24,7 +25,7 @@ struct Game {
         m.state = kReady;
         if (complete) done = fence;
     }
-    presenter::FrameSlots view() { return {slots, done, seconds}; }
+    presenter::FrameSlots view() { return {slots, done, seconds, paused_through}; }
     int newest() { return view().newest(frame, came); }
     void pause(std::uint64_t latest, std::int64_t now) { view().pass_over(latest, seconds(now), frame, came); }
     // (take_in_start and take_in_finish; the slot is given back once converted)
@@ -38,7 +39,8 @@ struct Game {
 };
 
 void test_play() {
-    Game g;
+    auto storage = std::make_unique<Game>();
+    Game& g = *storage;
     g.publish(0, 10, 1000); g.publish(1, 11, 1010); g.publish(2, 12, 1020, 0, false);
     EXPECT(g.newest() == 1, "the newest whose copies are complete");
     g.take(1);
@@ -48,7 +50,8 @@ void test_play() {
 }
 
 void test_pause() {
-    Game g;
+    auto storage = std::make_unique<Game>();
+    Game& g = *storage;
     g.publish(0, 90, 1000); g.take(0);
     for (int i = 0; i < kSlots; ++i) g.publish(i, 97 + i, 2000 + i * 10);
     g.pause(100, 2035);
@@ -59,7 +62,8 @@ void test_pause() {
 }
 
 void test_pause_ends_before_the_copies() {
-    Game g;
+    auto storage = std::make_unique<Game>();
+    Game& g = *storage;
     g.publish(0, 90, 1000); g.take(0);
     g.publish(0, 99, 2000, 0, false); g.publish(1, 100, 2010, 1995, false);
     g.slots[2].state = kReading; g.slots[3].state = kWriting;
@@ -67,10 +71,24 @@ void test_pause_ends_before_the_copies() {
     EXPECT(g.in_state(kReady) == 2 && g.slots[2].state == kReading && g.slots[3].state == kWriting, "only complete, unread frames are given back");
     g.done = g.fence;
     EXPECT(g.newest() == -1 && g.frame == 100, "complete after the pause, they are still from before it");
+    EXPECT(g.in_state(kFree) == 2, "copies that finished late leave room for a counter restart");
+}
+
+void test_restart_with_copies_in_flight() {
+    auto storage = std::make_unique<Game>();
+    Game& g = *storage;
+    g.publish(0, 5000, 2000, 0, false);
+    g.publish(1, 1, 2010, 0, false);
+    g.pause(1, 2015);
+    g.done = g.fence;
+    EXPECT(g.newest() == -1, "the old high number must not win after a restart during the pause");
+    g.publish(2, 2, 2020);
+    EXPECT(g.newest() == 2, "the first fresh frame wins over both late copies");
 }
 
 void test_new_count() {
-    Game g;
+    auto storage = std::make_unique<Game>();
+    Game& g = *storage;
     g.publish(0, 4999, 1000); g.publish(1, 5000, 1010); g.take(1);
     g.publish(1, 1, 1500);
     EXPECT(g.newest() == 1 && g.frame == 0, "a lower number that came later is a new count");
@@ -82,13 +100,15 @@ void test_new_count() {
 }
 
 void test_new_count_in_a_pause() {
-    Game g;
+    auto storage = std::make_unique<Game>();
+    Game& g = *storage;
     g.publish(0, 4990, 1000); g.take(0);
     for (int i = 0; i < kSlots; ++i) g.publish(i, 4997 + i, 2000 + i * 10);
     g.pause(5000, 2040);
     EXPECT(g.in_state(kFree) == kSlots, "a new count finds slots");
     // (the pause goes on)
-    Game longer = g;
+    auto copy = std::make_unique<Game>(g);
+    Game& longer = *copy;
     longer.publish(0, 1, 2100); longer.publish(1, 2, 2110);
     longer.pause(2, 2120);
     longer.publish(0, 3, 2130);
@@ -103,6 +123,7 @@ int main() {
     test_play();
     test_pause();
     test_pause_ends_before_the_copies();
+    test_restart_with_copies_in_flight();
     test_new_count();
     test_new_count_in_a_pause();
     if (!failures) std::printf("frame slots tests passed\n");
