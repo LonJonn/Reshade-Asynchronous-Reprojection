@@ -491,7 +491,7 @@ void LoopState::run() {
         // The game's frame generation is on: step aside, its own picture shows.
         const bool paced = wait_for_refresh(settings, frame_generation, latewarp_aside);
         if (!renderer.session_open(sh.session)) {
-            held.clear(); source = {}; source_frame = 0; intake.slot = -1;
+            held.clear(); source = {}; source_frame = paused_through = 0; intake.slot = -1;
             if (!renderer.open_session(sh.producer_pid, sh.session, error)) {
                 set_status("Waiting for game: %s", error.c_str());
                 Sleep(100); continue;
@@ -584,7 +584,7 @@ void LoopState::run() {
                 logf("paused: visible %d, stepped aside %d (video memory %d), reprojection %s, frame generation %d, newest frame %llu, ReShade menu %s", int(g_app.visible), int(aside), int(memory_aside), settings.enabled ? "on" : "off", int(frame_generation),
                      static_cast<unsigned long long>(sh.latest_ready_frame), sh.overlay_open ? "open" : "closed");
             }
-            source_frame = sh.latest_ready_frame;
+            frame_slots().pass_over(sh.latest_ready_frame, now_seconds(), source_frame, source_presented);
             pacing_paused = true;
             as_is_frame = 0;  // (the window may have been hidden: drawn again when it comes back)
             presented_last = true;

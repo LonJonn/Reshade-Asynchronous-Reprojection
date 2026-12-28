@@ -4,28 +4,11 @@ namespace fw::presenter {
 
 // Newest published frame whose GPU work is already complete (-1: none).
 int LoopState::find_newest() {
-    const std::uint64_t game_done = renderer.game_fence_completed();
-    int newest = -1;
-    for (int i = 0; i < kSlots; ++i) {
-        const auto& m = sh.slots[i];
-        if (m.state == kReady && m.frame_id > source_frame && m.camera.valid && m.fence_value <= game_done &&
-            (newest < 0 || m.frame_id > sh.slots[newest].frame_id)) newest = i;
-    }
-    if (newest >= 0 || !source_frame) return newest;
-    // Frame numbers that come from the game (Streamline, FSR) can start over, e.g. when it returns to
-    // its main menu and recreates the upscaler: a frame rendered after the current one but numbered
-    // lower. Follow the game's new count (otherwise the view stays frozen until something resets it).
-    for (int i = 0; i < kSlots; ++i) {
-        const auto& m = sh.slots[i];
-        const std::int64_t q = m.qpc_sim_start ? m.qpc_sim_start : m.qpc_constants;
-        if (m.state == kReady && m.frame_id < source_frame && m.camera.valid && m.fence_value <= game_done &&
-            seconds(q) > source_presented && (newest < 0 || m.frame_id > sh.slots[newest].frame_id)) newest = i;
-    }
-    if (newest >= 0) {
+    const std::uint64_t before = source_frame;
+    const int newest = frame_slots().newest(source_frame, source_presented);
+    if (source_frame != before)
         logf("the game's frame numbers started over (%llu after %llu): following them",
-             static_cast<unsigned long long>(sh.slots[newest].frame_id), static_cast<unsigned long long>(source_frame));
-        source_frame = 0;
-    }
+             static_cast<unsigned long long>(sh.slots[newest].frame_id), static_cast<unsigned long long>(before));
     return newest;
 }
 
