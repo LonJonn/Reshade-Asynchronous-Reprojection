@@ -133,6 +133,7 @@ public:
     // E049 (Settings::fill_behind): the scenery behind the first-person hands filled from the frames before, once a game frame, after
     // ingest - see fill_behind.hpp. false: not for this frame (no exact mask, no HUD-less picture or HUD layer, nothing to do).
     // tight: the mask ends at the hands' own edge (FillBehind::Frame::tight).
+    bool prepare_filled();
     bool fill_behind_hands(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool cut, bool tight = false);
     double fill_megabytes(const IngestedSource& src) const;  // (what its textures take, at this frame's sizes)
     bool fill_allocated() const { return fill_.allocated(); }
@@ -143,6 +144,7 @@ public:
     const std::string& fill_note() const { return fill_.note(); }
     // E118 (Settings::carry_marks): the HUD's marks on things in the world laid on the picture that turns, once a game frame, after
     // fill_behind_hands and before find_objects - see world_marks.hpp. false: not for this frame.
+    bool prepare_marks();
     bool carry_marks(const IngestedSource& src, const Camera& cam, const CameraUpdate& update, bool cut);
     void release_marks();
     const std::string& marks_note() const { return marks_.note(); }

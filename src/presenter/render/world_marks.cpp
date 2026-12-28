@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace fw {
@@ -159,10 +160,16 @@ void WorldMarks::turn(const ViewAxes& from, const ViewAxes& to, const float scal
     for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) out[i * 4 + j] = float(m[i][j]);
 }
 
+bool WorldMarks::prepare(ID3D12Device* device, const Compile& compile) {
+    if (!device) { note_ = "missing device"; return false; }
+    return pipelines(device, compile);
+}
+
 bool WorldMarks::pipelines(ID3D12Device* device, const Compile& compile) {
     if (heap_) return true;
-    if (failed_) return false;
+    if (failed_) { note_ = pipeline_note_; return false; }
     failed_ = true;  // (tried once)
+    const auto fail = [&](std::string why) { pipeline_note_ = std::move(why); note_ = pipeline_note_; return false; };
     D3D12_DESCRIPTOR_RANGE ranges[2]{};
     ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kSrvs, 0, 0, 0};
     ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kUavs, 0, 0, kSrvs};
@@ -174,19 +181,21 @@ bool WorldMarks::pipelines(ID3D12Device* device, const Compile& compile) {
     const D3D12_ROOT_SIGNATURE_DESC rd{2, p, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
     Microsoft::WRL::ComPtr<ID3DBlob> blob, errors;
     if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors)) ||
-        FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_)))) { note_ = "root signature"; return false; }
+        FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_)))) return fail("root signature");
     for (unsigned i = 0; i < kPasses; ++i) {
         std::string error;
         const auto code = compile(kEntries[i], error);
-        if (!code) { note_ = error; return false; }
+        if (!code) return fail(std::move(error));
         D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
         d.pRootSignature = root_.Get();
         d.CS = {code->GetBufferPointer(), code->GetBufferSize()};
-        if (FAILED(device->CreateComputePipelineState(&d, IID_PPV_ARGS(pso_[i].ReleaseAndGetAddressOf())))) { note_ = std::string(kEntries[i]) + " pipeline"; return false; }
+        if (FAILED(device->CreateComputePipelineState(&d, IID_PPV_ARGS(pso_[i].ReleaseAndGetAddressOf())))) return fail(std::string(kEntries[i]) + " pipeline");
     }
     // (two tables a frame: cs_mark_lay reads what cs_mark_lift wrote)
     const D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kTables * 2 * kViews, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
-    if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap_)))) { note_ = "descriptors"; return false; }
+    if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap_)))) return fail("descriptors");
+    pipeline_note_.clear();
+    note_.clear();
     failed_ = false;
     return true;
 }

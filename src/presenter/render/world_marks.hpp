@@ -33,8 +33,9 @@ public:
     using Compile = std::function<Microsoft::WRL::ComPtr<ID3DBlob>(const char* entry, std::string& error)>;
     using Retire = std::function<void(Microsoft::WRL::ComPtr<ID3D12Resource>&)>;
 
+    bool prepare(ID3D12Device* device, const Compile& compile);
     bool run(ID3D12Device* device, ID3D12GraphicsCommandList* list, const Frame& f, const Compile& compile, const Retire& retire);
-    void forget() { have_ = false; }
+    void forget() { have_ = false; note_.clear(); }
     void release(const Retire& retire);  // (about 21 MB at 3440x1440 in 8 bits)
     bool allocated() const { return lifted_ != nullptr; }
     const std::string& note() const { return note_; }
@@ -56,7 +57,7 @@ private:
     float was_to_hud_[12] = {};
     unsigned now_ = 0, table_ = 0;
     bool have_ = false, failed_ = false;
-    std::string note_;
+    std::string note_, pipeline_note_;
 };
 
 }  // namespace fw
