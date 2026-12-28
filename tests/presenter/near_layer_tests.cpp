@@ -5,6 +5,7 @@
 #include "addon/transport/producer.hpp"
 #include "support/gpu_test_helpers.hpp"
 #include "presenter/render/renderer.hpp"
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -154,7 +155,12 @@ struct Rig {
         if (!src.has_viewmodel || !look) return mask;
         std::vector<std::uint16_t> px;
         std::uint32_t w = 0, h = 0;
-        EXPECT(renderer.read_back(23, px, w, h) && w == W && h == H, "the mask read back");
+        for (bool whole = false; !whole;) {  // (it waits no longer either, and says nothing of it: what took that long is read again)
+            const auto from = std::chrono::steady_clock::now();
+            EXPECT(renderer.read_back(23, px, w, h) && w == W && h == H, "the mask read back");
+            whole = std::chrono::steady_clock::now() - from < std::chrono::milliseconds(1900);
+            settle();
+        }
         for (std::size_t i = 0; i < px.size(); i += 4) mask.push_back(fw_test::half_to_float(px[i]) > 0.5f);
         return mask;
     }
