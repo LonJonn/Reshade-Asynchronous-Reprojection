@@ -286,10 +286,16 @@ constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, kWrite = 
 
 const char* ObjectMotion::shaders() { return kShaderObjects; }
 
+bool ObjectMotion::prepare(ID3D12Device* device, const Compile& compile) {
+    if (!device) { note_ = "missing device"; return false; }
+    return pipelines(device, compile);
+}
+
 bool ObjectMotion::pipelines(ID3D12Device* device, const Compile& compile) {
     if (heap_) return true;
-    if (failed_) return false;
+    if (failed_) { note_ = pipeline_note_; return false; }
     failed_ = true;  // (tried once)
+    const auto fail = [&](std::string why) { pipeline_note_ = std::move(why); note_ = pipeline_note_; return false; };
     static_assert(kPassCount == kPasses);
     D3D12_DESCRIPTOR_RANGE ranges[2]{};
     ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kSrvs, 0, 0, 0};
@@ -306,22 +312,24 @@ bool ObjectMotion::pipelines(ID3D12Device* device, const Compile& compile) {
     const D3D12_ROOT_SIGNATURE_DESC rd{2, p, 1, &s, D3D12_ROOT_SIGNATURE_FLAG_NONE};
     Microsoft::WRL::ComPtr<ID3DBlob> blob, errors;
     if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors)) ||
-        FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_)))) { note_ = "root signature"; return false; }
+        FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_)))) return fail("root signature");
     for (unsigned i = 0; i < kPasses; ++i) {
         std::string error;
         const auto code = compile(kEntries[i], error);
-        if (!code) { note_ = error; return false; }
+        if (!code) return fail(std::move(error));
         D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
         d.pRootSignature = root_.Get();
         d.CS = {code->GetBufferPointer(), code->GetBufferSize()};
-        if (FAILED(device->CreateComputePipelineState(&d, IID_PPV_ARGS(pso_[i].ReleaseAndGetAddressOf())))) { note_ = std::string(kEntries[i]) + " pipeline"; return false; }
+        if (FAILED(device->CreateComputePipelineState(&d, IID_PPV_ARGS(pso_[i].ReleaseAndGetAddressOf())))) return fail(std::string(kEntries[i]) + " pipeline");
     }
     D3D12_INDIRECT_ARGUMENT_DESC a{};
     a.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
     const D3D12_COMMAND_SIGNATURE_DESC cd{12, 1, &a, 0};
-    if (FAILED(device->CreateCommandSignature(&cd, nullptr, IID_PPV_ARGS(&indirect_)))) { note_ = "command signature"; return false; }
+    if (FAILED(device->CreateCommandSignature(&cd, nullptr, IID_PPV_ARGS(&indirect_)))) return fail("command signature");
     const D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kTables * kViews, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
-    if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap_)))) { note_ = "descriptors"; return false; }
+    if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap_)))) return fail("descriptors");
+    pipeline_note_.clear();
+    note_.clear();
     failed_ = false;
     return true;
 }

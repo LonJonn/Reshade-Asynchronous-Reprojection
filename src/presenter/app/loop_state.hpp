@@ -244,6 +244,7 @@ struct LoopState {
     std::uint32_t fx_state = 0;
     bool fx_allowed = false;  // (the setting was on at the start: the game's ReShade was copied next to the presenter)
     void start_effects();
+    void prepare_optional_pipelines();
     LONG fx_serial = 0;
     bool fx_drawing = false;
     VramMonitor vram;
@@ -279,6 +280,7 @@ struct LoopState {
         fill_out{"scenery behind the weapon"}, marks_out{"marks on things in the world"}, objects_out{"people and vehicles moved between frames"},
         view_out{"predictive view"};
     std::uint64_t objects_frame = 0;  // (the last frame renderer.find_objects took)
+    bool objects_said = false;
     double objects_interval = 0;      // (from the game frame before the shown one to it, s)
     ObjectClock object_clock;
     FillRule fill_rule;            // whether it is asked to at all

@@ -20,7 +20,8 @@ the recordings, in the folder given with --keep.
 
 E089: switches (settings changed while it runs, as the panel does), window (minimised, resized, stalled, loading) and cycles (the same over and
 over) last as long as they need. "held": what each process holds near the start and at the end (all of it, twice a second: watch.csv); for
-a long run --case plain --seconds 300. No adapter knows this game, so CarryMovingThings changes nothing in it."""
+a long run --case plain --seconds 300. CarryMovingThings needs an adapter's outline of the
+weapon, so only modded runs its search (the presenter's log says "people and vehicles moved between frames: in use"), and nothing there moves by itself."""
 import argparse, bisect, csv, ctypes, json, math, os, re, shutil, statistics, subprocess, sys, tempfile, time
 from ctypes import wintypes
 from pathlib import Path
