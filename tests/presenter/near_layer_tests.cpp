@@ -114,6 +114,9 @@ struct Rig {
         ok = true;
     }
     struct Frame { UINT w, h; std::function<float(UINT, UINT)> depth; std::function<void(UINT, UINT, float*)> motion; float to_prev[16], proj[16]; float mv[2]; bool inverted; Rect2 rect; };
+    // (Renderer::wait_idle gives up after two seconds, which the software adapter can need for a full-size frame: a mask read then is half drawn)
+    void settle() { while (!renderer.wait_idle()) ++slow; }
+    int slow = 0;
     // The mask handed to the warp for this frame; empty: none.
     std::vector<std::uint8_t> run(const Frame& f, bool fit_only = true, bool look = true) {
         Shared& sh = const_cast<Shared&>(*producer.shared());
@@ -146,7 +149,7 @@ struct Rig {
         EXPECT(src.has_viewmodel == (renderer.viewmodel_cover_mask(src) != nullptr), "a mask where one is said to be");
         source = renderer.character_source();
         renderer.finish_frame(false, 0);
-        renderer.wait_idle();
+        settle();
         std::vector<std::uint8_t> mask;
         if (!src.has_viewmodel || !look) return mask;
         std::vector<std::uint16_t> px;
@@ -280,6 +283,7 @@ int replay(int argc, char** argv, bool nvidia) {
         std::printf("\n");
         std::fflush(stdout);
     }
+    std::printf("waits that ran out: %d\n", rig.slow);
     return 0;
 }
 }  // namespace
