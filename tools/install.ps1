@@ -317,7 +317,8 @@ if ($GameDir) {
 $GameDir = (Resolve-Path -LiteralPath $GameDir).Path.TrimEnd('\')
 
 # ReShade's folder is where the add-on must go (it loads add-ons from its own directory).
-$reshade = @(Get-ChildItem -Recurse -File -ErrorAction SilentlyContinue $GameDir -Include $reshadeNames | Where-Object { Test-ReShade $_.FullName })
+# (not LARR's own copy, made for its picture: without another beside an .exe it was taken for the game's, and LARR went into LARR\LARR)
+$reshade = @(Get-ChildItem -Recurse -File -ErrorAction SilentlyContinue $GameDir -Include $reshadeNames | Where-Object { (Split-Path -Leaf $_.DirectoryName) -notin "LARR", "FrameWarp" -and (Test-ReShade $_.FullName) })
 $reshadeKind = if ($reshade.Count -gt 0) { $reshade[0].Name } else { $null }
 if ($reshade.Count -eq 0 -and -not $Uninstall) {
     # Vulkan games: ReShade's layer, with the game's ReShade.ini next to its executable.

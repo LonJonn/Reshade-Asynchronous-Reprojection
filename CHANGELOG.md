@@ -8,6 +8,7 @@
 * **Dots, prompts and names on things in the world turn with the scenery** instead of stepping with the game's frames, where LARR has the
   picture without its HUD. *Marks on things turn with the scenery* on the *Picture* tab, `MarksWithScenery=0` switches it off.
 * **The game's own camera is no longer let go for seconds** when something held before the eyes fills the picture.
+* **The installer** no longer takes LARR's own copy of ReShade for the game's when it is run again.
 
 ## 3.0.1
 
