@@ -64,7 +64,9 @@ constexpr UINT kXHudApplySrv = kXCamFillUav + 2, kXHudApplyUav = kXHudApplySrv +
 constexpr UINT kXVmCharSrv = kXHudGateUav + 2, kXVmCharUav = kXVmCharSrv + 6;
 // Black bars looked for (cs_bars; 6 + 2).
 constexpr UINT kXBarsSrv = kXVmCharUav + 2, kXBarsUav = kXBarsSrv + 6;
-constexpr UINT kW = kXBarsUav + 2;
+// The hands' layer of depth (cs_near_clear, cs_near_bins; cs_near_mask; 6 + 2 each).
+constexpr UINT kXNearSrv = kXBarsUav + 2, kXNearUav = kXNearSrv + 6, kXNearMaskSrv = kXNearUav + 2, kXNearMaskUav = kXNearMaskSrv + 6;
+constexpr UINT kW = kXNearMaskUav + 2;
 enum WTable : UINT {
                      kWShareMeasure, kWShareH, kWShareV, kWShareBins, kWShareUp, kWAttHist,
                      kWTables };
@@ -655,7 +657,7 @@ bool Renderer::create_pipelines(std::string& error) {
         {"cs_scene_clear", &cs_scene_clear_}, {"cs_scene_accum", &cs_scene_accum_}, {"cs_scene_finish", &cs_scene_finish_},
         {"cs_scene_tiles", &cs_scene_tiles_}, {"cs_scene_hud", &cs_scene_hud_}, {"cs_scene_grey", &cs_scene_grey_},
         {"cs_scene_grey_finish", &cs_scene_grey_finish_}, {"cs_scene_wash", &cs_scene_wash_}, {"cs_scene_wash_finish", &cs_scene_wash_finish_},
-        {"cs_attached", &cs_attached_}, {"cs_probe_tiles", &cs_probe_tiles_}, {"cs_probe_clear", &cs_probe_clear_}, {"cs_probe_score", &cs_probe_score_}, {"cs_vm_character", &cs_vm_character_}, {"cs_bars", &cs_bars_}, {"cs_hudless_take", &cs_hudless_take_}, {"cs_hudless_split", &cs_hudless_split_}, {"cs_layer_unblend", &cs_layer_unblend_}, {"cs_layer_seam_clear", &cs_layer_seam_clear_},
+        {"cs_attached", &cs_attached_}, {"cs_probe_tiles", &cs_probe_tiles_}, {"cs_probe_clear", &cs_probe_clear_}, {"cs_probe_score", &cs_probe_score_}, {"cs_vm_character", &cs_vm_character_}, {"cs_near_clear", &cs_near_clear_}, {"cs_near_bins", &cs_near_bins_}, {"cs_near_mask", &cs_near_mask_}, {"cs_bars", &cs_bars_}, {"cs_hudless_take", &cs_hudless_take_}, {"cs_hudless_split", &cs_hudless_split_}, {"cs_layer_unblend", &cs_layer_unblend_}, {"cs_layer_seam_clear", &cs_layer_seam_clear_},
         {"cs_flow_luma", &cs_flow_luma_}, {"cs_flow_feat", &cs_flow_feat_}, {"cs_flow_search", &cs_flow_search_}, {"cs_flow_search_par", &cs_flow_search_par_},{"cs_flow_lk", &cs_flow_lk_},
         {"cs_flow_median", &cs_flow_median_}, {"cs_flow_motion", &cs_flow_motion_}, {"cs_flow_fill", &cs_flow_fill_},
         {"cs_ret_cells", &cs_ret_cells_}, {"cs_ret_cells_flat", &cs_ret_cells_flat_}, {"cs_ret_enclose", &cs_ret_enclose_},
@@ -898,10 +900,11 @@ void Renderer::analyze_motion(const IngestedSource& src, const float clip_to_pre
     c.groups_x = gx * gy;
     x_dispatch(cs_reduce_.Get(), &c, kXAnalyzeSrv, kXReduceUav, 1, 1);
     read_later(fit_readback_.Get(), 32, sums_.Get(), 0, 32);
+    if (near_on_ && !(viewmodel_ && src.has_viewmodel && !near_used_)) measure_near_layer(c);
     if (!skip_object) {
         object_valid_ = true;
         // (the viewmodel mask as the character source - before anything reads the analysis: see viewmodel_character)
-        if (viewmodel_ && src.has_viewmodel) viewmodel_character(c);
+        if ((viewmodel_ || near_used_) && src.has_viewmodel) viewmodel_character(c);
         transition(private_[kPObject], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     fit_pending_[frame_index_] = true;
@@ -1810,6 +1813,8 @@ ID3D12GraphicsCommandList* Renderer::begin_frame() {
             fit_ready_ = true;
         });
     }
+    if (std::exchange(near_pending_[frame_index_], false) && near_on_)
+        read_slot<std::uint32_t>(near_readback_.Get(), NearLayer::kValues, [&](const std::uint32_t* v) { near_.add(v); });
     if (std::exchange(hud_scene_pending_[frame_index_], false)) {
         read_slot<std::uint32_t>(hud_readback_.Get(), 4, [&](const std::uint32_t* v) {
             ++hud_stats_.scene_frames;
@@ -1989,6 +1994,44 @@ void Renderer::viewmodel_character(const XConstants& analysis) {
     uav_barrier(private_[kPObject].texture.Get());  // (cs_analyze's writes done)
     x_dispatch(cs_vm_character_.Get(), &c, kXVmCharSrv, kXVmCharUav, (c.rect[2] + 7) / 8, (c.rect[3] + 7) / 8);
     vm_character_ = true;
+}
+
+// The layer of depth the hands and weapon fill (detect/near_layer.hpp) as this frame's coverage, where there is one: as take_viewmodel.
+bool Renderer::take_near_layer(const Rect2& depth_rect, std::uint32_t w, std::uint32_t h) {
+    const float cut = near_on_ ? near_.cut() : 0.0f;
+    if (!(cut > 0) || !depth_rect.w || !depth_rect.h || !ensure_private(kPVmCover, w, h, DXGI_FORMAT_R8_UNORM)) return false;
+    vm_range_[0] = near_inverted_ ? cut : 0.0f; vm_range_[1] = near_inverted_ ? 1.0f : 1.0f - cut;
+    XConstants c{};
+    const std::uint32_t rect[4] = {depth_rect.x, depth_rect.y, depth_rect.w, depth_rect.h};
+    std::memcpy(c.rect, rect, sizeof(rect));
+    c.out_size[0] = w; c.out_size[1] = h;
+    c.alpha = cut;
+    c.flags = near_inverted_ ? 16u : 0u;
+    for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXNearMaskSrv + i, kPDepth);
+    set_x_uav(kXNearMaskUav + 0, kPVmCover); set_x_uav(kXNearMaskUav + 1, kPVmCover);
+    transition(private_[kPDepth], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    transition(private_[kPVmCover], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    x_dispatch(cs_near_mask_.Get(), &c, kXNearMaskSrv, kXNearMaskUav, (w + 7) / 8, (h + 7) / 8);
+    transition(private_[kPVmCover], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    return true;
+}
+
+// ...and what this frame tells of it, with the analysis' own constants: read back and judged when the slot comes round (NearLayer::add).
+void Renderer::measure_near_layer(const XConstants& analysis) {
+    if (!near_bins_ && !(make_buffer(near_bins_, NearLayer::kValues * 4, false) && make_buffer(near_readback_, kRing * NearLayer::kValues * 4, true))) return;
+    const bool inverted = (analysis.flags & 16u) != 0;
+    if (inverted != near_inverted_) near_.forget();
+    near_inverted_ = inverted;
+    for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXNearSrv + i, kPDepth);
+    set_x_srv(kXNearSrv + 1, kPMotion);
+    if (own_motion_) set_x_srv(kXNearSrv + 2, kPFlowB);
+    raw_uav(kXNearUav + 0, near_bins_.Get(), NearLayer::kValues);
+    raw_uav(kXNearUav + 1, near_bins_.Get(), NearLayer::kValues);
+    x_dispatch(cs_near_clear_.Get(), &analysis, kXNearSrv, kXNearUav, 1, 1);
+    uav_barrier(near_bins_.Get());
+    x_dispatch(cs_near_bins_.Get(), &analysis, kXNearSrv, kXNearUav, (analysis.rect[2] + 15) / 16, (analysis.rect[3] + 15) / 16);
+    read_later(near_readback_.Get(), NearLayer::kValues * 4, near_bins_.Get(), 0, NearLayer::kValues * 4);
+    near_pending_[frame_index_] = true;
 }
 
 void Renderer::convert(ID3D12Resource* source, DXGI_FORMAT source_format, int slot, int kind, PrivateId target,
@@ -2525,6 +2568,8 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
         out.depth_rect = {dp.ext_x, dp.ext_y, dp.ext_w, dp.ext_h};
         out.has_depth = true;
         out.has_viewmodel = take_viewmodel(m, sources[kViewmodel], slot, out.depth_rect, bb.width, bb.height);
+        near_used_ = !out.has_viewmodel && take_near_layer(out.depth_rect, bb.width, bb.height);
+        out.has_viewmodel |= near_used_;
         // (the motion search's candidate, over the depth's grid as the motion: every channel kept - see cs_sample)
         const auto& mp = m.tex[kMotionProbe];
         if (sources[kMotionProbe] && m.motion_candidate && ensure_private(kPMotionProbe, dp.width, dp.height, DXGI_FORMAT_R16G16B16A16_FLOAT)) {

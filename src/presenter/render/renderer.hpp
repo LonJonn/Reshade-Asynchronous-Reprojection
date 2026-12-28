@@ -4,6 +4,7 @@
 // the final blit. Latewarp evaluation is recorded between ingest() and present().
 #include "presenter/detect/black_bars.hpp"
 #include "presenter/detect/hud_learn_rules.hpp"
+#include "presenter/detect/near_layer.hpp"
 #include "presenter/render/fill_behind.hpp"
 #include "presenter/render/world_marks.hpp"
 #include "presenter/render/object_motion.hpp"
@@ -245,8 +246,8 @@ public:
     void analyze_motion(const IngestedSource& src, const float clip_to_prev_clip[16], float scale_x, float scale_y, bool scale_valid,
                         bool depth_inverted = true, bool near_rule = true, bool turn_rule = false, std::uint64_t frame = 0,
                         float floor_pivot_depth = 0.0f, bool fit_only = false);
-    // (2: the viewmodel mask's first-person depth slice - see viewmodel_character)
-    std::uint32_t character_source() const { return vm_character_ ? 2u : 0u; }
+    // (2: the viewmodel mask's first-person depth slice - see viewmodel_character; 3: that of the layer learned)
+    std::uint32_t character_source() const { return vm_character_ ? near_used_ ? 3u : 2u : 0u; }
     // The motion analysis holds what stays on screen only where the camera rig carries it (see cs_analyze, flag 2048):
     // not objects the player follows by turning.
     void set_rig_check(bool on) { rig_check_ = on; }
@@ -270,6 +271,10 @@ public:
     // (viewmodel_cover_mask). It is also the character source (viewmodel_character, character_source() 2): the motion analysis'
     // attached pixels near the camera are the first-person depth slice, so what is held and the follow share have their outline.
     void set_viewmodel(bool on) { viewmodel_ = on; }
+    // The same coverage and range without an adapter, from the layer of depth the hands and weapon fill, once proven (detect/near_layer.hpp).
+    // An adapter's stand before it.
+    void set_near_layer(bool on) { if (near_on_ != on) near_.forget(); near_on_ = on; }
+    const NearLayer& near_layer() const { return near_; }
     // Sequence recording (development, see record_frame): queue the frame just taken in; collect finished ones.
     static constexpr int kRecSlots = 16;  // (with frame generation up to 5 a game frame: the frame, 3 generated images, a display)
     bool record_frame(std::uint64_t tag, bool ui);
@@ -409,6 +414,8 @@ private:
     bool detect_hud_from_scene(const struct XConstants& base, PrivateId out = kPHudScore);
     bool take_viewmodel(const SlotMeta& m, ID3D12Resource* source, int slot, const Rect2& depth_rect, std::uint32_t w, std::uint32_t h);
     void viewmodel_character(const struct XConstants& analysis);
+    bool take_near_layer(const Rect2& depth_rect, std::uint32_t w, std::uint32_t h);
+    void measure_near_layer(const struct XConstants& analysis);
     void set_x_srv(UINT index, PrivateId id);
     void set_x_srv(UINT index, ID3D12Resource* picture, DXGI_FORMAT format);  // (one of the game's shared pictures, as it is)
     void set_x_uav(UINT index, PrivateId id);
@@ -455,6 +462,12 @@ private:
     void w_dispatch(ID3D12PipelineState* pso, const void* constants, const float w[kWConstants], UINT table, UINT groups_x, UINT groups_y);
     ComPtr<ID3D12PipelineState> cs_hudless_clear_, cs_hudless_trust_, cs_hudless_count_, cs_hudless_score_, cs_layer_hud_, cs_layer_check_clear_, cs_layer_check_;
     bool viewmodel_ = false;  // set_viewmodel
+    NearLayer near_;
+    bool near_on_ = false, near_used_ = false;  // (set_near_layer; kPVmCover holds the layer's, not an adapter's)
+    bool near_inverted_ = false;                // (the depth's direction, of the last frame analysed)
+    bool near_pending_[kRing] = {};
+    ComPtr<ID3D12PipelineState> cs_near_clear_, cs_near_bins_, cs_near_mask_;
+    ComPtr<ID3D12Resource> near_bins_, near_readback_;
     FillBehind fill_;
     WorldMarks marks_;
     // Black bars (E078)
