@@ -94,6 +94,9 @@ the HUD-less picture as both and an empty layer. At 0% nothing of this runs.
 * While Latewarp is failing or video memory is short, the overlay stays and shows the frame cropped and unwarped. Frame generation, no Latewarp at all and
   reprojection off hide the overlay: the game's wide picture shows.
 
+* A picture in scRGB (16-bit floats) is refused: the HUD's opacity, taken from the game's two pictures, comes out too low where the scenery is brighter than
+  the HUD, and the scenery shows through (`overscan_tests --part 2` fails on it). HDR10 (10-bit) works.
+
 Not cropped apart from the HUD: a HUD only found in the finished picture (a mask) has unknown scenery under it, so overscan is refused there. The latency
 modes do not know of the margin.
 

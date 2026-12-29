@@ -29,8 +29,8 @@
   longer make it let go of the weapon.
 * **Overscan** (*Development* tab, `OverscanPercent=5`, 0 to 10%, starts at 0 for everyone: an old `Overscan` in the settings file is not read). You set the game's field of view wider, LARR shows the middle of it, and a turn uncovers real
   scenery at the edge instead of a gap. The menu says which number to set. The HUD stays as it is and sharp; the scenery and the weapon are enlarged and
-  a little softer, and the wider view costs the game frame rate. Only where LARR has the game's HUD apart from its picture; elsewhere the menu says
-  why not. First tried in 2.5.0's time with an engine since dropped.
+  a little softer, and the wider view costs the game frame rate. Only where LARR has the game's HUD apart from its picture; elsewhere, and with 16-bit HDR
+  (scRGB), the menu says why not. First tried in 2.5.0's time with an engine since dropped.
 
 ## 3.0.3 (development, not released)
 

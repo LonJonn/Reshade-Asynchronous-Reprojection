@@ -341,6 +341,8 @@ void rule() {
     EXPECT(switches <= 10, "a HUD that comes and goes does not make the zoom jump all the time (%d jumps in 2 minutes)", switches);
     f.use_layers = false; EXPECT(run(1) == R::kWhole && r.state() == kOverscanHudOption, "Keep the HUD still off: not in use");
     f.use_layers = true; f.ready = false; EXPECT(run(1) == R::kWhole && r.state() == kOverscanFailed, "no pass: not in use");
+    f.ready = true; EXPECT(run(3000) == R::kSplit, "in use again");
+    f.scrgb = true; EXPECT(run(1000) == R::kWhole && !r.on() && r.state() == kOverscanScRgb, "a picture in scRGB: refused");
 }
 
 void judge(Test& t, const std::filesystem::path& pictures, int part) {
@@ -352,6 +354,9 @@ void judge(Test& t, const std::filesystem::path& pictures, int part) {
     std::vector<Box> crosses = kHudBoxes;
     for (const Kind& k : kinds) for (const Hud hud : {kPair, kHudlessOnly}) {
         if (part >= 0 && part != &k - kinds) continue;
+        // KNOWN GAP: where the scenery is brighter than a solid white HUD (over 1.0), the opacity taken from the game's two pictures comes out too low
+        // and the scenery shows through: 12 pixels of the crosshair here, off by up to 0.2. OverscanRule refuses scRGB for it. --part 2 shows it, and fails.
+        if (part < 0 && k.peak > 1) { if (hud == kPair) std::printf("scRGB: not judged here, refused by OverscanRule (known gap, --part 2)\n"); continue; }
         t.use(k.s); t.peak = k.peak; t.hud = kHudBoxes;
         const std::string name = std::string(k.name) + (hud == kPair ? ", the game's own layer" : ", the layer from two pictures");
         const Image still_truth = draw(1280, 720, kTan, 0, k.peak);
@@ -375,7 +380,7 @@ void judge(Test& t, const std::filesystem::path& pictures, int part) {
                         const std::uint64_t has = im->raw[std::size_t(y) * 1280 + x], game = t.shown_frame.raw[std::size_t(y) * 1280 + x];
                         // (scRGB in half floats: the layer's opacity comes out up to a step of 0.0005 under 1, before E137 too: that much of the scenery shows through)
                         const Rgb &u = im->at(x, y), &v = t.shown_frame.at(x, y);
-                        const bool same = k.peak > 1 ? std::max({std::fabs(u.r - v.r), std::fabs(u.g - v.g), std::fabs(u.b - v.b)}) < 0.002 : has == game;
+                        const bool same = k.peak > 1 ? std::max({std::fabs(u.r - v.r), std::fabs(u.g - v.g), std::fabs(u.b - v.b)}) < 0.001 : has == game;
                         if (!same && !other++) std::printf("  (%d, %d): %016llx, the game's %016llx\n", x, y, static_cast<unsigned long long>(has), static_cast<unsigned long long>(game));
                     }
                     else if (hud == kPair) {

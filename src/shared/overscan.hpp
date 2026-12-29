@@ -22,7 +22,7 @@ inline double overscan_fov(double degrees, double percent) {
 
 // PresenterStatus::overscan_state: whether the crop is in use, else why not.
 enum OverscanState : std::uint32_t { kOverscanOff, kOverscanOn, kOverscanLooking, kOverscanNoHud, kOverscanHudOption, kOverscanMenu, kOverscanEffects,
-                                     kOverscanReprojectionOff, kOverscanGenerated, kOverscanNoWarp, kOverscanFailed };
+                                     kOverscanReprojectionOff, kOverscanGenerated, kOverscanNoWarp, kOverscanFailed, kOverscanScRgb };
 inline const char* overscan_text(std::uint32_t state) {
     switch (state) {
         case kOverscanNoHud: return "LARR does not know this game's HUD apart from its picture, and the crop would cut the HUD off";
@@ -32,6 +32,7 @@ inline const char* overscan_text(std::uint32_t state) {
         case kOverscanReprojectionOff: return "reprojection is off (Overview)";
         case kOverscanGenerated: return "the game's frame generation is on";
         case kOverscanNoWarp: return "NVIDIA Latewarp is not available";
+        case kOverscanScRgb: return "the game's picture is 16-bit HDR (scRGB), where bright scenery would show through the HUD";
         case kOverscanFailed: return "its shader could not be made";
         default: return "waiting for the game's pictures";
     }
@@ -49,6 +50,7 @@ public:
         bool use_layers = true;    // Settings::use_ui_tags
         bool in_play = true;       // (not: a menu, a loading screen, a cutscene)
         bool effects = false;      // ReShade's effects lie over the whole picture, HUD-less one excepted: the two cannot be told apart
+        bool scrgb = false;        // a picture in scRGB: a white HUD over scenery brighter than it is not told from a see-through one
         bool ready = true;         // the pass could be made
         double time = 0;           // seconds
     };
@@ -59,6 +61,7 @@ public:
         view_ = kWhole;
         if (!(f.percent > 0)) { *this = {}; return view_; }
         if (!f.ready) { on_ = false; state_ = kOverscanFailed; return view_; }
+        if (f.scrgb) { on_ = false; known_ = 0; state_ = kOverscanScRgb; return view_; }
         if (!f.use_layers) { on_ = false; known_ = 0; state_ = kOverscanHudOption; return view_; }
         known_ = f.layers ? known_ + 1 : 0;
         if (f.layers) last_ = f.time;

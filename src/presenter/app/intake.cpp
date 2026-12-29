@@ -512,6 +512,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             f.use_layers = settings.use_ui_tags != 0;
             f.in_play = !not_in_play();
             f.effects = sh.reshade_fx_active && !fx.drawing();
+            f.scrgb = renderer.swap_format() == DXGI_FORMAT_R16G16B16A16_FLOAT;
             f.ready = !(f.percent > 0) || renderer.prepare_overscan();
             f.time = now_seconds();
             renderer.set_overscan(overscan.step(f), !f.in_play || sh.overlay_open);
