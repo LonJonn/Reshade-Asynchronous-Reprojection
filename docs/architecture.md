@@ -95,9 +95,16 @@ The loaded module is verified again after NGX initialization and first evaluatio
 
 `decide_nvidia_hybrid()` in [nvidia_hybrid.hpp](../src/presenter/latewarp/nvidia_hybrid.hpp) chooses what mask Latewarp receives on each frame:
 * **`kExactViewmodel`**: trusted HUD layers plus the game adapter's exact R8 viewmodel coverage (`kPVmCover`) as `NoWarpMask`. The generic mask build is skipped.
-* **`kTrustedHudOnly`**: trusted HUD layers with no viewmodel coverage this frame -> null `NoWarpMask`. The generic mask build is skipped. In a game without an adapter the weapon is then warped with the scenery, unless `HandsByMotion=1` (off by default) builds the generic mask for the weapon alone (`kFallbackStandardMask`).
+* **`kTrustedHudOnly`**: trusted HUD layers with no viewmodel coverage this frame -> null `NoWarpMask`. The generic mask build is skipped. In a game without an adapter the weapon is then warped with the scenery, unless `HandsByMotion=1` (off by default) builds the generic mask for the weapon alone (`kFallbackStandardMask`), or `HandsByMotion=2` finds its layer of depth (below).
 * **`kFallbackStandardMask`**: no trusted HUD layers -> builds the generic no-warp mask (`Renderer::build_no_warp_mask`) from HUD detection/learning, follow-share motion analysis, character rules, and sight-window search (`hold_reticles`).
 * **`kStandard`**: no mask.
+
+**The weapon's layer of depth** (`HandsByMotion=2` in `[LARR]`, a trial, off by default, not played): in a game without an adapter's outline
+[near_layer.hpp](../src/presenter/detect/near_layer.hpp) looks for an empty gap in depth behind the nearest things. What is before the gap counts as hands
+and weapon once, in 10 frames with a moving camera, it stayed on the screen while the rest went with the camera. From then on it is held at rest too, as
+`kPVmCover`, by the same route as an adapter's coverage (`kExactViewmodel`), and the generic mask is not built. One frame that contradicts it, or a missing gap
+(a wall against the weapon), takes the mask away: the picture is then as without it. The scenery behind it is not remembered. Without the game's HUD layers
+the layer only corrects the generic mask.
 
 While the game's own frame generation is detected (`presents_total`, `frames_total`, `generation_calls`), the presenter steps aside, hides its overlay, and lets the game's own output show.
 

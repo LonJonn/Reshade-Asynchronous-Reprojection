@@ -764,6 +764,55 @@ RWTexture2D<float4> vc_object_u : register(u0);
     vc_object_u[p] = o;
 }
 
+// The hands and weapon by the layer of depth they fill (detect/near_layer.hpp). cs_near_bins, on every second pixel each way: for each bin
+// of distance the pixels, those the camera's motion here tells anything about (4 render px or more), and of these the ones that stayed on
+// the screen and the ones that went with the camera. cs_near_mask: what is nearer than alpha, a render pixel wider (the upscaler smears the outline that far), at the picture's size.
+static const uint kNearBins = 49;
+Texture2D<float> nl_depth_t : register(t0);
+Texture2D<float2> nl_motion_t : register(t1);
+Texture2D<float4> nl_flow_t : register(t2);  // (flag 2: LARR's own motion, z = trusted - see cs_analyze)
+RWByteAddressBuffer nl_bins_u : register(u0);
+RWTexture2D<unorm float> nl_mask_u : register(u0);
+groupshared uint nl_gs[49];  // (a byte each: pixels, told, stays, goes - a group has 64)
+[numthreads(49, 1, 1)] void cs_near_clear(uint3 id : SV_DispatchThreadID) { nl_bins_u.Store4(id.x * 16, uint4(0, 0, 0, 0)); }
+[numthreads(8, 8, 1)] void cs_near_bins(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
+    if (gi < kNearBins) nl_gs[gi] = 0;
+    GroupMemoryBarrierWithGroupSync();
+    if (all(id.xy * 2 < rect.zw)) {
+        const uint2 p = rect.xy + id.xy * 2;
+        const float d = nl_depth_t.Load(int3(p, 0)), n = (flags & 16) ? d : 1.0 - d;
+        const uint bin = n > 0 ? uint(clamp(floor(-8.0 * log2(n)), 0.0, 48.0)) : 48u;
+        const float2 uv = (float2(id.xy * 2) + 0.5) / float2(rect.zw), g = nl_motion_t.Load(int3(min(p, mv_size - 1), 0));
+        const float4 prev = mul(float4(uv.x * 2 - 1, 1 - uv.y * 2, d, 1), clip_to_prev);
+        // (behind where the camera was: the scenery there would have gone any distance)
+        const float2 cam_px = prev.w > 0 ? (float2(prev.x / prev.w * 0.5 + 0.5, 0.5 - prev.y / prev.w * 0.5) - uv) * float2(rect.zw) : float2(1e4, 0);
+        const float2 screen_px = g * mv_scale * float2(rect.zw);
+        const float cam = length(cam_px);
+        bool told = (flags & 1) && cam >= 4.0 && all(abs(g) < 1e4);
+        if (flags & 2) told = told && nl_flow_t.Load(int3(min(uint2((float2(p) + 0.5) * float2(out_size) / float2(grid)), out_size - 1), 0)).z > 0.5;
+        const bool stays = told && length(screen_px) < 0.35 * cam, goes = told && length(screen_px - cam_px) < 0.35 * cam;
+        InterlockedAdd(nl_gs[bin], 1u + (told ? 256u : 0u) + (stays ? 65536u : 0u) + (goes ? 16777216u : 0u));
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (gi < kNearBins && nl_gs[gi] != 0) {
+        uint was;
+        nl_bins_u.InterlockedAdd(gi * 16, nl_gs[gi] & 255u, was);
+        nl_bins_u.InterlockedAdd(gi * 16 + 4, (nl_gs[gi] >> 8) & 255u, was);
+        nl_bins_u.InterlockedAdd(gi * 16 + 8, (nl_gs[gi] >> 16) & 255u, was);
+        nl_bins_u.InterlockedAdd(gi * 16 + 12, nl_gs[gi] >> 24, was);
+    }
+}
+bool near_at(int2 p) {
+    const float d = nl_depth_t.Load(int3(clamp(p, int2(rect.xy), int2(rect.xy + rect.zw) - 1), 0));
+    return ((flags & 16) ? d : 1.0 - d) > alpha;
+}
+[numthreads(8, 8, 1)] void cs_near_mask(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= out_size)) return;
+    const int2 p = int2(rect.xy) + int2((float2(id.xy) + 0.5) * float2(rect.zw) / float2(out_size));
+    const bool held = near_at(p) || near_at(p + int2(1, 0)) || near_at(p - int2(1, 0)) || near_at(p + int2(0, 1)) || near_at(p - int2(0, 1));
+    nl_mask_u[id.xy] = held ? 1.0 : 0.0;
+}
+
 // HUD score (output resolution). Evidence for "overlay" is a pixel that stays the same at the same
 // screen position while the camera moved the scene under it: either the same colour (opaque HUD) or the
 // same edge (semi-transparent HUD, whose colour follows the scene but whose outline and text do not).

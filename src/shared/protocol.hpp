@@ -210,6 +210,8 @@ struct Settings {
                                        // game's vectors give them (presenter/render/object_motion.hpp; saved per game)
     std::uint32_t hands_by_motion;     // default off (E082): with keep_attached, the weapon and hands found by their motion are held also in games that
                                        // hand over their HUD and have no adapter to tell them (viewmodel_mask 0): without it nothing is (saved per game)
+                                       // 2 (E132, only by [LARR] HandsByMotion=2): by the layer of depth they fill, in any game without an adapter's
+                                       // outline (presenter/detect/near_layer.hpp)
     std::uint32_t adapter_off;         // the game adapter's capabilities switched off now (bits: addon/adapters/adapter.hpp Capability; all of
                                        // them: the whole adapter), E096: the panel's, from [LARR] Adapter and Adapter<Name>
     std::uint32_t carry_marks;         // default on (E118): the parts of the HUD that sit on things in the world turn with the scenery
@@ -218,6 +220,7 @@ struct Settings {
 constexpr std::uint32_t kAdapterTiming = (1u << 2) | (1u << 3);  // (kCapInputFeed, kCapViewTurn: when the game read the mouse for an image)
 // The latency modes there are: 5 Newest, 6 Balanced (default), 7 Neutral; anything else, from an older ReShade.ini, is Balanced.
 inline std::uint32_t latency_mode(std::uint32_t saved) { return saved >= 5 && saved <= 7 ? saved : 6; }
+inline bool hands_by_layer(const Settings& s) { return s.hands_by_motion == 2 && s.keep_attached != 0 && s.viewmodel_mask == 0; }
 inline bool hud_layers_on(const Settings& s) { return s.game_hud_layers != 0; }
 inline bool hud_learn_on(const Settings& s) { return s.hud_learn != 0; }
 

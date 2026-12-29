@@ -421,7 +421,7 @@ void Panel::picture() {
         }
         if (alone && !s.hands_by_motion) note("Not in use in this game.");
         else if (!alive || p.mv_scale_x == 0.0f) note("Starts after a few seconds of turning the camera.");
-        else note(p.character_source == 2 ? "In use: exact outline from the game adapter." : "In use: estimated from the motion.");
+        else note(p.character_source == 3 ? "In use: found by the distance it is held at." : p.character_source == 2 ? "In use: exact outline from the game adapter." : "In use: estimated from the motion.");
     }
     bool bars = s.black_bars != 0;
     if (ImGui::Checkbox("Find black bars", &bars)) s.black_bars = bars;

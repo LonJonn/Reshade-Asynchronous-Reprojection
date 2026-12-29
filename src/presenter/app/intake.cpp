@@ -26,6 +26,7 @@ bool LoopState::take_in_start(int newest, const Settings& settings) {
     renderer.set_ui_from_hudless(settings.use_ui_tags != 0);
     // (before the first ingest, so frame 0 captures kPVmCover)
     renderer.set_viewmodel(settings.viewmodel_mask != 0);
+    renderer.set_near_layer(hands_by_layer(settings));
     intake = {};
     intake.slot = newest;
     {   // (E061: cs_hudless_trust; as the frames taken in before left it)
@@ -506,7 +507,8 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         // With trusted HUD layers the presenter routes the exact viewmodel mask directly to
         // Latewarp.NoWarpMask and HUD via HudlessColor/UIColorAlpha, avoiding redundant generic mask work.
         // (E082: but for the hands where no adapter tells them, Settings::hands_by_motion)
-        const bool hands_by_motion = settings.hands_by_motion != 0 && settings.keep_attached != 0 && settings.viewmodel_mask == 0;
+        // (E132: 2, their layer of depth, gives the exact outline's place instead, and needs no generic mask)
+        const bool hands_by_motion = settings.hands_by_motion == 1 && settings.keep_attached != 0 && settings.viewmodel_mask == 0;
         const bool hybrid_skip_generic = !frame_generation && game_has_hud_layers && !hands_by_motion;
         // Two independent parts of the no-warp mask: the HUD (only games without HUD layers) and
         // what moves with the camera (every game: third-person character, first-person weapon).
@@ -531,6 +533,16 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                                 float(mv_scale.scale(1, s.depth_rect.h)), mv_scale.valid, cam.depth_inverted != 0,
                                 settings.near_camera_rule != 0, settings.turn_rule != 0, m.frame_id, 0.0f,
                                 analyze_fit_only);
+        if (hands_by_layer(settings)) {  // (E132)
+            static std::uint32_t was = ~0u;
+            const NearLayer& layer = renderer.near_layer();
+            const std::uint32_t now = layer.proven() ? 1u + layer.why() : 0u;
+            if (now != was && diag())
+                logf("hands by their layer: %s (reach %.2f near planes)", !layer.proven() ? "learning" : layer.why() == NearLayer::kInUse ? "in use"
+                     : layer.why() == NearLayer::kNoneNear ? "nothing that near" : layer.why() == NearLayer::kTouching ? "not held, something touches it"
+                     : "not held, it did not stay with the camera", layer.reach());
+            was = now;
+        }
         // The scenery behind the hands (Settings::fill_behind). A frame missed between leaves nothing to follow it by: it starts again.
         // E064: by itself, in any game whose frames bring what it takes (shared/fill_rule.hpp).
         {
@@ -603,6 +615,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             static std::uint32_t was = 0;
             if (sh.presenter.character_source != was)
                 logf("character mask: %s", sh.presenter.character_source == 2 ? "the viewmodel mask's first-person depth slice"
+                                           : sh.presenter.character_source == 3 ? "the layer of depth the hands and weapon fill"
                                            : "estimated from the motion");
             was = sh.presenter.character_source;
         }

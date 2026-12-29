@@ -83,13 +83,13 @@ WarpResult LoopState::evaluate_latewarp(ID3D12GraphicsCommandList* list, const S
         NvidiaFramePrepInput{
             frame_generation,
             source.has_hudless && source.has_ui && settings.use_ui_tags != 0,
-            settings.viewmodel_mask != 0,
+            settings.viewmodel_mask != 0 || hands_by_layer(settings),
             source_masked,
             source.ui_from_hudless,
             renderer.viewmodel_cover_mask(source),
             source_masked ? renderer.no_warp_mask() : nullptr,
             source.color_rect,
-            settings.hands_by_motion != 0,
+            settings.hands_by_motion == 1,
         },
         session.hybrid_log_state);
     hybrid_decision = prep.decision;
