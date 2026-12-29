@@ -129,6 +129,28 @@ void edge_test(Gpu& g, const fw::FillBehind::Compile& compile, const fw::FillBeh
         NEED(draw()); g.go();
         EXPECT(g.read_texture<UINT>(output.Get(), write) == original, "partial-depth misses do not write");
         back[8] = 0;
+        back[12] = 0;
+        EXPECT(!draw(), "no work with the same camera");
+        // Project another retained stripe above the top of the frame. A vertical turn
+        // exercises the packed top and bottom bands when neither side band has any tiles.
+        auto horizontal = g.upload_texture<UINT>(rgba, w, h, [=](UINT, UINT y) { return y >= shift && y < shift*2 ? red : grey; });
+        horizontal.Swap(post);
+        intake(true, 0, true); g.go();
+        f.clip_to_prev[13] = -4.f * shift / h;
+        intake(true, 2); g.go();
+        f.clip_to_prev[13] = 0;
+        intake(true, 2); g.go();
+        back[13] = 2.f * shift / h;
+        NEED(draw()); g.go();
+        const auto vertical = g.read_texture<UINT>(output.Get(), write);
+        changed = wrong = 0;
+        for (UINT i = 0; i < w*h; ++i) {
+            if (vertical[i] == original[i]) continue;
+            ++changed;
+            wrong += i/w >= shift || i%w == 2 || i%w == 4 || vertical[i] != red;
+        }
+        EXPECT(changed >= 4*(w-4) && !wrong, "vertical edge packed without side bands");
+        back[13] = 0; back[12] = -2.f * shift / w;
         intake(true, 0, true); g.go();
         EXPECT(!draw(), "no memory on a cut");
         intake(true, 1); g.go();

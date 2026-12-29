@@ -15,6 +15,7 @@ cbuffer C : register(b0) {
     uint unused;
     uint4 ext;                     // the frame's area in the depth
     row_major float4x4 to_current;
+    uint4 bands;                  // 8x8 tiles on the left, left+right, top, top+bottom
 };
 Texture2D<float4> frame_t : register(t0);
 Texture2D<float4> ui_t : register(t1);             // (the game's own layer, cs_fill_layer alone; ui_u starts as the layer)
@@ -375,8 +376,22 @@ groupshared uint histogram[221];
     }
 }
 
-[numthreads(8,8,1)] void cs_edge_draw(uint3 id : SV_DispatchThreadID) {
-    uint2 p = id.xy;
+[numthreads(8,8,1)] void cs_edge_draw(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
+    // Pack the two side bands, then the uncovered parts of the top and bottom, into one dispatch.
+    uint2 tiles = (size+7)/8;
+    uint i = group.x + 65535*group.y;
+    uint2 tile;
+    if (i < bands.y*tiles.y) {
+        tile = uint2(i % max(1u,bands.y), i / max(1u,bands.y));
+        if (tile.x >= bands.x) tile.x += tiles.x-bands.y;
+    } else {
+        i -= bands.y*tiles.y;
+        uint middle = tiles.x-bands.y;
+        if (i >= middle*bands.w) return;
+        tile = uint2(bands.x + i % max(1u,middle), i / max(1u,middle));
+        if (tile.y >= bands.z) tile.y += tiles.y-bands.w;
+    }
+    uint2 p = tile*8 + local.xy;
     if (any(p >= size)) return;
     float2 clip = (p+.5) / size * float2(2,-2) + float2(-1,1);
     // A homogeneous half-space is linear in depth. Both endpoints must miss the same side,
@@ -389,7 +404,7 @@ groupshared uint histogram[221];
     float4 far_clip = (flags & 1) ? a : b;
     if (any(abs(far_clip.xy) > 1.3*far_clip.w)) return;
     // Leave the already composited HUD and hands (including partially covered pixels) alone.
-    if (cover_t.Load(int3(p,0)) > 0 || ui_t.Load(int3(p,0)).a > 0) return;
+    if (cover_t.Load(int3(p,0)) > 0 || any(ui_t.Load(int3(p,0)) != 0)) return;
     float3 old;
     if (!edge_sample(p,old)) return;
     uint2 opposite = size-1-p;
@@ -406,8 +421,9 @@ struct Constants {
     float to_prev[16], from_prev[16];
     std::uint32_t size[2], flags, unused, ext[4];
     float to_current[16];
+    UINT bands[4];
 };
-static_assert(sizeof(Constants) == 56 * 4);
+static_assert(sizeof(Constants) == 60 * 4);
 
 void product(const float* a, const float* b, float* out) {
     for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) {
@@ -641,6 +657,23 @@ bool FillBehind::draw_edges(ID3D12Device* device, ID3D12GraphicsCommandList* lis
     k.flags = inverted_ ? 1u : 0u;
     std::memcpy(k.ext, rect_, sizeof(rect_));
     std::memcpy(k.to_current, target_to_current, sizeof(k.to_current));
+    // At the far plane each signed side test is linear in x and y. Find the greatest distance
+    // into the screen where it can be positive (the maximum on the other axis is at an end).
+    // Round out to whole groups. The shader still tests both depth endpoints at each pixel.
+    const UINT w = (k.size[0]+7)/8, h = (k.size[1]+7)/8;
+    const auto band = [&](int axis, double sign, UINT limit) {
+        auto coeff = [&](int row) { return sign * k.to_current[row*4+axis] - k.to_current[row*4+3]; };
+        const double slope = sign * coeff(axis);
+        const double miss = slope + std::abs(coeff(1-axis)) + coeff(3) + (inverted_ ? 0 : coeff(2));
+        if (!(slope > 0) || !std::isfinite(miss)) return limit;
+        return std::min(limit, UINT(std::ceil(std::clamp(miss / slope, 0.0, 2.0) * k.size[axis] / 16)));
+    };
+    k.bands[0] = band(0,-1,w);
+    k.bands[1] = std::min(w, k.bands[0]+band(0,1,w));
+    k.bands[2] = band(1,1,h);
+    k.bands[3] = std::min(h, k.bands[2]+band(1,-1,h));
+    const UINT groups = k.bands[1]*h + (w-k.bands[1])*k.bands[3];
+    if (!groups) return false;
     product(k.to_current, to_old_, k.to_prev);
     if (!invert(k.to_prev, k.from_prev)) return false;
     Constants light = k;
@@ -677,7 +710,7 @@ bool FillBehind::draw_edges(ID3D12Device* device, ID3D12GraphicsCommandList* lis
     list->ResourceBarrier(1, &done);  // Latewarp and the four gains
     list->SetPipelineState(edge_draw_.Get());
     list->SetComputeRoot32BitConstants(0, sizeof(k) / 4, &k, 0);
-    list->Dispatch((k.size[0] + 7) / 8, (k.size[1] + 7) / 8, 1);
+    list->Dispatch(std::min(65535u, groups), (groups+65534)/65535, 1);
     barrier = change(light_.Get(), kWrite, kRead);
     list->ResourceBarrier(1, &barrier);
     return true;

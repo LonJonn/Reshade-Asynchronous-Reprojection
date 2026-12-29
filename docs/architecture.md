@@ -67,6 +67,7 @@ Defaults come from `default_settings` in [producer.cpp](../src/addon/transport/p
 |---|---|
 | Warp engine | NVIDIA Latewarp 310.7 (only warp; NVIDIA RTX GPU required). |
 | Scenery behind the weapon | Automatic (`fill_behind = 1`): remembered from earlier frames where [fill_rule.hpp](../src/shared/fill_rule.hpp) finds all it needs ([fill_behind.hpp](../src/presenter/render/fill_behind.hpp)). |
+| Scenery at screen edges | Off (`edge_memory = 0`, trial). With automatic hand fill active, [FillBehind](../src/presenter/render/fill_behind.cpp) retains one more view. After Latewarp it draws scenery from two game frames ago only where the whole depth ray misses the current frame. Moving objects can reappear briefly. |
 | Marks on things in the world | On (`carry_marks = 1`): dots, prompts and names in the HUD layer that move with the scenery are laid on it ([world_marks.hpp](../src/presenter/render/world_marks.hpp)). |
 | Fallbacks said | Always: a part asked for in play and missing for half a second is in the log with its reason and length ([dropout.hpp](../src/shared/dropout.hpp)). A new part gets its own `Dropout`. |
 | Things that move by themselves | Off (`carry_objects = 0`, trial): moved on between game frames by the game's vector less the camera's motion, in the picture and depth Latewarp is given ([object_motion.hpp](../src/presenter/render/object_motion.hpp)). Latewarp itself ignores its motion vectors, and shows the backbuffer unwarped where the view shifts a pixel by less than about 0.4 px. |
