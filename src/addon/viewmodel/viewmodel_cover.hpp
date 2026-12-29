@@ -11,11 +11,6 @@
 // depth-stencil state are put back. At the present the samples are averaged (ResolveSubresource) into a plain R8 texture: how much
 // of each pixel the models cover, in 1/samples steps. The host hands it to the producer with the frame (Tex kViewmodel).
 //
-// Light on them (E118): a laser's beam and dot, a muzzle flash are blended into the scene at the rendered resolution, before the upscaler,
-// and are in no draw at the picture's size. A blended first-person draw into the scene (8-bit or floating-point) that writes no depth is drawn once more
-// too, with the game's own shader, blending and depth test, into an empty target: what it adds. Where that is a good part of the light there,
-// the pixel counts as the models' (the larger of the two coverages). Only while the models themselves are drawn at the picture's size.
-//
 // Fail-safe: a frame whose coverage would not be whole - more than 256 first-person draws (the adapter's word not trusted for it),
 // or one with stream output bound (drawn again, the game's buffers would be written twice: not drawn) - hands nothing over, so the
 // warp runs as without the mask; a target that cannot be made is tried again only at another size or 300 frames later.
@@ -30,7 +25,6 @@ struct Draw {
     bool indexed = false;
     std::uint32_t count = 0, instances = 1, first = 0, first_instance = 0;
     std::int32_t vertex_offset = 0;
-    bool blended = false;
 };
 // A first-person draw about to happen on the immediate context `ctx` (ID3D11DeviceContext*). Taken only when render target 0 is
 // the size the last present() gave.
@@ -46,9 +40,6 @@ struct Stats {
     const char* reason = "";  // why not, when not in use
     std::uint32_t timing_pairs = 0;  // timestamp pairs issued for a complete frame, including resolve
     std::uint32_t draws = 0;    // the last frame's first-person draws drawn again
-    std::uint32_t lights = 0;   // ...and blended ones at the rendered resolution, for the light they add
-    std::uint32_t lights_refused = 0;  // ...blended ones left out of it, and why the last of them was
-    const char* light_refused = "";
     std::uint32_t skipped = 0;  // ...first-person draws at another size (the rendered resolution's): not taken
     std::uint32_t width = 0, height = 0, samples = 0;
     std::uint32_t handed = 0;               // frames handed over with it (counting up)

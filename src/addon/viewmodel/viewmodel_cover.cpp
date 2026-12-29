@@ -14,31 +14,6 @@ using Microsoft::WRL::ComPtr;
 
 const char kShader[] = "float4 main() : SV_Target { return 1; }";
 
-// The coverage with the light added: a pixel at least a third of whose light is the models' own is wholly theirs, under a tenth not at all.
-const char kLightShader[] = R"(
-Texture2D<float> cover_t : register(t0);
-Texture2D<float4> light_t : register(t1);
-Texture2D<float4> scene_t : register(t2);  // (before the first of them)
-RWTexture2D<unorm float> out_u : register(u0);
-float share(int2 p, int2 last) {
-    p = clamp(p, 0, last);
-    const float3 a = max(light_t.Load(int3(p, 0)).rgb, 0), s = max(scene_t.Load(int3(p, 0)).rgb, 0);  // (never a NaN: max(NaN, 0) is 0)
-    // (the light's own strongest channel: a red beam is told from a grey wall by its red. The step added: an 8-bit target's rounding is no light)
-    const float2 c = a.r >= a.g && a.r >= a.b ? float2(a.r, s.r) : a.g >= a.b ? float2(a.g, s.g) : float2(a.b, s.b);
-    return c.x / (c.x + c.y + 0.02);
-}
-[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
-    uint2 size, low;
-    out_u.GetDimensions(size.x, size.y);
-    if (any(id.xy >= size)) return;
-    light_t.GetDimensions(low.x, low.y);
-    const float2 p = (float2(id.xy) + 0.5) * float2(low) / float2(size) - 0.5, f = frac(p);
-    const int2 c = int2(floor(p)), last = int2(low) - 1;
-    const float s = lerp(lerp(share(c, last), share(c + int2(1, 0), last), f.x), lerp(share(c + int2(0, 1), last), share(c + int2(1, 1), last), f.x), f.y);
-    out_u[id.xy] = max(cover_t.Load(int3(id.xy, 0)), smoothstep(0.1, 0.33, s));
-}
-)";
-
 enum Reason : int { kRNone, kRNotWanted, kRNoSize, kRNoDraw, kRMultisample, kRTextures, kRShaders, kRTooMany, kRStreamOut };
 
 // (more first-person draws than this in one frame: the adapter's word is not trusted for that frame - a model left out of the
@@ -46,10 +21,9 @@ enum Reason : int { kRNone, kRNotWanted, kRNoSize, kRNoDraw, kRMultisample, kRTe
 constexpr std::uint32_t kMaxDraws = 256;
 // (a target that could not be made is tried again only at another size, or after this many frames - not at every draw)
 constexpr std::uint32_t kRetryFrames = 300;
-constexpr std::uint32_t kMaxLights = 64;  // (blended draws at the rendered resolution; any more are left out)
 
 // GPU time: a pair of timestamps round each piece of the work (each draw again, the resolve), summed per frame, read back frames later.
-constexpr int kSets = 4, kStamps = 2 * (kMaxDraws + kMaxLights + 1);
+constexpr int kSets = 4, kStamps = 2 * (kMaxDraws + 1);
 struct GpuSet {
     ComPtr<ID3D11Query> disjoint, t[kStamps];
     bool begun = false, ended = false, complete = false;
@@ -69,16 +43,6 @@ struct State {
     bool drawn = false;
     bool spoiled = false;  // (this frame's coverage is not whole: kRTooMany, kRStreamOut - nothing handed over)
     std::uint32_t draws = 0, skipped = 0;
-    // The light the models add (kLightShader)
-    ComPtr<ID3D11Texture2D> light, light_scene, lit;
-    ComPtr<ID3D11RenderTargetView> light_rtv;
-    ComPtr<ID3D11ComputeShader> light_cs;
-    ID3D11Resource* light_target = nullptr;  // (the scene the frame's first was drawn into: compared only)
-    UINT light_w = 0, light_h = 0;
-    DXGI_FORMAT light_format = DXGI_FORMAT_UNKNOWN;
-    bool light_failed = false;
-    std::uint32_t lights = 0, refused = 0;
-    const char* refused_why = "";
     Reason frame = kRNoDraw;
     Reason failed = kRNone;  // (ensure_targets' last failure, at failed_w x failed_h, failed_frames ago)
     UINT failed_w = 0, failed_h = 0;
@@ -90,7 +54,7 @@ struct State {
     // (the last frame's, for the panel)
     Reason last = kRNoSize;
     const char* why_not = "";
-    std::uint32_t last_draws = 0, last_lights = 0, last_refused = 0, last_skipped = 0, handed = 0;
+    std::uint32_t last_draws = 0, last_skipped = 0, handed = 0;
 };
 
 std::mutex g_mutex;
@@ -112,11 +76,6 @@ const char* reason_text(Reason r) {
 
 void release_all() {
     g.msaa.Reset(); g.cover.Reset(); g.rtv.Reset(); g.ps.Reset(); g.blend.Reset(); g.ds.Reset();
-    g.light.Reset(); g.light_scene.Reset(); g.lit.Reset(); g.light_rtv.Reset(); g.light_cs.Reset();
-    g.light_target = nullptr;
-    g.light_w = g.light_h = g.lights = 0;
-    g.light_format = DXGI_FORMAT_UNKNOWN;
-    g.light_failed = false;
     g.w = g.h = g.samples = 0;
     g.shaders_failed = false;
     for (auto& s : g.gpu) s = GpuSet{};
@@ -248,118 +207,6 @@ void gpu_read(ID3D11DeviceContext* ctx) {
     }
 }
 
-// (E119: GAMMA's scene is 8-bit, Anomaly's a floating-point one. Any other stays out, and is told)
-bool light_format_known(DXGI_FORMAT f) {
-    switch (f) {
-        case DXGI_FORMAT_R16G16B16A16_FLOAT: case DXGI_FORMAT_R11G11B10_FLOAT: case DXGI_FORMAT_R10G10B10A2_UNORM:
-        case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: return true;
-        default: return false;
-    }
-}
-// A blended first-person draw at the rendered resolution, drawn first into an empty target of ours for the light it adds; the game's
-// targets put back. Everything else stays as the game has it: its shaders, its blending, its depth test.
-// What was wrong with it otherwise (Stats::light_refused): said in the log, never left out in silence.
-const char* draw_light(ID3D11DeviceContext* ctx, const Draw& a, ID3D11RenderTargetView* const* rtv, ID3D11DepthStencilView* dsv, ID3D11Texture2D* scene) {
-    if (!dsv) return "no depth bound";
-    if (g.light_failed) return "its textures or shader could not be made";
-    if (g.lights >= kMaxLights) return "more than 64 in a frame";
-    D3D11_TEXTURE2D_DESC sd{};
-    scene->GetDesc(&sd);
-    D3D11_RENDER_TARGET_VIEW_DESC vd{};
-    rtv[0]->GetDesc(&vd);
-    if (!light_format_known(vd.Format)) return "a target of a format not known";
-    if (vd.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D || sd.SampleDesc.Count != 1 || sd.MipLevels != 1 || sd.ArraySize != 1) return "a multisampled, array or mipped target";
-    if (g.lights && scene != g.light_target) return "a second target in the frame";
-    ComPtr<ID3D11DepthStencilState> dss;
-    UINT ref = 0;
-    ctx->OMGetDepthStencilState(&dss, &ref);
-    if (!dss) return "it writes depth";  // (the default does)
-    D3D11_DEPTH_STENCIL_DESC dd{};
-    dss->GetDesc(&dd);
-    if ((dd.DepthEnable && dd.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ZERO) || (dd.StencilEnable && dd.StencilWriteMask)) return "it writes depth";
-    ID3D11Buffer* so[D3D11_SO_BUFFER_SLOT_COUNT] = {};
-    ctx->SOGetTargets(D3D11_SO_BUFFER_SLOT_COUNT, so);
-    bool any = false;
-    for (auto* b : so) if (b) { any = true; b->Release(); }
-    if (any) return "stream output bound";
-    if (!g.light || g.light_w != sd.Width || g.light_h != sd.Height || g.light_format != vd.Format) {
-        g.light_failed = true;  // (tried once a device)
-        g.light.Reset(); g.light_scene.Reset(); g.light_rtv.Reset();
-        D3D11_TEXTURE2D_DESC d{};
-        d.Width = sd.Width; d.Height = sd.Height; d.MipLevels = d.ArraySize = 1; d.SampleDesc.Count = 1; d.Usage = D3D11_USAGE_DEFAULT;
-        d.Format = vd.Format;  // (the view's: a typeless scene copies into any of its family)
-        d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        if (FAILED(g.device->CreateTexture2D(&d, nullptr, &g.light_scene))) return "its textures could not be made";
-        d.BindFlags |= D3D11_BIND_RENDER_TARGET;
-        if (FAILED(g.device->CreateTexture2D(&d, nullptr, &g.light)) || FAILED(g.device->CreateRenderTargetView(g.light.Get(), nullptr, &g.light_rtv))) return "its textures could not be made";
-        if (!g.light_cs) {
-            ComPtr<ID3DBlob> code, errors;
-            if (FAILED(D3DCompile(kLightShader, sizeof(kLightShader) - 1, "viewmodel_light", nullptr, nullptr, "main", "cs_5_0", 0, 0, &code, &errors)) ||
-                FAILED(g.device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &g.light_cs))) return "its shader could not be made";
-        }
-        g.light_w = sd.Width; g.light_h = sd.Height; g.light_format = vd.Format;
-        g.light_failed = false;
-    }
-    if (!g.draws && !g.lights) gpu_begin(ctx);
-    const bool timed = gpu_open(ctx);
-    if (!g.lights) {
-        g.light_target = scene;
-        ctx->CopyResource(g.light_scene.Get(), scene);
-        const float zero[4] = {};
-        ctx->ClearRenderTargetView(g.light_rtv.Get(), zero);
-    }
-    ID3D11RenderTargetView* ours = g.light_rtv.Get();
-    ctx->OMSetRenderTargets(1, &ours, dsv);
-    if (a.indexed) ctx->DrawIndexedInstanced(a.count, a.instances, a.first, a.vertex_offset, a.first_instance);
-    else ctx->DrawInstanced(a.count, a.instances, a.first, a.first_instance);
-    UINT nrtv = 1;
-    for (UINT i = 1; i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i) if (rtv[i]) nrtv = i + 1;
-    ctx->OMSetRenderTargets(nrtv, rtv, dsv);
-    gpu_close(ctx, timed);
-    ++g.lights;
-    return nullptr;
-}
-
-// The resolved coverage and the light, as one. The coverage alone where that cannot be made.
-ID3D11Texture2D* with_light(ID3D11DeviceContext* ctx) {
-    if (!g.lights || !g.light_cs) return g.cover.Get();
-    D3D11_TEXTURE2D_DESC d{};
-    if (g.lit) g.lit->GetDesc(&d);
-    if (!g.lit || d.Width != g.w || d.Height != g.h) {
-        g.cover->GetDesc(&d);
-        d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-        g.lit.Reset();
-        if (FAILED(g.device->CreateTexture2D(&d, nullptr, &g.lit))) return g.cover.Get();
-    }
-    ComPtr<ID3D11ShaderResourceView> views[3];
-    ComPtr<ID3D11UnorderedAccessView> into;
-    if (FAILED(g.device->CreateShaderResourceView(g.cover.Get(), nullptr, &views[0])) || FAILED(g.device->CreateShaderResourceView(g.light.Get(), nullptr, &views[1])) ||
-        FAILED(g.device->CreateShaderResourceView(g.light_scene.Get(), nullptr, &views[2])) || FAILED(g.device->CreateUnorderedAccessView(g.lit.Get(), nullptr, &into)))
-        return g.cover.Get();
-    ComPtr<ID3D11ComputeShader> old_cs;
-    ID3D11ClassInstance* inst[256] = {};
-    UINT ninst = 256;
-    ctx->CSGetShader(&old_cs, inst, &ninst);
-    ID3D11ShaderResourceView* old_srv[3] = {};
-    ID3D11UnorderedAccessView* old_uav = nullptr;
-    ctx->CSGetShaderResources(0, 3, old_srv);
-    ctx->CSGetUnorderedAccessViews(0, 1, &old_uav);
-    ID3D11ShaderResourceView *srv[3] = {views[0].Get(), views[1].Get(), views[2].Get()}, *none[3] = {};
-    ID3D11UnorderedAccessView* uav = into.Get();
-    ctx->CSSetShader(g.light_cs.Get(), nullptr, 0);
-    ctx->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-    ctx->CSSetShaderResources(0, 3, srv);
-    ctx->Dispatch((g.w + 7) / 8, (g.h + 7) / 8, 1);
-    ctx->CSSetShaderResources(0, 3, none);
-    ctx->CSSetUnorderedAccessViews(0, 1, &old_uav, nullptr);
-    ctx->CSSetShaderResources(0, 3, old_srv);
-    ctx->CSSetShader(old_cs.Get(), inst, ninst);
-    for (auto* v : old_srv) if (v) v->Release();
-    if (old_uav) old_uav->Release();
-    for (UINT i = 0; i < ninst; ++i) if (inst[i]) inst[i]->Release();
-    return g.lit.Get();
-}
-
 // The game's draw about to happen, drawn first into the coverage target; the game's state put back.
 void draw_again(ID3D11DeviceContext* ctx, const Draw& a) {
     const UINT uav_slots = g.device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_1 ? D3D11_1_UAV_SLOT_COUNT : D3D11_PS_CS_UAV_REGISTER_COUNT;
@@ -378,24 +225,17 @@ void draw_again(ID3D11DeviceContext* ctx, const Draw& a) {
     // (only the draws at the picture's own size: SSS's full-resolution redraw of the hands after DLSS, which the picture's hands
     // are made from - not those at the rendered resolution, before the upscaler)
     UINT tw = 0, th = 0;
-    ComPtr<ID3D11Texture2D> tex;
     if (rtv[0]) {
         ComPtr<ID3D11Resource> res;
         rtv[0]->GetResource(&res);
+        ComPtr<ID3D11Texture2D> tex;
         if (res && SUCCEEDED(res.As(&tex))) {
             D3D11_TEXTURE2D_DESC td{};
             tex->GetDesc(&td);
             tw = td.Width; th = td.Height;
         }
     }
-    if (!tw || tw != g.want_w || th != g.want_h) {
-        ++g.skipped;
-        bool writes = false;
-        for (auto* u : uav) writes |= u != nullptr;
-        if (tw && !writes && tw <= g.want_w && th <= g.want_h && a.blended && g.last == kRNone)
-            if (const char* no = draw_light(ctx, a, rtv, dsv, tex.Get())) { ++g.refused; g.refused_why = no; }
-        return;
-    }
+    if (!tw || tw != g.want_w || th != g.want_h) { ++g.skipped; return; }
     if (g.spoiled) return;
     if (g.draws >= kMaxDraws) { g.frame = kRTooMany; g.spoiled = true; return; }
     {
@@ -427,7 +267,7 @@ void draw_again(ID3D11DeviceContext* ctx, const Draw& a) {
     UINT ref = 0;
     ctx->OMGetDepthStencilState(&dss, &ref);
 
-    if (!g.draws && !g.lights) gpu_begin(ctx);
+    if (!g.draws) gpu_begin(ctx);
     const bool timed = gpu_open(ctx);
     if (!g.drawn) {
         const float zero[4] = {};
@@ -469,18 +309,16 @@ std::uint64_t present(std::uint64_t ctx, std::uint32_t width, std::uint32_t heig
     if (context && g.device) context->GetDevice(&device);
     const bool same = device && device.Get() == g.device.Get() && context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE;
     const bool give = !why_not && g.drawn && !g.spoiled && g.cover && same && width == g.w && height == g.h;
-    ID3D11Texture2D* given = nullptr;
     if (give) {
         const bool timed = gpu_open(context);
         context->ResolveSubresource(g.cover.Get(), 0, g.msaa.Get(), 0, DXGI_FORMAT_R8_UNORM);
-        given = with_light(context);
         gpu_close(context, timed);
     }
     g.last_pairs = 0;
     if (g.gpu_at >= 0) {
         GpuSet& timing = g.gpu[g.gpu_at];
-        timing.complete &= give && timing.stamps == 2 * int(g.draws + g.lights + 1);
-        if (timing.complete) g.last_pairs = g.draws + g.lights + 1;
+        timing.complete &= give && timing.stamps == 2 * int(g.draws + 1);
+        if (timing.complete) g.last_pairs = g.draws + 1;
     }
     if (same) {
         gpu_end(context);
@@ -493,18 +331,15 @@ std::uint64_t present(std::uint64_t ctx, std::uint32_t width, std::uint32_t heig
     g.why_not = why_not ? why_not : "";
     g.last = give ? kRNone : why_not ? kRNotWanted : !g.want_w ? kRNoSize : g.spoiled ? g.frame : g.drawn ? kRTextures : g.frame;
     g.last_draws = g.draws;
-    g.last_lights = g.lights;
-    g.last_refused = g.refused;
     g.last_skipped = g.skipped;
     if (give) ++g.handed;
     g.want_w = width;
     g.want_h = height;
     g.drawn = g.spoiled = false;
-    g.draws = g.skipped = g.lights = g.refused = 0;
-    g.light_target = nullptr;
+    g.draws = g.skipped = 0;
     g.frame = kRNoDraw;
     if (g.failed != kRNone) ++g.failed_frames;
-    return reinterpret_cast<std::uint64_t>(given);
+    return give ? reinterpret_cast<std::uint64_t>(g.cover.Get()) : 0;
 }
 
 void reset() {
@@ -519,9 +354,6 @@ Stats stats() {
     s.in_use = g.last == kRNone;
     s.reason = reason_text(g.last);
     s.draws = g.last_draws;
-    s.lights = g.last_lights;
-    s.lights_refused = g.last_refused;
-    s.light_refused = g.last_refused ? g.refused_why : "";
     s.timing_pairs = g.last_pairs;
     s.skipped = g.last_skipped;
     s.width = g.w; s.height = g.h; s.samples = g.samples;

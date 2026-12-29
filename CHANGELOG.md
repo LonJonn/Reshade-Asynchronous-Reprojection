@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0.4
+
+* **Lasers and muzzle flashes get no treatment of their own any more** (3.0.2, 3.0.3): it did not hold GAMMA's laser in play. They count as scenery.
+* **No old pictures as warping starts**, and none when moving people and vehicles are first looked for: what the GPU needs is prepared before.
+* **Anomaly (X-Ray): the HUD separation is no longer lost** in cases it should have been kept, and a paused game comes back at once.
+* **Trial, off by default: *Remember scenery at screen edges*.** On a quick turn back, missing edges are filled from two game frames ago. Moving things can leave a ghost.
+* **Trial, off by default: hands and weapon without an adapter**, by the distance they are held at. `HandsByMotion=2` under `[LARR]`.
+
 ## 3.0.3
 
 * **GAMMA's laser holds still with the weapon.** 3.0.2 only did that where the game draws its picture in floating point; GAMMA's is 8-bit.

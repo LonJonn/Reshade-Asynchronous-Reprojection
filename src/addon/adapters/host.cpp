@@ -370,9 +370,7 @@ void draw_event(command_list* cmd, const viewmodel_cover::Draw& draw) {
     // the only context kind the replay knows; the replay takes only those at the back buffer's size)
     if (dispatch(e, &c) && !e.deferred && cmd->get_device()->get_api() == device_api::d3d11 && g_vm_wanted && g_vm_wanted()) {
         game_cost::Scope cost(game_cost::kWeaponReplay);  // (E028)
-        viewmodel_cover::Draw again = draw;
-        again.blended = e.blend != Blend::kNone;
-        viewmodel_cover::before_draw(e.context, again);
+        viewmodel_cover::before_draw(e.context, draw);
     }
 }
 bool on_draw(command_list* cmd, uint32_t vertices, uint32_t instances, uint32_t first_vertex, uint32_t first_instance) {
@@ -410,11 +408,10 @@ void viewmodel_present(command_queue* queue, swapchain* chain) {
     }
     const std::uint64_t texture = viewmodel_cover::present(immediate->get_native(), bb.texture.width, bb.texture.height, why_not);
     if (texture && g_vm_sink) g_vm_sink(texture, immediate->get_native(), lo, hi);
-    {   // (first-person draws there were, at whatever size, and no outline made of them; light on the weapon left out of it)
-        static Dropout outline{"the weapon's exact outline"}, light{"light on the weapon (a laser, a muzzle flash)"};
+    {   // (first-person draws there were, at whatever size, and no outline made of them)
+        static Dropout outline{"the weapon's exact outline"};
         const viewmodel_cover::Stats st = viewmodel_cover::stats();
         say_dropout(outline, why_not || (!st.draws && !st.skipped) ? Dropout::kNotAsked : texture ? Dropout::kThere : Dropout::kMissing, st.reason);
-        say_dropout(light, why_not || (!st.lights && !st.lights_refused) ? Dropout::kNotAsked : st.lights_refused ? Dropout::kMissing : Dropout::kThere, st.light_refused);
     }
     // (the log: when it starts or stops being handed over, and every 10 s while wanted - draws, size, GPU time)
     static bool was_in_use = false;
@@ -425,8 +422,8 @@ void viewmodel_present(command_queue* queue, swapchain* chain) {
         const viewmodel_cover::Stats st = viewmodel_cover::stats();
         char text[300];
         if (in_use)
-            std::snprintf(text, sizeof(text), "LARR: viewmodel mask - coverage handed over: %u draw(s) again at %ux%u, %ux samples, GPU %.3f ms (p95 %.3f); light: %u drawn, %u left out%s%s",
-                          st.draws, st.width, st.height, st.samples, st.gpu_ms_med, st.gpu_ms_p95, st.lights, st.lights_refused, st.lights_refused ? " - " : "", st.light_refused);
+            std::snprintf(text, sizeof(text), "LARR: viewmodel mask - coverage handed over: %u draw(s) again at %ux%u, %ux samples, GPU %.3f ms (p95 %.3f)",
+                          st.draws, st.width, st.height, st.samples, st.gpu_ms_med, st.gpu_ms_p95);
         else
             std::snprintf(text, sizeof(text), "LARR: viewmodel mask - no coverage: %s (%u first-person draw(s) at another size)", st.reason, st.skipped);
         diag_log(reshade::log::level::info, text);

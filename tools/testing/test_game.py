@@ -10,7 +10,7 @@ use: for the refresh timing, which a virtual display does not have. Ask whoever 
 Alone it runs the plain case on Direct3D 12 and 11, 15 s each: enough after a change. The other cases only where the change is in what they
 test, and all of them before main: generic 45 s (ReShade takes about 25 to find the depth), window 52, cycles 68, switches 80.
 
-modded (E119, 30 s, Direct3D 11 only) is a game drawn as GAMMA is, under the X-Ray adapter: a laser on the weapon, a mark on a wall, an item
+modded (E119, 30 s, Direct3D 11 only) is a game drawn as GAMMA is, under the X-Ray adapter: a laser on the weapon (told, not judged), a mark on a wall, an item
 held before the eyes, ReShade's effects before the HUD. After any change to the adapter, the HUD, the weapon or the marks.
 
 --build is the build judged, from any checkout; the game itself (build/test_game) comes from this one. --load repeats an earlier run's GPU
@@ -334,7 +334,7 @@ def judge(folder, case, seconds, res):
             marks = [p for p in pics if p["mark_still"] + p["mark"] > 0.05]
             check("mark on the wall turns with it", len(marks) > 5 and mean("mark", marks) < 0.5 * mean("mark_still", marks), f"off by {mean('mark', marks):.4f} where held still it is off by {mean('mark_still', marks):.4f} ({len(marks)} pictures)" if marks else "never seen in motion")
             laser = [p for p in pics if p["beam_seen"] > 50 and p["room_still"] > 0.02]
-            check("laser stands with the weapon", len(laser) > 5 and mean("beam", laser) < 0.02, f"off by {mean('beam', laser):.4f} where without it the picture is off by {mean('beam_lost', laser):.4f} ({len(laser)} pictures)" if laser else "never seen in motion")
+            # (the laser is told, not judged: LARR gives it no treatment of its own since 3.0.4, Leon's decision of 29 December 2026)
             check("inventory is not seen through", mean("panel", pics) < 0.005, f"off by {mean('panel', pics):.4f}")
             res.update(panel_off=round(mean("panel", pics), 4), mark_off=round(mean("mark", marks), 4) if marks else None, laser_off=round(mean("beam", laser), 4) if laser else None)
             overlay = (folder / "ReShade.log").read_text(errors="replace") if (folder / "ReShade.log").exists() else ""

@@ -652,8 +652,8 @@ void Panel::adapter_details() {
         else if (!c.in_use)
             ImGui::TextDisabled("Weapon outline not in use: %s", c.reason);
         else
-            ImGui::TextDisabled("Weapon outline, game: %u draw%s and %u of light again at %ux%u, %ux samples, GPU %.3f ms, p95 %.3f", c.draws,
-                                c.draws == 1 ? "" : "s", c.lights, c.width, c.height, c.samples, c.gpu_ms_med, c.gpu_ms_p95);
+            ImGui::TextDisabled("Weapon outline, game: %u draw%s again at %ux%u, %ux samples, GPU %.3f ms, p95 %.3f", c.draws,
+                                c.draws == 1 ? "" : "s", c.width, c.height, c.samples, c.gpu_ms_med, c.gpu_ms_p95);
         if (p.viewmodel_state == 1)
             ImGui::TextDisabled("Weapon outline, presenter: the last 10 s, %u warps of %u refreshes", p.viewmodel_warped, p.viewmodel_refreshes);
         else if (alive && p.viewmodel_state == 2)

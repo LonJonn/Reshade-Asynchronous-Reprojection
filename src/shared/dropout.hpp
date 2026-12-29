@@ -1,6 +1,6 @@
 #pragma once
 // E119: a part of the warp that is asked for in play and is not there, said in the log each time: when, which, why and for how long. Nothing
-// falls back in silence, and Research/automation/readiness.py lists every one (GAMMA's sliding laser, its see-through inventory and its
+// falls back in silence, and Research/automation/readiness.py lists every one (GAMMA's see-through inventory and its
 // camera gone for 9 s were all in frames nothing had said a word about).
 //
 // One Dropout per part, stepped once a game frame. A lack shorter than kSaid is not worth a line. A part that has not worked yet is given
