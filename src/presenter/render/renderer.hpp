@@ -150,11 +150,13 @@ public:
     const std::string& marks_note() const { return marks_.note(); }
     // E077 (Settings::carry_objects): what moves by itself, found once a game frame after fill_behind_hands, and moved on by `t` game frames in
     // `in`'s picture and depth at each refresh - see object_motion.hpp. false: `in` as it was.
+    bool prepare_objects();
     bool find_objects(const IngestedSource& src, const float clip_to_prev_clip[16], double mv_x, double mv_y, double interval_ratio, bool depth_inverted, bool cut);
     bool carry_objects(LatewarpInputs& in, double t);
     void forget_objects() { objects_.forget(); for (auto& t : objects_in_) t.Reset(); }
     void release_objects();
     const ObjectMotion& objects() const { return objects_; }
+    const std::string& objects_note() const { return objects_.note(); }
     // Blits the warped output (or the unwarped private backbuffer) to the swapchain and presents.
     // marker: 0 none, 1 green (warped), 2 red (original).
     // newest: the swapchain shows the newest finished frame at each refresh and drops one still waiting (paced:

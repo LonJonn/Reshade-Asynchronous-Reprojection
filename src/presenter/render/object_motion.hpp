@@ -59,6 +59,8 @@ public:
     using Compile = std::function<Microsoft::WRL::ComPtr<ID3DBlob>(const char* entry, std::string& error)>;
     using Retire = std::function<void(Microsoft::WRL::ComPtr<ID3D12Resource>&)>;
 
+    // Prepares only the pipelines and descriptor heap (no textures or GPU submissions).
+    bool prepare(ID3D12Device* device, const Compile& compile);
     // Records the search for what moves in this frame. false: not done (note() says why).
     bool find(ID3D12Device* device, ID3D12GraphicsCommandList* list, const Frame& f, const Compile& compile, const Retire& retire);
     // Records the things moved on by `t` game frames. false: nothing to move, the frame's own textures are to be used.
@@ -98,7 +100,7 @@ private:
     unsigned now_ = 0, table_ = 0, stay_ = 0;
     std::uint32_t moving_ = 0;
     bool have_ = false, found_ = false, copied_ = false, dirty_ = false, failed_ = false;
-    std::string note_;
+    std::string note_, pipeline_note_;
 };
 
 }  // namespace fw

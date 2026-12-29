@@ -590,8 +590,10 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             objects_interval = n > 1 ? frame_times[n - 1].second - frame_times[n - 2].second : 0;
             const bool follows = m.frame_id == objects_frame + 1 && last > 0.001 && objects_interval > 0.001;
             if (renderer.find_objects(s, cam.clip_to_prev_clip, mv_scale.scale(0, s.depth_rect.w), mv_scale.scale(1, s.depth_rect.h),
-                                      follows ? objects_interval / last : 1.0, cam.depth_inverted != 0, cam.reset != 0 || !follows)) objects_frame = m.frame_id;
-            else sh.presenter.objects_state = kObjectsNoOutline;
+                                      follows ? objects_interval / last : 1.0, cam.depth_inverted != 0, cam.reset != 0 || !follows)) {
+                objects_frame = m.frame_id;
+                if (!objects_said) { objects_said = true; logf("people and vehicles moved between frames: in use, looked for from frame %llu on", static_cast<unsigned long long>(m.frame_id)); }
+            } else sh.presenter.objects_state = kObjectsNoOutline;
         } else if (settings.carry_objects && memory_guard.level == 0) renderer.forget_objects();
         else renderer.release_objects();
         say_dropouts(settings, m.hudless_exact, direct_used, direct.present, direct_reason, marks);

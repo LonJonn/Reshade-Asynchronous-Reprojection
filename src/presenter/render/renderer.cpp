@@ -277,6 +277,7 @@ ComPtr<ID3DBlob> compile(const char* entry, const char* target, std::string& err
 
 ComPtr<ID3DBlob> compile_fill(const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, FillBehind::shaders()); }
 ComPtr<ID3DBlob> compile_marks(const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, WorldMarks::shaders()); }
+ComPtr<ID3DBlob> compile_objects(const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, ObjectMotion::shaders()); }
 
 D3D12_RESOURCE_BARRIER transition_barrier(ID3D12Resource* r, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
     D3D12_RESOURCE_BARRIER b{};
@@ -2779,6 +2780,9 @@ void Renderer::release_marks() {
     if (marks_.allocated()) marks_.release([this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
 }
 
+bool Renderer::prepare_objects() {
+    return objects_.prepare(device_.Get(), compile_objects);
+}
 bool Renderer::find_objects(const IngestedSource& src, const float clip_to_prev_clip[16], double mv_x, double mv_y, double interval_ratio, bool depth_inverted, bool cut) {
     if (!src.valid || !src.has_viewmodel || !src.has_hudless || !src.has_ui || !src.has_depth || !src.has_motion || !viewmodel_cover_mask(src)) { forget_objects(); return false; }
     for (const PrivateId id : {kPHudless, kPBackbuffer, kPDepth, kPMotion, kPVmCover}) transition(private_[id], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -2794,8 +2798,7 @@ bool Renderer::find_objects(const IngestedSource& src, const float clip_to_prev_
     f.mv_scale[0] = float(mv_x); f.mv_scale[1] = float(mv_y); f.interval_ratio = float(interval_ratio);
     f.depth_inverted = depth_inverted;
     f.cut = cut;
-    const bool ok = objects_.find(device_.Get(), list_.Get(), f, [](const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, ObjectMotion::shaders()); },
-                                  [this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
+    const bool ok = objects_.find(device_.Get(), list_.Get(), f, compile_objects, [this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
     ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
     list_->SetDescriptorHeaps(1, heaps);  // (it has its own)
     if (!ok) { forget_objects(); return false; }
