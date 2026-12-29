@@ -139,6 +139,7 @@ public:
                            double edge_time = 0, const float* projection = nullptr);
     bool edges_allocated() const { return fill_.edges_allocated(); }
     void draw_edges(const float* target_to_current);
+    std::uint64_t edges_drawn = 0;  // (refreshes it drew on, since the last log line)
     double fill_megabytes(const IngestedSource& src) const;  // (what its textures take, at this frame's sizes)
     bool fill_allocated() const { return fill_.allocated(); }
     // The last frame's in the inputs' place, the no-warp mask left only where nothing is known (the hands are in the UI layer). false: none, `in` as it was.

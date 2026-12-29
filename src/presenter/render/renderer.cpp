@@ -2796,6 +2796,7 @@ bool Renderer::use_filled(const IngestedSource& src, LatewarpInputs& in) const {
 }
 void Renderer::draw_edges(const float* target_to_current) {
     if (filled_ && fill_.draw_edges(device_.Get(), list_.Get(), private_[kPOutput].texture.Get(), target_to_current)) {
+        ++edges_drawn;
         ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
         list_->SetDescriptorHeaps(1, heaps);
     }
