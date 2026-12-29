@@ -23,6 +23,9 @@
 //   stall=<ms>: the game does nothing at all for that long, its window's messages included; loading=1: it presents, but hands nothing over (0: again).
 //   leave=1: the process exits in the middle of its play, nothing let go, as many games do.
 //   x, y: the corner of the display to run on; with them never the primary one.
+//   mouse=raw (E140): the script comes to the game as raw input does, a WM_INPUT message each report, read with GetRawInputData as each frame starts -
+//   what LARR's mouse lead changes ([LARR] MouseLead=1, or at=<s>:MouseLead=1). Windows' part is played by the game itself, under that function,
+//   in its own process. game.csv then tells the hand from what the game was given. fire=1: with mouse buttons pressed now and then.
 //   lists: how many submissions the load is made in (12). In one alone the GPU lets the presenter in once a frame, not once a refresh.
 #include <windows.h>
 #include <timeapi.h>
@@ -42,6 +45,8 @@
 #include <thread>
 #include <vector>
 #include <reshade.hpp>
+#include "addon/support/inline_hook.hpp"
+#include "shared/mouse_lead.hpp"
 #include "shared/protocol.hpp"
 #include "shared/test_bench.hpp"
 using Microsoft::WRL::ComPtr;
@@ -244,6 +249,47 @@ void script(double t, double& yaw, double& pitch) {
     pitch = 10 * std::sin(2 * kPi * 0.29 * u) * kPi / 180;
 }
 
+// mouse=raw: the reports of the script, where Windows would keep them
+bool g_raw = false, g_fire = false, g_fired = false;
+HWND g_raw_window = nullptr;
+struct Report { LONG x, y; USHORT buttons; };
+Report g_reports[65536];
+std::atomic<std::uint32_t> g_reported{0};
+constexpr std::uint32_t kReportMark = 0x7E570000;
+fw::InlineHook g_under;
+UINT WINAPI windows_raw_data(HRAWINPUT h, UINT command, LPVOID data, PUINT size, UINT header) {
+    const auto id = reinterpret_cast<std::uint64_t>(h);
+    if ((id >> 16) != (kReportMark >> 16)) return reinterpret_cast<decltype(&GetRawInputData)>(g_under.original())(h, command, data, size, header);
+    if (!data) { *size = sizeof(RAWINPUT); return 0; }
+    const Report& from = g_reports[id & 0xFFFF];
+    RAWINPUT r{};
+    r.header.dwType = RIM_TYPEMOUSE; r.header.dwSize = sizeof(r);
+    r.data.mouse.lLastX = from.x; r.data.mouse.lLastY = from.y; r.data.mouse.usButtonFlags = from.buttons;
+    const UINT n = command == RID_HEADER ? sizeof(RAWINPUTHEADER) : sizeof(RAWINPUT);
+    std::memcpy(data, &r, n);
+    return n;
+}
+void report(LONG x, LONG y, USHORT buttons) {
+    const std::uint32_t n = g_reported++ & 0xFFFF;
+    g_reports[n] = {x, y, buttons};
+    PostMessageW(g_raw_window, WM_INPUT, RIM_INPUT, LPARAM(kReportMark | n));
+}
+// What the game was given, what of it was the hand's, and whether a button is down (seen by the frame that reads it).
+struct Read { std::int64_t given[2] = {}, hand[2] = {}; bool button = false; } g_read;
+void read_raw(LPARAM handle) {
+    RAWINPUT r{};
+    UINT size = sizeof(r);
+    if (GetRawInputData(reinterpret_cast<HRAWINPUT>(handle), RID_INPUT, &r, &size, sizeof(RAWINPUTHEADER)) == UINT(-1) || r.header.dwType != RIM_TYPEMOUSE) return;
+    g_read.given[0] += r.data.mouse.lLastX; g_read.given[1] += r.data.mouse.lLastY;
+    if ((std::uint64_t(handle) >> 16) == (kReportMark >> 16)) { const Report& from = g_reports[handle & 0xFFFF]; g_read.hand[0] += from.x; g_read.hand[1] += from.y; }
+    if (r.data.mouse.usButtonFlags & RI_MOUSE_LEFT_BUTTON_DOWN) g_read.button = true;
+    if (r.data.mouse.usButtonFlags & RI_MOUSE_LEFT_BUTTON_UP) g_read.button = false;
+}
+void pump() {
+    MSG m;
+    while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { if (g_raw && m.message == WM_INPUT) read_raw(m.lParam); DispatchMessageW(&m); }
+}
+
 void mouse_thread() {
     FILE* out = csv("script.csv", "qpc,yaw,pitch");
     std::int64_t x = 0, y = 0;
@@ -263,7 +309,21 @@ void mouse_thread() {
         script(since(q), yaw, pitch);
         const std::int64_t nx = std::llround(yaw / kGain), ny = std::llround(pitch / kGain);
         std::fprintf(out, "%lld,%.7f,%.7f\n", q, double(nx) * kGain, double(ny) * kGain);
-        if (nx == x && ny == y) continue;
+        if (g_fire) {  // (every other time in a report that moves too, else in one of its own)
+            static std::int64_t next = q + 9 * g_freq;
+            static unsigned presses = 0, dice = 12345;
+            if (q >= next) {
+                dice = dice * 1103515245u + 12345u;
+                const bool down = !(presses++ & 1), alone = presses & 2;
+                const USHORT flag = down ? RI_MOUSE_LEFT_BUTTON_DOWN : RI_MOUSE_LEFT_BUTTON_UP;
+                next = q + g_freq * (down ? 40 + (dice >> 16) % 160 : 500 + (dice >> 16) % 1200) / 1000;
+                if (alone) report(0, 0, flag);
+                else { report(LONG(nx - x), LONG(ny - y), flag); g_fired = true; }
+            }
+        }
+        if (nx == x && ny == y) { g_fired = false; continue; }
+        if (g_raw && !g_fired) report(LONG(nx - x), LONG(ny - y), 0);
+        g_fired = false;
         if (auto* h = g_bench; h && h->magic == bench::kMagic && h->version == bench::kVersion) {
             h->input_owner = 1;
             const std::int64_t n = h->mouse_written;
@@ -871,6 +931,12 @@ bool happen(const std::string& what, G& g, HWND window) {
     if (key == "minimize") ShowWindow(window, SW_SHOWMINNOACTIVE);
     else if (key == "restore") ShowWindow(window, SW_SHOWNOACTIVATE);
     else if (key == "loading") g_loading = value == "1";
+    else if (key == "MouseLead") {
+        const HANDLE map = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, fw::mouselead::map_name(GetCurrentProcessId()).c_str());
+        auto* lead = map ? static_cast<fw::mouselead::Channel*>(MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(fw::mouselead::Channel))) : nullptr;
+        if (lead) { InterlockedExchange(&lead->wanted, value == "1"); UnmapViewOfFile(lead); }
+        if (map) CloseHandle(map);
+    }
     else if (key == "stall") {
         const std::int64_t from = now();
         for (; since(now()) - since(from) < std::atoi(value.c_str()) / 1000.0; Sleep(5)) if (g_case == "second") g.second->Present(0, 0);
@@ -948,7 +1014,7 @@ bool play(Run& run, HWND window, UINT width, UINT height, double until) {
     const auto set_tag = sl ? reinterpret_cast<SetTag>(GetProcAddress(sl, "slSetTagForFrame")) : nullptr;
     if (g_case != "generic" && (!set_constants || !set_tag)) { std::printf("SKIP: sl.interposer.dll is missing\n"); return false; }
     if (!GetModuleHandleW(L"LARR.addon64")) { std::printf("the add-on is not loaded\n"); return false; }
-    struct Kept { std::uint32_t frame = 0; std::int64_t read = 0, presented = 0; double yaw = 0, pitch = 0; int slot = -1; UINT look = 0; bench::Refresh e{}; } kept[kFrames];
+    struct Kept { std::uint32_t frame = 0; std::int64_t read = 0, presented = 0; double yaw = 0, pitch = 0; int slot = -1; UINT look = 0; bench::Refresh e{}; Read raw; } kept[kFrames];
     Cam before = camera(0, 0, 0, g.w, g.h);
     const bool find = run.load == 0;
     if (find) run.load = 20;
@@ -956,14 +1022,14 @@ bool play(Run& run, HWND window, UINT width, UINT height, double until) {
     bench::Refresh looking{};
     const double began = since(now());
     for (std::uint64_t n = 0;; ++n) {
-        MSG m;
-        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+        pump();
         const int f = int(n % kFrames);
         g.wait(g.frame_value[f]);
         Kept& k = kept[f];
         if (k.frame) {
             const double ms = g.gpu_ms(f);
-            std::fprintf(g_game, "%u,%lld,%.7f,%.7f,%lld,%.3f\n", k.frame, k.read, k.yaw, k.pitch, k.presented, ms);
+            std::fprintf(g_game, "%u,%lld,%.7f,%.7f,%lld,%.3f,%lld,%lld,%lld,%lld,%d\n", k.frame, k.read, k.yaw, k.pitch, k.presented, ms,
+                         k.raw.hand[0], k.raw.hand[1], k.raw.given[0] - k.raw.hand[0], k.raw.given[1] - k.raw.hand[1], int(k.raw.button));
             if (find && since(now()) < began + 3 && n > 5 && n % 4 == 0 && ms > 0.01) run.load = UINT(std::fmin(std::fmax(run.load * std::fmin(1.5, std::fmax(0.7, 14.0 / ms)), 5), 20000));
             const float* p = k.slot >= 0 ? g.pixels(f) : nullptr;
             if (k.slot >= 0 && k.look) {
@@ -996,9 +1062,11 @@ bool play(Run& run, HWND window, UINT width, UINT height, double until) {
         const UINT look = !run.look ? 0 : look_slot >= 0 ? 2 : 1;
         if (look_slot >= 0) { pick = looking; picture = true; look_slot = -1; }
 
+        if (g_raw) pump();  // (as late as it can)
         k.read = now();
         const std::int64_t counts = g_counts;
         k.yaw = double(counts >> 32) * kGain; k.pitch = double(std::int32_t(counts & 0xFFFFFFFF)) * kGain;
+        if (g_raw) { k.raw = g_read; k.yaw = double(g_read.given[0]) * kGain; k.pitch = double(g_read.given[1]) * kGain; }
         k.frame = run.frame++;
         const Cam cam = run.made[k.frame % 256] = camera(k.yaw, k.pitch, since(k.read), g.w, g.h);
         Mat view, back, proj, unproj, view0, back0, proj0, unproj0, a, b, vp, to_prev;
@@ -1069,6 +1137,8 @@ int main(int argc, char** argv) {
         else if (a.rfind("wide=", 0) == 0) g_wide = 1 + 2 * std::clamp(std::atof(a.c_str() + 5), 0.0, 10.0) / 100;
         else if (a == "leave=1") run.leave = true;
         else if (a == "late=1") g_effects_late = true;
+        else if (a == "mouse=raw") g_raw = true;
+        else if (a == "fire=1") g_fire = true;
         else if (a.rfind("x=", 0) == 0) g_at.x = std::atoi(a.c_str() + 2), elsewhere = true;
         else if (a.rfind("y=", 0) == 0) g_at.y = std::atoi(a.c_str() + 2), elsewhere = true;
         else if (a.rfind("api=", 0) == 0) d3d11 = a == "api=d3d11";
@@ -1077,7 +1147,7 @@ int main(int argc, char** argv) {
     }
     LARGE_INTEGER q; QueryPerformanceFrequency(&q); g_freq = q.QuadPart; g_start = now();
     std::printf("qpc %lld from %lld\n", g_freq, g_start);
-    g_game = csv("game.csv", "frame,qpc_read,yaw,pitch,qpc_present,gpu_ms");
+    g_game = csv("game.csv", "frame,qpc_read,yaw,pitch,qpc_present,gpu_ms,hand_x,hand_y,lent_x,lent_y,button");
     g_refresh = csv("refresh.csv", "serial,flags,present_call,target_vblank,camera_qpc,source_frame,source_present,fx,fy,fz,sx,sy,sz,px,py,pz,present_count,present_refresh,sync_refresh,sync_qpc,model_latency_ms,ahead_ms,hz_x1000");
     g_picture = csv("picture.csv", "serial,flags,source_frame,room,room_still,weapon,weapon_b,hud,hud_b,bars,bars_b,mark,mark_still,beam,beam_lost,panel,panel_b,beam_seen");
     WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"FwTestGame";
@@ -1095,6 +1165,11 @@ int main(int argc, char** argv) {
         if (!reshade::register_addon(GetModuleHandleW(nullptr))) { std::printf("ReShade does not take the game as an add-on\n"); return 2; }
         reshade::register_event<reshade::addon_event::init_effect_runtime>(effects_there);
         reshade::register_event<reshade::addon_event::destroy_effect_runtime>(effects_gone);
+    }
+    if (g_raw) {  // (registered as a game does, so that LARR finds the thread it reads on; never in front, it gets none of Windows' own)
+        g_raw_window = window;
+        RAWINPUTDEVICE d{1, 2, 0, window};
+        if (!RegisterRawInputDevices(&d, 1, sizeof(d)) || !g_under.install(reinterpret_cast<void*>(&GetRawInputData), reinterpret_cast<void*>(&windows_raw_data))) { std::printf("no raw input: %s\n", g_under.error().c_str()); return 2; }
     }
     std::thread mouse(mouse_thread);
     bool ok = true;

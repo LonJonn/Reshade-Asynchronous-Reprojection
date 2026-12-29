@@ -29,6 +29,8 @@ const char* g_result = "not installed";
 std::atomic<DWORD> g_writer{0};       // the hooked thread: the only one whose reports are written
 std::atomic<int> g_in_hook{0};        // hook calls writing now (a re-hook waits for them: one writer at a time)
 std::atomic<bool> g_accept_sink{false};
+std::atomic<bool (*)(const MSG&)> g_listener{nullptr};
+thread_local bool tl_reading = false;
 
 // E030: whether the engine holds the mouse (toolkit/mouse_capture.hpp), judged on the maintenance thread and published for the
 // presenter (shared/game_input.hpp). The state is made with the channel and, like it, never released while the process lives.
@@ -77,10 +79,14 @@ void observe(const MSG& m) {
 // (no C++ objects here: a fault in the observer is caught on the game's thread, the message still passes on)
 void observe_guarded(const MSG* m) {
     __try {
+        const auto listener = g_listener.load(std::memory_order_acquire);
+        if (listener && listener(*m)) return;
+        tl_reading = true;
         observe(*m);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         InterlockedIncrement64(&g_channel->errors);
     }
+    tl_reading = false;
 }
 
 LRESULT CALLBACK get_message_hook(int code, WPARAM wp, LPARAM lp) {
@@ -413,6 +419,9 @@ void remove() {
 const fgmouse::Channel* channel() { return g_channel; }
 
 const gameinput::State* capture_state() { return g_capture; }
+
+void set_listener(bool (*listener)(const MSG&)) { g_listener.store(listener, std::memory_order_release); }
+bool reading() { return tl_reading; }
 
 void set_accept_background_for_tests(bool accept) { g_accept_sink.store(accept, std::memory_order_relaxed); }
 

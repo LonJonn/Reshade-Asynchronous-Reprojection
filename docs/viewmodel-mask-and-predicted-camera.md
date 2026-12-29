@@ -58,7 +58,7 @@ another signal, `depth` for distance.
 
 ## Predictive view
 
-`CameraUpdate` is 2 for on, 0 for off; anything else in an old file is taken as off. What the game reads is never changed: the hook notes each
+`CameraUpdate` is 2 for on, 0 for off; anything else in an old file is taken as off. What the game reads is not changed by it (only the trial *Turn the view ahead through the mouse* does that, see below): the hook notes each
 mouse read and passes it on. Missing, stale or overflowed reads skip the frame.
 
 The view is turned by the unread counts plus a forecast: speed times the remaining horizon times strength. `PredictHorizon` is in milliseconds, 0 for
@@ -74,9 +74,27 @@ that, and warps from the image's rendered pose.
 
 To see that it works: tick it, close the menu, turn, and reopen the menu. *Adapter details* counts the frames with a forecast and with only the unread
 input. In recordings, join `sources.csv` and `outputs.csv` by `run_id` and source `frame` to `shown_frame`, and read `requested`, `active` and `reason`
-(`FeedReason` in [protocol.hpp](../src/shared/protocol.hpp)). Turns are radians. The `fed_*` and `overscan_*` columns are always 0.
+(`FeedReason` in [protocol.hpp](../src/shared/protocol.hpp)). Turns are radians. The `overscan_*` columns are always 0; the `fed_*` ones are 0 but for
+the mouse lead below: the counts lent when that image's mouse was read (sources.csv), and radians (outputs.csv).
 
 **Single-player only.** It hooks the game's input reads and changes the camera in memory for the render. An anti-cheat can take either for cheating.
+
+## The mouse lead (trial, off by default)
+
+`MouseLead=1` (E140): the same turn without an adapter, made by the game itself. At the game's own mouse reads
+([mouse_lead.cpp](../src/addon/camera/mouse_lead.cpp)) it is lent forecast movement, in whole counts. The books are one number an axis: what the game was
+given beyond the hand. Each read moves it to the newest forecast, so nothing adds up, and it returns to 0 when the mouse stops.
+
+- **Reads it can use:** raw input (message by message or buffered) and DirectInput 8. Not the pointer's position nor window messages, two ways at
+  once, or a device that tells positions: refused, with the reason in the panel. Nothing is sent to Windows or another program.
+- **Nothing is lent** while a mouse button is held and 250 ms after (the read that brings the button takes everything back before it), in menus, out
+  of the foreground, while the camera does not follow the mouse, before the turn per count is learned, beside an adapter's own view turn (that one
+  wins), without a live presenter, or with an anti-cheat in the process.
+- **How far:** as the shown camera runs ahead, `MouseLeadMs` (13) at most, and 5 degrees.
+- **Off:** no hook is put in until it is first switched on in a session; switched off again, reads pass as they are.
+- The presenter gets the lent counts of each read through a mapping of its own ([mouse_lead.hpp](../src/shared/mouse_lead.hpp)) and takes them out of
+  the aim, as with a view an adapter turned (camera mode `mouse`).
+- **Known limit:** a zoom or a shot by a key while turning finds something lent. A zoom then leaves an error in the aim for good.
 
 ## Tests
 

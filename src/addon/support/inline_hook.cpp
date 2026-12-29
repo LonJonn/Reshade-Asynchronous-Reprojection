@@ -35,6 +35,8 @@ struct Decoded {
 // One instruction from the small accepted set; length 0 when unsupported.
 Decoded decode(const std::uint8_t* p) {
     Decoded out;
+    // mov r64, gs:[disp32] (the thread's own block, as at the start of user32's GetRawInputBuffer): the address is no matter of where the code is.
+    if (p[0] == 0x65 && (p[1] == 0x48 || p[1] == 0x4C) && p[2] == 0x8B && (p[3] & 0xC7) == 0x04 && p[4] == 0x25) { out.length = 9; return out; }
     std::size_t prefix = 0;
     if (p[0] == 0x66) prefix = 1;  // operand-size prefix (e.g. mov [rsp+x], r16)
     const std::uint8_t* q = p + prefix;

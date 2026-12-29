@@ -43,6 +43,7 @@ D3D12 resources use shared handles. The D3D11 transport opens compatible D3D12 t
 | [mv_probe.cpp](../src/addon/feed/mv_probe.cpp), [motion_search.hpp](../src/presenter/detect/motion_search.hpp) | Find and validate game motion-vector targets on D3D11/D3D12. Vulkan targets are not searched; Vulkan upscaler-provided vectors are a separate path. |
 | [camera_search.cpp](../src/addon/camera/camera_search.cpp), [camera_search.hpp](../src/presenter/camera/camera_search.hpp) | Collect candidate matrices and check their predicted motion against observed motion on D3D11, D3D12 and Vulkan. |
 | [direct_camera.cpp](../src/addon/camera/direct_camera.cpp) | Capture the game engine's own camera when an adapter offers `kCapDirectCamera`, verified against motion before use. |
+| [mouse_lead.cpp](../src/addon/camera/mouse_lead.cpp) | Trial, off by default: lend the game forecast mouse movement at its own reads and take it back (E140). |
 | [ui_layer.cpp](../src/addon/hud/ui_layer.cpp), [hud_learn.cpp](../src/addon/hud/hud_learn.cpp) | Capture a HUD layer or a picture before HUD drawing (including the D3D11 direct-back-buffer pattern, `D3D11BackBufferHud`), and learn suitable drawing points when direct patterns do not suffice. |
 
 Game camera data and found camera matrices are checked against motion evidence. A valid found camera is followed directly; otherwise [camera_estimator.hpp](../src/presenter/camera/camera_estimator.hpp) estimates camera motion from usable vectors or picture-derived flow. Camera search can account for constants supplied a frame ahead.

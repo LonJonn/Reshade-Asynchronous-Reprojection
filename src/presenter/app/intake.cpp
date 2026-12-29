@@ -465,7 +465,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             mv_scale.locked[1] = sh.motion_scale_y / s.depth_rect.h;
         }
         const CameraBasis basis = to_basis(cam);
-        const CameraUpdate update = learned_times(told(m.update, settings.exact_frame_time != 0), m, cam, basis, settings);
+        const CameraUpdate update = learned_times(lent_image(told(m.update, settings.exact_frame_time != 0), m, cam, basis), m, cam, basis, settings);
         // Frames that come without a simulation time and with an estimated camera (the ReShade path, its motion estimated or found;
         // an upscaler's data alone): timed at the game's steady pace instead of when they were presented (see FrameClock).
         const double presented = seconds(m.qpc_sim_start ? m.qpc_sim_start : m.qpc_constants);
@@ -496,9 +496,10 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             for (float v : c.view_to_clip) wr(g_app.csv_sources, ",%.7g", v);
             for (float v : c.clip_to_prev_clip) wr(g_app.csv_sources, ",%.7g", v);
             const auto& u = update;
-            // (fed_x, fed_y: the retired legacy mouse input's columns, kept for the recordings' layout - always 0 since E020)
-            wr(g_app.csv_sources, ",0,0,%llu,%s,%s,%ld,%lld,%lld,%lld,%.0f,%.0f,%.0f,%.0f,%.8f,%.8f,%u,%.6f,%lld,%.0f,%.7g,%.7g\n",
-               static_cast<unsigned long long>(sh.session),
+            // (fed_x, fed_y: the counts the game was lent when it read the mouse for this image - E140; 0 without the mouse lead)
+            const bool lent = u.active == kCameraMouse;
+            wr(g_app.csv_sources, ",%.0f,%.0f,%llu,%s,%s,%ld,%lld,%lld,%lld,%.0f,%.0f,%.0f,%.0f,%.8f,%.8f,%u,%.6f,%lld,%.0f,%.7g,%.7g\n",
+               lent ? u.forecast[0] : 0.0f, lent ? u.forecast[1] : 0.0f, static_cast<unsigned long long>(sh.session),
                camera_mode_name(u.requested), camera_mode_name(u.active), u.reason, u.read_qpc, u.render_qpc, u.report_qpc,
                u.unread[0], u.unread[1], u.forecast[0], u.forecast[1], u.applied[0], u.applied[1], u.report_times, 0.0,
                times_learned ? 0 : u.aim_qpc, source_time * double(g_qpc_frequency),  // (aim_qpc and told_: only what the engine told)
@@ -842,6 +843,8 @@ bool LoopState::take_in(int newest, const Settings& settings) {
 CameraUpdate LoopState::learned_times(CameraUpdate update, const SlotMeta& m, const Camera& cam, const CameraBasis& basis, const Settings& settings) {
     if (settings.adapter_off & kAdapterTiming) engine_tells = false;  // (switched off in the panel: as a game without one)
     engine_tells = engine_tells || m.update.aim_qpc != 0;
+    engine_silent = m.update.aim_qpc ? 0 : engine_silent + 1;
+    if (engine_silent > 120 && lead && lead->wanted) engine_tells = false;  // (E140: its predictive view switched off for the mouse lead)
     const bool had = times_learned;
     times_learned = false;
     const bool marked = m.qpc_sim_start != 0;
