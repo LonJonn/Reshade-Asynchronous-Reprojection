@@ -3,6 +3,7 @@
 // swapchain on the overlay window, conversion of shared captures into typed private textures, and
 // the final blit. Latewarp evaluation is recorded between ingest() and present().
 #include "presenter/detect/black_bars.hpp"
+#include "shared/overscan.hpp"
 #include "presenter/detect/hud_learn_rules.hpp"
 #include "presenter/detect/near_layer.hpp"
 #include "presenter/render/fill_behind.hpp"
@@ -168,6 +169,15 @@ public:
     // the presenter itself presents once per refresh; a frame that misses its refresh is replaced by the next
     // one instead of holding every frame after it a refresh back). Otherwise each frame waits for a refresh.
     void finish_frame(bool warped, int marker, bool newest = false);
+    // E137 (Settings::overscan_pct, shared/overscan.hpp): the middle of the picture enlarged by the final pass, the HUD laid on it uncropped.
+    // set_overscan: how the frame just taken in is shown, after ingest and before fill_behind_hands - the warp is then given the picture without
+    // its HUD. any_difference: whatever the two pictures differ by is laid on too (a menu the game's layer may lack).
+    // set_overscan_intake: before ingest; on: it is in use, menu: not in play or the ReShade menu is open. set_overscan_percent: every refresh.
+    bool prepare_overscan();
+    const std::string& overscan_note() const { return overscan_note_; }
+    void set_overscan(OverscanRule::View view, bool any_difference) { overscan_view_ = view; overscan_any_ = any_difference; }
+    void set_overscan_intake(bool on, bool in_play, bool overlay) { overscan_ingest_ = !on ? 0u : (in_play ? 0u : 64u) | (overlay ? 16u : 0u); }
+    void set_overscan_percent(float percent) { overscan_zoom_ = overscan_zoom(percent); }
     // The frame counter drawn by the final pass (Settings::fps_counter: 0 off, 1-4 the corner) with the game's frames and the
     // refreshes a second (at most 999 each), scale times its size (1-4); dirty: what it shows changed since the last picture
     // presented - one is presented for it even when the picture is the same (main.cpp, as_is).
@@ -394,6 +404,7 @@ private:
     static const PrivateId kCapture[];
     bool create_pipelines(std::string& error);
     bool make_blit();
+    bool make_final(ID3D12RootSignature* root, ID3DBlob* ps, ComPtr<ID3D12PipelineState>& out);
     std::string shader_report_;
     // The format a private copy of a game colour image is kept in: the game's own 4-byte format when it
     // holds the values exactly (10-bit, 8-bit, R11G11B10 float), half-float RGBA otherwise or when the GPU
@@ -659,6 +670,15 @@ private:
     }
 
     Private private_[kPCount];
+    bool hud_apart() const { return overscan_view_ == OverscanRule::kSplit; }
+    PrivateId whole_picture() const { return hud_apart() ? kPHudless : kPBackbuffer; }  // (what the warp is given as the frame)
+    ComPtr<ID3D12RootSignature> root_overscan_;
+    ComPtr<ID3D12PipelineState> overscan_;
+    OverscanRule::View overscan_view_ = OverscanRule::kWhole;
+    std::string overscan_note_;
+    bool overscan_any_ = false, overscan_failed_ = false;
+    std::uint32_t overscan_ingest_ = 0;  // (cs_hudless_split's flags)
+    double overscan_zoom_ = 1;
     DWORD pid_ = 0;
     std::uint64_t session_ = 0;
     ComPtr<ID3D12Fence> fence_game_;

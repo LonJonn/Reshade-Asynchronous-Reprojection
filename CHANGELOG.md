@@ -11,7 +11,7 @@
 
 ### Changed
 
-* **A *Development* tab in the menu** holds every setting added since 3.0.0: the two trials below and *Marks on things turn with the scenery*
+* **A *Development* tab in the menu** holds every setting added since 3.0.0: the three trials below and *Marks on things turn with the scenery*
   (3.0.2, on by default). They get their final places before the next release.
 * **No stall as warping starts.** What the GPU needs for marks, the scenery behind the weapon and moving people and vehicles is prepared before the
   first picture. In the test game the oldest picture shown went from about 250 ms to 50 ms.
@@ -27,6 +27,10 @@
   Moving things can leave a ghost.
 * **Hands and weapon without an adapter** (*Development* tab, `HandsByMotion=2`), found by the distance they are held at. One or two odd frames no
   longer make it let go of the weapon.
+* **Overscan** (*Development* tab, `OverscanPercent=5`, 0 to 10%, starts at 0 for everyone: an old `Overscan` in the settings file is not read). You set the game's field of view wider, LARR shows the middle of it, and a turn uncovers real
+  scenery at the edge instead of a gap. The menu says which number to set. The HUD stays as it is and sharp; the scenery and the weapon are enlarged and
+  a little softer, and the wider view costs the game frame rate. Only where LARR has the game's HUD apart from its picture; elsewhere the menu says
+  why not. First tried in 2.5.0's time with an engine since dropped.
 
 ## 3.0.3 (development, not released)
 

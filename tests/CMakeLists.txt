@@ -114,6 +114,9 @@ fw_test(renderer_defer renderer_defer_tests presenter/renderer_defer_tests.cpp S
 # (E078: black bars - the rule, then the whole path on the GPU. Warped pictures only with --latewarp-dir <310.7 folder>)
 fw_test(black_bars black_bars_tests presenter/black_bars_tests.cpp SOURCES ${producer} LIBS user32 dxgi RESHADE PRESENTER SHADERS
         BESIDE_PRESENTER TIMEOUT 120 ALONE)
+# (E137: overscan, through Latewarp where its DLL lies beside; --dump, --cost by hand)
+fw_test(overscan overscan_tests presenter/overscan_tests.cpp SOURCES ${producer} LIBS user32 dxgi RESHADE PRESENTER SHADERS
+        BESIDE_PRESENTER TIMEOUT 180 ALONE)
 # (E049: the scenery behind the hands, remembered - GPU, no vendor files)
 fw_test(fill_behind fill_behind_tests presenter/fill_behind_tests.cpp PRESENTER TIMEOUT 60 ALONE)
 # (E118: HUD marks on things in the world, turned with the scenery - GPU, no vendor files)

@@ -1,5 +1,6 @@
 #include "presenter/render/renderer.hpp"
 #include "presenter/render/shaders.hpp"
+#include "presenter/render/overscan_shader.hpp"
 #include "presenter/render/output_effects.hpp"
 #include "presenter/camera/pose.hpp"
 #include <cctype>
@@ -66,7 +67,9 @@ constexpr UINT kXVmCharSrv = kXHudGateUav + 2, kXVmCharUav = kXVmCharSrv + 6;
 constexpr UINT kXBarsSrv = kXVmCharUav + 2, kXBarsUav = kXBarsSrv + 6;
 // The hands' layer of depth (cs_near_clear, cs_near_bins; cs_near_mask; 6 + 2 each).
 constexpr UINT kXNearSrv = kXBarsUav + 2, kXNearUav = kXNearSrv + 6, kXNearMaskSrv = kXNearUav + 2, kXNearMaskUav = kXNearMaskSrv + 6;
-constexpr UINT kW = kXNearMaskUav + 2;
+// The final pass with overscan (overscan_shader.hpp): the picture, the HUD layer, the frame, the HUD-less picture, the frame with its bars.
+constexpr UINT kOverscanSrv = kXNearMaskUav + 2, kOverscanSrvs = 5;
+constexpr UINT kW = kOverscanSrv + kOverscanSrvs;
 enum WTable : UINT {
                      kWShareMeasure, kWShareH, kWShareV, kWShareBins, kWShareUp, kWAttHist,
                      kWTables };
@@ -403,10 +406,11 @@ D3D12_GPU_DESCRIPTOR_HANDLE Renderer::gpu(UINT index) const {
 
 void Renderer::set_shader_cache(const std::wstring& dir) { g_shader_cache_dir = dir; }
 
+const char* overscan_source() { static const std::string s = std::string(kShaders) + kShaderOverscan; return s.c_str(); }
 // Every shader the presenter compiles at start.
 std::vector<ShaderJob> shader_jobs() {
     std::vector<ShaderJob> jobs = {{kShaders, "cs_color", "cs_5_0"}, {kShaders, "cs_depth", "cs_5_0"}, {kShaders, "vs", "vs_5_0"},
-                                   {kShaders, "ps", "ps_5_0"}};
+                                   {kShaders, "ps", "ps_5_0"}, {overscan_source(), "ps_overscan", "ps_5_0"}};
     for (const auto& k : kernels_of(kShadersX)) jobs.push_back({kShadersX, k, "cs_5_0"});
     for (const char* s : {FillBehind::shaders(), ObjectMotion::shaders(), WorldMarks::shaders()})
         for (const auto& k : kernels_of(s)) jobs.push_back({s, k, "cs_5_1"});
@@ -581,12 +585,46 @@ bool Renderer::set_output_effects(OutputEffects* fx) {
     return !fx_ || fx_->attach(device_.Get(), queue_.Get(), swapchain_.Get(), color_space_);
 }
 
+// The final pass with overscan: made when it is first asked for, and again for another swap chain format.
+bool Renderer::prepare_overscan() {
+    if (overscan_) return true;
+    if (overscan_failed_) return false;
+    overscan_failed_ = true;
+    if (!root_overscan_) {
+        const D3D12_DESCRIPTOR_RANGE srvs{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kOverscanSrvs, 0, 0, 0};
+        D3D12_ROOT_PARAMETER p[3]{};
+        p[0].ParameterType = p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        p[0].Constants = {0, 0, 6};
+        p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        p[1].DescriptorTable = {1, &srvs};
+        p[2].Constants = {1, 0, 6};
+        D3D12_STATIC_SAMPLER_DESC smooth{};
+        smooth.Filter = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+        smooth.AddressU = smooth.AddressV = smooth.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        smooth.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        const D3D12_ROOT_SIGNATURE_DESC d{3, p, 1, &smooth, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+        ComPtr<ID3DBlob> blob, err;
+        if (FAILED(D3D12SerializeRootSignature(&d, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) ||
+            FAILED(device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_overscan_)))) return false;
+    }
+    std::string error;
+    const auto code = compile("ps_overscan", "ps_5_0", error, overscan_source());
+    if (!code || !make_final(root_overscan_.Get(), code.Get(), overscan_)) { overscan_note_ = error; notes_.push_back("overscan: its pass could not be made " + error); return false; }
+    overscan_failed_ = false;
+    return true;
+}
+
 // The final pass, for the swap chain's format.
 bool Renderer::make_blit() {
+    overscan_.Reset();
+    overscan_failed_ = false;
+    return make_final(root_.Get(), blit_ps_.Get(), blit_);
+}
+bool Renderer::make_final(ID3D12RootSignature* root, ID3DBlob* ps, ComPtr<ID3D12PipelineState>& out) {
     D3D12_GRAPHICS_PIPELINE_STATE_DESC gd{};
-    gd.pRootSignature = root_.Get();
+    gd.pRootSignature = root;
     gd.VS = {blit_vs_->GetBufferPointer(), blit_vs_->GetBufferSize()};
-    gd.PS = {blit_ps_->GetBufferPointer(), blit_ps_->GetBufferSize()};
+    gd.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
     gd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
     gd.SampleMask = UINT_MAX;
     gd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID; gd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
@@ -595,7 +633,7 @@ bool Renderer::make_blit() {
     gd.SampleDesc.Count = 1;
     ComPtr<ID3D12PipelineState> blit;
     if (FAILED(device_->CreateGraphicsPipelineState(&gd, IID_PPV_ARGS(&blit)))) return false;
-    blit_ = blit;
+    out = blit;
     return true;
 }
 
@@ -2645,7 +2683,7 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
         // (flag 8: the HUD-less picture in R11G11B10_FLOAT - Cyberpunk in HDR: differences within its
         // rounding are none - see cs_hudless_split)
         const bool hudless_float = static_cast<DXGI_FORMAT>(m.tex[kHudless].format) == DXGI_FORMAT_R11G11B10_FLOAT;
-        h.flags = (ui_before ? 1u : 0u) | (hudless_float ? 8u : 0u) | (m.hudless_exact ? 16u : 0u) | (m.hudless_exact == kHudOpacity ? 32u : 0u);  // (16: see cs_hudless_split)
+        h.flags = (ui_before ? 1u : 0u) | (hudless_float ? 8u : 0u) | (m.hudless_exact ? 16u : 0u) | (m.hudless_exact == kHudOpacity ? 32u : 0u) | overscan_ingest_;  // (16: see cs_hudless_split)
         D3D12_SHADER_RESOURCE_VIEW_DESC counted{};
         counted.ViewDimension = D3D12_SRV_DIMENSION_BUFFER; counted.Format = DXGI_FORMAT_R32_TYPELESS;
         counted.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -2725,9 +2763,12 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
 
 LatewarpInputs Renderer::latewarp_inputs(const IngestedSource& src, bool use_ui_tags) {
     LatewarpInputs in;
-    const bool split = use_ui_tags && src.has_hudless && src.has_ui;
-    in.backbuffer = private_[kPBackbuffer].texture.Get();
+    // (E137: the HUD laid on after the crop: the warp has the picture without it, and no layer)
+    const bool apart = hud_apart() && src.has_hudless;
+    const bool split = use_ui_tags && src.has_hudless && src.has_ui && !apart;
+    in.backbuffer = private_[apart ? kPHudless : kPBackbuffer].texture.Get();
     in.hudless = split ? private_[kPHudless].texture.Get() : in.backbuffer;
+    if (apart) transition(private_[kPHudless], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     // Latewarp always takes a UI layer: an empty one (zero-initialised, 8-bit, screen size) for games without
     // (32 MB at 4K).
     if (!split && private_[kPBackbuffer].texture)
@@ -2769,6 +2810,11 @@ bool Renderer::fill_behind_hands(const IngestedSource& src, const float clip_to_
     FillBehind::Frame f;
     f.hudless = private_[kPHudless].texture.Get(); f.frame = private_[kPBackbuffer].texture.Get(); f.ui = private_[kPUi].texture.Get();
     f.own_layer = !src.ui_from_hudless;
+    if (hud_apart()) {  // (E137: no HUD in it - an empty layer, so that the one it makes holds the hands alone)
+        if (!ensure_private(kPZeroUi, private_[kPBackbuffer].width, private_[kPBackbuffer].height, DXGI_FORMAT_R8G8B8A8_UNORM)) { fill_.forget(); return false; }
+        transition(private_[kPZeroUi], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        f.frame = f.hudless; f.ui = private_[kPZeroUi].texture.Get(); f.own_layer = true;
+    }
     f.tight = tight;
     if (projection && src.color_rect.x == 0 && src.color_rect.y == 0 &&
         src.color_rect.w == private_[kPHudless].width && src.color_rect.h == private_[kPHudless].height) {
@@ -2788,7 +2834,7 @@ bool Renderer::fill_behind_hands(const IngestedSource& src, const float clip_to_
     return filled_;
 }
 bool Renderer::use_filled(const IngestedSource& src, LatewarpInputs& in) const {
-    if (!filled_ || !src.has_viewmodel || !in.no_warp_mask || in.no_warp_mask != private_[kPVmCover].texture.Get() || in.ui != private_[kPUi].texture.Get()) return false;
+    if (!filled_ || !src.has_viewmodel || !in.no_warp_mask || in.no_warp_mask != private_[kPVmCover].texture.Get() || in.ui != private_[hud_apart() ? kPZeroUi : kPUi].texture.Get()) return false;
     in.hudless = fill_.hudless(); in.ui = fill_.ui(); in.depth = fill_.depth();
     in.no_warp_mask = fill_.unseen();
     in.ui_premultiplied = true;
@@ -2817,6 +2863,11 @@ bool Renderer::carry_marks(const IngestedSource& src, const Camera& cam, const C
     f.hud = private_[kPUi].texture.Get();
     f.scene = filled_ ? fill_.hudless() : private_[kPHudless].texture.Get();
     f.layer = filled_ ? fill_.ui() : f.hud;
+    if (hud_apart()) {
+        f.hud_apart = true;
+        f.layer = f.hud;
+        if (filled_) { f.whole = private_[kPHudless].texture.Get(); f.hands = fill_.ui(); }
+    }
     f.depth = private_[kPDepth].texture.Get();
     if (viewmodel_cover_mask(src)) {
         transition(private_[kPVmCover], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -2847,7 +2898,7 @@ bool Renderer::find_objects(const IngestedSource& src, const float clip_to_prev_
     ObjectMotion::Frame f;
     f.hudless = filled_ ? fill_.hudless() : private_[kPHudless].texture.Get();
     f.depth = filled_ ? fill_.depth() : private_[kPDepth].texture.Get();
-    f.frame = private_[kPBackbuffer].texture.Get();
+    f.frame = private_[whole_picture()].texture.Get();
     f.motion = private_[kPMotion].texture.Get(); f.cover = private_[kPVmCover].texture.Get();
     const Rect2& r = src.depth_rect;
     const std::uint32_t rect[4] = {r.x, r.y, r.w, r.h};
@@ -2866,7 +2917,7 @@ bool Renderer::find_objects(const IngestedSource& src, const float clip_to_prev_
 bool Renderer::carry_objects(LatewarpInputs& in, double t) {
     // (only in place of the very textures it was found in)
     if (in.hudless != (filled_ ? fill_.hudless() : private_[kPHudless].texture.Get()) || in.depth != (filled_ ? fill_.depth() : private_[kPDepth].texture.Get()) ||
-        in.backbuffer != private_[kPBackbuffer].texture.Get() || in.hudless != objects_in_[0].Get() || in.depth != objects_in_[1].Get() || in.backbuffer != objects_in_[2].Get() ||
+        in.backbuffer != private_[whole_picture()].texture.Get() || in.hudless != objects_in_[0].Get() || in.depth != objects_in_[1].Get() || in.backbuffer != objects_in_[2].Get() ||
         private_[kPVmCover].texture != objects_in_[3] || !objects_.carry(list_.Get(), float(t))) return false;
     in.hudless = objects_.hudless(); in.backbuffer = objects_.frame(); in.depth = objects_.depth();
     ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
@@ -2909,8 +2960,10 @@ void Renderer::finish_frame(bool warped, int marker, bool newest) {
     const auto to_rt = transition_barrier(back.Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
     list_->ResourceBarrier(1, &to_rt);
     auto rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart(); rtv.ptr += SIZE_T(index) * rtv_size_;
-    PrivateId source = warped ? kPOutput : kPBackbuffer;
-    if (bars_.has_bars() && private_[kPWhole].texture && private_[source].texture) {  // (laid back into the frame as the game made it, bars and all)
+    // E137: one zoom for every refresh of a frame, warped or not (OverscanRule)
+    const bool crop = overscan_view_ != OverscanRule::kWhole && overscan_ && private_[whole_picture()].texture;
+    PrivateId source = warped ? kPOutput : crop ? whole_picture() : kPBackbuffer;
+    if (!crop && bars_.has_bars() && private_[kPWhole].texture && private_[source].texture) {  // (laid back into the frame as the game made it, bars and all)
         transition(private_[source], D3D12_RESOURCE_STATE_COPY_SOURCE);
         transition(private_[kPWhole], D3D12_RESOURCE_STATE_COPY_DEST);
         const D3D12_TEXTURE_COPY_LOCATION to{private_[kPWhole].texture.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}},
@@ -2923,11 +2976,24 @@ void Renderer::finish_frame(bool warped, int marker, bool newest) {
         transition(private_[source], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
         list_->SetDescriptorHeaps(1, heaps);  // NGX may have bound its own heap
-        list_->SetPipelineState(blit_.Get());
-        list_->SetGraphicsRootSignature(root_.Get());
+        list_->SetPipelineState(crop ? overscan_.Get() : blit_.Get());
+        list_->SetGraphicsRootSignature(crop ? root_overscan_.Get() : root_.Get());
         std::uint32_t constants[4] = {width_, height_, static_cast<std::uint32_t>(marker), static_cast<std::uint32_t>(present_counter_++)};
         list_->SetGraphicsRoot32BitConstants(0, 4, constants, 0);
-        list_->SetGraphicsRootDescriptorTable(1, table(kPrivSrv + source, 1));
+        const bool bars = bars_.has_bars() && private_[kPWhole].texture;
+        if (crop) {
+            struct { std::uint32_t area[4]; float shown; std::uint32_t over; } o{{0, 0, width_, height_}, float(1.0 / overscan_zoom_), 0};
+            if (bars) { o.area[0] = bars_.area().x; o.area[1] = bars_.area().y; o.area[2] = bars_.area().w; o.area[3] = bars_.area().h; }
+            const bool own = hud_apart() && !ui_synth_last_;
+            o.over = (hud_apart() ? 1u : 0u) | (own ? 2u : 0u) | (own && overscan_any_ ? 4u : 0u) | (bars ? 8u : 0u);
+            const PrivateId reads[kOverscanSrvs] = {source, hud_apart() ? kPUi : source, own ? kPBackbuffer : source, own ? kPHudless : source, bars ? kPWhole : source};
+            for (UINT i = 0; i < kOverscanSrvs; ++i) {
+                transition(private_[reads[i]], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                set_x_srv(kOverscanSrv + i, reads[i]);
+            }
+            list_->SetGraphicsRoot32BitConstants(2, 6, &o, 0);
+            list_->SetGraphicsRootDescriptorTable(1, table(kOverscanSrv, kOverscanSrvs));
+        } else list_->SetGraphicsRootDescriptorTable(1, table(kPrivSrv + source, 1));
         const D3D12_VIEWPORT vp{0, 0, float(width_), float(height_), 0, 1};
         const D3D12_RECT sr{0, 0, LONG(width_), LONG(height_)};
         list_->RSSetViewports(1, &vp);
@@ -2958,6 +3024,8 @@ void Renderer::finish_frame(bool warped, int marker, bool newest) {
             }
         }
         transition(private_[source], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        if (crop) for (const PrivateId id : {kPUi, kPBackbuffer, kPHudless, kPWhole})
+            if (private_[id].texture && private_[id].state == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) transition(private_[id], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     } else {
         const float black[4] = {0, 0, 0, 1};
         list_->ClearRenderTargetView(rtv, black, 0, nullptr);

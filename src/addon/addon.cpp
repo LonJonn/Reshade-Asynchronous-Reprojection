@@ -283,6 +283,10 @@ constexpr Persisted kPersisted[] = {
     {"CarryMovingThings", &fw::Settings::carry_objects, nullptr},
     {"MarksWithScenery", &fw::Settings::carry_marks, nullptr},
     {"HandsByMotion", &fw::Settings::hands_by_motion, nullptr},
+    // (kept: the game's own field of view, set for it, stays too. Not "Overscan": 2.5.0's trial left that key, with a value, in real installs, and
+    // an update must not switch this on. The old key is not read)
+    {"OverscanPercent", nullptr, &fw::Settings::overscan_pct, true},
+    {"OverscanView", nullptr, &fw::Settings::overscan_view, true},
 };
 constexpr std::size_t kPersistedCount = sizeof(kPersisted) / sizeof(kPersisted[0]);
 double g_persisted[kPersistedCount];  // the values as last written or read

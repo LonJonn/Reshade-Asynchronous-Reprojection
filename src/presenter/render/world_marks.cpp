@@ -1,5 +1,6 @@
 #include "presenter/render/world_marks.hpp"
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <memory>
 #include <utility>
@@ -14,7 +15,8 @@ cbuffer C : register(b0) {
     row_major float3x4 to_hud;      // ...and back
     row_major float3x4 was_to_hud;  // ...in the frame before
     uint2 size;                     // the picture's
-    uint flags;                     // 1 a frame before to read, 2 the two views are one, 4 the hands' coverage given
+    uint flags;                     // 1 a frame before to read, 2 the two views are one, 4 the hands' coverage given; cs_mark_lay: 8 out of the
+                                    // layer altogether, 16 onto the hands' layer instead
     uint unused;
     uint4 ext;                      // the frame's area in the depth
 };
@@ -114,9 +116,13 @@ Texture2D<float4> lifted_t : register(t0);  // (cs_mark_lay's)
 [numthreads(8, 8, 1)] void cs_mark_lay(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= size)) return;
     const float4 m = lifted_t.Load(int3(id.xy, 0));
+    if (flags & 16) {
+        if (any(m > 0) && (flags & 4) && cover_t.Load(int3(id.xy, 0)) > 0) scene_u[id.xy] = scene_u[id.xy] * (1 - m.a) + m;
+        return;
+    }
     if (any(m > 0)) { const float4 s = scene_u[id.xy]; scene_u[id.xy] = float4(s.rgb * (1 - m.a) + m.rgb, s.a); }
     // (over the hands it stays in the layer, with them)
-    if (marks_t.Load(int3(id.xy / 32, 0)) && (!(flags & 4) || cover_t.Load(int3(id.xy, 0)) == 0)) layer_u[id.xy] = 0;
+    if (marks_t.Load(int3(id.xy / 32, 0)) && ((flags & 8) || !(flags & 4) || cover_t.Load(int3(id.xy, 0)) == 0)) layer_u[id.xy] = 0;
 }
 )";
 
@@ -191,8 +197,8 @@ bool WorldMarks::pipelines(ID3D12Device* device, const Compile& compile) {
         d.CS = {code->GetBufferPointer(), code->GetBufferSize()};
         if (FAILED(device->CreateComputePipelineState(&d, IID_PPV_ARGS(pso_[i].ReleaseAndGetAddressOf())))) return fail(std::string(kEntries[i]) + " pipeline");
     }
-    // (two tables a frame: cs_mark_lay reads what cs_mark_lift wrote)
-    const D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kTables * 2 * kViews, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    // (tables a frame: cs_mark_lay reads what cs_mark_lift wrote, on up to three pictures)
+    const D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kTables * kTableSets * kViews, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
     if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap_)))) return fail("descriptors");
     pipeline_note_.clear();
     note_.clear();
@@ -234,7 +240,7 @@ bool WorldMarks::run(ID3D12Device* device, ID3D12GraphicsCommandList* list, cons
     if (!f.scene || !f.layer || !f.hud || !f.depth || !f.depth_rect[2] || !f.depth_rect[3]) { note_ = "missing inputs"; have_ = false; return false; }
     const auto c = f.scene->GetDesc(), z = f.depth->GetDesc();
     auto same = [&](ID3D12Resource* r) { const auto d = r->GetDesc(); return d.Width == c.Width && d.Height == c.Height; };
-    if (!same(f.layer) || !same(f.hud) || (f.cover && !same(f.cover)) || z.Format != DXGI_FORMAT_R32_FLOAT || f.hud->GetDesc().Format == DXGI_FORMAT_R8_UNORM ||
+    if (!same(f.layer) || !same(f.hud) || (f.whole && !same(f.whole)) || (f.hands && !same(f.hands)) || (f.cover && !same(f.cover)) || z.Format != DXGI_FORMAT_R32_FLOAT || f.hud->GetDesc().Format == DXGI_FORMAT_R8_UNORM ||
         f.depth_rect[0] + f.depth_rect[2] > z.Width || f.depth_rect[1] + f.depth_rect[3] > z.Height) { note_ = "sizes or formats"; have_ = false; return false; }
     if (!pipelines(device, compile) || !textures(device, f, retire)) { have_ = false; return false; }
 
@@ -258,12 +264,14 @@ bool WorldMarks::run(ID3D12Device* device, ID3D12GraphicsCommandList* list, cons
     table_ = (table_ + 1) % kTables;
     const UINT step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     auto cpu = heap_->GetCPUDescriptorHandleForHeapStart();
-    cpu.ptr += SIZE_T(table_) * 2 * kViews * step;
-    const UINT64 at = heap_->GetGPUDescriptorHandleForHeapStart().ptr + UINT64(table_) * 2 * kViews * step;
-    for (int second = 0; second < 2; ++second) {
+    cpu.ptr += SIZE_T(table_) * kTableSets * kViews * step;
+    const UINT64 at = heap_->GetGPUDescriptorHandleForHeapStart().ptr + UINT64(table_) * kTableSets * kViews * step;
+    ID3D12Resource* const laid[] = {f.scene, f.scene, f.whole ? f.whole : f.scene, f.hands ? f.hands : f.scene};
+    for (unsigned set = 0; set < kTableSets; ++set) {
+        const bool second = set > 0;
         for (ID3D12Resource* r : {second ? lifted_.Get() : f.hud, small_[now_].Get(), small_[was].Get(), votes_[now_].Get(), votes_[was].Get(), f.depth,
                                   f.cover ? f.cover : f.depth, marks_.Get()}) { device->CreateShaderResourceView(r, nullptr, cpu); cpu.ptr += step; }
-        for (ID3D12Resource* r : {small_[now_].Get(), votes_[now_].Get(), marks_.Get(), lifted_.Get(), f.scene, f.layer}) { device->CreateUnorderedAccessView(r, nullptr, nullptr, cpu); cpu.ptr += step; }
+        for (ID3D12Resource* r : {small_[now_].Get(), votes_[now_].Get(), marks_.Get(), lifted_.Get(), laid[set], f.layer}) { device->CreateUnorderedAccessView(r, nullptr, nullptr, cpu); cpu.ptr += step; }
     }
     ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
     list->SetDescriptorHeaps(1, heaps);
@@ -288,8 +296,19 @@ bool WorldMarks::run(ID3D12Device* device, ID3D12GraphicsCommandList* list, cons
     pass(kLift, (w + 7) / 8, (h + 7) / 8);
     barriers({lifted}, false); barriers({f.scene, f.layer}, true);
     list->SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE{at + UINT64(kViews) * step});
+    const auto flags = [&](std::uint32_t v) { list->SetComputeRoot32BitConstants(0, 1, &v, UINT(offsetof(Constants, flags) / 4)); };
+    if (f.hud_apart) flags(k.flags | 8u);
     pass(kLay, (w + 7) / 8, (h + 7) / 8);
     barriers({f.scene, f.layer}, false);
+    for (unsigned set = 2; set < kTableSets; ++set) {
+        ID3D12Resource* const onto = set == 2 ? f.whole : f.hands;
+        if (!f.hud_apart || !onto || onto == f.scene) continue;
+        flags(k.flags | (set == 2 ? 8u : 16u));
+        barriers({onto, f.layer}, true);
+        list->SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE{at + UINT64(set) * kViews * step});
+        pass(kLay, (w + 7) / 8, (h + 7) / 8);
+        barriers({onto, f.layer}, false);
+    }
     have_ = true;
     note_.clear();
     return true;

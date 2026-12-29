@@ -11,7 +11,7 @@ inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); re
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
 constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
-constexpr std::uint32_t kVersion = 135;  // (raised with every change of layout; 110, 118 to 121 and 123 are taken by parked or dropped builds)
+constexpr std::uint32_t kVersion = 136;  // (raised with every change of layout; 110, 118 to 121 and 123 are taken by parked or dropped builds)
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -217,6 +217,9 @@ struct Settings {
                                        // them: the whole adapter), E096: the panel's, from [LARR] Adapter and Adapter<Name>
     std::uint32_t carry_marks;         // default on (E118): the parts of the HUD that sit on things in the world turn with the scenery
                                        // (presenter/render/world_marks.hpp; saved per game)
+    float overscan_pct;                // 0 off (default) .. 10 (E137): the game draws a wider view and the middle of it is shown, this many percent of
+                                       // the shown width beyond each side (shared/overscan.hpp; saved per game, kept over updates)
+    float overscan_view;               // the game's vertical field of view, degrees, when the slider left 0 (0: not known) - for the panel's advice alone
 };
 constexpr std::uint32_t kAdapterTiming = (1u << 2) | (1u << 3);  // (kCapInputFeed, kCapViewTurn: when the game read the mouse for an image)
 // The latency modes there are: 5 Newest, 6 Balanced (default), 7 Neutral; anything else, from an older ReShade.ini, is Balanced.
@@ -315,6 +318,8 @@ struct PresenterStatus {
     std::uint32_t fill_state;  // (Settings::fill_behind: FillRule::Why - 0 in use, else why not)
     std::uint32_t picture_w, picture_h;  // (black bars found: the size of the picture between them. 0: none)
     std::uint32_t objects_state;  // ObjectsState
+    std::uint32_t overscan_state;  // OverscanState (shared/overscan.hpp)
+    float game_fov_v, game_fov_h;  // the game's own field of view, degrees, from its camera (0: not known, or estimated)
 };
 
 struct HookStats {

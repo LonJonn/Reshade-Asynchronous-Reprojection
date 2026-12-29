@@ -68,6 +68,7 @@ Defaults come from `default_settings` in [producer.cpp](../src/addon/transport/p
 | Warp engine | NVIDIA Latewarp 310.7 (only warp; NVIDIA RTX GPU required). |
 | Scenery behind the weapon | Automatic (`fill_behind = 1`): remembered from earlier frames where [fill_rule.hpp](../src/shared/fill_rule.hpp) finds all it needs ([fill_behind.hpp](../src/presenter/render/fill_behind.hpp)). |
 | Scenery at screen edges | Off (`edge_memory = 0`, trial). With automatic hand fill active, [FillBehind](../src/presenter/render/fill_behind.cpp) retains one more view. After Latewarp it draws scenery from two game frames ago only where the whole depth ray misses the current frame. Moving objects can reappear briefly. |
+| Overscan | Off (`overscan_pct = 0`, trial, 0 to 10): the game draws a wider view, the final pass shows its middle ([overscan.hpp](../src/shared/overscan.hpp)). See below. |
 | Marks on things in the world | On (`carry_marks = 1`): dots, prompts and names in the HUD layer that move with the scenery are laid on it ([world_marks.hpp](../src/presenter/render/world_marks.hpp)). |
 | Fallbacks said | Always: a part asked for in play and missing for half a second is in the log with its reason and length ([dropout.hpp](../src/shared/dropout.hpp)). A new part gets its own `Dropout`. |
 | Things that move by themselves | Off (`carry_objects = 0`, trial): moved on between game frames by the game's vector less the camera's motion, in the picture and depth Latewarp is given ([object_motion.hpp](../src/presenter/render/object_motion.hpp)). Latewarp itself ignores its motion vectors, and shows the backbuffer unwarped where the view shifts a pixel by less than about 0.4 px. |
@@ -78,6 +79,23 @@ Defaults come from `default_settings` in [producer.cpp](../src/addon/transport/p
 | Present lead | Automatic; 6 ms is the manual setting's initial value. |
 | ReShade effects on output | On (`reshade_on_output = 1`); takes effect when the presenter starts. |
 | Detailed diagnostics | Off unless enabled or forced by `DiagnosticsOn=1`. |
+
+### Overscan
+
+With `OverscanPercent=m` in use (the older key `Overscan` is a dropped trial's and not read), everything up to and with Latewarp and the fills works in the game's whole wide picture and its own projection. The final pass
+(`ps_overscan`, [overscan_shader.hpp](../src/presenter/render/overscan_shader.hpp)) enlarges the middle by 1 + 2m/100 (Catmull-Rom, held to the four
+neighbours) and lays the HUD on it at its own pixels. Latewarp composes the HUD itself, and shows its backbuffer where the shift is small, so it is given
+the HUD-less picture as both and an empty layer. At 0% nothing of this runs.
+
+`OverscanRule` decides once a game frame, so that every refresh of it has one zoom, warped or not:
+* The HUD has to come apart (HUD-less picture and layer) for 10 frames in a row; then the scenery is always cropped and the HUD or menu laid on whole.
+* A frame in play without the layer is cropped whole for up to half a second; after that it lets go and needs four times as many frames to begin again.
+* A menu or loading screen without a layer, and ReShade effects drawn over the HUD (also while ReShade's menu is open), are shown whole and uncropped.
+* While Latewarp is failing or video memory is short, the overlay stays and shows the frame cropped and unwarped. Frame generation, no Latewarp at all and
+  reprojection off hide the overlay: the game's wide picture shows.
+
+Not cropped apart from the HUD: a HUD only found in the finished picture (a mask) has unknown scenery under it, so overscan is refused there. The latency
+modes do not know of the margin.
 
 ### NVIDIA Latewarp 310.7 verification and fallback
 
@@ -90,7 +108,7 @@ The loaded module is verified again after NGX initialization and first evaluatio
 
 [latewarp_state.hpp](../src/presenter/latewarp/latewarp_state.hpp) manages failure fallback:
 * **`unavailable`** (missing or wrong DLL, version 310.2, SHA-256 mismatch, unsupported GPU, init failure, or rejected module): the presenter hides its overlay so the game's own picture shows unwarped, logs the reason, and publishes it to `PresenterStatus::message` (`latewarp = 1`).
-* **`failed`** (3 consecutive evaluation failures): the overlay hides and retries after 1, 2, 5, 10, then every 30 s, or immediately on resize or toggling reprojection off and on.
+* **`failed`** (3 consecutive evaluation failures): the overlay hides (with overscan in use it stays, cropped) and retries after 1, 2, 5, 10, then every 30 s, or immediately on resize or toggling reprojection off and on.
 
 ### HUD and mask routing
 

@@ -22,6 +22,7 @@
 #include "shared/fill_rule.hpp"
 #include "shared/game_input.hpp"
 #include "shared/input_feed.hpp"
+#include "shared/overscan.hpp"
 #include "build_id.hpp"  // (written by the build: cmake/build_id.cmake)
 #include <algorithm>
 #include <cmath>
@@ -109,6 +110,7 @@ struct Panel {
     void feel();
     void picture();
     void development();
+    void overscan();
     void adapter_tab();
     void adapter_details();
     void advanced();
@@ -518,6 +520,48 @@ void Panel::development() {
     if (ImGui::Checkbox("Remember scenery at screen edges", &edges)) s.edge_memory = edges;
     hint("On a quick turn back, missing edges are filled from two game frames ago. Moving things can leave a ghost. Remembered per game.");
     if (edges && missing) note((std::string("Not in use now: ") + missing + ".").c_str());
+    overscan();
+}
+
+// E137: the game draws a wider view than is shown. LARR cannot set the game's field of view, so it says to what.
+void Panel::overscan() {
+    const float before = s.overscan_pct;
+    float percent = std::clamp(s.overscan_pct, 0.0f, fw::kOverscanMost);
+    if (ImGui::SliderFloat("Overscan", &percent, 0.0f, fw::kOverscanMost, percent > 0 ? "%.0f%%" : "Off", ImGuiSliderFlags_AlwaysClamp)) {
+        percent = std::round(percent);
+        // (the view to come back to, as the game has it when the slider leaves 0)
+        if (!(before > 0) && percent > 0) s.overscan_view = alive ? p.game_fov_v : 0;
+        else if (!(percent > 0)) s.overscan_view = 0;
+        s.overscan_pct = percent;
+    }
+    hint("The game draws a wider view and LARR shows the middle of it, so that a turn uncovers real scenery at the edge instead of a gap. The "
+         "percentage is what is kept ready beyond each side. The HUD stays as it is. It costs sharpness (the middle is enlarged) and the frame "
+         "rate the wider view costs the game. Remembered per game.");
+    if (!(percent > 0)) return;
+    const double zoom = fw::overscan_zoom(percent);
+    if (!alive) return;
+    if (!(p.game_fov_v > 0)) {
+        note("LARR cannot read this game's field of view. Set a wider one in the game until things look as big as before.");
+    } else {
+        if (!(s.overscan_view > 0)) s.overscan_view = p.game_fov_v;
+        const double want = fw::overscan_fov(s.overscan_view, percent), now = p.game_fov_v;
+        // (a game gives its field of view as the vertical or the horizontal angle: both said)
+        const double across = p.game_fov_h > 0 ? std::tan(p.game_fov_h * 0.00872664626) / std::tan(now * 0.00872664626) : 0;
+        const auto wide = [&](double v) { return 2 * std::atan(std::tan(v * 0.00872664626) * across) / 0.01745329252; };
+        char text[320];
+        if (now >= want - 0.3 && now <= want + 1.5) std::snprintf(text, sizeof(text), "The game is wide enough: %.1f. You see the same view as with %.1f before.", now, double(s.overscan_view));
+        else std::snprintf(text, sizeof(text), "Set the game's field of view to %.0f, now %.0f (up and down; sideways %.0f, now %.0f). Until then the picture looks zoomed %s.", want, now,
+                           wide(want), wide(now), now < want ? "in" : "out");
+        if (now >= want - 0.3 && now <= want + 1.5) note(text);
+        else ImGui::TextColored(kWarn, "%s", text);
+        if (ImGui::Button("The game's view now is the one I want")) s.overscan_view = float(2 * std::atan(std::tan(now * 0.00872664626) / zoom) / 0.01745329252);
+        hint("Press it when the picture looks right although LARR asks for another number, for example after you chose another field of view.");
+    }
+    char weapon[200];
+    std::snprintf(weapon, sizeof(weapon), "The weapon is enlarged with the scenery, up to %.0f%%. If the game has a field of view of its own for the weapon, raise that too.", (zoom - 1) * 100);
+    note(weapon);
+    if (p.overscan_state == fw::kOverscanOn) note("In use.");
+    else if (p.overscan_state != fw::kOverscanOff) note((std::string("Not in use now: ") + fw::overscan_text(p.overscan_state) + ".").c_str());
 }
 
 void Panel::adapter_tab() {
