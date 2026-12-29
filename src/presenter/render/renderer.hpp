@@ -135,7 +135,10 @@ public:
     // ingest - see fill_behind.hpp. false: not for this frame (no exact mask, no HUD-less picture or HUD layer, nothing to do).
     // tight: the mask ends at the hands' own edge (FillBehind::Frame::tight).
     bool prepare_filled();
-    bool fill_behind_hands(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool cut, bool tight = false);
+    bool fill_behind_hands(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool cut, bool tight = false,
+                           double edge_time = 0, const float* projection = nullptr);
+    bool edges_allocated() const { return fill_.edges_allocated(); }
+    void draw_edges(const float* target_to_current);
     double fill_megabytes(const IngestedSource& src) const;  // (what its textures take, at this frame's sizes)
     bool fill_allocated() const { return fill_.allocated(); }
     // The last frame's in the inputs' place, the no-warp mask left only where nothing is known (the hands are in the UI layer). false: none, `in` as it was.

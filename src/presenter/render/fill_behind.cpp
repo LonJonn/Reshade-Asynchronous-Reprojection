@@ -14,6 +14,8 @@ cbuffer C : register(b0) {
     uint flags;                    // 1 depth inverted, 2 a frame before to read, 4 the HUD layer is a coverage alone, 8 it is the game's own
     uint unused;
     uint4 ext;                     // the frame's area in the depth
+    row_major float4x4 to_current;
+    uint4 bands;                  // 8x8 tiles on the left, left+right, top, top+bottom
 };
 Texture2D<float4> frame_t : register(t0);
 Texture2D<float4> ui_t : register(t1);             // (the game's own layer, cs_fill_layer alone; ui_u starts as the layer)
@@ -307,6 +309,108 @@ float3 gain_at(uint2 p) {
     // (unturned the two add up to the very pixel, whatever the share)
     ui_u[id.xy] = a < m ? float4(max(c - behind * (1 - a), 0), a) : lerp(ui, float4(c, 1), m);
 }
+
+// E134. The edge table reuses the fill slots. to_prev and from_prev now connect the requested
+// view and the view two game frames ago. During light measurement the requested view is today's.
+bool edge_sample(float2 p, out float3 rgb) {
+    float2 clip = (p + .5) / size * float2(2,-2) + float2(-1,1);
+    float d = (flags & 1) ? 0 : 1;
+    rgb = 0;
+    [unroll] for (uint i = 0; i < 4; ++i) {
+        float4 q = mul(float4(clip,d,1), to_prev);
+        if (q.w <= 0 || any(abs(q.xy) >= q.w)) return false;
+        float2 uv = q.xy / q.w * float2(.5,-.5) + .5;
+        if (i == 3) {
+            float2 s = uv * size - .5;
+            int2 a = int2(floor(s));
+            if (any(a < 0) || any(a + 1 >= int2(size))) return false;
+            int3 b = int3(a,0);
+            int3 x = int3(1,0,0), y = int3(0,1,0);
+            if (was_hidden_t.Load(b) + was_hidden_t.Load(b+x) + was_hidden_t.Load(b+y) + was_hidden_t.Load(b+x+y) > 0) return false;
+            float2 t = frac(s);
+            rgb = lerp(lerp(was_shown_t.Load(b).rgb, was_shown_t.Load(b+x).rgb, t.x),
+                       lerp(was_shown_t.Load(b+y).rgb, was_shown_t.Load(b+x+y).rgb, t.x), t.y);
+            return true;
+        }
+        float z = was_depth_t.Load(int3(ext.xy + min(uint2(uv * ext.zw), ext.zw-1),0));
+        float4 r = mul(float4(q.xy / q.w,z,1), from_prev);
+        if (r.w <= 0) return false;
+        d = saturate(r.z/r.w);
+    }
+    return false;
+}
+
+// Median log brightness ratio over the inner 48 pixels of each side, binned to 1/100.
+groupshared uint histogram[221];
+[numthreads(256,1,1)] void cs_edge_light(uint3 group : SV_GroupID, uint i : SV_GroupIndex) {
+    uint side = group.x;
+    if (i < 221) histogram[i] = 0;
+    GroupMemoryBarrierWithGroupSync();
+    uint length_px = side < 2 ? size.y : size.x;
+    for (uint j = i; j < 12 * (length_px / 4); j += 256) {
+        uint u = (j % 12) * 4 + 2, v = (j / 12) * 4 + 2;
+        uint2 p = side < 2 ? uint2(side == 0 ? u : size.x-1-u,v) : uint2(v,side == 2 ? u : size.y-1-u);
+        float3 old;
+        if (cover_t.Load(int3(p,0)) > 0 || !edge_sample(p, old)) continue;
+        float3 now = frame_t.Load(int3(p,0)).rgb;
+        float g = log((max(0,dot(now,1.0/3))+.001)/(max(0,dot(old,1.0/3))+.001));
+        InterlockedAdd(histogram[uint(clamp(round(g*100)+110,0,220))],1);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (i == 0) {
+        uint n = 0;
+        [loop] for (uint h=0; h<221; ++h) n += histogram[h];
+        float gain = 1;
+        if (n > 100) {
+            uint sum = 0;
+            [loop] for (uint k=0; k<221; ++k) {
+                sum += histogram[k];
+                if (2*sum >= n) {
+                    float g = (int(k)-110)*.01;
+                    if (abs(g) > .06) gain = exp(g);
+                    break;
+                }
+            }
+        }
+        light_u[uint2(side,0)] = gain;
+    }
+}
+
+[numthreads(8,8,1)] void cs_edge_draw(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
+    // Pack the two side bands, then the uncovered parts of the top and bottom, into one dispatch.
+    uint2 tiles = (size+7)/8;
+    uint i = group.x + 65535*group.y;
+    uint2 tile;
+    if (i < bands.y*tiles.y) {
+        tile = uint2(i % max(1u,bands.y), i / max(1u,bands.y));
+        if (tile.x >= bands.x) tile.x += tiles.x-bands.y;
+    } else {
+        i -= bands.y*tiles.y;
+        uint middle = tiles.x-bands.y;
+        if (i >= middle*bands.w) return;
+        tile = uint2(bands.x + i % max(1u,middle), i / max(1u,middle));
+        if (tile.y >= bands.z) tile.y += tiles.y-bands.w;
+    }
+    uint2 p = tile*8 + local.xy;
+    if (any(p >= size)) return;
+    float2 clip = (p+.5) / size * float2(2,-2) + float2(-1,1);
+    // A homogeneous half-space is linear in depth. Both endpoints must miss the same side,
+    // so even a nearer wall cannot cause memory to overwrite a covered pixel.
+    float4 a = mul(float4(clip,0,1), to_current);
+    float4 b = a + to_current[2];
+    float2 guard = 1 + 2.0 / size;
+    if (a.w <= 0 || b.w <= 0 || !any(min(a.xy-a.w*guard,b.xy-b.w*guard) > 0 ||
+                                    max(a.xy+a.w*guard,b.xy+b.w*guard) < 0)) return;
+    float4 far_clip = (flags & 1) ? a : b;
+    if (any(abs(far_clip.xy) > 1.3*far_clip.w)) return;
+    // Leave the already composited HUD and hands (including partially covered pixels) alone.
+    if (cover_t.Load(int3(p,0)) > 0 || any(ui_t.Load(int3(p,0)) != 0)) return;
+    float3 old;
+    if (!edge_sample(p,old)) return;
+    uint2 opposite = size-1-p;
+    uint side = min(p.x,opposite.x) <= min(p.y,opposite.y) ? (p.x <= opposite.x ? 0 : 1) : (p.y <= opposite.y ? 2 : 3);
+    shown_u[p] = float4(old * light_u[uint2(side,0)].r,1);
+}
 )";
 
 const char* const kEntries[] = {"cs_fill_depth", "cs_fill_light", "cs_fill_spread", "cs_fill_show", "cs_fill_grow", "cs_fill_layer"};
@@ -316,9 +420,18 @@ constexpr UINT kTile = 32;  // (the shaders')
 struct Constants {
     float to_prev[16], from_prev[16];
     std::uint32_t size[2], flags, unused, ext[4];
+    float to_current[16];
+    UINT bands[4];
 };
-static_assert(sizeof(Constants) == 40 * 4);
+static_assert(sizeof(Constants) == 60 * 4);
 
+void product(const float* a, const float* b, float* out) {
+    for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) {
+        float v = 0;
+        for (int k = 0; k < 4; ++k) v += a[4*i+k] * b[4*k+j];
+        out[4*i+j] = v;
+    }
+}
 bool invert(const float (&m)[16], float (&out)[16]) {
     double a[4][8] = {};
     for (int y = 0; y < 4; ++y) { for (int x = 0; x < 4; ++x) a[y][x] = m[y * 4 + x]; a[y][4 + y] = 1; }
@@ -376,7 +489,7 @@ bool FillBehind::pipelines(ID3D12Device* device, const Compile& compile) {
         d.CS = {code->GetBufferPointer(), code->GetBufferSize()};
         if (FAILED(device->CreateComputePipelineState(&d, IID_PPV_ARGS(pso_[i].ReleaseAndGetAddressOf())))) return fail(std::string(kEntries[i]) + " pipeline");
     }
-    const D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kTables * kViews, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    const D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 2 * kTables * kViews, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
     if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap_)))) return fail("descriptors");
     pipeline_note_.clear();
     note_.clear();
@@ -414,12 +527,24 @@ bool FillBehind::textures(ID3D12Device* device, const Frame& f, const Retire& re
     for (int i = 0; i < 2 && ok; ++i)
         ok = make(colour_[i], c.Width, c.Height, c.Format) && make(shown_[i], c.Width, c.Height, c.Format) && make(unseen_[i], c.Width, c.Height, DXGI_FORMAT_R8_UNORM) &&
              make(hidden_[i], c.Width, c.Height, DXGI_FORMAT_R8_UNORM) && make(depth_[i], z.Width, z.Height, DXGI_FORMAT_R32_FLOAT);
+    // The optional third frame must never prevent the ordinary hand fill.
+    const bool had = have_;
+    if (!(ok && f.edge_time > 0 && c.Width >= 128 && c.Height >= 48 &&
+          make(old_scene_, c.Width, c.Height, c.Format) && make(old_hidden_, c.Width, c.Height, DXGI_FORMAT_R8_UNORM) &&
+          make(old_depth_, z.Width, z.Height, DXGI_FORMAT_R32_FLOAT))) {
+        for (Texture* t : {std::addressof(old_scene_), std::addressof(old_depth_), std::addressof(old_hidden_)})
+            if (*t) { retire(*t); t->Reset(); }
+        edge_count_ = 0;
+    }
+    if (!have_) edge_count_ = 0;
+    have_ = had;
     if (!ok) { release(retire); note_ = "its textures could not be made"; }
     return ok;
 }
 
 void FillBehind::release(const Retire& retire) {
-    Texture* const all[] = {colour_, colour_ + 1, unseen_, unseen_ + 1, hidden_, hidden_ + 1, depth_, depth_ + 1,
+    edge_count_ = 0;
+    Texture* const all[] = {std::addressof(old_scene_), std::addressof(old_depth_), std::addressof(old_hidden_), colour_, colour_ + 1, unseen_, unseen_ + 1, hidden_, hidden_ + 1, depth_, depth_ + 1,
                             shown_, shown_ + 1, std::addressof(ui_), std::addressof(light_), std::addressof(gain_), std::addressof(grown_)};
     for (Texture* t : all)
         if (*t) { retire(*t); t->Reset(); }
@@ -439,6 +564,35 @@ bool FillBehind::run(ID3D12Device* device, ID3D12GraphicsCommandList* list, cons
 
     const unsigned was = now_;
     now_ ^= 1;
+    if (old_scene_) {
+        auto ensure = [&](const char* name, Microsoft::WRL::ComPtr<ID3D12PipelineState>& pso) {
+            if (pso) return true;
+            std::string error;
+            const auto code = compile(name, error);
+            if (!code) { note_ = error; return false; }
+            D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+            desc.pRootSignature = root_.Get();
+            desc.CS = {code->GetBufferPointer(), code->GetBufferSize()};
+            return SUCCEEDED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&pso)));
+        };
+        if (!have_ || !camera || f.cut || inverted_ != f.depth_inverted || std::memcmp(rect_, f.depth_rect, sizeof(rect_)) ||
+            std::abs(f.projection_x - sx_) > 1e-5f || std::abs(f.projection_y - sy_) > 1e-5f ||
+            !(f.edge_time > last_time_) || f.edge_time - last_time_ > .25 ||
+            (edge_count_ >= 2 && f.edge_time - older_time_ > .25)) edge_count_ = 0;
+        if (ensure("cs_edge_light", edge_light_) && ensure("cs_edge_draw", edge_draw_)) {
+            old_scene_.Swap(shown_[now_]);
+            old_hidden_.Swap(hidden_[now_]);
+            old_depth_.Swap(depth_[now_]);
+            product(f.clip_to_prev, previous_, to_old_);
+            std::memcpy(previous_, f.clip_to_prev, sizeof(previous_));
+            std::memcpy(rect_, f.depth_rect, sizeof(rect_));
+            inverted_ = f.depth_inverted;
+            older_time_ = last_time_; last_time_ = f.edge_time;
+            sx_ = f.projection_x; sy_ = f.projection_y;
+            gain_ready_ = false;
+            edge_count_ = std::min(3u, edge_count_ + 1);
+        } else edge_count_ = 0;
+    }
     k.size[0] = UINT(c.Width); k.size[1] = c.Height;
     k.flags = (f.depth_inverted ? 1u : 0u) | (have_ && camera && !f.cut ? 2u : 0u) | (u.Format == DXGI_FORMAT_R8_UNORM ? 4u : 0u) | (f.own_layer ? 8u : 0u);
     std::memcpy(k.ext, f.depth_rect, sizeof(k.ext));
@@ -499,6 +653,74 @@ bool FillBehind::run(ID3D12Device* device, ID3D12GraphicsCommandList* list, cons
     list->ResourceBarrier(UINT(x.size()), x.data());
     have_ = true;
     note_.clear();
+    return true;
+}
+
+bool FillBehind::draw_edges(ID3D12Device* device, ID3D12GraphicsCommandList* list, ID3D12Resource* output, const float* target_to_current) {
+    if (edge_count_ < 3 || !have_ || !output || !target_to_current) return false;
+    const auto d = output->GetDesc(), c = shown_[now_]->GetDesc();
+    if (d.Width != c.Width || d.Height != c.Height || !(d.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)) return false;
+    Constants k{};
+    k.size[0] = UINT(d.Width); k.size[1] = d.Height;
+    k.flags = inverted_ ? 1u : 0u;
+    std::memcpy(k.ext, rect_, sizeof(rect_));
+    std::memcpy(k.to_current, target_to_current, sizeof(k.to_current));
+    // At the far plane each signed side test is linear in x and y. Find the greatest distance
+    // into the screen where it can be positive (the maximum on the other axis is at an end).
+    // Round out to whole groups. The shader still tests both depth endpoints at each pixel.
+    const UINT w = (k.size[0]+7)/8, h = (k.size[1]+7)/8;
+    const auto band = [&](int axis, double sign, UINT limit) {
+        auto coeff = [&](int row) { return sign * k.to_current[row*4+axis] - k.to_current[row*4+3]; };
+        const double slope = sign * coeff(axis);
+        const double miss = slope + std::abs(coeff(1-axis)) + coeff(3) + (inverted_ ? 0 : coeff(2));
+        if (!(slope > 0) || !std::isfinite(miss)) return limit;
+        return std::min(limit, UINT(std::ceil(std::clamp(miss / slope, 0.0, 2.0) * k.size[axis] / 16)));
+    };
+    k.bands[0] = band(0,-1,w);
+    k.bands[1] = std::min(w, k.bands[0]+band(0,1,w));
+    k.bands[2] = band(1,1,h);
+    k.bands[3] = std::min(h, k.bands[2]+band(1,-1,h));
+    const UINT groups = k.bands[1]*h + (w-k.bands[1])*k.bands[3];
+    if (!groups) return false;
+    product(k.to_current, to_old_, k.to_prev);
+    if (!invert(k.to_prev, k.from_prev)) return false;
+    Constants light = k;
+    if (!gain_ready_) {
+        std::memcpy(light.to_prev, to_old_, sizeof(to_old_));
+        if (!invert(light.to_prev, light.from_prev)) return false;
+    }
+    const UINT step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    edge_table_ = (edge_table_ + 1) % kTables;
+    const UINT offset = (kTables + edge_table_) * kViews * step;
+    auto cpu = heap_->GetCPUDescriptorHandleForHeapStart();
+    auto gpu = heap_->GetGPUDescriptorHandleForHeapStart();
+    gpu.ptr += offset;
+    auto view = [&](UINT slot) { return D3D12_CPU_DESCRIPTOR_HANDLE{cpu.ptr + offset + step * slot}; };
+    auto srv = [&](UINT slot, ID3D12Resource* r) { device->CreateShaderResourceView(r, nullptr, view(slot)); };
+    srv(0, shown_[now_].Get()); srv(1, ui_.Get()); srv(2, hidden_[now_].Get());
+    srv(5, old_depth_.Get()); srv(7, old_hidden_.Get()); srv(9, old_scene_.Get());
+    device->CreateUnorderedAccessView(output, nullptr, nullptr, view(10 + 5));
+    device->CreateUnorderedAccessView(light_.Get(), nullptr, nullptr, view(10 + 6));
+    ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
+    list->SetDescriptorHeaps(1, heaps);
+    list->SetComputeRootSignature(root_.Get());
+    list->SetComputeRootDescriptorTable(1, gpu);
+    auto barrier = change(light_.Get(), kRead, kWrite);
+    list->ResourceBarrier(1, &barrier);
+    D3D12_RESOURCE_BARRIER done{};
+    done.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    if (!gain_ready_) {
+        list->SetPipelineState(edge_light_.Get());
+        list->SetComputeRoot32BitConstants(0, sizeof(light) / 4, &light, 0);
+        list->Dispatch(4, 1, 1);
+        gain_ready_ = true;
+    }
+    list->ResourceBarrier(1, &done);  // Latewarp and the four gains
+    list->SetPipelineState(edge_draw_.Get());
+    list->SetComputeRoot32BitConstants(0, sizeof(k) / 4, &k, 0);
+    list->Dispatch(std::min(65535u, groups), (groups+65534)/65535, 1);
+    barrier = change(light_.Get(), kWrite, kRead);
+    list->ResourceBarrier(1, &barrier);
     return true;
 }
 

@@ -146,3 +146,6 @@ set_target_properties(test_game PROPERTIES OUTPUT_NAME LARRTestGame RUNTIME_OUTP
 # captures and the GPU to itself)
 fw_program(warp_bench harness/warp_bench.cpp SOURCES addon/viewmodel/viewmodel_cover12.cpp ${first_person} ${producer}
            LIBS user32 dxgi d3dcompiler RESHADE PRESENTER SHADERS WMAIN)
+# Arbitrary projection and history, no presenter or game (E134). Build this probe explicitly.
+fw_program(latewarp_probe harness/latewarp_probe.cpp PRESENTER)
+set_target_properties(latewarp_probe PROPERTIES EXCLUDE_FROM_ALL TRUE)

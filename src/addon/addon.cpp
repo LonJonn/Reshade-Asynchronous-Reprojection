@@ -279,6 +279,7 @@ constexpr Persisted kPersisted[] = {
     {"HoldMenus", &fw::Settings::hold_menus, nullptr},
     {"LearnedFrameTime", &fw::Settings::learned_frame_time, nullptr},
     {"BlackBars", &fw::Settings::black_bars, nullptr},
+    {"EdgeMemory", &fw::Settings::edge_memory, nullptr},
     {"CarryMovingThings", &fw::Settings::carry_objects, nullptr},
     {"MarksWithScenery", &fw::Settings::carry_marks, nullptr},
     {"HandsByMotion", &fw::Settings::hands_by_motion, nullptr},

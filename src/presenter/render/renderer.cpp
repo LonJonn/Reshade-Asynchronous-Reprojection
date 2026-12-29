@@ -2757,7 +2757,8 @@ double Renderer::fill_megabytes(const IngestedSource& src) const {
 bool Renderer::prepare_filled() {
     return fill_.prepare(device_.Get(), compile_fill);
 }
-bool Renderer::fill_behind_hands(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool cut, bool tight) {
+bool Renderer::fill_behind_hands(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool cut, bool tight,
+                                 double edge_time, const float* projection) {
     filled_ = false;
     // (a frame without the exact mask shows the hands in the picture themselves: nothing of it may be remembered as scenery)
     if (!src.valid || !src.has_viewmodel || !src.has_hudless || !src.has_ui || !src.has_depth || !viewmodel_cover_mask(src)) {
@@ -2769,6 +2770,11 @@ bool Renderer::fill_behind_hands(const IngestedSource& src, const float clip_to_
     f.hudless = private_[kPHudless].texture.Get(); f.frame = private_[kPBackbuffer].texture.Get(); f.ui = private_[kPUi].texture.Get();
     f.own_layer = !src.ui_from_hudless;
     f.tight = tight;
+    if (projection && src.color_rect.x == 0 && src.color_rect.y == 0 &&
+        src.color_rect.w == private_[kPHudless].width && src.color_rect.h == private_[kPHudless].height) {
+        f.edge_time = edge_time;
+        f.projection_x = projection[0]; f.projection_y = projection[5];
+    }
     f.depth = private_[kPDepth].texture.Get(); f.cover = private_[kPVmCover].texture.Get();
     const Rect2& r = src.depth_rect;
     const std::uint32_t rect[4] = {r.x, r.y, r.w, r.h};
@@ -2787,6 +2793,12 @@ bool Renderer::use_filled(const IngestedSource& src, LatewarpInputs& in) const {
     in.no_warp_mask = fill_.unseen();
     in.ui_premultiplied = true;
     return true;
+}
+void Renderer::draw_edges(const float* target_to_current) {
+    if (filled_ && fill_.draw_edges(device_.Get(), list_.Get(), private_[kPOutput].texture.Get(), target_to_current)) {
+        ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
+        list_->SetDescriptorHeaps(1, heaps);
+    }
 }
 void Renderer::release_filled() {
     filled_ = false;
