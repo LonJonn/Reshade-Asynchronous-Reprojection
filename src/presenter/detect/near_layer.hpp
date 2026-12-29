@@ -5,7 +5,8 @@
 //
 // Distance alone would take a wall, a leaf or a person for a hand, so a layer counts only once proven, over kProve frames in which the
 // camera moved: what is in it stayed on the screen, and what lies behind it went with the camera. Then its reach is remembered. A frame
-// that says otherwise takes the mask away at once, and a layer that no gap parts from the scenery is not held: the way it was without.
+// that says otherwise is ridden out; the kDoubt-th with none between that proves the layer takes the mask away (E135: in play single ones
+// took it away 20 times in 43 s, about 60 ms each), and a layer that no gap parts from the scenery is not held: the way it was without.
 //
 // Distances in near planes (1 / nearness, nearness as cs_analyze has it), 8 bins to a doubling, up to 64 near planes. For each bin the
 // shader (cs_near_bins) counts pixels, those the camera's motion tells anything about, and of these the ones that stayed on the screen and
@@ -26,7 +27,7 @@ public:
     static constexpr double kScenery = 0.1;    // of the told pixels behind it: more staying, and the frame proves nothing
     static constexpr double kTold = 0.05;      // of all pixels: the scenery has to tell at least this much
     static constexpr double kSmallest = 0.002, kLargest = 0.35;  // of all pixels: a layer to learn; one to hold on the memory alone
-    static constexpr int kProve = 10, kDrop = 10;
+    static constexpr int kProve = 10, kDrop = 10, kDoubt = 3;
     enum Why : std::uint32_t { kLearning, kInUse, kNoneNear, kTouching, kContradicted };
 
     // One frame's bins, four values each. True where the frame's layer is to be held.
@@ -46,14 +47,16 @@ public:
         for (int b = reach + 1; b <= kBins; ++b) { far_told += v[b * 4 + 1]; far_stays += v[b * 4 + 2]; }
         const bool proof = reach >= 0 && kBins - 1 - reach >= kGap && near_share >= kSmallest && far_told >= kTold * total && far_stays <= kScenery * far_told;
         if (proof) {
+            if (doubts_ && !contradicted_) ++ridden_;
             contradicted_ = false;
+            doubts_ = 0;
             if (reach_ >= 0 && reach <= reach_ + 2) against_ = std::max(0, against_ - 1);
             else {  // (none yet, or a longer weapon: proven like the first)
                 longest_ = std::max(longest_, reach);
                 if (++proofs_ >= kProve) { reach_ = longest_; proofs_ = 0; longest_ = -1; against_ = 0; }
             }
         } else if (against) {
-            contradicted_ = true;
+            contradicted_ = ++doubts_ >= kDoubt;
             proofs_ = 0; longest_ = -1;
             if (++against_ >= kDrop) forget();
         }
@@ -74,6 +77,9 @@ public:
     float cut() const { return why_ == kInUse ? cut_ : 0.0f; }
     Why why() const { return why_; }
     bool proven() const { return reach_ >= 0; }
+    // Doubts since the last proof, and how often some were ridden out.
+    int doubts() const { return doubts_; }
+    std::uint32_t ridden() const { return ridden_; }
     // How far the layer reaches, in near planes.
     double reach() const { return reach_ < 0 ? 0 : std::exp2((reach_ + 1) / 8.0); }
     void forget() { *this = NearLayer{}; }
@@ -92,7 +98,8 @@ private:
         return l;
     }
     bool use(Why why) { why_ = why; return why == kInUse; }
-    int reach_ = -1, longest_ = -1, proofs_ = 0, against_ = 0;
+    int reach_ = -1, longest_ = -1, proofs_ = 0, against_ = 0, doubts_ = 0;
+    std::uint32_t ridden_ = 0;
     bool contradicted_ = false;
     float cut_ = 0;
     Why why_ = kLearning;

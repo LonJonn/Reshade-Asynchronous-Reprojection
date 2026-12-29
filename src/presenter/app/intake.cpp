@@ -538,9 +538,9 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             const NearLayer& layer = renderer.near_layer();
             const std::uint32_t now = layer.proven() ? 1u + layer.why() : 0u;
             if (now != was && diag())
-                logf("hands by their layer: %s (reach %.2f near planes)", !layer.proven() ? "learning" : layer.why() == NearLayer::kInUse ? "in use"
+                logf("hands by their layer: %s (reach %.2f near planes; doubted by %d frames, ridden out %u times)", !layer.proven() ? "learning" : layer.why() == NearLayer::kInUse ? "in use"
                      : layer.why() == NearLayer::kNoneNear ? "nothing that near" : layer.why() == NearLayer::kTouching ? "not held, something touches it"
-                     : "not held, it did not stay with the camera", layer.reach());
+                     : "not held, it did not stay with the camera", layer.reach(), layer.doubts(), layer.ridden());
             was = now;
         }
         // The scenery behind the hands (Settings::fill_behind). A frame missed between leaves nothing to follow it by: it starts again.
