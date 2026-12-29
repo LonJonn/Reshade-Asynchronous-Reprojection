@@ -438,6 +438,10 @@ void Panel::picture() {
         if (ImGui::Checkbox("Remember the scenery behind the weapon", &fill)) s.fill_behind = fill;
         hint("Turning uncovers scenery beside the weapon. On: it is what was there in the frames before, wherever the game gives what that "
              "takes. Off: NVIDIA's warp repeats what is next to it.");
+        bool edges = s.edge_memory != 0;
+        if (ImGui::Checkbox("Remember scenery at screen edges (trial)", &edges)) s.edge_memory = edges;
+        hint("Requires the scenery behind the weapon. On a quick turn back, fill missing edges from two game frames ago. "
+             "Moving objects can leave a ghost. Remembered per game.");
         if (fill && alive) note(p.fill_state == fw::FillRule::kOn ? "In use." : (std::string("Not in use now: ") + fw::FillRule::text(p.fill_state) + ".").c_str());
     }
 
@@ -622,6 +626,7 @@ void Panel::adapter_tab() {
         s.predict_strength = d.predict_strength;
         s.predict_horizon_ms = d.predict_horizon_ms;
         s.exact_frame_time = d.exact_frame_time;
+        s.edge_memory = d.edge_memory;
         s.carry_objects = d.carry_objects;
         fw::adapters::host::reset_switches();
         s.adapter_off = fw::adapters::host::switched_off();

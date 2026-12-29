@@ -565,8 +565,13 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             f.camera_proven = direct_used || camera_check.verdict == CameraCheck::kTrusted;
             f.hands = renderer.viewmodel_cover_mask(s) != nullptr;
             if (fill_rule.step(f)) {
+                // Reserve the worst case (RGBA16F, R8 hidden, full-size R32 depth) before extending the hand fill.
+                const double extra = (9.0 * s.color_rect.w * s.color_rect.h + 4.0 * s.depth_rect.w * s.depth_rect.h) / 1048576.0;
+                const bool edges = settings.edge_memory && !not_in_play() && !overlay_frame && settings.enabled && !settings.show_original &&
+                    vram.budget_mb > 0 && vram.own_mb + (renderer.fill_allocated() ? 0 : renderer.fill_megabytes(s)) +
+                        (renderer.edges_allocated() ? 0 : extra) < .9 * vram.budget_mb;
                 if (!renderer.fill_behind_hands(s, cam.clip_to_prev_clip, cam.depth_inverted != 0, cam.reset != 0 || m.frame_id != fill_frame + 1,
-                                                settings.viewmodel_mask == 2)) fill_rule.failed();
+                                                settings.viewmodel_mask == 2, edges ? source_time : 0, cam.view_to_clip)) fill_rule.failed();
                 fill_frame = m.frame_id;
             } else {
                 renderer.skip_filled();
