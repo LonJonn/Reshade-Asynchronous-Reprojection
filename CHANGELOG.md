@@ -11,7 +11,7 @@
 
 ### Changed
 
-* **A *Development* tab in the menu** holds every setting added since 3.0.0: the two trials below and *Marks on things turn with the scenery*
+* **A *Development* tab in the menu** holds every setting added since 3.0.0: the trials below and *Marks on things turn with the scenery*
   (3.0.2, on by default). They get their final places before the next release.
 * **No stall as warping starts.** What the GPU needs for marks, the scenery behind the weapon and moving people and vehicles is prepared before the
   first picture. In the test game the oldest picture shown went from about 250 ms to 50 ms.
@@ -27,6 +27,10 @@
   Moving things can leave a ghost.
 * **Hands and weapon without an adapter** (*Development* tab, `HandsByMotion=2`), found by the distance they are held at. One or two odd frames no
   longer make it let go of the weapon.
+* **Turn the view ahead through the mouse** (*Development* tab, `MouseLead=1`). Needs no adapter: the game is handed your mouse movement a little early
+  and gives back what was too much, so it draws where you are about to look. Your real aim runs ahead of your hand while you turn, by up to some 2 to 4
+  degrees. A mouse button brings it back first, a key does not. It goes 13 ms ahead at most, more with the slider (`MouseLeadMs`). For games that read raw
+  input or DirectInput. Single-player only: it can be taken for cheating, and it stays off where it finds an anti-cheat.
 
 ## 3.0.3 (development, not released)
 

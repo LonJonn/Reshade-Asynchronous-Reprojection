@@ -82,7 +82,7 @@ fitted mouse gain, and the warp itself.
 |---|---|---|
 | `kCapHud` | where the game starts drawing its HUD (Direct3D 11 only) | X-Ray, Fallout 4 |
 | `kCapFirstPerson` | which draws are the hands and weapon, and their depth range; on Direct3D 12 the value that marks them (`PlaneSignal`) | all three |
-| `kCapInputFeed` | where the game reads the mouse (observed, never changed) | all three |
+| `kCapInputFeed` | where the game reads the mouse (observed, not changed) | all three |
 | `kCapViewTurn` | how to turn only the rendered camera | all three |
 | `kCapForegroundMouse` | the game's own raw mouse input, observed as it arrives | all three |
 | `kCapDirectCamera` | the engine's own world view and projection, followed without camera search or fitting | X-Ray, Fallout 4 |

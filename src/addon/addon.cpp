@@ -325,20 +325,20 @@ void load_persisted(fw::Settings& s, bool reset) {
         g_persisted[i] = persisted_value(s, p);
     }
 }
-// The mouse lead (E140, camera/mouse_lead.hpp), a trial with keys of its own: MouseLead (0) and MouseLeadStrength (1). reset: back to those.
+// The mouse lead (E140, camera/mouse_lead.hpp), a trial with keys of its own: MouseLead (0) and MouseLeadMs (how far ahead at most). reset: back to those.
 void load_mouse_lead(bool reset) {
     int on = 0;
-    float strength = 1;
+    float most = fw::mouselead::kMostAheadMs;
     char bench[4] = "";
     size_t size = sizeof(bench);
     if (reset) {
         reshade::set_config_value(nullptr, "LARR", "MouseLead", "0");
-        reshade::set_config_value(nullptr, "LARR", "MouseLeadStrength", "1");
+        reshade::set_config_value(nullptr, "LARR", "MouseLeadMs", most);
     }
     reshade::get_config_value(nullptr, "LARR", "MouseLead", on);
-    reshade::get_config_value(nullptr, "LARR", "MouseLeadStrength", strength);
+    reshade::get_config_value(nullptr, "LARR", "MouseLeadMs", most);
     fw::mouse_lead::set_bench(reshade::get_config_value(nullptr, "LARR", "TestBench", bench, &size) && bench[0] == '1');
-    fw::mouse_lead::set(on == 1, strength);
+    fw::mouse_lead::set(on == 1, most);
 }
 // The panel's "Reset all settings": every setting, the remembered ones in ReShade.ini too (written on
 // the next panel frame, as any change). Enabled, the learned camera model and what was found out about

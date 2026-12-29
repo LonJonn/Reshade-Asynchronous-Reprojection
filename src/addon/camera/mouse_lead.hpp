@@ -22,7 +22,7 @@ namespace fw::mouse_lead {
 
 // The channel (made at the first call; nullptr: it could not be made).
 mouselead::Channel* channel();
-void set(bool on, float strength);
+void set(bool on, float most_ms);
 
 struct Present {
     const Shared* shared = nullptr;

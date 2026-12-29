@@ -57,7 +57,7 @@ struct World {
     LONG why = 0;
     World() {
         s->enabled = 1; s->auto_prediction = 6; ready(*f);
-        c->wanted = 1; c->strength = 1; c->per_count[0] = 0.0005f; c->per_count[1] = -0.0005f;
+        c->wanted = 1; c->most_ms = 45; c->per_count[0] = 0.0005f; c->per_count[1] = -0.0005f;
     }
     void move(long x, long y) { report(*f, now, x, y); waiting[0] += x; waiting[1] += y; }
     void read(unsigned down = 0, unsigned up = 0, bool room = true) {
@@ -130,6 +130,14 @@ void rules() {
     EXPECT(std::abs(w.books.lent(0)) <= std::lround(ml::kMostRadians / 0.0005) && std::abs(w.books.lent(0)) > 170, "a flick: %ld lent, 5 degrees are 175", w.books.lent(0));
     w.run(300, 0.05);
     EXPECT(w.books.settled(), "a slow aim, 50 counts a second: %ld lent", w.books.lent(0));
+    // no further ahead than asked for, however far the shown camera runs
+    w.f->ahead_ms = 40; w.c->most_ms = ml::kMostAheadMs;
+    w.run(300, 3);
+    EXPECT(w.books.lent(0) > 30 && w.books.lent(0) < 45, "13 ms at most: %ld lent", w.books.lent(0));
+    w.c->most_ms = 45;
+    w.run(300, 3);
+    EXPECT(w.books.lent(0) > 100, "40 ms: %ld lent", w.books.lent(0));
+    w.f->ahead_ms = 13;
     // a stop: everything back within 25 ms, without the hand moving again
     w.run(300, 3);
     w.run(26, 0, 4);
@@ -470,7 +478,7 @@ void hooks() {
         g_state.rgbButtons[0] = 0;
     };
     const char* const names[] = {"message by message", "buffered", "DirectInput, buffered", "DirectInput, state"};
-    lead::set(true, 1);
+    lead::set(true, 13);
     // (the observer's thread, of low priority, finds this one: within 100 ms on a PC with nothing else to do)
     const LONG64 waited = qpc();
     while (g.given[0] == g.hand[0] && double(qpc() - waited) / double(qpc_freq()) < 15) play(kMessages, 0.1, 3);
@@ -501,10 +509,10 @@ void hooks() {
         turn(way, 0.3);
         EXPECT(g.given[0] != g.hand[0], "%s: lent again after the button", names[way]);
         // switched off in the middle of a turn, the hand at rest from then on
-        lead::set(false, 1);
+        lead::set(false, 13);
         play(way, 0.1, 0);
         even("switched off");
-        lead::set(true, 1);
+        lead::set(true, 13);
         turn(way, 0.4);
         EXPECT(g.given[0] != g.hand[0], "%s: on again", names[way]);
         // the presenter gone in the middle of a turn
@@ -522,7 +530,7 @@ void hooks() {
     g.buffer();
     even("two ways at once");
     // off again: as it was
-    lead::set(false, 1);
+    lead::set(false, 13);
     play(kMessages, 0.15, 0);
     EXPECT(c->state == ml::kOff, "off: %s", ml::reason_text(c->state));
     g_told.clear();

@@ -13,6 +13,9 @@ test, and all of them before main: generic 45 s (ReShade takes about 25 to find 
 modded (E119, 30 s, Direct3D 11 only) is a game drawn as GAMMA is, under the X-Ray adapter: a laser on the weapon (told, not judged), a mark on a wall, an item
 held before the eyes, ReShade's effects before the HUD. After any change to the adapter, the HUD, the weapon or the marks.
 
+--game mouse=raw (E140) hands the script to the game as raw input, which LARR's mouse lead (--set MouseLead=1) changes; without it that trial has
+nothing to work on. The game plays Windows' part itself. --game fire=1 adds mouse buttons.
+
 --build is the build judged, from any checkout; the game itself (build/test_game) comes from this one. --load repeats an earlier run's GPU
 load (printed), to compare two builds. ReShade's dxgi.dll and nvngx_latewarp.dll come from the FrameWarp folder this checkout belongs to,
 or from --reshade and --latewarp. It needs a display that is awake, an NVIDIA GPU and nothing else using it. Exit code: 0 pass, 1 fail, 2 could not be run. Details: result.json and

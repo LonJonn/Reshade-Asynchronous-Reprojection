@@ -528,7 +528,7 @@ void Panel::mouse_lead() {  // (E140)
     if (!c) return;
     bool on = c->wanted != 0;
     if (ImGui::Checkbox("Turn the view ahead through the mouse", &on)) {
-        fw::mouse_lead::set(on, c->strength);
+        fw::mouse_lead::set(on, c->most_ms);
         reshade::set_config_value(nullptr, "LARR", "MouseLead", on ? "1" : "0");
     }
     hint("Needs no adapter. The game is handed your mouse movement a little before you make it and gives back what was too much, so it draws "
@@ -537,10 +537,10 @@ void Panel::mouse_lead() {  // (E140)
     if (!on) return;
     ImGui::TextColored(kWarn, "Your real aim runs ahead of your hand while you turn, by a few degrees. A mouse button brings it back first; a key does not.");
     ImGui::TextColored(kWarn, "Single-player only: changing what a game reads from the mouse can be taken for cheating.");
-    float strength = c->strength;
-    if (ImGui::SliderFloat("Strength###mouse_lead_strength", &strength, 0.0f, 1.0f, "%.2f")) fw::mouse_lead::set(on, strength);
-    if (ImGui::IsItemDeactivatedAfterEdit()) reshade::set_config_value(nullptr, "LARR", "MouseLeadStrength", c->strength);
-    hint("How much of the forecast is lent. Less: the aim stays closer to your hand, and the view is less new.");
+    float most = c->most_ms;
+    if (ImGui::SliderFloat("Strength###mouse_lead_strength", &most, 1.0f, fw::mouselead::kMostAheadLimit, "%.0f ms ahead at most")) fw::mouse_lead::set(on, most);
+    if (ImGui::IsItemDeactivatedAfterEdit()) reshade::set_config_value(nullptr, "LARR", "MouseLeadMs", c->most_ms);
+    hint("More: the view is newer, and your aim runs further ahead and is further off after a sudden stop. 13 is the default; Newest can use some 30.");
     const LONG state = c->state;
     if (!alive) note("Not in use now: LARR is not running.");
     // (the menu that shows this is itself a reason: what it says on the way is not of interest)

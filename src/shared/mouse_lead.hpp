@@ -18,6 +18,8 @@ namespace fw::mouselead {
 
 constexpr std::uint32_t kMagic = 0x4C4D5746;  // 'FWML'
 constexpr std::uint32_t kVersion = 1;
+// How far ahead is lent unless the player asks for more, ms. Balanced alone would take 15 to 24 in Anomaly and GAMMA, Newest 30 and more.
+constexpr float kMostAheadMs = 13, kMostAheadLimit = 45;
 constexpr int kRing = 4096;                   // (an 8 kHz mouse: 0.5 s)
 constexpr double kMostRadians = 5.0 * 3.14159265358979 / 180.0;  // the most lent: it bounds what a zoom in between can leave in the aim
 constexpr double kButtonRest = 0.25;          // s after a mouse button: a zoom or a shot it started is still going on
@@ -69,7 +71,7 @@ struct Channel {
     std::uint32_t magic, version;
     // --- the panel's setting ---
     volatile LONG wanted;       // 1: on
-    float strength;             // 0..1, the share of the forecast lent
+    float most_ms;              // how far ahead is lent at most
     // --- the add-on's half ---
     volatile LONG state, kind;  // Reason, Kind
     volatile LONG64 written;    // (the entry first, then the count)
@@ -120,8 +122,10 @@ inline LONG wanted(const Channel& c, const PredictFeed& f, const Settings& s, bo
     if (m.button) return kButton;
     Settings mine = s;
     mine.predict_camera = kCameraPredict;
-    mine.predict_strength = std::isfinite(c.strength) ? std::clamp(c.strength, 0.0f, 1.0f) : 0.0f;
-    mine.predict_horizon_ms = 0;
+    mine.predict_strength = 1;
+    // (as far as the shown camera runs ahead, and no further than asked for: the aim's error grows with it)
+    mine.predict_horizon_ms = std::min({f.ahead_ms, kEngineAheadMs, std::isfinite(c.most_ms) ? c.most_ms : kMostAheadMs});
+    if (!(mine.predict_horizon_ms > 0)) return kOn;  // (0 would mean: by itself)
     const double unread[2] = {0, 0};  // (this read takes all there is)
     double target[2];
     LONG why = 0;
