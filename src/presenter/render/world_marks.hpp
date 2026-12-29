@@ -22,6 +22,10 @@ public:
     struct Frame {  // all in D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
         ID3D12Resource *scene = nullptr, *layer = nullptr;  // written: the picture without the HUD, the layer over it (premultiplied), one size
         ID3D12Resource* hud = nullptr;                      // the frame's own HUD layer, without the hands; may be `layer`
+        // E137 (overscan): the HUD is laid on after the warp and `layer` is that HUD alone. The marks leave it altogether, and are laid on the
+        // picture with the hands in it too (whole) and on the hands' own layer (hands). Both may be null.
+        bool hud_apart = false;
+        ID3D12Resource *whole = nullptr, *hands = nullptr;
         ID3D12Resource* depth = nullptr;                    // R32_FLOAT
         ID3D12Resource* cover = nullptr;                    // R8_UNORM, the hands' coverage; may be null
         std::uint32_t depth_rect[4] = {};                   // the frame's area in the depth: x, y, w, h
@@ -49,7 +53,7 @@ private:
     bool pipelines(ID3D12Device* device, const Compile& compile);
     bool textures(ID3D12Device* device, const Frame& f, const Retire& retire);
 
-    static constexpr unsigned kPasses = 5, kTables = 4, kSrvs = 8, kUavs = 6, kViews = kSrvs + kUavs;
+    static constexpr unsigned kPasses = 5, kTables = 4, kTableSets = 4, kSrvs = 8, kUavs = 6, kViews = kSrvs + kUavs;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_[kPasses];
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap_;

@@ -38,6 +38,7 @@ bool LoopState::take_in_start(int newest, const Settings& settings) {
         if (menu != renderer.menu_held()) { menu = renderer.menu_held(); logf(menu ? "HUD marking: a menu over the whole screen, kept still" : "HUD marking: the menu closed"); }
     }
     const bool wants_samples = m.camera.estimated != 0;
+    renderer.set_overscan_intake(overscan.on(), !not_in_play(), sh.overlay_open != 0);
     intake.s = renderer.ingest(sh, newest, [&](const IngestedSource& early) {
         bool want = wants_samples;
         // (E030: a direct camera proven and holding for the frame needs no samples - but one frame in a few, to go on checking it)
@@ -504,6 +505,23 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                times_learned ? 0 : u.turn_per_count[0], times_learned ? 0 : u.turn_per_count[1]);
         }
         game_has_hud_layers = s.has_hudless && s.has_ui && settings.use_ui_tags;
+        {  // E137: how this frame is shown, warped or not
+            OverscanRule::Frame f;
+            f.percent = settings.overscan_pct;
+            f.layers = s.has_hudless && s.has_ui;
+            f.use_layers = settings.use_ui_tags != 0;
+            f.in_play = !not_in_play();
+            f.effects = sh.reshade_fx_active && !fx.drawing();
+            f.scrgb = renderer.swap_format() == DXGI_FORMAT_R16G16B16A16_FLOAT;
+            f.ready = !(f.percent > 0) || renderer.prepare_overscan();
+            f.time = now_seconds();
+            renderer.set_overscan(overscan.step(f), !f.in_play || sh.overlay_open);
+        }
+        if (!cam.estimated && cam.view_to_clip[0] > 0 && cam.view_to_clip[5] > 0) {
+            constexpr double kDegrees = 360.0 / 3.14159265358979323846;
+            sh.presenter.game_fov_h = float(std::atan(1.0 / cam.view_to_clip[0]) * kDegrees);
+            sh.presenter.game_fov_v = float(std::atan(1.0 / cam.view_to_clip[5]) * kDegrees);
+        } else sh.presenter.game_fov_h = sh.presenter.game_fov_v = 0;
         // With trusted HUD layers the presenter routes the exact viewmodel mask directly to
         // Latewarp.NoWarpMask and HUD via HudlessColor/UIColorAlpha, avoiding redundant generic mask work.
         // (E082: but for the hands where no adapter tells them, Settings::hands_by_motion)

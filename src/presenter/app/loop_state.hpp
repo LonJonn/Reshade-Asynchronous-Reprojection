@@ -236,7 +236,7 @@ struct LoopState {
     void poll_renderer_notes_and_fit(double now);
     void publish_periodic_status(const Settings& settings, bool warped, const HybridDecision& hybrid_decision, double now);
     int handle_capture_keys(const Settings& settings);
-    bool service_latewarp();
+    bool service_latewarp(bool zoom_held);
     WarpResult evaluate_latewarp(ID3D12GraphicsCommandList* list, const Settings& settings, const Prediction& p, double now);
 
     Shared& sh = *g_app.shared;
@@ -312,6 +312,9 @@ struct LoopState {
     // not drawn (see skip_frame).
     std::uint64_t as_is_frame = 0;
     std::uint32_t as_is_w = 0, as_is_h = 0;
+    float as_is_overscan = 0;
+    OverscanRule overscan;  // (Settings::overscan_pct, E137)
+    std::uint32_t overscan_said = kOverscanOff;
     bool presented_last = true, paced_last = false;
     double enabled_since = 0;
     CameraCheck camera_check;        // the game's own camera against its motion vectors
