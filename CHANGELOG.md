@@ -1,30 +1,48 @@
 # Changelog
 
-## 3.0.4
+**3.0.0 is the released version.** 3.0.1 to 3.0.4 are development versions: each holds everything of the one before it, and none is released.
 
-* **Lasers and muzzle flashes get no treatment of their own any more** (3.0.2, 3.0.3): it did not hold GAMMA's laser in play. They count as scenery.
-* **No old pictures as warping starts**, and none when moving people and vehicles are first looked for: what the GPU needs is prepared before.
-* **Anomaly (X-Ray): the HUD separation is no longer lost** in cases it should have been kept, and a paused game comes back at once.
-* **Trial, off by default: *Remember scenery at screen edges*.** On a quick turn back, missing edges are filled from two game frames ago. Moving things can leave a ghost.
-* **Trial, off by default: hands and weapon without an adapter**, by the distance they are held at. `HandsByMotion=2` under `[LARR]`.
+## 3.0.4 (in development)
 
-## 3.0.3
+### Removed
 
-* **GAMMA's laser holds still with the weapon.** 3.0.2 only did that where the game draws its picture in floating point; GAMMA's is 8-bit.
+* **Lasers and muzzle flashes get no treatment of their own any more.** What 3.0.2 and 3.0.3 did for them never held GAMMA's laser in play. They
+  count as scenery, as in 3.0.0.
+
+### Changed
+
+* **No stall as warping starts.** What the GPU needs for marks, the scenery behind the weapon and moving people and vehicles is prepared before the
+  first picture. In the test game the oldest picture shown went from about 250 ms to 50 ms.
+
+### Fixed
+
+* **Anomaly (X-Ray): a HUD copy that broke off half way no longer counts as proof** that LARR knows how the game draws its HUD.
+* **After a pause, frames from before it are not shown**, also when the game starts counting its frames anew. Found in the code, never seen in play.
+
+### Trials, off by default
+
+* **Remember scenery at screen edges** (*Picture* tab, `EdgeMemory=1`). On a quick turn back, missing edges are filled from two game frames ago.
+  Moving things can leave a ghost.
+* **Hands and weapon without an adapter** (`HandsByMotion=2` under `[LARR]`), found by the distance they are held at. One or two odd frames no
+  longer make it let go of the weapon.
+
+## 3.0.3 (development, not released)
+
+* **GAMMA's laser holds still with the weapon** (did not hold in play, taken out in 3.0.4). 3.0.2 only did that where the game draws its picture in floating point; GAMMA's is 8-bit.
 * **The log says every fallback in play:** which part was missing (the game's camera, the HUD's opacity, the weapon's outline, predictive view and
   others), why, and for how long.
 
-## 3.0.2
+## 3.0.2 (development, not released)
 
 * **Anomaly mods that bring their own ReShade support (GAMMA, ROMEO): the inventory is no longer see-through** while you turn. Their engine has
   ReShade draw before the HUD; LARR took the effects for lying over it and lost the HUD's exact opacity. LARR leaves the effects to such a game.
-* **Lasers and other light on the weapon hold still with it** (Direct3D 11, with an adapter and an upscaler).
+* **Lasers and other light on the weapon hold still with it** (Direct3D 11, with an adapter and an upscaler). Taken out in 3.0.4.
 * **Dots, prompts and names on things in the world turn with the scenery** instead of stepping with the game's frames, where LARR has the
   picture without its HUD. *Marks on things turn with the scenery* on the *Picture* tab, `MarksWithScenery=0` switches it off.
 * **The game's own camera is no longer let go for seconds** when something held before the eyes fills the picture.
 * **The installer** no longer takes LARR's own copy of ReShade for the game's when it is run again.
 
-## 3.0.1
+## 3.0.1 (development, not released)
 
 * **Anomaly (X-Ray): a HUD that starts with glowing parts** is taken whole. ROMEO's health bar was left in the scenery and moved with the view.
 * **Anomaly (X-Ray): the HUD separation comes back after the picture is set up again** (a changed video setting) also with the HUD hidden.
