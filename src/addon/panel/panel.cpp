@@ -506,12 +506,13 @@ void Panel::development() {
     bool layer = s.hands_by_motion == 2;
     if (ImGui::Checkbox("Find the hands and weapon without an adapter", &layer)) s.hands_by_motion = layer ? 2 : 0;
     hint("By the distance they are held at, in any game. Takes over where no adapter gives their exact outline; to compare the two, switch "
-         "\"Exact weapon outline\" off in the Adapter tab. Look around for a few seconds first. Remembered per game.");
+         "\"Exact weapon outline\" off in the Adapter tab. The first time in a game, look around or walk for a moment; after that LARR remembers "
+         "the distance. Remembered per game.");
     if (layer) {
         if (!s.keep_attached) note("Not in use now: \"Keep still while turning\" is off (Picture).");
         else if (s.viewmodel_mask) note("Not in use now: the adapter gives the exact outline.");
         else if (alive && p.character_source == 3) note("In use.");
-        else note("Not in use now: still learning, or nothing in the hands.");
+        else note("Not in use now: nothing in the hands, or still learning (look around).");
     }
     const char* missing = !s.viewmodel_mask ? "it needs \"Exact weapon outline\" (Adapter)" : !s.fill_behind ? "it needs \"Remember the scenery behind the weapon\" (Picture)" : nullptr;
     bool edges = s.edge_memory != 0;

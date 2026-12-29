@@ -1818,7 +1818,7 @@ ID3D12GraphicsCommandList* Renderer::begin_frame() {
         });
     }
     if (std::exchange(near_pending_[frame_index_], false) && near_on_)
-        read_slot<std::uint32_t>(near_readback_.Get(), NearLayer::kValues, [&](const std::uint32_t* v) { near_.add(v); });
+        read_slot<std::uint32_t>(near_readback_.Get(), NearLayer::kValues, [&](const std::uint32_t* v) { near_.add(v, near_turned_[frame_index_]); });
     if (std::exchange(hud_scene_pending_[frame_index_], false)) {
         read_slot<std::uint32_t>(hud_readback_.Get(), 4, [&](const std::uint32_t* v) {
             ++hud_stats_.scene_frames;
@@ -2024,8 +2024,12 @@ bool Renderer::take_near_layer(const Rect2& depth_rect, std::uint32_t w, std::ui
 void Renderer::measure_near_layer(const XConstants& analysis) {
     if (!near_bins_ && !(make_buffer(near_bins_, NearLayer::kValues * 4, false) && make_buffer(near_readback_, kRing * NearLayer::kValues * 4, true))) return;
     const bool inverted = (analysis.flags & 16u) != 0;
-    if (inverted != near_inverted_) near_.forget();
+    if (inverted != near_inverted_) near_.recall(inverted == near_memory_inverted_ ? near_memory_ : -1);
     near_inverted_ = inverted;
+    // (what lies far off moves with a turn alone: 4 render px or more, as cs_near_bins)
+    const float* const m = analysis.clip_to_prev;
+    const float d = inverted ? 0.0f : 1.0f, w = d * m[11] + m[15];
+    near_turned_[frame_index_] = w > 0 && std::hypot((d * m[8] + m[12]) / w * 0.5f * float(analysis.rect[2]), (d * m[9] + m[13]) / w * 0.5f * float(analysis.rect[3])) >= 4.0f;
     for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXNearSrv + i, kPDepth);
     set_x_srv(kXNearSrv + 1, kPMotion);
     if (own_motion_) set_x_srv(kXNearSrv + 2, kPFlowB);

@@ -237,6 +237,21 @@ void save_profile() {
     g_files.replace(g_app.profile_path, out.str());  // (written by the file thread: see FileWriter)
 }
 
+// How far the hands reach in this game (NearLayer::worth; -1: not known, or proved wrong), kept beside the camera's profile and not part of it:
+// it holds for a game's depth, not for a mouse, so the calibration's reset leaves it.
+static std::filesystem::path hands_path() { auto p = g_app.profile_path; return p.replace_extension(L".hands.txt"); }
+void load_hands() {
+    std::ifstream in(hands_path());
+    int version = 0, bin = -1, inverted = 0;
+    if (!(in >> version >> bin >> inverted) || version != 1 || bin < 0 || bin >= NearLayer::kBins - NearLayer::kGap) return;
+    g_app.hands_bin = bin; g_app.hands_inverted = inverted != 0;
+    logf("hands by their layer: %.2f near planes remembered from an earlier start", std::exp2((bin + 1) / 8.0));
+}
+void save_hands(int bin, bool inverted) {
+    g_app.hands_bin = bin; g_app.hands_inverted = inverted;
+    g_files.replace(hands_path(), "1 " + std::to_string(bin) + (inverted ? " 1\n" : " 0\n"));
+}
+
 // Sleeps until an absolute QPC time with a high-resolution waitable timer (+ short spin).
 // One timer per thread: a timer shared between threads is re-armed by each caller, waking the others early or
 // late (the render thread's refresh schedule must not depend on any other thread's waits). precise: the last
@@ -403,6 +418,7 @@ void LoopState::run() {
         g_app.start_failed = true;
         g_app.running = false; PostMessageW(g_app.overlay, WM_CLOSE, 0, 0); return;
     }
+    renderer.set_near_memory(g_app.hands_bin, g_app.hands_inverted);
     logf("renderer ready %ux%u, queue priority %s; %s", w, h, renderer.queue_priority(), renderer.shader_report().c_str());
     // The game's ReShade effects on the picture (Settings::reshade_on_output, output_effects.hpp) - as the setting is at the start, and
     // started once the game has an effect on (start_effects): it held up the refreshes for 85-99 ms, for nothing in a game without any, E111.
@@ -1085,6 +1101,7 @@ static int presenter_main(HINSTANCE instance, DWORD pid, const std::filesystem::
     g_app.shared->presenter.pid = static_cast<LONG>(GetCurrentProcessId());
     g_app.game = reinterpret_cast<HWND>(g_app.shared->game_hwnd);
     load_profile();
+    load_hands();
     logf("attached to pid %lu, backbuffer %ux%u fmt %u cs %u", g_app.pid, g_app.shared->backbuffer_width,
          g_app.shared->backbuffer_height, g_app.shared->backbuffer_format, g_app.shared->color_space);
     // (the add-on starts the presenter without Steam's variables, so the overlay should not take it for the game - see give_up)

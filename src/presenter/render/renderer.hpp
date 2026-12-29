@@ -281,8 +281,14 @@ public:
     void set_viewmodel(bool on) { viewmodel_ = on; }
     // The same coverage and range without an adapter, from the layer of depth the hands and weapon fill, once proven (detect/near_layer.hpp).
     // An adapter's stand before it.
-    void set_near_layer(bool on) { if (near_on_ != on) near_.forget(); near_on_ = on; }
+    // Switched off, it keeps what it learned (E139). near_memory: what an earlier start learned (NearLayer::worth) and the depth's direction then.
+    void set_near_layer(bool on) {
+        if (near_on_ != on) { near_.rest(); for (bool& pending : near_pending_) pending = false; }  // (counts of before the switch say nothing of after it)
+        near_on_ = on;
+    }
+    void set_near_memory(int bin, bool inverted) { near_memory_ = bin; near_memory_inverted_ = near_inverted_ = inverted; near_.recall(bin); }
     const NearLayer& near_layer() const { return near_; }
+    bool near_inverted() const { return near_inverted_; }
     // Sequence recording (development, see record_frame): queue the frame just taken in; collect finished ones.
     static constexpr int kRecSlots = 16;  // (with frame generation up to 5 a game frame: the frame, 3 generated images, a display)
     bool record_frame(std::uint64_t tag, bool ui);
@@ -473,7 +479,9 @@ private:
     NearLayer near_;
     bool near_on_ = false, near_used_ = false;  // (set_near_layer; kPVmCover holds the layer's, not an adapter's)
     bool near_inverted_ = false;                // (the depth's direction, of the last frame analysed)
-    bool near_pending_[kRing] = {};
+    bool near_pending_[kRing] = {}, near_turned_[kRing] = {};  // (turned: see NearLayer::add)
+    int near_memory_ = -1;                      // (set_near_memory)
+    bool near_memory_inverted_ = false;
     ComPtr<ID3D12PipelineState> cs_near_clear_, cs_near_bins_, cs_near_mask_;
     ComPtr<ID3D12Resource> near_bins_, near_readback_;
     FillBehind fill_;

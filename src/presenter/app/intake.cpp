@@ -536,12 +536,25 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         if (hands_by_layer(settings)) {  // (E132)
             static std::uint32_t was = ~0u;
             const NearLayer& layer = renderer.near_layer();
-            const std::uint32_t now = layer.proven() ? 1u + layer.why() : 0u;
-            if (now != was && diag())
-                logf("hands by their layer: %s (reach %.2f near planes; doubted by %d frames, ridden out %u times)", !layer.proven() ? "learning" : layer.why() == NearLayer::kInUse ? "in use"
+            const std::uint32_t now = layer.proven() ? 1u + layer.why() + (layer.recalled() ? 8u : 0u) : 0u;
+            if (now != was && diag()) {
+                logf("hands by their layer: %s%s (reach %.2f near planes; doubted by %d frames, ridden out %u times)", !layer.proven() ? "learning" : layer.why() == NearLayer::kInUse ? "in use"
                      : layer.why() == NearLayer::kNoneNear ? "nothing that near" : layer.why() == NearLayer::kTouching ? "not held, something touches it"
-                     : "not held, it did not stay with the camera", layer.reach(), layer.doubts(), layer.ridden());
+                     : "not held, it did not stay with the camera", layer.recalled() ? ", remembered and not proven yet" : "", layer.reach(), layer.doubts(), layer.ridden());
+                // (E139: what a loss was about, a line for each of the first ones)
+                static int losses = 0;
+                if (layer.proven() && (layer.why() == NearLayer::kContradicted || layer.why() == NearLayer::kTouching) && losses < 300) {
+                    ++losses;
+                    const auto &l = layer.seen(), &p = layer.last_proven();
+                    const auto far_off = [](int bin) { return std::exp2(bin / 8.0); };
+                    logf("hands by their layer: the nearest thing from %.2f to %.2f near planes, %.2f%% of the picture; told %.2f%%, stays %.2f%%, goes with the scenery %.2f%% | when last proven "
+                         "from %.2f to %.2f, %.2f%%", far_off(l.lo), far_off(l.hi + 1), 100 * l.pixels, 100 * l.told, 100 * l.stays, 100 * l.goes, far_off(p.lo), far_off(p.hi + 1), 100 * p.pixels);
+                }
+            }
             was = now;
+            // Kept for the next start once it is sure, taken back once it proves wrong.
+            if (const int bin = layer.worth(); bin >= 0 ? bin != g_app.hands_bin || renderer.near_inverted() != g_app.hands_inverted : layer.dropped() && g_app.hands_bin >= 0)
+                save_hands(bin, renderer.near_inverted());
         }
         // The scenery behind the hands (Settings::fill_behind). A frame missed between leaves nothing to follow it by: it starts again.
         // E064: by itself, in any game whose frames bring what it takes (shared/fill_rule.hpp).

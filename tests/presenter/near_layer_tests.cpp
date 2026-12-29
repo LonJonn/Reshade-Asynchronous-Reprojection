@@ -76,6 +76,57 @@ void rule() {
         for (int i = 0; i < NearLayer::kDrop; ++i) l.add(scene(1).put(3.4, 13, 9000, 1, 0).v);
         EXPECT(!l.proven(), "contradicted time and again: forgotten");
     }
+    {   // a weapon that lags behind as a turn begins (E139): it goes with the scenery, but looks as it always did
+        const Bins sways = scene(1).put(3.4, 13, 9000, 1, 0.05), wall = scene(1).put(3.4, 13, 14000, 1, 0);
+        NearLayer l;
+        for (int i = 0; i < 2 * NearLayer::kProve; ++i) l.add(turning.v);
+        for (int i = 1; i < NearLayer::kSway; ++i) EXPECT(l.add(sways.v), "a lagging weapon, frame %d: held", i);
+        EXPECT(!l.add(sways.v), "...not for ever");
+        for (int i = 0; i < 2 * NearLayer::kProve; ++i) l.add(turning.v);
+        for (int i = 1; i < NearLayer::kDoubt; ++i) l.add(wall.v);
+        EXPECT(!l.add(wall.v), "a wall in its place, larger: let go as before");
+        for (int i = 0; i < 2 * NearLayer::kProve; ++i) l.add(turning.v);
+        for (int i = 1; i < NearLayer::kDoubt; ++i) l.add(sways.v, false);
+        EXPECT(!l.add(sways.v, false), "no turn, no lag: let go as before");
+        NearLayer walked;
+        for (int i = 0; i < 5 * NearLayer::kKeep; ++i) walked.add(turning.v, false);
+        EXPECT(walked.add(turning.v, false) && walked.worth() < 0, "proven by walking alone: held, and not worth remembering");
+        for (int i = 1; i < NearLayer::kDoubt; ++i) walked.add(sways.v);
+        EXPECT(!walked.add(sways.v), "...and let go as before");
+    }
+    {   // what is remembered (E139)
+        NearLayer l;
+        for (int i = 0; i < NearLayer::kProve + NearLayer::kKeep - 1; ++i) { l.add(turning.v); EXPECT(l.worth() < 0, "not sure yet"); }
+        l.add(turning.v);
+        const int bin = l.worth();
+        EXPECT(bin >= 0, "sure of it");
+        l.rest();
+        EXPECT(l.proven() && l.recalled() && l.cut() == 0 && l.add(still.v), "switched off and on: held from the first frame");
+        NearLayer next;
+        next.recall(bin);
+        EXPECT(next.add(still.v) && next.add(turning.v) && !next.recalled(), "the next start: held at once, then proven");
+        next.recall(bin);
+        EXPECT(next.add(still.v) && !next.add(scene(1).put(3.4, 13, 9000, 1, 0).v), "wrong: let go at the first frame that says so");
+        for (int i = 1; i < NearLayer::kDrop; ++i) next.add(scene(1).put(3.4, 13, 9000, 1, 0).v);
+        EXPECT(!next.proven() && next.dropped() && next.worth() < 0, "...and forgotten");
+        for (int i = 0; i < NearLayer::kProve; ++i) next.add(turning.v);
+        EXPECT(next.add(still.v) && !next.dropped(), "...then learned like new");
+        // too long, from another weapon or depth range: somebody inside it, the gun before them
+        next.recall(40);
+        const Bins somebody = Bins{}.put(100, 1000, 80000, 1, 0).put(3.4, 6, 9000, 1, 1).put(16, 20, 9000, 1, 0);
+        EXPECT(next.add(somebody.v) && next.cut() > 1 / 16.0f, "the gun is held, not who stands behind it (%.3f)", next.cut());
+        EXPECT(next.add(somebody.v, false) && next.cut() > 1 / 16.0f && next.reach() < 8, "...and the reach is put right (%.1f)", next.reach());
+        next.recall(18);
+        EXPECT(!next.add(still.v) && next.why() == NearLayer::kTouching, "too short: not held");
+        for (int i = 0; i < NearLayer::kProve; ++i) next.add(turning.v);
+        EXPECT(next.add(still.v), "...until the longer one is proven");
+        next.recall(-1); EXPECT(!next.proven(), "nothing remembered");
+        next.recall(1000); EXPECT(!next.proven(), "nonsense is not taken");
+        // grass that runs on into the scenery, the weapon away: not held, and nothing is forgotten for it
+        for (int i = 0; i < 2 * NearLayer::kProve; ++i) next.add(turning.v);
+        for (int i = 0; i < 5 * NearLayer::kDrop; ++i) EXPECT(!next.add(Bins{}.put(8, 1000, 90000, 1, 0).v), "grass: not held");
+        EXPECT(next.proven(), "...and the hands still known");
+    }
     const auto never = [](const char* what, const Bins& b) {
         NearLayer l;
         for (int i = 0; i < 200; ++i) l.add(b.v);
@@ -177,7 +228,7 @@ struct Rig {
 };
 
 // A made-up game: scenery 100 near planes away, a gun on the lower right, the view turned by `turn` since the frame before.
-struct Made { double turn = 0; float gun = 5, wall = 100; bool gun_out = true, inverted = true; };
+struct Made { double turn = 0, step = 0; float gun = 5, wall = 100; bool gun_out = true, inverted = true; };
 constexpr UINT DW = 320, DH = 180;
 bool gun_at(double u, double v) { return u > 0.6 && u < 0.9 && v > 0.55; }
 Rig::Frame made(const Made& g) {
@@ -186,7 +237,8 @@ Rig::Frame made(const Made& g) {
     const auto raw = [g](double z) { return float(g.inverted ? 1 / z : 1 - 1 / z); };
     f.depth = [=](UINT x, UINT y) { return raw(g.gun_out && gun_at((x + .5) / DW, (y + .5) / DH) ? g.gun : g.wall); };
     const double c = std::cos(g.turn), s = std::sin(g.turn), sx = 0.9;
-    const double m[16] = {c, 0, 0, -s / sx, 0, 1, 0, 0, 0, 0, 1, 0, s * sx, 0, 0, c};
+    const double side = g.step * sx;  // (times the nearness: with standard depth that is 1 - depth)
+    const double m[16] = {c, 0, 0, -s / sx, 0, 1, 0, 0, g.inverted ? side : -side, 0, 1, 0, s * sx + (g.inverted ? 0 : side), 0, 0, c};
     for (int i = 0; i < 16; ++i) { f.to_prev[i] = float(m[i]); f.proj[i] = 0; }
     f.proj[0] = float(sx); f.proj[5] = 1.6f; f.proj[11] = 1; f.proj[14] = 1;
     f.motion = [=](UINT x, UINT y, float* out) {
@@ -194,7 +246,7 @@ Rig::Frame made(const Made& g) {
         const double u = (x + .5) / DW, v = (y + .5) / DH, X = u * 2 - 1, Y = 1 - v * 2;
         if (g.gun_out && gun_at(u, v)) return;
         const double w = X * m[3] + c;
-        out[0] = float((X * m[0] + m[12]) / w * .5 + .5 - u); out[1] = float(.5 - Y / w * .5 - v);
+        out[0] = float((X * m[0] + s * sx + side / g.wall) / w * .5 + .5 - u); out[1] = float(.5 - Y / w * .5 - v);
     };
     return f;
 }
@@ -233,7 +285,22 @@ void path(bool nvidia) {
         EXPECT(m.empty(), "a wall at the gun's distance: not held");
         rig.renderer.set_near_layer(false);
         g = Made{}; g.inverted = inverted;
-        EXPECT(rig.run(made(g)).empty() && !rig.renderer.near_layer().proven(), "switched off: nothing");
+        EXPECT(rig.run(made(g)).empty() && rig.run(made(g)).empty(), "switched off: nothing");
+        rig.renderer.set_near_layer(true);
+        for (int i = 0; i < 6; ++i) m = rig.run(made(g));  // (the first counts come back once the slot comes round)
+        EXPECT(!m.empty() && wrong(m) == 0, "...and on again: held without a turn (known %d, why %u, reach %.1f)", int(rig.renderer.near_layer().proven()), rig.renderer.near_layer().why(), rig.renderer.near_layer().reach());
+        // walking sideways, the view not turned: the scenery goes by, the gun stays (E139)
+        rig.renderer.set_near_memory(-1, inverted);
+        g.step = 1; g.wall = 20;
+        for (int i = 0; i < NearLayer::kProve; ++i) EXPECT(rig.run(made(g)).empty(), "sideways, frame %d: proving", i);
+        for (int i = 0; i < 4; ++i) m = rig.run(made(g));
+        EXPECT(!m.empty() && wrong(m) == 0, "sideways: the gun's outline");
+        for (const bool same : {true, false}) {  // (a memory of the other kind of depth is of no use)
+            rig.renderer.set_near_memory(20, same ? inverted : !inverted);
+            g = Made{}; g.inverted = inverted;
+            for (int i = 0; i < 4; ++i) m = rig.run(made(g));
+            EXPECT(m.empty() != same && rig.renderer.near_layer().proven() == same, "remembered, the depth %s", same ? "as it was" : "the other way round");
+        }
     }
 }
 
@@ -253,7 +320,7 @@ int replay(int argc, char** argv, bool nvidia) {
     for (int a = 1; a < argc; ++a) {
         const std::string prefix = argv[a];
         if (prefix[0] == '-') continue;
-        if (prefix == "forget") { rig.renderer.set_near_layer(false); rig.renderer.set_near_layer(true); continue; }
+        if (prefix == "forget") { rig.renderer.set_near_memory(-1, false); continue; }
         Half depth[2], motion[2], exact;
         Rig::Frame f[2]{};
         const char* const when[2] = {"prev", "current"};

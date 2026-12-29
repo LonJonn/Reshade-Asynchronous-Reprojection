@@ -67,6 +67,8 @@ struct App {
     double display_checked = 0;
     PoseModel model;
     std::filesystem::path base_dir, profile_path;
+    int hands_bin = -1;           // (the hands' layer of depth, learned in this game: load_hands)
+    bool hands_inverted = false;  // ...with the depth reversed
     std::filesystem::path data_dir;  // logs, calibration, captures: base_dir, or %LOCALAPPDATA%\LARR\<game folder> when that is read-only
     FILE* log = nullptr;
     // Analysis logs (all times are raw QPC ticks, same clock in both processes).
@@ -370,6 +372,7 @@ void record_hooks(const Shared& sh, double now);
 void record_timeline(Shared& sh, const Settings& settings);
 void set_status(const char* format, ...);
 void save_profile();
+void save_hands(int bin, bool inverted);
 CameraBasis to_basis(const Camera& c);
 void sleep_until(std::int64_t target, bool precise = true);
 
