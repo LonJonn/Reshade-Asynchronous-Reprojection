@@ -56,11 +56,15 @@ void rule() {
         // a wall within the hands' reach: at rest it cannot be told by its motion, but by its size; turning, at once
         EXPECT(!l.add(Bins{}.put(3.4, 13, 95000, 0, 0).v), "a wall filling the view at the hands' distance");
         Bins wall = Bins{}.put(3.4, 13, 9000, 1, 1).put(3.4, 13, 60000, 1, 0);
+        EXPECT(!l.add(wall.v) && l.why() == NearLayer::kTouching, "a wall that fills the view and goes with it: at once, by its size");
+        EXPECT(l.add(turning.v), "...and back");
+        // an odd frame: the gun's layer as large as ever, half of it going with the scenery
+        const Bins odd = scene(1).put(3.4, 13, 9000, 1, 0.5);
         const auto ridden = l.ridden();
-        for (int i = 1; i < NearLayer::kDoubt; ++i) EXPECT(l.add(wall.v), "odd frame %d: ridden out", i);
+        for (int i = 1; i < NearLayer::kDoubt; ++i) EXPECT(l.add(odd.v), "odd frame %d: ridden out", i);
         EXPECT(l.add(turning.v) && l.doubts() == 0 && l.ridden() == ridden + 1, "...a good one clears the doubt");
-        for (int i = 1; i < NearLayer::kDoubt; ++i) EXPECT(l.add(wall.v) && l.add(still.v), "...one at rest does not");
-        EXPECT(!l.add(wall.v), "a wall that goes with the view: let go");
+        for (int i = 1; i < NearLayer::kDoubt; ++i) EXPECT(l.add(odd.v) && l.add(still.v), "...one at rest does not");
+        EXPECT(!l.add(odd.v), "the third with no proof between: let go");
         EXPECT(!l.add(still.v) && l.why() == NearLayer::kContradicted, "...and it stays out until proven again");
         EXPECT(l.add(turning.v), "...by one frame");
         EXPECT(!l.add(Bins(still).put(13, 40, 30000, 0, 0).v) && l.why() == NearLayer::kTouching, "no gap to the scenery: not held");

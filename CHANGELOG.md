@@ -11,6 +11,8 @@
 
 ### Changed
 
+* **A *Development* tab in the menu** holds every setting added since 3.0.0: the two trials below and *Marks on things turn with the scenery*
+  (3.0.2, on by default). They get their final places before the next release.
 * **No stall as warping starts.** What the GPU needs for marks, the scenery behind the weapon and moving people and vehicles is prepared before the
   first picture. In the test game the oldest picture shown went from about 250 ms to 50 ms.
 
@@ -21,9 +23,9 @@
 
 ### Trials, off by default
 
-* **Remember scenery at screen edges** (*Picture* tab, `EdgeMemory=1`). On a quick turn back, missing edges are filled from two game frames ago.
+* **Remember scenery at screen edges** (*Development* tab, `EdgeMemory=1`). On a quick turn back, missing edges are filled from two game frames ago.
   Moving things can leave a ghost.
-* **Hands and weapon without an adapter** (`HandsByMotion=2` under `[LARR]`), found by the distance they are held at. One or two odd frames no
+* **Hands and weapon without an adapter** (*Development* tab, `HandsByMotion=2`), found by the distance they are held at. One or two odd frames no
   longer make it let go of the weapon.
 
 ## 3.0.3 (development, not released)

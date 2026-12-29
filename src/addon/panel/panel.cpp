@@ -108,6 +108,7 @@ struct Panel {
     void overview();
     void feel();
     void picture();
+    void development();
     void adapter_tab();
     void adapter_details();
     void advanced();
@@ -165,6 +166,7 @@ void Panel::draw() {
     if (adapter.short_name) std::snprintf(label, sizeof(label), "Adapter: %s###adapter", adapter.short_name);
     if (ImGui::BeginTabItem(label)) { adapter_tab(); ImGui::EndTabItem(); }
     if (ImGui::BeginTabItem("Advanced")) { advanced(); ImGui::EndTabItem(); }
+    if (ImGui::BeginTabItem("Development")) { development(); ImGui::EndTabItem(); }
     ImGui::EndTabBar();
 }
 
@@ -413,7 +415,7 @@ void Panel::picture() {
     hint("What moves with the camera (first-person weapon, third-person character) is not warped and moves at the game's frame rate.");
     if (attached) {
         const bool alone = !s.viewmodel_mask && p.hud_source == 1;  // (HUD layers and no adapter: see Settings::hands_by_motion)
-        if (alone) {
+        if (alone && s.hands_by_motion != 2) {
             bool guess = s.hands_by_motion != 0;
             if (ImGui::Checkbox("Find the weapon by its motion", &guess)) s.hands_by_motion = guess;
             hint("This game hands over its HUD, and no adapter tells its weapon: on, the weapon is found by how it moves. Costs up to about 0.7 ms more "
@@ -428,20 +430,11 @@ void Panel::picture() {
     hint("A game whose picture does not fill the screen: only the picture between the black bars is turned, by the right amount. "
          "Off: the whole screen is turned, bars and all.");
     if (bars && alive && p.picture_w) note(("In use: the picture is " + std::to_string(p.picture_w) + "x" + std::to_string(p.picture_h) + ".").c_str());
-    bool marks = s.carry_marks != 0;
-    if (ImGui::Checkbox("Marks on things turn with the scenery", &marks)) s.carry_marks = marks;
-    hint("Dots, prompts and names the game puts on a thing in the world stay on it while you turn, instead of holding still and jumping "
-         "with each of the game's frames. Works where LARR has the picture without its HUD (Anomaly, GAMMA) and the game's own camera. "
-         "Remembered per game.");
     if (s.viewmodel_mask) {
         bool fill = s.fill_behind != 0;
         if (ImGui::Checkbox("Remember the scenery behind the weapon", &fill)) s.fill_behind = fill;
         hint("Turning uncovers scenery beside the weapon. On: it is what was there in the frames before, wherever the game gives what that "
              "takes. Off: NVIDIA's warp repeats what is next to it.");
-        bool edges = s.edge_memory != 0;
-        if (ImGui::Checkbox("Remember scenery at screen edges (trial)", &edges)) s.edge_memory = edges;
-        hint("Requires the scenery behind the weapon. On a quick turn back, fill missing edges from two game frames ago. "
-             "Moving objects can leave a ghost. Remembered per game.");
         if (fill && alive) note(p.fill_state == fw::FillRule::kOn ? "In use." : (std::string("Not in use now: ") + fw::FillRule::text(p.fill_state) + ".").c_str());
     }
 
@@ -495,6 +488,36 @@ std::string part_key(fw::adapters::Capability cap) {
 bool part_on(fw::adapters::Capability cap) {
     const std::string v = config(part_key(cap).c_str());
     return v.empty() || v[0] != '0';
+}
+
+// Every setting added since the last release (3.0.0), in one place until the menu is put in order for the next one. A new setting goes here,
+// under the version it came with, with its default said; CHANGELOG.md lists the same.
+void Panel::development() {
+    ImGui::TextWrapped("Settings added since 3.0.0, the last released version. They find their final places in this menu before the next release.");
+
+    ImGui::SeparatorText("Added in 3.0.2");
+    bool marks = s.carry_marks != 0;
+    if (ImGui::Checkbox("Marks on things turn with the scenery", &marks)) s.carry_marks = marks;
+    hint("Dots, prompts and names the game puts on a thing in the world stay on it while you turn, instead of holding still and jumping "
+         "with each of the game's frames. Works where LARR has the picture without its HUD (Anomaly, GAMMA) and the game's own camera. "
+         "On by default. Remembered per game.");
+
+    ImGui::SeparatorText("Added in 3.0.4 (trials, off by default)");
+    bool layer = s.hands_by_motion == 2;
+    if (ImGui::Checkbox("Find the hands and weapon without an adapter", &layer)) s.hands_by_motion = layer ? 2 : 0;
+    hint("By the distance they are held at, in any game. Takes over where no adapter gives their exact outline; to compare the two, switch "
+         "\"Exact weapon outline\" off in the Adapter tab. Look around for a few seconds first. Remembered per game.");
+    if (layer) {
+        if (!s.keep_attached) note("Not in use now: \"Keep still while turning\" is off (Picture).");
+        else if (s.viewmodel_mask) note("Not in use now: the adapter gives the exact outline.");
+        else if (alive && p.character_source == 3) note("In use.");
+        else note("Not in use now: still learning, or nothing in the hands.");
+    }
+    const char* missing = !s.viewmodel_mask ? "it needs \"Exact weapon outline\" (Adapter)" : !s.fill_behind ? "it needs \"Remember the scenery behind the weapon\" (Picture)" : nullptr;
+    bool edges = s.edge_memory != 0;
+    if (ImGui::Checkbox("Remember scenery at screen edges", &edges)) s.edge_memory = edges;
+    hint("On a quick turn back, missing edges are filled from two game frames ago. Moving things can leave a ghost. Remembered per game.");
+    if (edges && missing) note((std::string("Not in use now: ") + missing + ".").c_str());
 }
 
 void Panel::adapter_tab() {
