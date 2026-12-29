@@ -28,6 +28,7 @@
 #include "addon/adapters/host.hpp"
 #include "addon/viewmodel/viewmodel_cover.hpp"
 #include "addon/camera/input_feed.hpp"
+#include "addon/camera/mouse_lead.hpp"
 #include "addon/camera/direct_camera.hpp"
 #include "shared/game_input.hpp"
 #include "shared/input_feed.hpp"
@@ -324,6 +325,21 @@ void load_persisted(fw::Settings& s, bool reset) {
         g_persisted[i] = persisted_value(s, p);
     }
 }
+// The mouse lead (E140, camera/mouse_lead.hpp), a trial with keys of its own: MouseLead (0) and MouseLeadStrength (1). reset: back to those.
+void load_mouse_lead(bool reset) {
+    int on = 0;
+    float strength = 1;
+    char bench[4] = "";
+    size_t size = sizeof(bench);
+    if (reset) {
+        reshade::set_config_value(nullptr, "LARR", "MouseLead", "0");
+        reshade::set_config_value(nullptr, "LARR", "MouseLeadStrength", "1");
+    }
+    reshade::get_config_value(nullptr, "LARR", "MouseLead", on);
+    reshade::get_config_value(nullptr, "LARR", "MouseLeadStrength", strength);
+    fw::mouse_lead::set_bench(reshade::get_config_value(nullptr, "LARR", "TestBench", bench, &size) && bench[0] == '1');
+    fw::mouse_lead::set(on == 1, strength);
+}
 // The panel's "Reset all settings": every setting, the remembered ones in ReShade.ini too (written on
 // the next panel frame, as any change). Enabled, the learned camera model and what was found out about
 // the game stay.
@@ -340,6 +356,7 @@ void reset_all_settings(fw::Settings& s) {
         reshade::set_config_value(nullptr, "LARR", k.key, static_cast<const char*>(value));
     }
     fw::adapters::host::reset_switches();
+    load_mouse_lead(true);
     fw::diag_log(reshade::log::level::info, "LARR: all settings reset to the defaults (panel)");
 }
 // Every panel frame: what changed since the last write is written.
@@ -595,6 +612,7 @@ void attach_swapchain(swapchain* sc) {
         shared->settings.gpu_priority = static_cast<std::uint32_t>(std::clamp(saved("GpuPriority"), 0, 2));
         shared->settings.use_controller = saved("Controller") != 0;
         load_persisted(shared->settings, settings_reset);
+        load_mouse_lead(settings_reset);
         shared->settings.adapter_off = fw::adapters::host::switched_off();
         shared->settings.auto_prediction = fw::latency_mode(shared->settings.auto_prediction);
         // What the presenter found out about the game's own camera in an earlier run (Shared::game_camera_check).
@@ -840,6 +858,12 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
         }
         fw::input_feed::set_shared(g_producer->shared());  // (the predicted camera - input_feed.hpp)
         if (fw::adapters::host::set_off(g_producer->shared()->settings.adapter_off)) g_producer->hud_giver_changed();
+        if (const auto* const lead = fw::mouse_lead::channel(); lead && (lead->wanted || lead->state != fw::mouselead::kOff)) {  // (E140)
+            const auto a = fw::adapters::host::status();
+            const std::uint32_t has = a.offered & a.enabled;
+            fw::mouse_lead::present({g_producer->shared(), g_producer->shared()->settings.predict_camera == fw::kCameraPredict && (has & fw::adapters::kCapViewTurn),
+                                     (has & fw::adapters::kCapForegroundMouse) != 0});
+        }
         // (the exact weapon/hands outline: automatic, wherever the game adapter can tell the first-person draws - E020)
         g_producer->shared()->settings.viewmodel_mask = !fw::adapters::host::viewmodel_available() ? 0u : immediate ? 2u : 1u;
         fw::g_diag = g_producer->shared()->settings.record_diagnostics != 0;  // (the add-on's log lines - see diag.hpp)
@@ -1082,6 +1106,7 @@ void register_callbacks() {
 }
 void unregister_callbacks() {
     if (g_producer) g_producer->set_frame_tap(0, nullptr);
+    fw::mouse_lead::shutdown();
     fw::adapters::host::shutdown();
     reshade::unregister_overlay("LARR", FW_TIMED(kOverlay, draw_overlay));
     GameEvents::remove();

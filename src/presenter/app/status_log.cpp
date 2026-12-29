@@ -76,11 +76,12 @@ void LoopState::write_output_csv(const Settings& settings, bool same_picture, bo
         // (vm: this refresh's warp drew with the viewmodel mask)
         const int vm = warped && hybrid_vm_used ? 1 : 0;
         const char* engine_label = presenter_engine_label(warped, hybrid_decision);
-        wr(g_app.csv_outputs, "%lld,%llu,%d,%.6f,%.6f,%.4f,%.3f,%d,%lld,%lld,%lld,%u,%u,%u,%u,%lld,%ld,%lld,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.4f,%d,0,0,%.2f,%llu,%llu,%s,%s,%ld,%.8f,%.8f,%d,%s,%d\n",
+        wr(g_app.csv_outputs, "%lld,%llu,%d,%.6f,%.6f,%.4f,%.3f,%d,%lld,%lld,%lld,%u,%u,%u,%u,%lld,%ld,%lld,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.4f,%d,%.6f,%.6f,%.2f,%llu,%llu,%s,%s,%ld,%.8f,%.8f,%d,%s,%d\n",
                      qpc_now(), static_cast<unsigned long long>(source_frame), same_picture ? 2 : int(warped), applied.yaw, applied.pitch,
                      applied.horizon * 1000.0, renderer.last_gpu_ms(), mark, tm.submit, tm.gpu_start, tm.gpu_end, pstats.last_present_count,
                      pstats.present_count, pstats.present_refresh, pstats.sync_refresh, pstats.sync_qpc, static_cast<long>(pstats.hr), wake_qpc,
-                     dc.pos.x, dc.pos.y, dc.pos.z, dc.fwd.x, dc.fwd.y, dc.fwd.z, g_app.model.consistent_orbit(), vm,  // (fed_yaw, fed_pitch: 0 - retired)
+                     dc.pos.x, dc.pos.y, dc.pos.z, dc.fwd.x, dc.fwd.y, dc.fwd.z, g_app.model.consistent_orbit(), vm,
+                     source_update.active == kCameraMouse ? source_update.applied[0] : 0.0f, source_update.active == kCameraMouse ? source_update.applied[1] : 0.0f,  // (what the mouse lead turned it by)
                      double(sh.feed.horizon_ms),
                      static_cast<unsigned long long>(sh.session), static_cast<unsigned long long>(shown_frame),
                      camera_mode_name(source_update.requested), camera_mode_name(source_update.active), source_update.reason,

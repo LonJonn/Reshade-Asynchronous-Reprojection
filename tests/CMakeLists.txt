@@ -58,6 +58,8 @@ set(first_person addon/adapters/toolkit/first_person.cpp)
 # --- the add-on ---
 fw_test(inline_hook hook_tests addon/hook_tests.cpp SOURCES addon/support/inline_hook.cpp)
 fw_test(sl_read sl_read_tests addon/sl_read_tests.cpp)
+# (E140: the mouse lead - its books, its rules, the real hooks on this process's own raw input functions and DirectInput; --replay runs recordings through it)
+fw_test(mouse_lead mouse_lead_tests addon/mouse_lead_tests.cpp SOURCES addon/camera/mouse_lead.cpp ${observer} ${cost} addon/support/inline_hook.cpp LIBS user32 dinput8 dxguid winmm RESHADE TIMEOUT 120)
 fw_test(frame_cap frame_cap_tests addon/frame_cap_tests.cpp)
 # (E028: the game-thread cost recorder - exclusive accounting, threads, windows, the files' rows, no allocation while timing)
 fw_test(game_cost game_cost_tests addon/game_cost_tests.cpp SOURCES ${cost})
@@ -140,7 +142,7 @@ set_target_properties(exit_harness_sl PROPERTIES OUTPUT_NAME sl.interposer RUNTI
 fw_program(exit_harness harness/exit_harness.cpp LIBS d3d12 dxgi user32)
 set_target_properties(exit_harness PROPERTIES OUTPUT_NAME Stalker2-Win64-Shipping RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/exit_harness")
 # (E084: a made-up game for the whole of it, run by tools/testing/test_game.py: it needs a display)
-fw_program(test_game harness/test_game.cpp LIBS d3d11 d3d12 dxgi d3dcompiler user32 winmm RESHADE)
+fw_program(test_game harness/test_game.cpp SOURCES addon/support/inline_hook.cpp LIBS d3d11 d3d12 dxgi d3dcompiler user32 winmm RESHADE)
 set_target_properties(test_game PROPERTIES OUTPUT_NAME LARRTestGame RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test_game")
 # (E049: captured game frames through mask, renderer and Latewarp, turned to any camera - tools/testing/warp_bench.py. It needs 310.7,
 # captures and the GPU to itself)

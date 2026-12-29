@@ -67,7 +67,7 @@ void open_recordings() {
             return f;
         };
         g_app.csv_events = open_csv(L"events.csv", "qpc,kind,tid,frame,extra");
-        g_app.csv_mouse = open_csv(L"mouse.csv", "qpc,dx,dy,fed,source");  // (fed: always 0 since E020 - the retired legacy mouse input's rows were 1;
+        g_app.csv_mouse = open_csv(L"mouse.csv", "qpc,dx,dy,fed,source");  // (fed 1: what the game was lent or gave back at a read of its own - E140, its rows have source 3;
                                                                              // source: 0 background, 1 foreground, 2 test bench - E022, mouse_arbiter.hpp)
         g_app.csv_stick = open_csv(L"stick.csv", "qpc,x,y");
         g_app.csv_upscaler = open_csv(L"upscaler.csv",
@@ -483,6 +483,7 @@ void LoopState::run() {
             } else {
                 feed_reason_was = -1;
             }
+            publish_lead();
         }
         const bool memory_aside = memory_guard.aside();
         const bool latewarp_aside = service_latewarp();

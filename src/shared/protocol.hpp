@@ -64,8 +64,8 @@ constexpr std::uint32_t kSearchCutShort = 16;
 // A view update is an attribute of one rendered image. Both rotations use the same
 // adapter space. The position and projection are shared with the source camera.
 // Requested (Settings::predict_camera): Off or Predict only - the panel's "Predictive view". Late is an active state only: a
-// predictive frame with no forecast still renders the measured, unread counts. Value 3 was the legacy mouse input, retired in
-// E020 together with Late as a selection; a saved 1, 3 or anything else unknown reads as Off (camera_selection).
+// predictive frame with no forecast still renders the measured, unread counts. Mouse is one too (E140, shared/mouse_lead.hpp): the game itself
+// drew the view ahead, for counts it was lent; the presenter fills it in. A saved 1, 3 or anything else unknown reads as Off (camera_selection).
 // SlotMeta::hudless_exact: what is known of the HUD where an adapter copied the picture right before it (0: none did). Only with kHudOpacity is
 // its opacity taken as the game blended it; why not, for the rest (E119: said in the log).
 enum HudKnown : std::uint32_t { kHudNotCopied, kHudOpacityLost, kHudOpacity, kHudUnderEffects, kHudNone, kHudNotEightBit };
@@ -78,13 +78,14 @@ inline const char* hud_known_text(std::uint32_t k) {
     }
 }
 
-enum CameraMode : std::uint32_t { kCameraOff, kCameraLate, kCameraPredict };
-inline bool view_mode(std::uint32_t mode) { return mode == kCameraLate || mode == kCameraPredict; }
+enum CameraMode : std::uint32_t { kCameraOff, kCameraLate, kCameraPredict, kCameraMouse };
+inline bool view_mode(std::uint32_t mode) { return mode == kCameraLate || mode == kCameraPredict || mode == kCameraMouse; }
 inline std::uint32_t camera_selection(double saved) { return saved == double(kCameraPredict) ? kCameraPredict : kCameraOff; }
 inline const char* camera_mode_name(std::uint32_t mode) {
     switch (mode) {
         case kCameraLate: return "late";
         case kCameraPredict: return "predictive";
+        case kCameraMouse: return "mouse";
         default: return "off";
     }
 }

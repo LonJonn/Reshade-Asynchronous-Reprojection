@@ -24,6 +24,7 @@ add_executable(LARRPresenter WIN32 app/main.cpp
                app/intake.cpp
                pacing/pacing.cpp
                app/predict_step.cpp
+               app/lead_step.cpp
                app/status_log.cpp
                app/capture_keys.cpp
                latewarp/latewarp_session.cpp "${CMAKE_BINARY_DIR}/shaders.rc")

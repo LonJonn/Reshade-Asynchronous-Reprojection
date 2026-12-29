@@ -11,6 +11,7 @@
 #include "addon/pacing/frame_cap.hpp"
 #include "addon/hud/hud_learn.hpp"
 #include "addon/camera/input_feed.hpp"
+#include "addon/camera/mouse_lead.hpp"
 #include "addon/upscalers/ngx_hooks.hpp"
 #include "addon/effects/output_effects.hpp"
 #include "addon/transport/producer.hpp"
@@ -109,6 +110,7 @@ struct Panel {
     void feel();
     void picture();
     void development();
+    void mouse_lead();
     void adapter_tab();
     void adapter_details();
     void advanced();
@@ -518,6 +520,33 @@ void Panel::development() {
     if (ImGui::Checkbox("Remember scenery at screen edges", &edges)) s.edge_memory = edges;
     hint("On a quick turn back, missing edges are filled from two game frames ago. Moving things can leave a ghost. Remembered per game.");
     if (edges && missing) note((std::string("Not in use now: ") + missing + ".").c_str());
+    mouse_lead();
+}
+
+void Panel::mouse_lead() {  // (E140)
+    fw::mouselead::Channel* const c = fw::mouse_lead::channel();
+    if (!c) return;
+    bool on = c->wanted != 0;
+    if (ImGui::Checkbox("Turn the view ahead through the mouse", &on)) {
+        fw::mouse_lead::set(on, c->strength);
+        reshade::set_config_value(nullptr, "LARR", "MouseLead", on ? "1" : "0");
+    }
+    hint("Needs no adapter. The game is handed your mouse movement a little before you make it and gives back what was too much, so it draws "
+         "where you are about to look, with the right hands, light and edges. Nothing is lent while a mouse button is held and for a moment "
+         "after, nor in menus. Works in games that read raw input or DirectInput. Remembered per game.");
+    if (!on) return;
+    ImGui::TextColored(kWarn, "Your real aim runs ahead of your hand while you turn, by a few degrees. A mouse button brings it back first; a key does not.");
+    ImGui::TextColored(kWarn, "Single-player only: changing what a game reads from the mouse can be taken for cheating.");
+    float strength = c->strength;
+    if (ImGui::SliderFloat("Strength###mouse_lead_strength", &strength, 0.0f, 1.0f, "%.2f")) fw::mouse_lead::set(on, strength);
+    if (ImGui::IsItemDeactivatedAfterEdit()) reshade::set_config_value(nullptr, "LARR", "MouseLeadStrength", c->strength);
+    hint("How much of the forecast is lent. Less: the aim stays closer to your hand, and the view is less new.");
+    const LONG state = c->state;
+    if (!alive) note("Not in use now: LARR is not running.");
+    // (the menu that shows this is itself a reason: what it says on the way is not of interest)
+    else if (state == fw::mouselead::kOn || state == fw::mouselead::kMenu || state == fw::mouselead::kButton)
+        note((std::string("Ready: close the menu and turn. The game reads its mouse by ") + fw::mouselead::kind_text(c->kind) + ".").c_str());
+    else note((std::string("Not in use now: ") + fw::mouselead::reason_text(state) + ".").c_str());
 }
 
 void Panel::adapter_tab() {

@@ -274,6 +274,18 @@ struct LoopState {
     bool mouse_clock_marked = false; // (by the game's simulation-start marks, not by when its images come)
     bool engine_tells = false;       // (an adapter's word came once: never learned from then on, unless it is switched off)
     bool times_learned = false, times_given_up = false;
+    // The mouse lead (E140, lead_step.cpp)
+    mouselead::Channel* lead = nullptr;
+    LentImages lent_images;
+    CameraBasis lead_camera{};       // (the image before, as drawn)
+    std::uint64_t lead_frame = 0;
+    double lead_look_at = 0, lead_stamp = 0, lead_wait = 0, lead_per[2] = {}, lead_idle = 0;
+    LONG64 lead_told = 0;
+    long lead_was[2] = {};
+    int engine_silent = 0;           // (images since an adapter last told its reads)
+    mouselead::Channel* lead_channel();
+    void publish_lead();
+    CameraUpdate lent_image(CameraUpdate update, const SlotMeta& m, const Camera& cam, const CameraBasis& basis);
     std::uint64_t source_frame = 0;
     std::uint64_t paused_through = 0;
     std::uint64_t fill_frame = 0;  // (the last frame renderer.fill_behind_hands took)

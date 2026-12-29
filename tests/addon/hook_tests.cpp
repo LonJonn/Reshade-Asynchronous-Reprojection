@@ -43,6 +43,8 @@ int main() {
     EXPECT(relocatable_prologue_length(set_tag) == 6, "slSetTag prologue");
     const std::uint8_t get_req[] = {0x48, 0x83, 0xEC, 0x28, 0x4C, 0x8B, 0xC2, 0x8B, 0xD1};
     EXPECT(relocatable_prologue_length(get_req) == 7, "sub rsp + mov r8,rdx");
+    const std::uint8_t raw_buffer[] = {0x48, 0x83, 0xEC, 0x28, 0x65, 0x48, 0x8B, 0x04, 0x25, 0x30, 0, 0, 0, 0x4C, 0x8B, 0x88, 0x60, 0x08, 0, 0};
+    EXPECT(relocatable_prologue_length(raw_buffer) == 13, "sub rsp + mov rax, gs:[30h]: user32's GetRawInputBuffer");
     const std::uint8_t rip_relative[] = {0x48, 0x8B, 0x05, 0x10, 0x20, 0x30, 0x40, 0x90};
     EXPECT(relocatable_prologue_length(rip_relative) == 7, "RIP-relative mov is relocatable");
 

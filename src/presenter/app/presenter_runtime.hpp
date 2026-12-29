@@ -5,6 +5,7 @@
 #include "presenter/detect/motion_search.hpp"
 #include "presenter/pacing/frame_clock.hpp"
 #include "presenter/input/mouse_clock.hpp"
+#include "presenter/input/mouse_lead.hpp"
 #include "presenter/camera/camera_search.hpp"
 #include "presenter/camera/direct_camera_gate.hpp"
 #include "presenter/render/renderer.hpp"

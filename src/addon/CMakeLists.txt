@@ -32,6 +32,7 @@ add_library(LARRAddon SHARED
   adapters/xray/xray_input.cpp
   adapters/xray/xray_view.cpp
   camera/input_feed.cpp
+  camera/mouse_lead.cpp
   viewmodel/viewmodel_cover.cpp
   diagnostics/constants_probe.cpp
   viewmodel/viewmodel_cover12.cpp

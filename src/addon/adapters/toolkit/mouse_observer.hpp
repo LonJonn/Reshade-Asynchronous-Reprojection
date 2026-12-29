@@ -52,4 +52,9 @@ const gameinput::State* capture_state();
 // foreground) - never set in the game.
 void set_accept_background_for_tests(bool accept);
 
+// The mouse lead (E140, addon/camera/mouse_lead.hpp): told of each WM_INPUT as the game's thread takes it, before the game reads it. true: a
+// message of its own, no movement of the hand's - not observed. reading: this thread is in the observer's own read, not the game's.
+void set_listener(bool (*listener)(const MSG& message));
+bool reading();
+
 }  // namespace fw::adapters::mouse_observer
