@@ -26,7 +26,9 @@
 * **Remember scenery at screen edges** (*Development* tab, `EdgeMemory=1`). On a quick turn back, missing edges are filled from two game frames ago.
   Moving things can leave a ghost.
 * **Hands and weapon without an adapter** (*Development* tab, `HandsByMotion=2`), found by the distance they are held at. One or two odd frames no
-  longer make it let go of the weapon.
+  longer make it let go of the weapon, nor does a weapon that lags behind as you start to turn.
+* **...and it remembers.** What it learned about a game is kept over a switch to the adapter's outline and back, and for the next start: the weapon is
+  held from the start. When that proves wrong, it is let go at the first frame that says so and learned anew.
 
 ## 3.0.3 (development, not released)
 

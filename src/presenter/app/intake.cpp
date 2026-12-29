@@ -539,6 +539,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             const std::uint32_t now = layer.proven() ? 1u + layer.why() + (layer.recalled() ? 8u : 0u) : 0u;
             if (now != was && diag()) {
                 logf("hands by their layer: %s%s (reach %.2f near planes; doubted by %d frames, ridden out %u times)", !layer.proven() ? "learning" : layer.why() == NearLayer::kInUse ? "in use"
+                     : layer.why() == NearLayer::kLearning ? "no frame judged yet"
                      : layer.why() == NearLayer::kNoneNear ? "nothing that near" : layer.why() == NearLayer::kTouching ? "not held, something touches it"
                      : "not held, it did not stay with the camera", layer.recalled() ? ", remembered and not proven yet" : "", layer.reach(), layer.doubts(), layer.ridden());
                 // (E139: what a loss was about, a line for each of the first ones)

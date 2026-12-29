@@ -100,11 +100,14 @@ The loaded module is verified again after NGX initialization and first evaluatio
 * **`kFallbackStandardMask`**: no trusted HUD layers -> builds the generic no-warp mask (`Renderer::build_no_warp_mask`) from HUD detection/learning, follow-share motion analysis, character rules, and sight-window search (`hold_reticles`).
 * **`kStandard`**: no mask.
 
-**The weapon's layer of depth** (`HandsByMotion=2` in `[LARR]`, a trial, off by default, not played): in a game without an adapter's outline
+**The weapon's layer of depth** (`HandsByMotion=2` in `[LARR]`, a trial, off by default): in a game without an adapter's outline
 [near_layer.hpp](../src/presenter/detect/near_layer.hpp) looks for an empty gap in depth behind the nearest things. What is before the gap counts as hands
 and weapon once, in 10 frames with a moving camera, it stayed on the screen while the rest went with the camera. From then on it is held at rest too, as
-`kPVmCover`, by the same route as an adapter's coverage (`kExactViewmodel`), and the generic mask is not built. One frame that contradicts it, or a missing gap
-(a wall against the weapon), takes the mask away: the picture is then as without it. The scenery behind it is not remembered. Without the game's HUD layers
+`kPVmCover`, by the same route as an adapter's coverage (`kExactViewmodel`), and the generic mask is not built. The third frame that contradicts it with none
+between that proves it, or a missing gap (a wall against the weapon), takes the mask away: the picture is then as without it. A weapon lags behind as a turn
+begins: a layer proven in turns that still looks as when last proven gets ten frames. What 60 frames of turning proved in full is kept in
+`LARR\profiles\<game exe>.hands.txt` (version, bin, depth reversed) and held from the next start's first frame on; until a frame has proved it, the first that
+contradicts it takes the mask away, and ten of them the file's value too (-1). The calibration's reset leaves it. Each loss is a line in the log with its counts. The scenery behind it is not remembered. Without the game's HUD layers
 the layer only corrects the generic mask.
 
 While the game's own frame generation is detected (`presents_total`, `frames_total`, `generation_calls`), the presenter steps aside, hides its overlay, and lets the game's own output show.
