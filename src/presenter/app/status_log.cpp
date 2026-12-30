@@ -61,7 +61,7 @@ void LoopState::say_dropouts(const Settings& settings, std::uint32_t hud_known, 
     say(objects_out, own && source.has_viewmodel && objects != kObjectsOff && objects != kObjectsMask, objects == kObjectsOn, objects_text(objects));
     // (the view not turned because nothing turns, or nobody plays, is no lack)
     const LONG r = LONG(source_update.reason);
-    const bool turned = source_update.active == kCameraPredict || source_update.active == kCameraLate;
+    const bool turned = view_mode(source_update.active);
     say(view_out, source_update.requested == kCameraPredict && r != kFeedNoPresenter && r != kFeedMenu && r != kFeedNothing && r != kViewStationary && r != kViewInvalid, turned, feed_reason_text(r));
 }
 

@@ -733,6 +733,8 @@ static void test_camera_migration() {
         EXPECT(camera_selection(v) == kCameraOff, "CameraUpdate=%g reads as Off", v);
     EXPECT(std::strcmp(camera_mode_name(kCameraMouse), "mouse") == 0 && std::strcmp(camera_mode_name(4), "off") == 0,
            "3 names the mouse lead (E140: active only, never a selection); what is unknown has no name of its own");
+    EXPECT(view_mode(kCameraMouse) && view_mode(kCameraLate) && view_mode(kCameraPredict)
+           && !view_mode(kCameraOff) && !view_mode(4), "Only applied view modes count as a turn in the fallback log");
 }
 
 static void test_view_layout() {
