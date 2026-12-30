@@ -9,14 +9,14 @@ void LoopState::configure_pose(const Settings& settings) {
     ps.input_paced = settings.even_pacing != 0;  // (Even pacing: the stick's turn shown evenly - PoseModel::input_paced_theta)
     ps.async_fit = true;  // (the fit runs on its own thread: tens of ms with a controller)
     ps.movement_refreshes = settings.movement_frames >= fw::kMovementNoLimit ? -1 : int(settings.movement_frames);
-    ps.prediction = 0;  // (7: none - see predict_camera_time)
+    ps.prediction = 0;
     // 5 and 6 start from half a game frame, or a quarter when the game sends no HUD layers - the HUD/weapon mask
     // misses some pixels (semi-transparent HUD), and a shorter warp moves them less. A whole game frame
     // when LARR estimates the motion from the picture itself (no DLSS or FSR): its camera cannot be
     // carried ahead of the newest frame as well (RE2: raw mouse input, ~100 mouse events a second to go
     // by), and showing the moment between the last two frames instead held the view on the camera
     // (slow wander in a replay: 11 px with a quarter, 3 px with a whole frame).
-    ps.auto_fraction = settings.auto_prediction == 7 ? 0.0 : source_motion_estimated ? 1.0 : game_has_hud_layers ? 0.5 : 0.25;
+    ps.auto_fraction = source_motion_estimated ? 1.0 : game_has_hud_layers ? 0.5 : 0.25;
     const double moved_back = g_app.model.moved_back();  // (set by when the images come: EngineClock's times lie before that)
     ps.max_horizon = 0.1 + moved_back;
     ps.manual_gain = settings.manual_gain != 0;
@@ -67,6 +67,11 @@ void LoopState::configure_pose(const Settings& settings) {
         last_reset = settings.reset_calibration;
         g_app.model.reset_fit();
         std::error_code ec; std::filesystem::remove(g_app.profile_path, ec);
+        // (E143: "Turning feels wrong" - all that is learned of the mouse: also when the game reads it, and how far the mouse lead goes)
+        mouse_clock.reset();
+        mouse_clock_frame = 0;
+        lead_strength = {};
+        if (lead_saved > 0) save_lead(lead_saved = 0);
         logf("calibration reset");
     }
 }
@@ -76,7 +81,6 @@ Prediction LoopState::predict_target_camera(const Settings& settings, double now
     // the moment the loop got there, which varies by a fraction of a millisecond and would jitter the motion)
     const double t_camera = frame_tick && seconds(frame_tick) <= now ? seconds(frame_tick) : now;
     planned_camera_t = t_camera;
-    if (settings.auto_prediction != 7) zero_offset_set = false;
     g_app.model.set_position_clock(t_camera);
     g_app.model.set_refresh_interval(vblank.period > 0 ? vblank.period / double(g_qpc_frequency) : 0.0);
     auto relative = [&](Prediction p) {
@@ -158,25 +162,6 @@ Prediction LoopState::predict_target_camera(const Settings& settings, double now
         } else
             now_ahead = std::clamp(now_ahead + std::clamp(allowed - now_ahead, -1.5e-3, turning ? 0.25e-3 : 0.0), oldest, ahead);
         if (now_ahead != 0) p = predict(t_camera + now_ahead);
-    } else if (settings.auto_prediction == 7) {
-        // LARR adds no latency: the turn shown as of the present less the game's own latency - the median the LARR row
-        // under the frame counter counts against (LatencyRows), which then reads 0. Not ahead of the game's latency (5,
-        // camera as of now), not behind it (the fractions; 6 in turns), whatever the frame time does: in a turn the view
-        // runs past the newest frame by its age (the edge fill covers what that uncovers), and past a late frame it runs on
-        // instead of falling behind (up to max_horizon). Movement is not predicted (position_at: as in every mode).
-        double wait = 0;
-        if (!present_waits.empty()) {
-            std::vector<double> v(present_waits.begin(), present_waits.end());
-            std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
-            wait = v[v.size() / 2];
-        }
-        const double game_latency = g_app.model.latency_median() > 0 ? g_app.model.latency_median() : g_app.model.latency();
-        const double target = wait - game_latency;  // (the camera's time against the planned wake-up)
-        // (followed at most 0.1 ms a refresh: the median steps as frames come in - a jump would show as a hitch in a turn)
-        if (!zero_offset_set) { zero_offset = target; zero_offset_set = true; }
-        else zero_offset += std::clamp(target - zero_offset, -0.1e-3, 0.1e-3);
-        p = relative(g_app.model.predict_camera_time(t_camera + zero_offset));
-        now_ahead = zero_offset + g_app.model.latency();  // (the same time, as predict(t_camera + now_ahead) asks it)
     } else {
         now_ahead = 0;
     }

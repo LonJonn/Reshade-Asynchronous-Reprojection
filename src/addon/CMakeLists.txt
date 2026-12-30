@@ -2,6 +2,7 @@
 add_library(LARRAddon SHARED
   addon.cpp
   panel/panel.cpp
+  panel/lab.cpp
   transport/producer.cpp
   transport/vk_transport.cpp
   upscalers/streamline_hooks.cpp

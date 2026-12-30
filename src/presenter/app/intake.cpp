@@ -555,6 +555,13 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                                 float(mv_scale.scale(1, s.depth_rect.h)), mv_scale.valid, cam.depth_inverted != 0,
                                 settings.near_camera_rule != 0, settings.turn_rule != 0, m.frame_id, 0.0f,
                                 analyze_fit_only);
+        if (settings.hands_relearn != last_hands_relearn) {  // (E143: the panel's "The weapon or character smears")
+            last_hands_relearn = settings.hands_relearn;
+            renderer.set_near_memory(-1, renderer.near_inverted());
+            renderer.reset_share();
+            save_hands(-1, renderer.near_inverted());
+            logf("hands and weapon: found anew (panel)");
+        }
         if (hands_by_layer(settings)) {  // (E132)
             static std::uint32_t was = ~0u;
             const NearLayer& layer = renderer.near_layer();
@@ -905,7 +912,6 @@ void LoopState::take_engine_time(const CameraUpdate& update, const Settings& set
     times_given_up = false;
     if (back != 0) {
         g_app.model.move_times_back(back);
-        zero_offset -= back;
         for (auto& f : frame_times) f.second -= back;
         logf(back <= 0 ? "frame times: by when the images come (%.1f ms later)" : times_learned ? "frame times: by the mouse read learned from the camera, %.1f ms before the images come"
                       : "frame times: by the engine's own mouse read, %.1f ms before the images come", std::fabs(back) * 1000.0);

@@ -48,7 +48,7 @@ HIGH = 0x80  # (both processes: a build going on beside them at normal priority 
 # What happens in a case, (s, what: see at= in tests/harness/test_game.cpp); --at adds to it. (E089)
 EVENTS = {
     "second": [(8, "stall=1000")],  # (the other window presents on)
-    "switches": [(8, "AutoLatency=5"), (12, "AutoLatency=7"), (16, "AutoLatency=6"), (20, "FrameCap=1"), (25, "FrameCap=0"), (29, "HandsByMotion=1"),
+    "switches": [(8, "AutoLatency=5"), (12, "AutoLatency=6"), (20, "FrameCap=1"), (25, "FrameCap=0"), (29, "HandsByMotion=1"),
                  (33, "HandsByMotion=0"), (42, "CarryMovingThings=1"), (48, "CarryMovingThings=0"),
                  (51, "ShowOriginal=1"), (53, "ShowOriginal=0"), (57, "Enabled=0"), (60, "Enabled=1")]
                 + [(64 + i * 0.13, f"Enabled={i % 2}") for i in range(16)],
@@ -57,7 +57,7 @@ EVENTS = {
               + [(33, "minimize"), (33.3, "restore"), (33.6, "minimize"), (33.9, "restore"), (37, "loading=1"), (40, "loading=0")],
     # (the same few things over and over: what each leaves behind adds up)
     "cycles": [(5 + i * 3 + dt, what) for i in range(18) for dt, what in ((0, "HandsByMotion=1"), (0.6, "HandsByMotion=0"), (0.7, "Enabled=0"), (1, "Enabled=1"), (1.4, "size=1280x720"),
-               (1.7, "size=1920x1080"), (2.2, "minimize"), (2.4, "restore"), (2.7, f"AutoLatency={(5, 7, 6)[i % 3]}"))],
+               (1.7, "size=1920x1080"), (2.2, "minimize"), (2.4, "restore"), (2.7, f"AutoLatency={(5, 6)[i % 2]}"))],
 }
 EVENTS = {case: [(t + 5, what) for t, what in events] for case, events in EVENTS.items()}  # (the first warp comes some 6 s in)
 HIDES = {"minimize": "restore", "Enabled=0": "Enabled=1", "ShowOriginal=1": "ShowOriginal=0", "loading=1": "loading=0"}  # (the warped picture away, and back)

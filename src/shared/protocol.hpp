@@ -11,7 +11,7 @@ inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); re
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
 constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
-constexpr std::uint32_t kVersion = 137;  // (raised with every change of layout; 110, 118 to 121 and 123 are taken by parked or dropped builds)
+constexpr std::uint32_t kVersion = 138;  // (raised with every change of layout; 110, 118 to 121 and 123 are taken by parked or dropped builds)
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -139,10 +139,9 @@ struct Settings {
     float manual_gain_x, manual_gain_y;  // radians per count
     float manual_delay_ms;
     std::uint32_t overlay_debug;   // presenter draws a debug indicator
-    std::uint32_t auto_prediction; // the latency mode (latency_mode). 5: the camera as of now;
+    std::uint32_t auto_prediction; // the latency mode (latency_mode). 5: the camera as of now ("Fastest"; "Newest" until 3.0.4, and so in the notes);
                                    // 6: the lowest latency that uncovers nothing the game has not rendered (now .. one game frame back); where the images come with
-                                   // the view turned ahead, a steady time behind the mouse instead (camera_update.hpp, kSteadyShare - E075);
-                                   // 7: LARR adds no latency - the turn as of the present less the game's own latency (the LARR row at 0)
+                                   // the view turned ahead, a steady time behind the mouse instead (camera_update.hpp, kSteadyShare - E075)
     float present_lead_ms;         // render this long before the next vblank (0: right after the previous one)
     std::uint32_t gpu_priority;    // presenter GPU scheduling class: 0 realtime (default), 1 high, 2 normal
     std::uint32_t no_warp_mask;    // games without HUD layers: detect the HUD and keep it unwarped
@@ -172,7 +171,7 @@ struct Settings {
     std::uint32_t reshade_on_output;   // default on: the game's ReShade effects drawn on LARR's own picture, every refresh, instead of on the
                                        // game's (output_effects.hpp) - the picture shown then has them whichever way the frame was taken in
                                        // (back buffer or HUD-less picture). Read when the presenter starts (saved per game)
-    float ui_scale;                    // the LARR panel's text and controls, 1 (default) .. 4 times (add-on only; saved per game)
+    std::uint32_t hands_relearn;       // incremented by the panel: the weapon and the hands are found anew
     std::uint32_t fps_counter_scale;   // the frame counter's size, 1 (default) .. 4 times (saved per game)
     std::uint32_t latency_counter;     // default off: two rows under the frame counter - FT, the game's frame time (ms, 1000 /
                                        // its frames a second; LAT, the whole latency, until 2026-11-18), and LARR, what the warp
@@ -221,8 +220,8 @@ struct Settings {
     float overscan_view;               // the game's vertical field of view, degrees, when the slider left 0 (0: not known) - for the panel's advice alone
 };
 constexpr std::uint32_t kAdapterTiming = (1u << 2) | (1u << 3);  // (kCapInputFeed, kCapViewTurn: when the game read the mouse for an image)
-// The latency modes there are: 5 Newest, 6 Balanced (default), 7 Neutral; anything else, from an older ReShade.ini, is Balanced.
-inline std::uint32_t latency_mode(std::uint32_t saved) { return saved >= 5 && saved <= 7 ? saved : 6; }
+// The latency modes there are: 5 Fastest, 6 Balanced (default); anything else, from an older ReShade.ini (7 Neutral), is Balanced.
+inline std::uint32_t latency_mode(std::uint32_t saved) { return saved == 5 ? 5 : 6; }
 inline bool hands_by_layer(const Settings& s) { return s.hands_by_motion == 2 && s.keep_attached != 0 && s.viewmodel_mask == 0; }
 inline bool hud_layers_on(const Settings& s) { return s.game_hud_layers != 0; }
 inline bool hud_learn_on(const Settings& s) { return s.hud_learn != 0; }
@@ -235,7 +234,7 @@ inline const char* objects_text(std::uint32_t state) {
         case kObjectsMemory: return "video memory is low";
         case kObjectsNoVectors: return "the game does not tell how its picture moves";
         case kObjectsNoCamera: return "LARR has not found the game's camera yet: look around";
-        case kObjectsNoOutline: return "it needs the picture without its HUD, and the hands' outline: an adapter's, or \"Find the hands and weapon without an adapter\"";
+        case kObjectsNoOutline: return "it needs the picture without its HUD, and the outline of the weapon";
         case kObjectsMask: return "the mask view is on";
         default: return "waiting for the game's pictures";
     }

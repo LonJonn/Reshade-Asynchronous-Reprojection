@@ -37,8 +37,8 @@ inline const char* reason_text(LONG r) {
         case kOn: return "in use";
         case kOff: return "off";
         case kAntiCheat: return "an anti-cheat is loaded in this game: it stays off";
-        case kAdapterTurns: return "the adapter's own \"Turn the view ahead of the game\" is on and wins";
-        case kAdapterTells: return "this game's adapter reads the aim itself: only without the adapter (Adapter tab)";
+        case kAdapterTurns: return "this game's adapter turns the view itself";
+        case kAdapterTells: return "this game's adapter reads the aim itself: only with the game's support switched off";
         case kHookFailed: return "the game's mouse reads could not be reached";
         case kNoRead: return "the game reads its mouse in a way this cannot use (the pointer's position, or window messages)";
         case kTwoWays: return "the game reads its mouse in two ways at once";

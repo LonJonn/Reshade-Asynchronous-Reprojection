@@ -306,7 +306,7 @@ struct LoopState {
     FillRule fill_rule;            // whether it is asked to at all
     std::uint32_t fill_said = FillRule::kProving, fill_same = 0;  // (the log: what it said last, and for how many frames it has been otherwise)
     bool first_eval = false;
-    std::uint32_t last_reset = 0;
+    std::uint32_t last_reset = 0, last_hands_relearn = 0;
     double stat_start = 0, last_profile_save = 0;
     std::uint32_t stat_frames = 0, stat_sources = 0;
     VblankClock vblank;
@@ -456,12 +456,7 @@ struct LoopState {
     FeedHorizon feed_ahead;  // (the same without the learned delay: PredictFeed::ahead_ms)
     double feed_logged = 0;
     LONG feed_reason_was = -1;
-    // Auto latency 7 (LARR adds no latency): the shown camera's time against the planned wake-up (s, followed gently), and the
-    // wait from the planned wake-up to the present - the LARR row counts from the present (the last 120 warped presents).
-    double zero_offset = 0;
-    bool zero_offset_set = false;
     double planned_camera_t = 0;
-    std::deque<double> present_waits;
     std::uint32_t log_presents = 0, capped_windows = 0;
     double log_since = 0;
 };

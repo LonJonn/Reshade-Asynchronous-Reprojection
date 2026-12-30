@@ -449,6 +449,7 @@ void LoopState::run() {
     prepare_optional_pipelines();
 
     last_reset = sh.settings.reset_calibration;
+    last_hands_relearn = sh.settings.hands_relearn;
     stat_start = last_profile_save = now_seconds();
     InterlockedExchange(&g_app.shared->direct.verdict, kDirectChecking);  // (a presenter starting again proves it again)
     log_since = now_seconds();

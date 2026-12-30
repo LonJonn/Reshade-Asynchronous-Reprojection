@@ -317,9 +317,9 @@ static void auto_latency_tracks_frame_interval() {
     EXPECT(worst < 0.02, "auto mode output continuous (worst step %.4f rad)", worst);
 }
 
-// Auto latency 7 (LARR adds no latency): predict_camera_time(c) shows the camera as of c exactly - whatever the latency
-// percentile in use, the prediction setting, the frame time swinging or the game's latency wandering - so main.cpp can aim
-// the shown camera at the present less the game's median latency.
+// The camera as of a moment is exactly that, whatever the latency percentile in use, the prediction setting, the frame time swinging or the
+// game's latency wandering.
+static Prediction as_of(const PoseModel& m, double c) { return m.predict(c + m.latency() - m.effective_prediction()); }
 static void camera_time_exact() {
     PoseModel model;
     Game g; g.model = &model;
@@ -335,7 +335,7 @@ static void camera_time_exact() {
             if (i < 600 || i % 7) continue;
             for (const double ahead : {-0.01, 0.0, 0.012, 0.03}) {
                 const double c = model.source_time() + ahead;
-                const Prediction p = model.predict_camera_time(c);
+                const Prediction p = as_of(model, c);
                 worst = std::max(worst, std::fabs(model.source_time() + p.horizon - c));
                 ++checked;
             }
@@ -1516,7 +1516,7 @@ static void told_by_the_engine() {
             zero.add_source(id, due, now, aim_basis(cam, u, kUp), false, now);
         }
         if (ms > 1000) {
-            const Prediction p = m.predict_camera_time(t - 0.008), q = plain.predict(t), r = zero.predict(t);
+            const Prediction p = as_of(m, t - 0.008), q = plain.predict(t), r = zero.predict(t);
             worst = std::max(worst, std::fabs(m.source_theta(0) + p.yaw - aim[ms - 8]));
             EXPECT(q.yaw == r.yaw && q.pitch == r.pitch && q.horizon == r.horizon, "nothing told: the same bits");
         }

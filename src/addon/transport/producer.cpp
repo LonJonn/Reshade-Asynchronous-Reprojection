@@ -49,7 +49,6 @@ void default_settings(Settings& s) {
     s.turn_rule = 1;  // hold what stays nearly still on screen while the camera turns (orbit cameras)
     s.fps_counter = 2;  // the frame counter on, top right (user 2026-11-11: the Steam overlay's is hidden under the presenter)
     s.fps_counter_scale = 1;  // (1 .. 4 times its size)
-    s.ui_scale = 1.0f;        // (the panel, 1 .. 4 times)
     s.latency_counter = 0;    // (the latency rows under the frame counter: off by default, user 2026-11-14)
     s.reshade_on_output = 1;  // the game's ReShade effects on LARR's picture (user 2026-11-12: on every path, the HUD-less picture's too - at their cost each refresh)
     s.hud_from_scene = 2;  // HUD from the upscaler's output + camera-motion check (learned HUD without an upscaler output)

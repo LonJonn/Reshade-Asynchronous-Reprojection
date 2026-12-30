@@ -25,6 +25,7 @@
 #include "addon/effects/output_effects.hpp"
 #include "addon/pacing/frame_cap.hpp"
 #include "addon/panel/panel.hpp"
+#include "addon/panel/settings_store.hpp"
 #include "addon/adapters/host.hpp"
 #include "addon/viewmodel/viewmodel_cover.hpp"
 #include "addon/camera/input_feed.hpp"
@@ -239,135 +240,42 @@ bool presenter_running() {
     return false;
 }
 
-// More settings remembered per game (ReShade.ini, [LARR]), as they are set in the panel: written when they
-// change, read when the game starts, back to the defaults after an update (as the options above). Not
-// remembered: Enabled and the comparison/debug switches (Show original, Debug strip,
-// Show the mask) - those never stick.
-// keep: also kept over an update (how big the panel and the counter are drawn - a reader who needs them bigger needs them so
-// after every update too; and the predictive view with its strength and horizon, chosen by the player for this game: E020 kept
-// a saved CameraUpdate=2 on, where an update used to switch it off).
-struct Persisted { const char* key; std::uint32_t fw::Settings::*u; float fw::Settings::*f; bool keep = false; };
-constexpr Persisted kPersisted[] = {
-    {"UseMouse", &fw::Settings::use_mouse, nullptr},
-    {"AutoLatency", &fw::Settings::auto_prediction, nullptr},
-    {"HoldReticles", &fw::Settings::hold_reticles, nullptr},
-    {"GameHudLayers", &fw::Settings::game_hud_layers, nullptr},
-    {"HudLearn", &fw::Settings::hud_learn, nullptr},
-    {"FollowShare", &fw::Settings::follow_share, nullptr},
-    {"ShareFromInput", &fw::Settings::share_from_input, nullptr},
-    {"PresentLead", nullptr, &fw::Settings::present_lead_ms},
-    {"PresentLeadAuto", &fw::Settings::present_lead_auto, nullptr},
-    {"FrameCap", &fw::Settings::frame_cap, nullptr},
-    {"FpsCounter", &fw::Settings::fps_counter, nullptr},
-    {"FpsCounterScale", &fw::Settings::fps_counter_scale, nullptr, true},
-    {"LatencyCounter", &fw::Settings::latency_counter, nullptr},
-    {"UiScale", nullptr, &fw::Settings::ui_scale, true},
-    {"ReShadeOnOutput", &fw::Settings::reshade_on_output, nullptr},
-    {"EvenPacing", &fw::Settings::even_pacing, nullptr},
-    {"MovementFrames", &fw::Settings::movement_frames, nullptr},
-    {"KeepHudStill", &fw::Settings::use_ui_tags, nullptr},
-    {"KeepStillHud", &fw::Settings::no_warp_mask, nullptr},
-    {"KeepStillCharacter", &fw::Settings::keep_attached, nullptr},
-    {"ManualMouseGain", &fw::Settings::manual_gain, nullptr},
-    {"ManualGainYaw", nullptr, &fw::Settings::manual_gain_x},
-    {"ManualGainPitch", nullptr, &fw::Settings::manual_gain_y},
-    {"ManualInputDelay", nullptr, &fw::Settings::manual_delay_ms},
-    {"CameraUpdate", &fw::Settings::predict_camera, nullptr, true},  // (camera_selection: 2 Predictive view, anything else Off)
-    {"PredictStrength", nullptr, &fw::Settings::predict_strength, true},
-    {"PredictHorizon", nullptr, &fw::Settings::predict_horizon_ms, true},
-    {"ExactFrameTime", &fw::Settings::exact_frame_time, nullptr, true},
-    {"FillBehindWeapon", &fw::Settings::fill_behind, nullptr},
-    {"HoldMenus", &fw::Settings::hold_menus, nullptr},
-    {"LearnedFrameTime", &fw::Settings::learned_frame_time, nullptr},
-    {"EdgeMemory", &fw::Settings::edge_memory, nullptr},
-    {"CarryMovingThings", &fw::Settings::carry_objects, nullptr},
-    {"MarksWithScenery", &fw::Settings::carry_marks, nullptr},
-    {"HandsByMotion", &fw::Settings::hands_by_motion, nullptr},
-    // (kept: the game's own field of view, set for it, stays too. Not "Overscan": 2.5.0's trial left that key, with a value, in real installs, and
-    // an update must not switch this on. The old key is not read)
-    {"OverscanPercent", nullptr, &fw::Settings::overscan_pct, true},
-    {"OverscanView", nullptr, &fw::Settings::overscan_view, true},
-};
-constexpr std::size_t kPersistedCount = sizeof(kPersisted) / sizeof(kPersisted[0]);
-double g_persisted[kPersistedCount];  // the values as last written or read
+// The settings remembered per game (ReShade.ini, [LARR]): panel/settings_store.hpp. Not remembered: LARR on or off, Show original and the
+// other comparison switches - those never stick.
+std::string config(const char* key) {
+    char text[64] = "";
+    size_t size = sizeof(text);
+    return reshade::get_config_value(nullptr, "LARR", key, text, &size) ? text : "";
+}
+void set_config(const char* key, const char* value) { reshade::set_config_value(nullptr, "LARR", key, value); }
+constexpr fw::store::Ini kIni{config, set_config};
+fw::store::Store g_store;
 
-double persisted_value(const fw::Settings& s, const Persisted& p) { return p.u ? double(s.*(p.u)) : double(s.*(p.f)); }
-void write_persisted(const Persisted& p, double v) {
-    char text[32];
-    if (p.u) std::snprintf(text, sizeof(text), "%u", static_cast<unsigned>(v));
-    else std::snprintf(text, sizeof(text), "%.9g", v);
-    reshade::set_config_value(nullptr, "LARR", p.key, static_cast<const char*>(text));
+// The mouse lead (E140, camera/mouse_lead.hpp) has keys of its own: MouseLead, and MouseLeadMs (how far ahead at most; 0: learned), which only
+// the lab reads. reset: back to off.
+void load_mouse_lead(bool reset, bool lab) {
+    if (reset)
+        for (const char* key : {"MouseLead", "MouseLeadMs"})
+            if (!config(key).empty()) set_config(key, "0");
+    fw::mouse_lead::set_bench(config("TestBench") == "1");
+    fw::mouse_lead::set(config("MouseLead") == "1", lab ? std::strtof(config("MouseLeadMs").c_str(), nullptr) : 0.0f);
 }
-// The settings with keys of their own in ReShade.ini (read where the add-on starts, written by the panel), and their
-// defaults. GameCameraCheck is no setting: what the presenter found out about the game's own camera.
-struct Saved { const char* key; int default_value; };
-constexpr Saved kSaved[] = {{"HudFromDlssOutput", 2}, {"HoldOrbitedCharacter", 1},
-                            {"NearCameraRule", 1}, {"RecordDiagnostics", 0}, {"GameCameraCheck", 0},
-                            {"GpuPriority", 0}, {"ForceBorderless", 0}, {"Controller", 1}};
-// At start: the remembered values (none yet, or after an update: the defaults are written instead).
-void load_persisted(fw::Settings& s, bool reset) {
-    for (std::size_t i = 0; i < kPersistedCount; ++i) {
-        const Persisted& p = kPersisted[i];
-        char text[32] = "";
-        size_t size = sizeof(text);
-        if ((!reset || p.keep) && reshade::get_config_value(nullptr, "LARR", p.key, text, &size) && text[0]) {
-            char* end = nullptr;
-            const double v = std::strtod(text, &end);
-            if (end != text && std::isfinite(v)) {
-                if (p.u) s.*(p.u) = static_cast<std::uint32_t>(std::max(0.0, v));
-                else s.*(p.f) = static_cast<float>(v);
-                // (CameraUpdate from an older build: 1 Late view, 3 legacy mouse input or anything unknown is Off now, and written so)
-                if (p.u == &fw::Settings::predict_camera) {
-                    s.predict_camera = fw::camera_selection(v);
-                    if (double(s.predict_camera) != v) write_persisted(p, persisted_value(s, p));
-                }
-            }
-        } else if (reset) {
-            write_persisted(p, persisted_value(s, p));
-        }
-        g_persisted[i] = persisted_value(s, p);
-    }
-}
-// The mouse lead (E140, camera/mouse_lead.hpp), a trial with keys of its own: MouseLead (0) and MouseLeadMs (how far ahead at most; 0: learned). reset: back to those.
-void load_mouse_lead(bool reset) {
-    int on = 0;
-    float most = 0;
-    char bench[4] = "";
-    size_t size = sizeof(bench);
-    if (reset) {
-        reshade::set_config_value(nullptr, "LARR", "MouseLead", "0");
-        reshade::set_config_value(nullptr, "LARR", "MouseLeadMs", most);
-    }
-    reshade::get_config_value(nullptr, "LARR", "MouseLead", on);
-    reshade::get_config_value(nullptr, "LARR", "MouseLeadMs", most);
-    fw::mouse_lead::set_bench(reshade::get_config_value(nullptr, "LARR", "TestBench", bench, &size) && bench[0] == '1');
-    fw::mouse_lead::set(on == 1, most);
-}
-// The panel's "Reset all settings": every setting, the remembered ones in ReShade.ini too (written on
-// the next panel frame, as any change). Enabled, the learned camera model and what was found out about
-// the game stay.
+// The panel's "Reset everything", the remembered ones too. LARR on or off, what was learned and what was found out about the game stay.
 void reset_all_settings(fw::Settings& s) {
     fw::Settings d;
     fw::default_settings(d);
     d.enabled = s.enabled;
     d.reset_calibration = s.reset_calibration;
+    d.hud_relearn = s.hud_relearn;
+    d.hands_relearn = s.hands_relearn;
+    d.capture_presses = s.capture_presses;
     s = d;
-    for (const auto& k : kSaved) {
-        if (std::strcmp(k.key, "GameCameraCheck") == 0) continue;
-        char value[8];
-        std::snprintf(value, sizeof(value), "%d", k.default_value);
-        reshade::set_config_value(nullptr, "LARR", k.key, static_cast<const char*>(value));
-    }
+    g_store.reset(kIni, s);
+    if (!config("ForceBorderless").empty()) set_config("ForceBorderless", "0");
     fw::adapters::host::reset_switches();
-    load_mouse_lead(true);
+    s.adapter_off = fw::adapters::host::switched_off();
+    load_mouse_lead(true, false);
     fw::diag_log(reshade::log::level::info, "LARR: all settings reset to the defaults (panel)");
-}
-// Every panel frame: what changed since the last write is written.
-void save_persisted(const fw::Settings& s) {
-    for (std::size_t i = 0; i < kPersistedCount; ++i) {
-        const double v = persisted_value(s, kPersisted[i]);
-        if (v != g_persisted[i]) { write_persisted(kPersisted[i], v); g_persisted[i] = v; }
-    }
 }
 
 // Games that only run in exclusive fullscreen (option, saved per game, read when the game sets up its picture):
@@ -525,7 +433,7 @@ const char* addon_build() {
     if (!build[0]) {
         HMODULE self = nullptr;
         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           reinterpret_cast<LPCWSTR>(&load_persisted), &self);
+                           reinterpret_cast<LPCWSTR>(&load_mouse_lead), &self);
         unsigned stamp = 0;
         if (self) {
             const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(self);
@@ -570,56 +478,29 @@ void attach_swapchain(swapchain* sc) {
     }
     if (dev->get_api() == device_api::d3d12 || dev->get_api() == device_api::d3d11 || dev->get_api() == device_api::vulkan)
         fw::install_reshade_feed(g_producer.get());
-    // The settings remembered per game (ReShade.ini, [LARR]). They belong to the build that saved them:
-    // after an update - any new build, a test build of the same version too - they go back to the defaults,
-    // so the improved defaults apply right after installing it. The build: the version and the add-on's own
-    // link time stamp (PE header).
+    // The settings remembered per game (ReShade.ini, [LARR]). An update keeps them (E143); the build that ran last is noted: the version and
+    // the add-on's own link time stamp (PE header).
     const char* const build = addon_build();
-    char saved_version[48] = "";
-    size_t size = sizeof(saved_version);
-    bool settings_reset = false;
-    if (!reshade::get_config_value(nullptr, "LARR", "SettingsVersion", saved_version, &size) ||
-        std::strcmp(saved_version, build) != 0) {
-        settings_reset = true;
-        for (const auto& k : kSaved) {
-            // (Record detailed diagnostics stays as it was: a test round with a new build is when it is wanted)
-            if (std::strcmp(k.key, "RecordDiagnostics") == 0) continue;
-            char value[8];
-            std::snprintf(value, sizeof(value), "%d", k.default_value);
-            reshade::set_config_value(nullptr, "LARR", k.key, static_cast<const char*>(value));
-        }
-        reshade::set_config_value(nullptr, "LARR", "SettingsVersion", static_cast<const char*>(build));
-        if (saved_version[0]) {
-            char text[160];
-            std::snprintf(text, sizeof(text), "LARR updated from %s to %s: settings reset to the defaults", saved_version, build);
-            fw::diag_log(reshade::log::level::info, text);
-        }
+    const std::string before = config("SettingsVersion");
+    const bool updated = before != build;
+    if (updated) {
+        set_config("SettingsVersion", build);
+        set_config("GameCameraCheck", "0");  // (no setting: found out about the game's own camera, by that build)
+        if (!before.empty())
+            fw::diag_log(reshade::log::level::info, ("LARR updated from " + before + " to " + build + (fw::store::takes_over(before) ? ": settings kept"
+                                                     : ": settings from before 3.0.0, reset to the defaults")).c_str());
     }
-    auto saved = [&](const char* key) {
-        int value = 0;
-        for (const auto& k : kSaved) if (std::strcmp(k.key, key) == 0) value = k.default_value;
-        reshade::get_config_value(nullptr, "LARR", key, value);
-        return value;
-    };
     if (auto* shared = g_producer->shared()) {
-        const int from_scene = saved("HudFromDlssOutput");
-        shared->settings.hud_from_scene = from_scene == 2 ? 2 : (from_scene != 0 ? 1 : 0);
-        shared->settings.turn_rule = saved("HoldOrbitedCharacter") != 0;
-        shared->settings.near_camera_rule = saved("NearCameraRule") != 0;
+        const bool lab = config("Lab") == "1" || config("TestBench") == "1", old = !fw::store::takes_over(before);
+        if (old && !config("ForceBorderless").empty()) set_config("ForceBorderless", "0");
+        g_store.load(kIni, shared->settings, before, lab);
+        load_mouse_lead(old, lab);
         // ([LARR] DiagnosticsOn=1, development: detailed diagnostics on in every run - the test games; never in a shipped ini)
-        char dev_diag[4] = {};
-        size_t dev_diag_size = sizeof(dev_diag);
-        const bool diag_forced = reshade::get_config_value(nullptr, "LARR", "DiagnosticsOn", dev_diag, &dev_diag_size) && dev_diag[0] == '1';
-        shared->settings.record_diagnostics = saved("RecordDiagnostics") != 0 || diag_forced;
+        if (config("DiagnosticsOn") == "1") shared->settings.record_diagnostics = 1;
         fw::g_diag = shared->settings.record_diagnostics != 0;  // (see diag.hpp)
-        shared->settings.gpu_priority = static_cast<std::uint32_t>(std::clamp(saved("GpuPriority"), 0, 2));
-        shared->settings.use_controller = saved("Controller") != 0;
-        load_persisted(shared->settings, settings_reset);
-        load_mouse_lead(settings_reset);
         shared->settings.adapter_off = fw::adapters::host::switched_off();
-        shared->settings.auto_prediction = fw::latency_mode(shared->settings.auto_prediction);
         // What the presenter found out about the game's own camera in an earlier run (Shared::game_camera_check).
-        InterlockedExchange(&shared->game_camera_check, std::clamp(saved("GameCameraCheck"), 0, 2));
+        InterlockedExchange(&shared->game_camera_check, std::clamp(std::atoi(config("GameCameraCheck").c_str()), 0, 2));
     }
 }
 
@@ -864,7 +745,8 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
         if (const auto* const lead = fw::mouse_lead::channel(); lead && (lead->wanted || lead->state != fw::mouselead::kOff)) {  // (E140)
             const auto a = fw::adapters::host::status();
             const std::uint32_t has = a.offered & a.enabled;
-            fw::mouse_lead::present({g_producer->shared(), g_producer->shared()->settings.predict_camera == fw::kCameraPredict && (has & fw::adapters::kCapViewTurn),
+            // (E143: where the adapter turns the view, switched on by the player or not, the mouse is left alone - also once that adapter has stopped)
+            fw::mouse_lead::present({g_producer->shared(), (has & fw::adapters::kCapViewTurn) != 0,
                                      (has & fw::adapters::kCapForegroundMouse) != 0});
         }
         // (the exact weapon/hands outline: automatic, wherever the game adapter can tell the first-person draws - E020)
@@ -1012,10 +894,18 @@ void on_reshade_present(effect_runtime* runtime) {
 }
 
 
+fw::PanelHost panel_host() {
+    return {g_producer.get(), presenter_running, [] { g_presenter_launched = false; launch_presenter(); }, reset_all_settings, force_borderless};
+}
+// (TestBench with ShowPages=1: the panel's pages side by side while the menu is open - tools/testing/menu_photo.py)
+void on_show_pages(effect_runtime*) {
+    if (g_producer && g_producer->shared() && g_producer->shared()->overlay_open) fw::draw_pages(panel_host());
+}
+
 void draw_overlay(effect_runtime*) {
     if (!g_producer || !g_producer->shared()) { ImGui::TextUnformatted("Shared memory unavailable."); return; }
-    fw::draw_panel({g_producer.get(), presenter_running, [] { g_presenter_launched = false; launch_presenter(); }, reset_all_settings, force_borderless});
-    save_persisted(g_producer->shared()->settings);  // (what was changed in it is remembered)
+    fw::draw_panel(panel_host());
+    g_store.save(kIni, g_producer->shared()->settings);  // (what was changed in it is remembered)
 }
 
 using RuntimeEvents = fw::EventList<FW_ON(init_swapchain, kOther, on_init_swapchain), FW_ON(destroy_swapchain, kOther, on_destroy_swapchain),
@@ -1087,6 +977,7 @@ void register_callbacks() {
     g_d3d12_devices = 0;  // (ReShade loads the add-on with the first device, before its init event)
     GameEvents::add();
     reshade::register_overlay("LARR", FW_TIMED(kOverlay, draw_overlay));
+    if (config("TestBench") == "1" && config("ShowPages") == "1") reshade::register_event<reshade::addon_event::reshade_overlay>(on_show_pages);
     // (last: registers nothing unless the game has an adapter - adapters/host.cpp; its present event then runs after the
     // add-on's own. What it says about the HUD goes where ui_layer's Direct3D 11 copies go, under the same setting)
     fw::adapters::host::init(

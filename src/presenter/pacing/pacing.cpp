@@ -110,11 +110,6 @@ void LoopState::update_latency_and_lead(const Settings& settings, bool same_pict
         const double camera_t = g_app.model.source_time() + applied.horizon;
         lat_behind.push_back((now - camera_t) * 1000.0);
         shown_presents[ps.last_present_count % 64] = {ps.last_present_count, now_seconds(), camera_t, false, frame_vblank};
-        if (planned_camera_t > 0) {  // (Auto latency 7: from the planned wake-up to the present)
-            const double wait = now_seconds() - planned_camera_t;
-            if (wait >= 0 && wait < 0.05) present_waits.push_back(wait);
-            while (present_waits.size() > 120) present_waits.pop_front();
-        }
         if (ps.hr == S_OK && ps.present_count && ps.last_present_count >= ps.present_count)
             lat_queued.push_back(double(ps.last_present_count - ps.present_count));
     }
