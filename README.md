@@ -139,8 +139,11 @@ the adapter's included.
 |---|---|
 | **Latency** | How far behind the newest game frame the displayed camera sits. **Newest**: always the latest input, with more artifacts at the screen edge. **Balanced** (default): the latest input whenever nothing unrendered is uncovered, falling back up to one game frame during fast turns; with the predictive view on, a steady, short time behind your input instead. **Neutral**: no latency added or removed. |
 | **Prevent GPU queueing** | On by default (DirectX 12 and 11). While the GPU is the limit, starts each game frame just late enough that it hardly waits for the GPU: less delay at the same frame rate. Stands aside while the game's NVIDIA Reflex is on. |
+| **Turn the view ahead of the game** | Predictive view, shown where the game adapter offers it. Off by default (kept over updates). Renders each game frame turned by unread mouse input plus a forecast; only the rendered view turns, not what the game reads. **Strength** and **Look ahead** tune the forecast; **Exact mouse timing** (on by default) uses the game's own mouse read and turn per count where the adapter tells them. See [docs/viewmodel-mask-and-predicted-camera.md](docs/viewmodel-mask-and-predicted-camera.md). |
+| **Turn the view ahead through the mouse** | Trial, off by default, single-player only. Needs no adapter: the game is handed your mouse movement a little early, so your real aim runs a few degrees ahead of your hand while you turn. Less lag in **Balanced**; in **Newest** and **Neutral** it leaves less of the picture to be filled in. **Strength** 0 learns how far ahead to go. |
 | **Mouse moves the view between frames** | On by default. Raw mouse input drives the reprojected camera between game frames. |
 | **Controller moves the view between frames** | On by default. The XInput right stick drives camera rotation between game frames, with rate and response curve learned from the game's camera. |
+| **Learn the mouse timing** | On by default. LARR learns from the camera and your mouse when the game reads the mouse and how far it turns. Off: each image is timed by when it comes. |
 | **Smooth walking and strafing** | No limit by default. Camera turns are always reprojected; this caps how many refreshes after each game frame walking/strafing glides (0 = movement at the game's frame rate). |
 
 **Picture**
@@ -149,20 +152,23 @@ the adapter's included.
 |---|---|
 | **Take the HUD from** | **Automatic (default)**: the game's own HUD layer or HUD-less picture where available, else the learned HUD point, else detected. Can also force one of them. **Find the HUD again** forgets what was learned. |
 | **Keep still while turning** | On by default. The weapon and the character stay in place while the view turns. |
-| **Remember the scenery behind the weapon** | On by default; shown where a game adapter provides the exact weapon outline. Fills what a turn uncovers beside the weapon with the scenery from earlier frames. The panel says why when it is not in use. |
+| **Find the hands and weapon without an adapter** | Trial, off by default. Finds them by the distance they are held at, in any game. |
+| **Remember the scenery behind the weapon** | On by default; shown where the outline of the weapon is known. Fills what a turn uncovers beside the weapon with the scenery from earlier frames. The panel says why when it is not in use. |
+| **Remember scenery at screen edges** | Trial, off by default. On a quick turn back, missing edges are filled from two game frames ago. |
+| **Overscan** | Trial, off by default. You set a wider field of view in the game, LARR shows the middle of it, and a turn uncovers real scenery at the edge. Costs sharpness and frame rate. |
+| **Move people and vehicles at every refresh** | Trial, off by default. What moves in the scene by itself is moved on between the game's frames by its own motion. The panel says why when it is not in use. |
+| **Marks on things turn with the scenery** | On by default. Dots, prompts and names the game puts on things in the world stay on them while you turn. |
 | **ReShade effects on LARR's picture** | On by default; takes effect when the presenter starts. Draws the game's ReShade preset on LARR's picture every refresh and disables the game's effects meanwhile. Depth-based effects get no depth on LARR's picture. |
 | **Force borderless window** | Off by default; applies on restart. Forces a fullscreen borderless window for games that only run in exclusive fullscreen. |
 
-**Adapter** (named after the game, such as *Adapter: Anomaly*) holds everything that only works with a game adapter.
+**Adapter** (named after the game, such as *Adapter: Anomaly*) holds what the game adapter itself provides.
 Without one for the game, the tab says so. See [docs/game-adapters.md](docs/game-adapters.md).
 
 | Setting | What it does |
 |---|---|
 | **Use this adapter** | On by default. Off: LARR treats the game like any other. Switches at once, to compare in play: give it some seconds of looking around, as the HUD and the mouse timing are learned first. An adapter that was off when the game started comes on after a restart. |
-| **Turn the view ahead of the game** | Predictive view. Off by default (kept over updates). Renders each game frame turned by unread mouse input plus a forecast; only the rendered view turns, not what the game reads. **Strength** and **Look ahead** tune the forecast; **Exact mouse timing** (on by default) uses the game's own mouse read and turn per count where the adapter tells them. See [docs/viewmodel-mask-and-predicted-camera.md](docs/viewmodel-mask-and-predicted-camera.md). |
-| **Move people and vehicles at every refresh** | Trial, off by default; shown where the adapter gives the exact weapon outline. What moves in the scene by itself is moved on between the game's frames by its own motion. The panel says why when it is not in use. |
 | **What the adapter provides** | One switch for each thing the adapter gives (camera, mouse input, weapon outline, HUD), with whether it is in use now. They switch at once, except that one that was off when the game started comes on after a restart. |
-| **Reset adapter settings** | This tab back to its defaults. |
+| **Reset adapter settings** | The switches above back to their defaults. |
 
 **Advanced** holds the rest, for testing and troubleshooting, in four sections.
 

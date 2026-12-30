@@ -7,7 +7,7 @@ Two features for first-person games. Each needs hints that only a [game adapter]
 | Problem it solves | A rim of old background round the weapon on a quick turn | The warp has to cover a lot: uncovered screen edges, a displaced picture |
 | How | Passes the weapon's exact R8 coverage to NVIDIA Latewarp as `NoWarpMask` | Makes the game render closer to the camera that will be shown |
 | Default | On wherever the adapter supports it | Off |
-| Panel (*Adapter* tab) | *Exact weapon outline* under *What the adapter provides* | *Turn the view ahead of the game*, then *Strength*, *Look ahead* and *Exact mouse timing* |
+| Panel | *Adapter* tab: *Exact weapon outline* under *What the adapter provides* | *Feel* tab: *Turn the view ahead of the game*, then *Strength*, *Look ahead* and *Exact mouse timing* |
 | `[LARR]` keys | `AdapterFirstPerson` | `CameraUpdate`, `PredictStrength`, `PredictHorizon`, `ExactFrameTime` (kept on an update) |
 | Needs from the adapter | `kCapFirstPerson` | `kCapInputFeed` (observing the reads) and `kCapViewTurn` |
 

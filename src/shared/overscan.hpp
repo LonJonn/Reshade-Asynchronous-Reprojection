@@ -26,7 +26,7 @@ enum OverscanState : std::uint32_t { kOverscanOff, kOverscanOn, kOverscanLooking
 inline const char* overscan_text(std::uint32_t state) {
     switch (state) {
         case kOverscanNoHud: return "LARR does not know this game's HUD apart from its picture, and the crop would cut the HUD off";
-        case kOverscanHudOption: return "it needs \"Keep the HUD still\" (Picture)";
+        case kOverscanHudOption: return "it needs \"Keep the HUD still\" (Advanced)";
         case kOverscanMenu: return "a menu or a loading screen is shown whole";
         case kOverscanEffects: return "ReShade draws its effects over the game's HUD (always so while this menu is open)";
         case kOverscanReprojectionOff: return "reprojection is off (Overview)";

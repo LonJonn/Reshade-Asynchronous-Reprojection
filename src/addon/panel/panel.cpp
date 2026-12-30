@@ -114,9 +114,11 @@ struct Panel {
     void overview();
     void feel();
     void picture();
-    void development();
     void overscan();
+    void view_ahead();
+    void predictive_view();
     void mouse_lead();
+    void learned_timing();
     void adapter_tab();
     void adapter_details();
     void advanced();
@@ -174,7 +176,6 @@ void Panel::draw() {
     if (adapter.short_name) std::snprintf(label, sizeof(label), "Adapter: %s###adapter", adapter.short_name);
     if (ImGui::BeginTabItem(label)) { adapter_tab(); ImGui::EndTabItem(); }
     if (ImGui::BeginTabItem("Advanced")) { advanced(); ImGui::EndTabItem(); }
-    if (ImGui::BeginTabItem("Development")) { development(); ImGui::EndTabItem(); }
     ImGui::EndTabBar();
 }
 
@@ -360,6 +361,9 @@ void Panel::feel() {
         ImGui::Unindent(ImGui::GetFrameHeight());
     }
 
+    ImGui::SeparatorText("Turn the view ahead");
+    view_ahead();
+
     ImGui::SeparatorText("Input");
     bool mouse = s.use_mouse != 0;
     if (ImGui::Checkbox("Mouse moves the view between frames", &mouse)) s.use_mouse = mouse;
@@ -368,6 +372,7 @@ void Panel::feel() {
         s.use_controller = controller;
         reshade::set_config_value(nullptr, "LARR", "Controller", controller ? "1" : "0");
     }
+    learned_timing();
     {
         int movement = static_cast<int>(std::min<std::uint32_t>(s.movement_frames, fw::kMovementNoLimit));
         if (ImGui::SliderInt("Smooth walking and strafing", &movement, 0, static_cast<int>(fw::kMovementNoLimit),
@@ -417,7 +422,7 @@ void Panel::picture() {
         hint("Forgets where the game was found to draw its HUD and learns it again.");
     }
 
-    ImGui::SeparatorText("Weapon and character");
+    ImGui::SeparatorText("Hands, weapon and character");
     bool attached = s.keep_attached != 0;
     if (ImGui::Checkbox("Keep still while turning", &attached)) s.keep_attached = attached;
     hint("What moves with the camera (first-person weapon, third-person character) is not warped and moves at the game's frame rate.");
@@ -432,6 +437,13 @@ void Panel::picture() {
         if (alone && !s.hands_by_motion) note("Not in use in this game.");
         else if (!alive || p.mv_scale_x == 0.0f) note("Starts after a few seconds of turning the camera.");
         else note(p.character_source == 3 ? "In use: found by the distance it is held at." : p.character_source == 2 ? "In use: exact outline from the game adapter." : "In use: estimated from the motion.");
+        bool layer = s.hands_by_motion == 2;
+        if (ImGui::Checkbox("Find the hands and weapon without an adapter (trial)", &layer)) s.hands_by_motion = layer ? 2 : 0;
+        hint("By the distance they are held at, in any game. Takes over where no adapter gives their exact outline; to compare the two, switch "
+             "\"Exact weapon outline\" off in the Adapter tab. The first time in a game, look around or walk for a moment; after that LARR remembers "
+             "the distance. Remembered per game.");
+        if (layer && s.viewmodel_mask) note("Not in use now: the adapter gives the exact outline.");
+        else if (layer && !(alive && p.character_source == 3)) note("Not in use now: nothing in the hands, or still learning (look around).");
     }
     if (s.viewmodel_mask || fw::hands_by_layer(s)) {
         bool fill = s.fill_behind != 0;
@@ -441,12 +453,29 @@ void Panel::picture() {
         if (fill && alive) note(p.fill_state == fw::FillRule::kOn ? "In use." : (std::string("Not in use now: ") + fw::FillRule::text(p.fill_state) + ".").c_str());
     }
 
-    ImGui::SeparatorText("People and vehicles");
+    ImGui::SeparatorText("Screen edges");
+    const char* const missing = !s.viewmodel_mask && !s.keep_attached ? "it needs \"Keep still while turning\" (above)"
+                              : !s.viewmodel_mask && !fw::hands_by_layer(s) ? "it needs \"Find the hands and weapon without an adapter\" (above), or \"Exact weapon outline\" (Adapter)"
+                              : !s.fill_behind ? "it needs \"Remember the scenery behind the weapon\" (above)" : nullptr;
+    bool edges = s.edge_memory != 0;
+    if (ImGui::Checkbox("Remember scenery at screen edges (trial)", &edges)) s.edge_memory = edges;
+    hint("On a quick turn back, missing edges are filled from two game frames ago. Moving things can leave a ghost. Remembered per game.");
+    if (edges && missing) note((std::string("Not in use now: ") + missing + ".").c_str());
+    else if (edges) note(by_mode("With Newest: helps most, its turns uncover the most at the edges.", "With Balanced: seldom needed, its edges are mostly covered already.",
+                                 "With Neutral: helps in fast turns."));
+    overscan();
+
+    ImGui::SeparatorText("People, vehicles and marks");
     bool carry = s.carry_objects != 0;
-    if (ImGui::Checkbox("Move people and vehicles at every refresh", &carry)) s.carry_objects = carry;
+    if (ImGui::Checkbox("Move people and vehicles at every refresh (trial)", &carry)) s.carry_objects = carry;
     hint("The view turns at the display's rate, but what moves in the scene by itself steps at the game's. On: it is moved on between the "
          "game's frames by its own motion. A sudden stop or turn shows a little past where it was for one game frame. Remembered per game.");
     if (carry && alive) note(p.objects_state == fw::kObjectsOn ? "In use." : (std::string("Not in use now: ") + fw::objects_text(p.objects_state) + ".").c_str());
+    bool marks = s.carry_marks != 0;
+    if (ImGui::Checkbox("Marks on things turn with the scenery", &marks)) s.carry_marks = marks;
+    hint("Dots, prompts and names the game puts on a thing in the world stay on it while you turn, instead of holding still and jumping "
+         "with each of the game's frames. Works where LARR has the picture without its HUD (Anomaly, GAMMA) and the game's own camera. "
+         "On by default. Remembered per game.");
 
     ImGui::SeparatorText("Display");
     if (alive && p.picture_w) note(("Black bars found: only the picture between them is turned, " + std::to_string(p.picture_w) + "x" + std::to_string(p.picture_h) + ".").c_str());
@@ -501,46 +530,11 @@ bool part_on(fw::adapters::Capability cap) {
     return v.empty() || v[0] != '0';
 }
 
-// Every setting added since the last release (3.0.0), in one place until the menu is put in order for the next one. A new setting goes here,
-// under the version it came with, with its default said; CHANGELOG.md lists the same.
-void Panel::development() {
-    ImGui::TextWrapped("Settings added since 3.0.0, the last released version. They find their final places in this menu before the next release.");
-
-    ImGui::SeparatorText("Added in 3.0.2");
-    bool marks = s.carry_marks != 0;
-    if (ImGui::Checkbox("Marks on things turn with the scenery", &marks)) s.carry_marks = marks;
-    hint("Dots, prompts and names the game puts on a thing in the world stay on it while you turn, instead of holding still and jumping "
-         "with each of the game's frames. Works where LARR has the picture without its HUD (Anomaly, GAMMA) and the game's own camera. "
-         "On by default. Remembered per game.");
-
-    ImGui::SeparatorText("Added in 3.0.4 (trials, off by default)");
-    bool layer = s.hands_by_motion == 2;
-    if (ImGui::Checkbox("Find the hands and weapon without an adapter", &layer)) s.hands_by_motion = layer ? 2 : 0;
-    hint("By the distance they are held at, in any game. Takes over where no adapter gives their exact outline; to compare the two, switch "
-         "\"Exact weapon outline\" off in the Adapter tab. The first time in a game, look around or walk for a moment; after that LARR remembers "
-         "the distance. Remembered per game.");
-    if (layer) {
-        if (!s.keep_attached) note("Not in use now: \"Keep still while turning\" is off (Picture).");
-        else if (s.viewmodel_mask) note("Not in use now: the adapter gives the exact outline.");
-        else if (alive && p.character_source == 3) note("In use.");
-        else note("Not in use now: nothing in the hands, or still learning (look around).");
-    }
-    const char* missing = !s.viewmodel_mask && !layer ? "it needs the setting above, or \"Exact weapon outline\" (Adapter)" : !s.fill_behind ? "it needs \"Remember the scenery behind the weapon\" (Picture)" : nullptr;
-    bool edges = s.edge_memory != 0;
-    if (ImGui::Checkbox("Remember scenery at screen edges", &edges)) s.edge_memory = edges;
-    hint("On a quick turn back, missing edges are filled from two game frames ago. Moving things can leave a ghost. Remembered per game.");
-    if (edges && missing) note((std::string("Not in use now: ") + missing + ".").c_str());
-    else if (edges) note(by_mode("With Newest: helps most, its turns uncover the most at the edges.", "With Balanced: seldom needed, its edges are mostly covered already.",
-                                 "With Neutral: helps in fast turns."));
-    overscan();
-    mouse_lead();
-}
-
 // E137: the game draws a wider view than is shown. LARR cannot set the game's field of view, so it says to what.
 void Panel::overscan() {
     const float before = s.overscan_pct;
     float percent = std::clamp(s.overscan_pct, 0.0f, fw::kOverscanMost);
-    if (ImGui::SliderFloat("Overscan", &percent, 0.0f, fw::kOverscanMost, percent > 0 ? "%.0f%%" : "Off", ImGuiSliderFlags_AlwaysClamp)) {
+    if (ImGui::SliderFloat("Overscan (trial)", &percent, 0.0f, fw::kOverscanMost, percent > 0 ? "%.0f%%" : "Off", ImGuiSliderFlags_AlwaysClamp)) {
         percent = std::round(percent);
         // (the view to come back to, as the game has it when the slider leaves 0)
         if (!(before > 0) && percent > 0) s.overscan_view = alive ? p.game_fov_v : 0;
@@ -579,11 +573,55 @@ void Panel::overscan() {
     else if (p.overscan_state != fw::kOverscanOff) note((std::string("Not in use now: ") + fw::overscan_text(p.overscan_state) + ".").c_str());
 }
 
+// The two ways to have the game itself draw where the player is about to look. The adapter's wins where both are on.
+void Panel::view_ahead() {
+    const bool offered = adapter.name && (adapter.offered & fw::adapters::kCapInputFeed);
+    if (offered && config("Adapter") != "off") predictive_view();
+    else if (offered) note("With this game's adapter on there is also a predictive view, which leaves your aim alone.");
+    mouse_lead();
+}
+
+void Panel::predictive_view() {
+    // (input_feed.hpp; its auto look ahead is what the latency mode in use shows)
+    bool predictive = s.predict_camera == fw::kCameraPredict;
+    if (ImGui::Checkbox("Turn the view ahead of the game", &predictive)) s.predict_camera = predictive ? fw::kCameraPredict : fw::kCameraOff;
+    hint("The game renders each image turned by the mouse movement it has not read yet, plus a forecast of the movement until "
+         "the image is shown, so the warp has less to cover. Only the rendered view turns: what the game reads and its aim are "
+         "left alone. Remembered per game, "
+         "also over updates.");
+    if (predictive) {
+        ImGui::Indent(ImGui::GetFrameHeight());
+        const auto f = fw::input_feed::stats();
+        const char* error = f.install_error;
+        if (!error) error = adapter.view_error;
+        if (!error && f.view_status != fw::kFeedOn) error = fw::feed_reason_text(f.view_status);
+        if (error) {
+            ImGui::TextColored(kWarn, "Predictive view inactive - %s", error);
+        } else {
+            note("Through the game adapter. The game draws where you are about to look. Your aim is not changed.");
+            if (f.selection == s.predict_camera && !f.late_frames && !f.predicted_frames) note("Not used yet: close the menu and turn.");
+        }
+        ImGui::SliderFloat("Strength", &s.predict_strength, 0.0f, 1.5f, "%.2f");
+        hint("The share of the forecast applied: 1 the whole of it, 0 none (the unread movement alone). Remembered per game.");
+        char ahead[48] = "%.1f ms";
+        if (!(s.predict_horizon_ms > 0.0f)) std::snprintf(ahead, sizeof(ahead), "Auto (%.1f ms)", fw::input_feed::stats().horizon_ms);
+        ImGui::SliderFloat("Look ahead (0 = auto)", &s.predict_horizon_ms, 0.0f, 80.0f, ahead);
+        hint("How far ahead to forecast, from the game's mouse read to the camera shown. Auto: how far past its frame's input "
+             "cutoff the camera shown is (the median of the last ~2 s) - what the latency mode in use really shows. Remembered "
+             "per game.");
+        bool exact = s.exact_frame_time != 0;
+        if (ImGui::Checkbox("Exact mouse timing", &exact)) s.exact_frame_time = exact ? 1 : 0;
+        hint("On: each image is timed by the moment the game read the mouse for it, and turned by the game's own turn per count, at once "
+             "right after a zoom. Off: what is not known is learned from the images, as before. Remembered per game.");
+        ImGui::Unindent(ImGui::GetFrameHeight());
+    }
+}
+
 void Panel::mouse_lead() {  // (E140)
     fw::mouselead::Channel* const c = fw::mouse_lead::channel();
     if (!c) return;
     bool on = c->wanted != 0;
-    if (ImGui::Checkbox("Turn the view ahead through the mouse", &on)) {
+    if (ImGui::Checkbox("Turn the view ahead through the mouse (trial)", &on)) {
         fw::mouse_lead::set(on, c->most_ms);
         reshade::set_config_value(nullptr, "LARR", "MouseLead", on ? "1" : "0");
     }
@@ -591,11 +629,12 @@ void Panel::mouse_lead() {  // (E140)
          "where you are about to look, with the right hands, light and edges. Nothing is lent while a mouse button is held and for a moment "
          "after, nor in menus. Works in games that read raw input or DirectInput. Remembered per game.");
     if (!on) return;
+    ImGui::Indent(ImGui::GetFrameHeight());
     note(by_mode("With Newest: no less lag, what you see is as new as it gets already. The game draws closer to it, so less of the picture has to be "
                  "stretched or filled in at the edges.",
                  "With Balanced: less lag. This is where it helps most.",
                  "With Neutral: no less lag, Neutral keeps the game's own. The game draws closer to what is shown, so less has to be filled in."));
-    if (!s.learned_frame_time) note("Not in use now: it needs \"Learn the mouse timing\" (Adapter tab).");
+    if (!s.learned_frame_time) note("Not in use now: it needs \"Learn the mouse timing\" (below).");
     ImGui::TextColored(kWarn, "Your real aim runs ahead of your hand while you turn, by a few degrees. A mouse button brings it back first; a key does not.");
     ImGui::TextColored(kWarn, "Single-player only: changing what a game reads from the mouse can be taken for cheating.");
     float most = c->most_ms;
@@ -614,22 +653,22 @@ void Panel::mouse_lead() {  // (E140)
     else if (state == fw::mouselead::kOn || state == fw::mouselead::kMenu || state == fw::mouselead::kButton)
         note((std::string("Ready: close the menu and turn. The game reads its mouse by ") + fw::mouselead::kind_text(c->kind) + ".").c_str());
     else note((std::string("Not in use now: ") + fw::mouselead::reason_text(state) + ".").c_str());
+    ImGui::Unindent(ImGui::GetFrameHeight());
+}
+
+void Panel::learned_timing() {
+    bool learned = s.learned_frame_time != 0;
+    if (ImGui::Checkbox("Learn the mouse timing", &learned)) s.learned_frame_time = learned ? 1 : 0;
+    hint("On: from the camera and your mouse LARR learns when the game reads the mouse and how far it turns, and uses it once it is sure "
+         "(after some seconds of looking around, when the mouse rests). Less lag in Newest. Off: each image is timed by when it comes. "
+         "Not used with the game's frame generation. Remembered per game.");
 }
 
 void Panel::adapter_tab() {
     const char* const name = adapter.name ? adapter.name : adapter.match;
-    const auto learned_timing = [&] {
-        bool learned = s.learned_frame_time != 0;
-        if (ImGui::Checkbox("Learn the mouse timing", &learned)) s.learned_frame_time = learned ? 1 : 0;
-        hint("On: from the camera and your mouse LARR learns when the game reads the mouse and how far it turns, and uses it once it is sure "
-             "(after some seconds of looking around, when the mouse rests). Less lag in Newest. Off: each image is timed by when it comes. "
-             "Not used with the game's frame generation. Remembered per game.");
-    };
     if (!name) {
         ImGui::SeparatorText("No adapter for this game");
         ImGui::TextWrapped("LARR finds the camera, the weapon and the HUD by itself.");
-        learned_timing();
-        note("Predictive view needs an adapter, so it is not available here.");
         return;
     }
     // (the setting as it was when the game started: an adapter forced by its id is forced again when switched back on)
@@ -654,42 +693,7 @@ void Panel::adapter_tab() {
     }
     ImGui::Unindent(ImGui::GetFrameHeight());
     note("Off: LARR treats this game like any other. Switches at once, unless it was off when the game started.");
-    if (!adapter.name || !use) { learned_timing(); return; }
-
-    if (adapter.offered & fw::adapters::kCapInputFeed) {
-        ImGui::SeparatorText("Predictive view");
-        // (input_feed.hpp; its auto look ahead is what the latency mode in use shows)
-        bool predictive = s.predict_camera == fw::kCameraPredict;
-        if (ImGui::Checkbox("Turn the view ahead of the game", &predictive)) s.predict_camera = predictive ? fw::kCameraPredict : fw::kCameraOff;
-        hint("The game renders each image turned by the mouse movement it has not read yet, plus a forecast of the movement until "
-             "the image is shown, so the warp has less to cover. Only the rendered view turns: what the game reads and its aim are "
-             "left alone. Remembered per game, "
-             "also over updates.");
-        if (predictive) {
-            const auto f = fw::input_feed::stats();
-            const char* error = f.install_error;
-            if (!error) error = adapter.view_error;
-            if (!error && f.view_status != fw::kFeedOn) error = fw::feed_reason_text(f.view_status);
-            if (error) {
-                ImGui::TextColored(kWarn, "  Predictive view inactive - %s", error);
-            } else {
-                note("The game draws where you are about to look. Your aim is not changed.");
-                if (f.selection == s.predict_camera && !f.late_frames && !f.predicted_frames) note("Not used yet: close the menu and turn.");
-            }
-            ImGui::SliderFloat("Strength", &s.predict_strength, 0.0f, 1.5f, "%.2f");
-            hint("The share of the forecast applied: 1 the whole of it, 0 none (the unread movement alone). Remembered per game.");
-            char ahead[48] = "%.1f ms";
-            if (!(s.predict_horizon_ms > 0.0f)) std::snprintf(ahead, sizeof(ahead), "Auto (%.1f ms)", fw::input_feed::stats().horizon_ms);
-            ImGui::SliderFloat("Look ahead (0 = auto)", &s.predict_horizon_ms, 0.0f, 80.0f, ahead);
-            hint("How far ahead to forecast, from the game's mouse read to the camera shown. Auto: how far past its frame's input "
-                 "cutoff the camera shown is (the median of the last ~2 s) - what the latency mode in use really shows. Remembered "
-                 "per game.");
-            bool exact = s.exact_frame_time != 0;
-            if (ImGui::Checkbox("Exact mouse timing", &exact)) s.exact_frame_time = exact ? 1 : 0;
-            hint("On: each image is timed by the moment the game read the mouse for it, and turned by the game's own turn per count, at once "
-                 "right after a zoom. Off: what is not known is learned from the images, as before. Remembered per game.");
-        }
-    }
+    if (!adapter.name || !use) return;
 
     ImGui::SeparatorText("What the adapter provides");
     note("These switch at once. One that was off when the game started comes on after a restart.");
@@ -730,17 +734,10 @@ void Panel::adapter_tab() {
 
     ImGui::Spacing();
     if (ImGui::Button("Reset adapter settings")) {
-        fw::Settings d;
-        fw::default_settings(d);
-        s.predict_camera = d.predict_camera;
-        s.predict_strength = d.predict_strength;
-        s.predict_horizon_ms = d.predict_horizon_ms;
-        s.exact_frame_time = d.exact_frame_time;
-        s.edge_memory = d.edge_memory;
         fw::adapters::host::reset_switches();
         s.adapter_off = fw::adapters::host::switched_off();
     }
-    hint("Predictive view, its strength and look ahead, and the switches above back to their defaults.");
+    hint("The switches above back to their defaults.");
     if (ImGui::TreeNode("Adapter details (for troubleshooting)")) { adapter_details(); ImGui::TreePop(); }
 }
 

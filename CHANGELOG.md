@@ -11,8 +11,9 @@
 
 ### Changed
 
-* **A *Development* tab in the menu** holds the settings added since 3.0.0: the trials below and *Marks on things turn with the scenery* (3.0.2, on by
-  default). They get their final places before the next release.
+* **The menu is grouped by what you want to change.** *Feel*: the latency mode, everything that turns the view ahead (the adapter's predictive view and
+  the mouse trial), the mouse timing and input. *Picture*: the HUD, hands and weapon, screen edges, people and marks. *Adapter*: only what the game adapter
+  itself provides. Settings that are still being tried say *(trial)*. *Reset adapter settings* now resets only the adapter's own switches.
 * ***Move people and vehicles at every refresh* is on the *Picture* tab** (off by default).
 * **Black bars are always looked for.** The *Find black bars* setting is gone, and `BlackBars` in the settings file is no longer read.
 * **No stall as warping starts.** What the GPU needs for marks, the scenery behind the weapon and moving people and vehicles is prepared before the
@@ -26,7 +27,7 @@
   GAMMA), and learned a drawing point there that missed parts. It works while the upscaler renders below the screen's resolution; at full
   resolution (DLAA) the HUD is found as before.
 * **LARR no longer uses up a small Windows table for message hooks.** After many starts from different folders Windows could refuse the hook that
-  LARR reads the game's mouse with, and other programs' hooks too, until the next sign-in. LARR then fell back to the slower background mouse.
+  LARR reads the game's mouse with, and DirectInput's too: Anomaly then got no keyboard or mouse at all until the PC was restarted.
 * **Anomaly (X-Ray): a HUD copy that broke off half way no longer counts as proof** that LARR knows how the game draws its HUD.
 * **After a pause, frames from before it are not shown**, also when the game starts counting its frames anew. Found in the code, never seen in play.
 
@@ -35,20 +36,20 @@
 
 ### Trials, off by default
 
-* **Remember scenery at screen edges** (*Development* tab, `EdgeMemory=1`). On a quick turn back, missing edges are filled from two game frames ago.
+* **Remember scenery at screen edges** (*Picture* tab, `EdgeMemory=1`). On a quick turn back, missing edges are filled from two game frames ago.
   Moving things can leave a ghost.
-* **Hands and weapon without an adapter** (*Development* tab, `HandsByMotion=2`), found by the distance they are held at. One or two odd frames no
+* **Hands and weapon without an adapter** (*Picture* tab, `HandsByMotion=2`), found by the distance they are held at. One or two odd frames no
   longer make it let go of the weapon, nor does a weapon that lags behind as you start to turn.
 * **...with the scenery behind them remembered.** *Remember the scenery behind the weapon* and *Remember scenery at screen edges* work with these hands
   too, without an adapter: with the camera LARR finds by itself, and with a HUD that is only found in the picture. That HUD is then filled behind
   the same way.
 * **...and it remembers.** What it learned about a game is kept over a switch to the adapter's outline and back, and for the next start: the weapon is
   held from the start. When that proves wrong, it is let go at the first frame that says so and learned anew.
-* **Overscan** (*Development* tab, `OverscanPercent=5`, 0 to 10%, starts at 0 for everyone: an old `Overscan` in the settings file is not read). You set the game's field of view wider, LARR shows the middle of it, and a turn uncovers real
+* **Overscan** (*Picture* tab, `OverscanPercent=5`, 0 to 10%, starts at 0 for everyone: an old `Overscan` in the settings file is not read). You set the game's field of view wider, LARR shows the middle of it, and a turn uncovers real
   scenery at the edge instead of a gap. The menu says which number to set. The HUD stays as it is and sharp; the scenery and the weapon are enlarged and
   a little softer, and the wider view costs the game frame rate. Works in HDR too. Only where LARR has the game's HUD apart from its picture; elsewhere
   the menu says why not. First tried in 2.5.0's time with an engine since dropped.
-* **Turn the view ahead through the mouse** (*Development* tab, `MouseLead=1`). Needs no adapter, nor a game that tells LARR its camera: the game is handed your mouse movement a little early
+* **Turn the view ahead through the mouse** (*Feel* tab, `MouseLead=1`). Needs no adapter, nor a game that tells LARR its camera: the game is handed your mouse movement a little early
   and gives back what was too much, so it draws where you are about to look. Your real aim runs ahead of your hand while you turn, by up to some 2 to 4
   degrees. A mouse button brings it back first, a key does not. How far ahead it goes
   is learned from your own play: LARR compares what it expected of your hand with what your hand did, and goes less far the more often it was wrong. That

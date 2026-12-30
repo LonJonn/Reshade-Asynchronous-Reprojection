@@ -96,6 +96,24 @@ class Watch:
             self.rows.append(dict(t=round(t, 2), who=name, private_mb=round(m.private / 2**20, 2), working_mb=round(m.working / 2**20, 2), video_mb=round(video.get(pid, 0), 2), handles=n.value, threads=threads.get(pid, 0), objects=objects))
 
 
+def hooks_left():
+    """Whether Windows still lets a DLL watch another program's messages. It keeps one small table of such DLLs for the whole session; once that is
+    full, DirectInput gets no place either, and games that read keyboard and mouse through it get neither until the PC is restarted (E141:
+    test runs from ever new folders had filled it). Asked with DirectInput's own DLL, the one that matters: only mapped, none of it runs."""
+    U, k = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+    k.LoadLibraryExW.restype = wintypes.HMODULE; k.LoadLibraryExW.argtypes = [wintypes.LPCWSTR, wintypes.HANDLE, wintypes.DWORD]; k.FreeLibrary.argtypes = [wintypes.HMODULE]
+    U.SetWindowsHookExW.restype = wintypes.HHOOK; U.SetWindowsHookExW.argtypes = [ctypes.c_int, ctypes.c_void_p, wintypes.HMODULE, wintypes.DWORD]; U.UnhookWindowsHookEx.argtypes = [wintypes.HHOOK]
+    dll = k.LoadLibraryExW(os.path.join(os.environ["SystemRoot"], "System32", "dinput8.dll"), None, 1)
+    if not dll: return True  # (cannot be asked)
+    hook = U.SetWindowsHookExW(3, dll + 0x1000, dll, k.GetCurrentThreadId())
+    if hook: U.UnhookWindowsHookEx(hook)
+    k.FreeLibrary(dll)
+    return bool(hook)
+
+
+HOOKS_FULL = "WINDOWS' TABLE OF MESSAGE HOOKS IS FULL: games that use DirectInput (Anomaly, GAMMA) get no keyboard or mouse. Restart the PC before anyone plays."
+
+
 def processes_of(exe):
     """Handles of the running processes of this very file."""
     ids, got, found = (wintypes.DWORD * 8192)(), wintypes.DWORD(), {}
@@ -422,7 +440,8 @@ def main():
 
 
 def cases(args):
-    worst, began, apis = 0, time.time(), args.api
+    worst, began, apis, had = 0, time.time(), args.api, hooks_left()
+    if not had: print(HOOKS_FULL)
     for args.api, case in [(api, case) for case in args.case for api in apis if case != "modded" or api == "d3d11"]:
         scratch = Path(tempfile.mkdtemp(prefix="fw_test_game_"))
         folder = scratch / case
@@ -431,6 +450,8 @@ def cases(args):
             if res is None: return 2
             res["display"] = args.display
             checks, notes = judge(folder, case, args.seconds or LENGTH.get(case, 15), res)
+            left = hooks_left()  # (full before: told, not this build's doing)
+            checks.append(("Windows still has room for message hooks", left if had else None, "yes" if left else HOOKS_FULL)); had = left
             failed = sum(c[1] is False for c in checks)
             print(f"\n{case}: {'too busy to judge' if res.get('busy') else 'FAIL' if failed else 'pass'}  ({args.api}, {args.build})")
             for name, ok, text in checks: print(f"  {'?   ' if ok is None else 'ok  ' if ok else 'FAIL'} {name}: {text}")

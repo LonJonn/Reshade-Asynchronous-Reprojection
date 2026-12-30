@@ -49,7 +49,7 @@ public:
 
     static const char* text(std::uint32_t why) {
         static const char* const kText[kWhyCount] = {
-            "in use", "switched off", "the hands' outline is not known: it takes an adapter, or \"Find the hands and weapon without an adapter\" (Development)", "too little video memory", "the game generates frames",
+            "in use", "switched off", "the hands' outline is not known: it takes an adapter, or \"Find the hands and weapon without an adapter\" (Picture)", "too little video memory", "the game generates frames",
             "the game gives no depth", "the game's picture without its HUD is not known", "the HUD is not known as a layer",
             "the camera is estimated, not the game's own", "the game's camera has not been confirmed by its motion yet (turn for a few seconds)",
             "no hands or weapon on the screen", "checking", "it could not be drawn"};
