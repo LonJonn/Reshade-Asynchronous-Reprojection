@@ -20,8 +20,18 @@
 
 ### Fixed
 
+* **The whole HUD holds still in more Direct3D 11 games, without an adapter and with nothing to learn.** Where the game draws its HUD onto the finished
+  picture, LARR now takes the picture just before the first piece of HUD, in every frame: health bars, panels and an inventory that was only just
+  opened are all in it, also while you stand still. It used to skip games that keep a depth buffer attached while they draw the HUD (Anomaly,
+  GAMMA), and learned a drawing point there that missed parts. It works while the upscaler renders below the screen's resolution; at full
+  resolution (DLAA) the HUD is found as before.
+* **LARR no longer uses up a small Windows table for message hooks.** After many starts from different folders Windows could refuse the hook that
+  LARR reads the game's mouse with, and other programs' hooks too, until the next sign-in. LARR then fell back to the slower background mouse.
 * **Anomaly (X-Ray): a HUD copy that broke off half way no longer counts as proof** that LARR knows how the game draws its HUD.
 * **After a pause, frames from before it are not shown**, also when the game starts counting its frames anew. Found in the code, never seen in play.
+
+* **Settings that do more or less depending on *Newest*, *Balanced* or *Neutral* say so**, for the one you have chosen: the mouse trial, overscan and
+  the scenery at screen edges.
 
 ### Trials, off by default
 

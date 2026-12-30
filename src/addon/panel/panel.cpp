@@ -104,6 +104,10 @@ struct Panel {
         : host(from), g_producer(from.producer), sh(*from.producer->shared()), s(sh.settings), h(sh.hooks), p(sh.presenter),
           adapter(fw::adapters::host::status()), alive(from.presenter_running()) {}
 
+    // What a setting does with the latency chosen in Feel, where that differs (E141).
+    const char* by_mode(const char* newest, const char* balanced, const char* neutral) const {
+        return s.auto_prediction == 5 ? newest : s.auto_prediction == 7 ? neutral : balanced;
+    }
     void draw();
     void header();
     void warnings();
@@ -526,6 +530,8 @@ void Panel::development() {
     if (ImGui::Checkbox("Remember scenery at screen edges", &edges)) s.edge_memory = edges;
     hint("On a quick turn back, missing edges are filled from two game frames ago. Moving things can leave a ghost. Remembered per game.");
     if (edges && missing) note((std::string("Not in use now: ") + missing + ".").c_str());
+    else if (edges) note(by_mode("With Newest: helps most, its turns uncover the most at the edges.", "With Balanced: seldom needed, its edges are mostly covered already.",
+                                 "With Neutral: helps in fast turns."));
     overscan();
     mouse_lead();
 }
@@ -545,6 +551,8 @@ void Panel::overscan() {
          "percentage is what is kept ready beyond each side. The HUD stays as it is. It costs sharpness (the middle is enlarged) and the frame "
          "rate the wider view costs the game. Remembered per game.");
     if (!(percent > 0)) return;
+    note(by_mode("With Newest: helps most, its turns uncover the most at the edges.",
+                 "With Balanced: hardly worth its cost, its edges are mostly covered already.", "With Neutral: helps in fast turns."));
     const double zoom = fw::overscan_zoom(percent);
     if (!alive) return;
     if (!(p.game_fov_v > 0)) {
@@ -583,6 +591,11 @@ void Panel::mouse_lead() {  // (E140)
          "where you are about to look, with the right hands, light and edges. Nothing is lent while a mouse button is held and for a moment "
          "after, nor in menus. Works in games that read raw input or DirectInput. Remembered per game.");
     if (!on) return;
+    note(by_mode("With Newest: no less lag, what you see is as new as it gets already. The game draws closer to it, so less of the picture has to be "
+                 "stretched or filled in at the edges.",
+                 "With Balanced: less lag. This is where it helps most.",
+                 "With Neutral: no less lag, Neutral keeps the game's own. The game draws closer to what is shown, so less has to be filled in."));
+    if (!s.learned_frame_time) note("Not in use now: it needs \"Learn the mouse timing\" (Adapter tab).");
     ImGui::TextColored(kWarn, "Your real aim runs ahead of your hand while you turn, by a few degrees. A mouse button brings it back first; a key does not.");
     ImGui::TextColored(kWarn, "Single-player only: changing what a game reads from the mouse can be taken for cheating.");
     float most = c->most_ms;

@@ -343,12 +343,42 @@ void fourth_pattern_cases() {
     }
 }
 
+// The same with a depth buffer bound (E141), on X-Ray's own draws as the UI probe recorded them in Anomaly on 30 December 2026
+// (Data/runs/20261230-131851-18a7f0, ui_probe_1 and _2): the picture, then the bars' and icons' shader before the texts'.
+void after_picture_cases() {
+    using fw::fourth::Act;
+    using fw::fourth::AfterPicture;
+    constexpr std::uint64_t kContext = 1, kBack = 2, kPicture = 0x11f37f97, kIcons = 0xfc321adb, kText = 0xe4b52da9;
+    struct D { std::uint32_t times, vertices; std::uint64_t shader; bool blended; };
+    const std::vector<D> play = {{1, 6, kPicture, false}, {3, 6, kIcons, true}, {5, 8, kText, true}, {2, 66, kIcons, true}, {1, 12, kText, true}, {1, 126, kIcons, true}};
+    const std::vector<D> inventory = {{1, 6, kPicture, false}, {1, 6, kIcons, true}, {2, 36, kText, true}, {1, 6, kIcons, true}, {4, 48, kText, true}, {36, 6, kIcons, true}};
+    AfterPicture steps;
+    auto run = [&](const std::vector<D>& frame) {  // (which draw the copy was taken before; -1: none; -2: more than one, or given up)
+        int at = 0, taken = -1;
+        for (const D& d : frame) for (std::uint32_t i = 0; i < d.times; ++i, ++at)
+            if (const Act a = steps.draw({kContext, kBack, d.shader, d.vertices, d.blended, true}); a != Act::None) taken = a == Act::Take && taken == -1 ? at : -2;
+        return taken;
+    };
+    check(run({{1, 6, kPicture, false}}) == -1 && !steps.present().none, "after the picture: no \"no HUD\" before one was ever seen");
+    check(run(play) == 1, "after the picture, play: the copy before the very first bar, not at the texts' shader");
+    const auto end = steps.present();
+    check(end.took && !end.gave_up && end.kept == kBack && !end.none && end.context == kContext, "after the picture, play: kept, its opacity too");
+    check(run(inventory) == 1 && steps.present().took, "after the picture, inventory just opened: the same, in its first frame");
+    check(run({{1, 6, kPicture, false}}) == -1, "after the picture, HUD hidden: no copy");
+    check(steps.present().none == kBack, "after the picture, HUD hidden: said so");
+    check(run({{1, 480, 0xa8adfd6a, false}, {40, 90, kText, true}}) == -1 && !steps.present().took, "after the picture: models drawn onto the screen are not the picture");
+    check(run({{1, 6, kPicture, false}, {2, 6, kText, true}, {1, 6, kPicture, false}}) == -2, "after the picture: the picture drawn again gives the copy up");
+    const auto given = steps.present();
+    check(given.gave_up && !given.kept && !given.none, "after the picture: given up, nothing said");
+}
+
 int main(int argc, char** argv) {
     if (argc > 1) return replay(argv[1]);
     in_use_cases();
     pick_cases();
     pairing_cases();
     fourth_pattern_cases();
+    after_picture_cases();
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;
 }

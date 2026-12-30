@@ -292,7 +292,10 @@ DWORD WINAPI maintain(void*) {
             if (tid && (tid != refused_tid || GetTickCount64() >= retry_at)) {
                 HANDLE thread = OpenThread(SYNCHRONIZE, FALSE, tid);
                 g_writer.store(tid, std::memory_order_release);  // (before the hook can be reached)
-                HHOOK hook = SetWindowsHookExW(WH_GETMESSAGE, get_message_hook, g_module, tid);
+                // (no module: the thread is this process's own. With one named, Windows keeps the DLL's path in a small table shared by the
+                // whole session, and an entry could stay behind after the process: with the table full it refused every such hook on the
+                // PC until the next sign-in, LARR's and other programs' - E141, 30 December 2026, after a day of test runs from new folders)
+                HHOOK hook = SetWindowsHookExW(WH_GETMESSAGE, get_message_hook, nullptr, tid);
                 if (hook) {
                     h = {hook, tid, thread};
                     refused_tid = 0;

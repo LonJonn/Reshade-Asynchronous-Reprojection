@@ -350,8 +350,12 @@ private:
     std::uint32_t hudless_age_ = 2;  // presents since the last one (handed over while at most 1)
     std::uint32_t hud_given_ = 0;    // frames in a row with the game's HUD handed over (begin_present)
     std::uint32_t game_hud_frames_ = 0, game_hud_missing_ = 0;
+    std::uint32_t scene_depth_w_ = 0, scene_depth_h_ = 0;
 public:
     void hud_giver_changed() { game_hud_frames_ = 0; }  // (the adapter switched: HUD learning does not wait the 600 frames out)
+    // The size of the depth texture the game's upscaler was last given (Direct3D 11; 0: none yet), as the game made it (E141: ui_layer).
+    std::uint32_t scene_depth_w() const { return scene_depth_w_; }
+    std::uint32_t scene_depth_h() const { return scene_depth_h_; }
     bool game_gives_hud() const { return game_hud_frames_ >= 60; }  // (HUD learning paused, see begin_present)
     // Relearn: what the producer learned of the game's HUD forgotten (ui_layer::forget's part here: the layer's share lately)
     void forget_hud() { std::lock_guard lock(mutex_); ui_layer_share_ = 1.0; ui_pending_valid_ = false; hudless_age_ = 2; }

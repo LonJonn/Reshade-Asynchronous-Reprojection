@@ -15,7 +15,7 @@ void XRayAdapter::on_event(const AdapterEvent& e, Output& out) {
     }
     case EventKind::kDraw: drawn(e, out); break;
     case EventKind::kPresent: presented(out); break;
-    case EventKind::kDestroyResource: steps_.erase(e.resource); break;
+    case EventKind::kDestroyResource: steps_.forget(e.resource); break;
     case EventKind::kViewport: ctx(e.context).near_view = e.max_depth <= kFirstPersonMaxDepth; break;
     }
 }
@@ -46,47 +46,21 @@ void XRayAdapter::drawn(const AdapterEvent& e, Output& out) {
     const Ctx* c = find(e.context);
     if (!c || !c->bound_known || !c->bound.back_buffer || !c->bound.target) return;
     const std::uint64_t bb = c->bound.target;
-    fw::fourth::State& s = steps_[bb];
-    // (X-Ray's rule: before the copy, only a draw of a full-screen quad or less is the picture; after it, any overwriting
-    // draw is judged by its shader - the picture's drawn again gives the copy up, another's is an opaque part of the HUD)
-    const bool overwriting = e.blend == Blend::kNone && (s.step == 2 || e.vertices <= kMaxPictureVertices);
-    if (s.step == 2 && !e.keeps_opacity) opacity_kept_ = false;
-    // (E117: the HUD may start with any blending, ROMEO's health bar is additive)
-    const fw::fourth::Act act = fw::fourth::step(s, overwriting, e.blend != Blend::kNone, e.pixel_shader);
-    if (s.step == 1) hud_context_ = e.context;  // (the picture's: what "no HUD" is said with)
-    switch (act) {
-    case fw::fourth::Act::Take:
-        hud_context_ = e.context;
-        took_ = true;
-        opacity_kept_ = e.keeps_opacity;
-        out.hud_before_d3d11(e.context, bb, HudBefore::kCopyNow);
-        break;
-    case fw::fourth::Act::GiveUp:
-        gave_up_ = true;
-        out.hud_before_d3d11(e.context, bb, HudBefore::kGivenUp);
-        break;
+    switch (steps_.draw({e.context, bb, e.pixel_shader, e.vertices, e.blend != Blend::kNone, e.keeps_opacity})) {
+    case fw::fourth::Act::Take: out.hud_before_d3d11(e.context, bb, HudBefore::kCopyNow); break;
+    case fw::fourth::Act::GiveUp: out.hud_before_d3d11(e.context, bb, HudBefore::kGivenUp); break;
     case fw::fourth::Act::None: break;
     }
 }
 
 void XRayAdapter::presented(Output& out) {
-    // (a back buffer the picture was drawn onto with no HUD after it: no HUD this frame - once the HUD has been seen drawn
-    // this way at all, so a game that never draws one like this is never told "no HUD")
-    std::uint64_t no_hud = 0;
-    if (took_ && !gave_up_ && opacity_kept_)
-        for (const auto& [bb, s] : steps_)
-            if (s.step == 2) out.hud_before_d3d11(hud_context_, bb, HudBefore::kOpacityKept);
-    for (const auto& [bb, s] : steps_)
-        if (s.step == 1 && seen_ && hud_context_) no_hud = bb;
-    steps_.clear();
-    if (no_hud) {
-        none_ = true;
-        out.hud_before_d3d11(hud_context_, no_hud, HudBefore::kNoHudThisFrame);
-    }
+    ended_ = steps_.present();
+    if (ended_.kept) out.hud_before_d3d11(ended_.context, ended_.kept, HudBefore::kOpacityKept);
+    if (ended_.none) out.hud_before_d3d11(ended_.context, ended_.none, HudBefore::kNoHudThisFrame);
 }
 
 bool XRayAdapter::first_person_draw(const AdapterEvent& e) const {
-    if (e.kind != EventKind::kDraw || !e.writes_colour || took_) return false;  // (after the HUD copy: the HUD's)
+    if (e.kind != EventKind::kDraw || !e.writes_colour || steps_.took()) return false;  // (after the HUD copy: the HUD's)
     const Ctx* c = find(e.context);
     if (!c || !c->near_view) return false;
     // GAMMA leaves the near viewport active for two screen passes after the weapon.
@@ -96,9 +70,8 @@ bool XRayAdapter::first_person_draw(const AdapterEvent& e) const {
 }
 
 Verdict XRayAdapter::end_frame() {
-    const Verdict v = gave_up_ ? Verdict::kContradicted : (took_ || none_) ? Verdict::kConfirmed : Verdict::kNotSeen;
-    if (took_ && v == Verdict::kConfirmed) seen_ = true;  // E121: only a copy kept through the frame proves the HUD pattern.
-    took_ = gave_up_ = none_ = opacity_kept_ = false;
+    const Verdict v = ended_.gave_up ? Verdict::kContradicted : (ended_.took || ended_.none) ? Verdict::kConfirmed : Verdict::kNotSeen;
+    ended_ = {};
     return v;
 }
 
@@ -106,10 +79,8 @@ void XRayAdapter::reset() {
     ctx_.clear();
     last_ = nullptr;
     last_id_ = 0;
-    steps_.clear();
-    // (E117: seen_ stays, it is about the game, not the swap chain. Forgotten, a game with its HUD hidden was never trusted again)
-    hud_context_ = 0;
-    took_ = gave_up_ = none_ = opacity_kept_ = false;
+    steps_.reset();
+    ended_ = {};
 }
 
 // S.T.A.L.K.E.R. Anomaly's Direct3D 11 executables (AnomalyDX11.exe, AnomalyDX11AVX.exe; the modded ones keep the names).

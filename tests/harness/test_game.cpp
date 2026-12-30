@@ -651,7 +651,7 @@ struct Game11 {
     // (case modded)
     ComPtr<ID3D11VertexShader> weapon_vs, beam_vs;
     ComPtr<ID3D11PixelShader> world_ps, weapon_ps, beam_ps, up_ps, onto_ps, hud_onto_ps;
-    ComPtr<ID3D11DepthStencilState> less, less_only;
+    ComPtr<ID3D11DepthStencilState> less, less_only, untested;
     ComPtr<ID3D11BlendState> added, over;
     ComPtr<ID3D11Texture2D> low, low_motion, low_depth, low_more, full, full_depth;
     ComPtr<ID3D11RenderTargetView> low_rt, low_motion_rt, low_more_rt, full_rt;
@@ -753,6 +753,8 @@ struct Game11 {
             device->CreateDepthStencilState(&ld, &less);
             ld.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
             device->CreateDepthStencilState(&ld, &less_only);
+            ld.DepthEnable = FALSE;
+            device->CreateDepthStencilState(&ld, &untested);
             CD3D11_BLEND_DESC bl(D3D11_DEFAULT);
             auto& t = bl.RenderTarget[0];
             t.BlendEnable = TRUE; t.SrcBlend = D3D11_BLEND_SRC_ALPHA; t.DestBlend = D3D11_BLEND_ONE;
@@ -839,7 +841,9 @@ struct Game11 {
         read(colour_srv.Get());
         view(w, h, 0.02f); draw(weapon_vs.Get(), weapon_ps.Get(), weapon);
         view(w, h, 1);
-        l->OMSetRenderTargets(1, back.GetAddressOf(), nullptr);
+        // (X-Ray keeps a depth buffer bound from here to the present, of the screen's size: not the scene's, which is the upscaler's input)
+        l->OMSetDepthStencilState(untested.Get(), 0);
+        l->OMSetRenderTargets(1, back.GetAddressOf(), full_dsv.Get());
         read(full_srv.Get()); draw(vs.Get(), onto_ps.Get(), 3);
         if (g_effects && !g_effects_late) {
             ++g_effects_drawn;
@@ -848,9 +852,9 @@ struct Game11 {
             l->IASetInputLayout(nullptr); l->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             l->PSSetConstantBuffers(0, 1, constants.GetAddressOf()); l->RSSetState(raster.Get());
             view(w, h, 1);
-            l->OMSetRenderTargets(1, back.GetAddressOf(), nullptr);
+            l->OMSetRenderTargets(1, back.GetAddressOf(), full_dsv.Get());
         }
-        l->OMSetDepthStencilState(nullptr, 0); l->OMSetBlendState(over.Get(), nullptr, ~0u);
+        l->OMSetDepthStencilState(untested.Get(), 0); l->OMSetBlendState(over.Get(), nullptr, ~0u);
         draw(vs.Get(), hud_onto_ps.Get(), 3);
         l->OMSetBlendState(nullptr, nullptr, ~0u); l->OMSetDepthStencilState(nearer.Get(), 0);
     }

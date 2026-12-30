@@ -142,7 +142,7 @@ def run(args, case, folder):
     addon = (folder / "LARR.addon64").read_bytes()  # (settings count only under the mark of the build that saved them: see addon_build)
     version = re.search(rb"\0(\d+\.\d+\.\d+)\0", addon)[1].decode()
     stamp = int.from_bytes(addon[(pe := int.from_bytes(addon[60:64], "little")) + 8:pe + 12], "little")
-    settings = [f"SettingsVersion={version}+{stamp:08x}"] + ([] if any(s.startswith("FrameCap=") for s in args.set) else ["FrameCap=0"]) + (["Adapter=xray", "ReShadeOnOutput=0"] if case == "modded" else []) + args.set
+    settings = [f"SettingsVersion={version}+{stamp:08x}"] + ([] if any(s.startswith("FrameCap=") for s in args.set) else ["FrameCap=0"]) + ([] if case != "modded" else ["ReShadeOnOutput=0"] + ([] if any(s.startswith("Adapter=") for s in args.set) else ["Adapter=xray"])) + args.set
     if case == "modded":  # (an effect that changes nothing, on: ReShade then draws, and when is what matters)
         (folder / "reshade-shaders/Shaders/TestEffect.fx").write_text("texture B : COLOR; sampler S { Texture = B; };\nvoid V(uint id : SV_VertexID, out float4 p : SV_Position, out float2 uv : TEXCOORD) "
             "{ uv = float2(id == 2 ? 2 : 0, id == 1 ? 2 : 0); p = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); }\n"
@@ -320,6 +320,8 @@ def judge(folder, case, seconds, res):
         check("shown turn follows the script", None if case == "modded" else rms < 0.45 * grms and lag < glag + 1000 / max(1, res["game_fps"]), f"{lag:.1f} ms behind, off by {rms:.3f} deg rms, {p99:.3f} p99, {most:.2f} at most; the game's frames alone {glag:.1f} ms, {grms:.3f} deg rms" + (" (judged in the plain case: over 30 s one slow GPU frame of another program decides it)" if case == "modded" else ""))
         d = [math.degrees(math.hypot(b[1] - a[1], b[2] - a[2])) for a, b in zip(points("f", warped), points("f", warped)[1:])]
         res["turn_step_max_deg"] = round(max(d), 3)
+    # (E141: Windows refused LARR's hook on the game's mouse thread: nothing measured of the mouse lead counts then)
+    if "the message hook was refused" in log: check("Windows let LARR watch the game's mouse", False, "the message hook was refused")
     # --- the pictures
     serials = {r["serial"]: r for r in warped}
     pics = [p for p in pictures if p["serial"] in serials]

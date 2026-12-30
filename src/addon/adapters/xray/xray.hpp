@@ -3,10 +3,9 @@
 // replay event sequences into it.
 //
 // HUD (kCapHud): X-Ray draws the finished picture onto the back buffer with one full-screen draw (6 vertices or fewer, no
-// blending), then blends its HUD straight onto it, a depth buffer bound all along. That is the fourth HUD pattern
-// (fourth_pattern.hpp), whose steps this adapter shares - but ui_layer's own Direct3D 11 use of it takes only draws without
-// a depth buffer bound, to tell a HUD from transparent 3D drawn into the back buffer, and X-Ray binds one. The stand-in rule
-// here (the picture is a draw of 6 vertices or fewer) is tuned on Anomaly alone, so it lives in this adapter. It tells the
+// blending), then blends its HUD straight onto it, a depth buffer bound all along: fourth_pattern.hpp's AfterPicture, which
+// ui_layer uses in any game where the depth buffer is known not to be the scene's (E141). Here it is known at every
+// resolution, so the rule needs no such proof. It tells the
 // producer:
 // - the first blended draw after the picture draw, alpha-blended or additive (E117): the HUD's turn - copy the back buffer now
 //   (HudBefore::kCopyNow);
@@ -35,7 +34,7 @@ namespace fw::adapters {
 
 class XRayAdapter final : public GameAdapter {
 public:
-    static constexpr std::uint32_t kMaxPictureVertices = 6;  // (a full-screen quad as two triangles, or fewer)
+    static constexpr std::uint32_t kMaxPictureVertices = fw::fourth::AfterPicture::kMaxPictureVertices;
 
     static constexpr float kFirstPersonMaxDepth = 0.0201f;
 
@@ -72,11 +71,8 @@ private:
     std::unordered_map<std::uint64_t, Ctx> ctx_;  // per context (nodes stay put: the last one looked up is kept below)
     mutable std::uint64_t last_id_ = 0;
     mutable Ctx* last_ = nullptr;
-    std::unordered_map<std::uint64_t, fw::fourth::State> steps_;  // per back buffer, this frame
-    bool seen_ = false;               // the HUD has been seen drawn this way (before that, "no HUD" is never said); kept over a reset
-    std::uint64_t hud_context_ = 0;   // the context the picture or the HUD was last drawn on
-    bool took_ = false, gave_up_ = false, none_ = false;  // this frame
-    bool opacity_kept_ = false;  // ...every draw since the copy kept its opacity
+    fw::fourth::AfterPicture steps_;
+    fw::fourth::AfterPicture::End ended_;  // the frame just presented
 };
 
 bool xray_matches(const GameInfo& game);

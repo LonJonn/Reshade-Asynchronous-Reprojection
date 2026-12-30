@@ -44,11 +44,16 @@ bool g_triggered = false;              // a frame's end was seen since the last 
 struct Bound { std::uint64_t res = 0; bool depth = false; };
 std::unordered_map<std::uint64_t, Bound> g_rt;
 std::unordered_map<std::uint64_t, std::uint8_t> g_blend, g_bound_blend;
+// (the low bits: blend_kind; and for Direct3D 11's draws with a depth buffer bound - drawn_with_depth)
+constexpr std::uint8_t kKindBits = 3, kKeepsOpacity = 4, kNoColour = 8;
 // Fourth pattern on Direct3D 11: the pixel shader bound on
 // each context, each back buffer's steps this frame, and whether the third pattern confirmed a copy of its own this frame
 std::unordered_map<std::uint64_t, std::uint64_t> g_bound_ps;
 std::unordered_map<std::uint64_t, fw::fourth::State> g_bb11;
 bool g_bb11_logged = false, g_third_frame = false;
+// ...and with a depth buffer bound that is not the scene's (E141): the scene's is smaller than the back buffer.
+fw::fourth::AfterPicture g_after_picture;
+bool g_scene_smaller = false, g_after_logged = false;
 bool g_final_unarmed_logged = false;
 std::unordered_set<std::uint64_t> g_overwritten;
 std::uint64_t g_logged_before = 0;
@@ -509,7 +514,9 @@ void on_init_pipeline(device* dev, pipeline_layout, uint32_t count, const pipeli
     for (uint32_t i = 0; i < count; ++i)
         if (subobjects[i].type == pipeline_subobject_type::blend_state && subobjects[i].data) {
             std::lock_guard<std::mutex> lock(g_mutex);
-            g_blend[p.handle] = blend_kind(*static_cast<const blend_desc*>(subobjects[i].data));
+            const auto& b = *static_cast<const blend_desc*>(subobjects[i].data);
+            g_blend[p.handle] = dev->get_api() == device_api::d3d12 ? blend_kind(b)
+                : std::uint8_t(blend_kind(b) | (blend_keeps_opacity(b) ? kKeepsOpacity : 0) | (b.render_target_write_mask[0] ? 0 : kNoColour));
         }
 }
 void on_destroy_pipeline(device* dev, pipeline p) {
@@ -660,7 +667,30 @@ void drawn_back_buffer(command_list* cmd) {
     if (take) g_take_hudless(bb, 0x4u /* D3D12_RESOURCE_STATE_RENDER_TARGET */, list);
     if (give_up) g_take_hudless(0, 0, list);
 }
-void drawn(command_list* cmd) {
+// Fourth pattern on Direct3D 11 with a depth buffer bound that is not the scene's (E141; X-Ray, without its adapter): exact from the
+// first frame, in menus and with a still camera alike - nothing to learn. true: this draw was one onto such a back buffer.
+bool drawn_with_depth(command_list* cmd, std::uint32_t vertices) {
+    std::uint64_t bb = 0;
+    fw::fourth::Act act = fw::fourth::Act::None;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        const auto rt = g_rt.find(cmd->get_native());
+        if (!g_scene_smaller || g_third_frame || rt == g_rt.end() || !rt->second.res || !rt->second.depth || !is_back_buffer(rt->second.res)) return false;
+        bb = rt->second.res;
+        const auto b = g_bound_blend.find(cmd->get_native());
+        const std::uint8_t blend = b != g_bound_blend.end() ? b->second : 0;
+        if (blend & kNoColour) return true;  // (an occlusion query)
+        const auto ps = g_bound_ps.find(cmd->get_native());
+        act = g_after_picture.draw({cmd->get_native(), bb, ps != g_bound_ps.end() ? ps->second : 0, vertices, (blend & kKindBits) != 0, (blend & kKeepsOpacity) != 0});
+        if (act == fw::fourth::Act::Take && !g_after_logged) {
+            g_after_logged = true;
+            fw::diag_log(reshade::log::level::info, "LARR: the game draws its HUD onto the back buffer after the finished picture, a depth buffer bound that is not the scene's (Direct3D 11) - a HUD-less copy taken before it");
+        }
+    }
+    if (act != fw::fourth::Act::None && g_take_before) g_take_before(bb, act == fw::fourth::Act::Take ? 5 : 3, cmd->get_native());
+    return true;
+}
+void drawn(command_list* cmd, std::uint32_t vertices) {
     if (g_api == device_api::d3d12 && cmd) {
         // (a draw into a candidate cleared to opaque black: counted by its blending - see pick)
         if (tl_inverted && tl_list == cmd->get_native()) {
@@ -676,7 +706,7 @@ void drawn(command_list* cmd) {
         return;
     }
     if (g_api != device_api::d3d11 || !cmd) return;
-    if (drawn_final_d3d11(cmd)) return;
+    if (drawn_final_d3d11(cmd) || drawn_with_depth(cmd, vertices)) return;
     {  // (fourth pattern on Direct3D 11: the HUD drawn straight onto the back buffer - see fourth_pattern.hpp)
         std::uint64_t bb = 0;
         fw::fourth::Act act = fw::fourth::Act::None;
@@ -686,7 +716,7 @@ void drawn(command_list* cmd) {
             if (rt != g_rt.end() && rt->second.res && !rt->second.depth && is_back_buffer(rt->second.res) && !g_third_frame) {
                 bb = rt->second.res;
                 const auto b = g_bound_blend.find(cmd->get_native());
-                const std::uint8_t blend = b != g_bound_blend.end() ? b->second : 0;
+                const std::uint8_t blend = b != g_bound_blend.end() ? b->second & kKindBits : 0;
                 const auto ps = g_bound_ps.find(cmd->get_native());
                 act = fw::fourth::step(g_bb11[bb], blend == 0, blend == 1, ps != g_bound_ps.end() ? ps->second : 0);
             }
@@ -734,7 +764,7 @@ void drawn(command_list* cmd) {
         } else {
             if (g_given_up.count(res)) return;
             const auto bb = g_bound_blend.find(cmd->get_native());
-            const std::uint8_t blend = bb != g_bound_blend.end() ? bb->second : 0;
+            const std::uint8_t blend = bb != g_bound_blend.end() ? bb->second & kKindBits : 0;
             if (blend == 0) {
                 if (res == g_took) {  // (overwritten after its copy: given up for this frame)
                     g_given_up.insert(res);
@@ -764,8 +794,8 @@ void drawn(command_list* cmd) {
     if (given_up) g_take_before(given_up, 3, cmd->get_native());
     g_take_before(picture, kind, cmd->get_native());
 }
-bool on_draw(command_list* cmd, uint32_t, uint32_t, uint32_t, uint32_t) { if (!aside()) drawn(cmd); return false; }
-bool on_draw_indexed(command_list* cmd, uint32_t, uint32_t, uint32_t, int32_t, uint32_t) { if (!aside()) drawn(cmd); return false; }
+bool on_draw(command_list* cmd, uint32_t vertices, uint32_t, uint32_t, uint32_t) { if (!aside()) drawn(cmd, vertices); return false; }
+bool on_draw_indexed(command_list* cmd, uint32_t indices, uint32_t, uint32_t, int32_t, uint32_t) { if (!aside()) drawn(cmd, indices); return false; }
 void on_reset(command_list* cmd) {
     if (!cmd || aside()) return;
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -797,7 +827,7 @@ void init(std::function<void(std::uint64_t, std::uint32_t, std::uint64_t, bool)>
 void forget() {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_vk_finished = 0; g_vk_layer_frame = false;
-    g_bb11.clear(); g_third_frame = false; g_overwritten.clear(); g_hud_picture = 0; g_took = 0; g_given_up.clear();
+    g_bb11.clear(); g_after_picture.reset(true); g_third_frame = false; g_overwritten.clear(); g_hud_picture = 0; g_took = 0; g_given_up.clear();
     g_bb_step.clear(); g_bb_picture_pipeline.clear(); g_bb_seen = false;
     g_cleared.clear(); g_inverted.clear(); g_inverted_draws.clear(); g_inverted_seen.clear(); g_multi.clear(); g_inverted_state.clear();
     g_with_depth.clear(); g_order = 0; g_taken = false; g_end_pending = false; g_pending_presents = 0;
@@ -814,9 +844,22 @@ void shutdown() {
     g_take_hudless_vk = nullptr;
 }
 
-void on_present(swapchain* chain, bool adapter_gives_hud, std::uint32_t inner_w, std::uint32_t inner_h) {
+// (before the lock: what the frame's draws say at its end is handed to the producer, whose lock comes first at a draw)
+void present_after_picture() {
+    fw::fourth::AfterPicture::End end;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        end = g_after_picture.present();
+    }
+    if (!g_take_before) return;
+    if (end.kept) g_take_before(end.kept, 7, end.context);
+    if (end.none) g_take_before(end.none, 6, end.context);
+}
+void on_present(swapchain* chain, bool adapter_gives_hud, std::uint32_t inner_w, std::uint32_t inner_h, std::uint32_t scene_depth_w,
+                std::uint32_t scene_depth_h) {
     if (!chain) return;
     device* dev = chain->get_device();
+    if (g_api == device_api::d3d11 && !aside()) present_after_picture();
     std::lock_guard<std::mutex> lock(g_mutex);
     g_inner_w = inner_w; g_inner_h = inner_h;
     // (the back buffers' size looked up only when they change - a new swapchain)
@@ -843,6 +886,7 @@ void on_present(swapchain* chain, bool adapter_gives_hud, std::uint32_t inner_w,
     case Aside::Change::kLeave:
         g_aside.store(false, std::memory_order_relaxed);
         g_rt.clear(); g_bound_blend.clear(); g_bound_ps.clear();
+        g_after_picture.reset();
         start_over();
         g_end_pending = false; g_triggered = false;
         if (g_aside_gate.left <= 20)
@@ -850,6 +894,7 @@ void on_present(swapchain* chain, bool adapter_gives_hud, std::uint32_t inner_w,
         break;
     case Aside::Change::kNone: break;
     }
+    g_scene_smaller = g_api == device_api::d3d11 && scene_depth_w && scene_depth_h && (scene_depth_w < g_width || scene_depth_h < g_height);
     g_overwritten.clear();
     g_took = 0;
     g_given_up.clear();

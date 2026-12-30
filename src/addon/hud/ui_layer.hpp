@@ -42,8 +42,11 @@ void init(std::function<void(std::uint64_t, std::uint32_t, std::uint64_t, bool)>
 void shutdown();
 // Every present of the game's swapchain: its back buffers and size; one frame ends. adapter_gives_hud (E030,
 // ui_layer_aside.hpp): a trusted game adapter gives the HUD - the Direct3D 11 discovery stands aside for the next frame.
+// (scene_depth: the size of the depth texture the game gives its upscaler, 0 not known. Smaller than the back buffer, it cannot be
+// bound with it: then a depth buffer that is bound there is not the scene's, and what blends over the picture is the HUD - E141)
 // (inner: the size of the picture between black bars, where the presenter found some - layers of that size are taken too)
-void on_present(reshade::api::swapchain* chain, bool adapter_gives_hud = false, std::uint32_t inner_w = 0, std::uint32_t inner_h = 0);
+void on_present(reshade::api::swapchain* chain, bool adapter_gives_hud = false, std::uint32_t inner_w = 0, std::uint32_t inner_h = 0,
+                std::uint32_t scene_depth_w = 0, std::uint32_t scene_depth_h = 0);
 // Relearn (the panel's, or the test bench's): everything learned about how the game draws its HUD forgotten - the patterns seen,
 // the final pictures, the layers known over frames - as on a fresh start (user 2026-11-26: "relearn button should make it forget
 // everything as if it was a fresh start"; a game draws its HUD one way, so nothing is forgotten on its own).

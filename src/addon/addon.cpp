@@ -876,7 +876,8 @@ void on_present(command_queue* queue, swapchain* chain, const rect*, const rect*
         const bool aside = fw::adapters::host::hud_aside();
         const auto& now = *g_producer->shared();
         const bool bars = fw::between_bars(now);
-        fw::ui_layer::on_present(chain, aside, bars ? now.presenter.picture_w : 0, bars ? now.presenter.picture_h : 0);
+        fw::ui_layer::on_present(chain, aside, bars ? now.presenter.picture_w : 0, bars ? now.presenter.picture_h : 0,
+                                g_producer->scene_depth_w(), g_producer->scene_depth_h());
         {
             const auto& sh = *g_producer->shared();
             // (paused too while the ReShade menu is open: it is drawn on the picture the comparison reads, and taken for HUD - EDF6's saved
