@@ -13,6 +13,14 @@
   `ReShade.ini` are no longer read.
 * **The latency mode *Neutral*** (a saved one becomes *Balanced*) and ***Menu size***.
 
+### Added
+
+* **LARR watches its own picture while you play.** If turning becomes uneven or a walk goes in steps, and LARR itself is the cause and not the game or
+  your hand, it switches by itself to a simpler camera that uses nothing it has learned: even, but about a game frame later. It goes back once
+  its own has been even for a while. A weapon found by its distance that is lost again and again is held by its motion for some minutes. The menu's
+  status says so, and what led to it is saved in `logs/self_check` in LARR's folder (the last ten times, a few hundred KB each, also without detailed
+  diagnostics; nothing is sent anywhere).
+
 ### Changed
 
 * **A new, short menu.** *Settings* has only what is a matter of taste or costs something you can notice: *Response* (*Fastest*, which was *Newest*, or
