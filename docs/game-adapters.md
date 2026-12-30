@@ -91,7 +91,7 @@ fitted mouse gain, and the warp itself.
 What the first two and the view turn are for: [viewmodel mask and predictive view](viewmodel-mask-and-predicted-camera.md).
 
 Each can be switched off in `[LARR]`: `AdapterHud=0`, `AdapterFirstPerson=0`, `AdapterInputFeed=0`, `AdapterViewTurn=0`,
-`AdapterForegroundMouse=0`, `AdapterDirectCamera=0`. The panel's *Adapter* tab has the same switches. They work while the game runs, except
+`AdapterForegroundMouse=0`, `AdapterDirectCamera=0`. The menu's *Lab* page has most of them, and *<Game> support* on *Settings* switches the whole adapter. They work while the game runs, except
 that what was off at the start comes on after a restart.
 `Adapter=off` disables adapters; `Adapter=<id>` forces one on a game it does not match.
 
@@ -129,8 +129,7 @@ whether an opacity fits: an alpha left at 1 always fits "solid". Fallout 4's pan
 ## What an adapter tells of the mouse
 
 Each image is told when the mouse was last read into its aim (`CameraUpdate::aim_qpc`), the turn per count, and how far its camera's pitch lags
-the aim, whether the view is turned or not. The presenter times the image by that read (`EngineClock`). `ExactFrameTime=0`, or the panel's
-*Exact mouse timing*, goes back.
+the aim, whether the view is turned or not. The presenter times the image by that read (`EngineClock`).
 
 **The turn per count** is the aim's change over the counts taken in the same view; two measurements must agree (`ExactGain`). A zoom changes it
 at once, and not in proportion to the magnification: Fallout 4's scope magnifies 6 times and turns 10 times less. `ZoomGain` remembers it by
@@ -197,7 +196,6 @@ In a menu, a loading screen or a fixed-camera cutscene the picture must not be t
 - **The adapter**, where its engine tells: `input_feed::set_game_play` with `kPlayOn` or `kPlayNot`. Its word always stands.
 - **The presenter itself** otherwise (`kPlayUnknown`, E065, `presenter/detect/play_judge.hpp`): the mouse went at least 40 counts sideways and the
   camera has neither turned nor moved 0.15 s and 4 images later. The first image whose camera turns or moves ends it.
-  `HoldMenus=0` in `[LARR]` switches it off.
 
 What only an adapter can tell: a hidden world whose camera **does follow the mouse** behind an opaque menu (S.T.A.L.K.E.R. 2's main menu and
 first loading screen). To the camera and the mouse that is play. Nor does the presenter tell a menu over a world that goes on moving, or a
@@ -214,7 +212,7 @@ version lays out the view or the scene differently, the live checks keep the tur
 
 ### 1. Look at a frame
 
-Turn on "Record detailed diagnostics" (*Advanced > Recording*) and press Ctrl+Shift+D in game, or
+Turn on *Record a problem* (*Fix a problem*) and press Ctrl+Shift+D in game, or
 use "Capture in 5 seconds" below it, which presses it for you while you play.
 `LARR\logs\ui_probe_<n>.txt` lists the frame's draws in order: render targets and sizes, viewport depth ranges,
 depth test and write, pixel shader hashes, copies, clears and where the upscaler ran. Take captures with and without
@@ -228,7 +226,7 @@ a weapon out, with the upscaler on and off, and in a menu. From them, find:
 **The hands' mark, Direct3D 12 (E067).** Many engines write some value only on the hands and weapon. LARR does not look for it by
 itself: a wrong mask is worse than none, and one game's evidence is no rule. A tool proposes it from captures.
 
-1. In `[LARR]` of `ReShade.ini` set `HandsMarkProbe=1`, turn on "Record detailed diagnostics" and restart the game. The probe works in any
+1. In `[LARR]` of `ReShade.ini` set `HandsMarkProbe=1`, turn on *Record a problem* and restart the game. The probe works in any
    Direct3D 12 game whose DLSS or FSR LARR sees. It only reads, but it listens to every draw: set it back to 0 afterwards. It
    has not been tried in a game with Direct3D 12's enhanced barriers; if the game crashes on the press, that is the first suspect.
 2. Press Ctrl+Shift+D (or take timed captures) once per shot, always **while turning**, and in at least one in a fast turn:
@@ -277,7 +275,7 @@ Rules:
 ### 3. Register it
 
 - In `host.cpp`, add a function like `stalker2()` that fills an `AdapterDescriptor`: id, name for the panel, `matches`, `create`,
-  `short_name` (the panel's tab), and only the hooks and traits the game needs. Add it to `table()`.
+  `short_name` (the menu's *<short name> support*), and only the hooks and traits the game needs. Add it to `table()`.
 - Add the `.cpp` to the add-on's and `adapter_tests`' sources in `CMakeLists.txt`.
 
 ### 4. Mouse reads and view turn (optional)
@@ -311,7 +309,7 @@ up when the game loses the focus, or the observer goes silent, re-hooks or lags.
 
 - `tests/adapters/toolkit_tests.cpp`: the toolkit's rules, without an engine.
 - `tests/adapters/adapter_tests.cpp`: feed synthetic events; check what is classified, and when trust is given and lost.
-- In game: *Adapter details* in the panel's *Adapter* tab shows the adapter's name, state, capabilities, and weapon outline counters. Turn
+- In game: *Game adapter* on the *Lab* page shows the adapter's name, state, capabilities, and weapon outline counters. Turn
   the camera for a minute before judging the predictive view, so the mouse gain is learned.
 
 ## What belongs in an adapter

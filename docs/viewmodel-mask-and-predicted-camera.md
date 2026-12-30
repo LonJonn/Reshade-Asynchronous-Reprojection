@@ -7,8 +7,8 @@ Two features for first-person games. Each needs hints that only a [game adapter]
 | Problem it solves | A rim of old background round the weapon on a quick turn | The warp has to cover a lot: uncovered screen edges, a displaced picture |
 | How | Passes the weapon's exact R8 coverage to NVIDIA Latewarp as `NoWarpMask` | Makes the game render closer to the camera that will be shown |
 | Default | On wherever the adapter supports it | Off |
-| Panel | *Adapter* tab: *Exact weapon outline* under *What the adapter provides* | *Feel* tab: *Turn the view ahead of the game*, then *Strength*, *Look ahead* and *Exact mouse timing* |
-| `[LARR]` keys | `AdapterFirstPerson` | `CameraUpdate`, `PredictStrength`, `PredictHorizon`, `ExactFrameTime` (kept on an update) |
+| Menu | *Lab*, *Game adapter*: *Exact weapon outline* | *Settings*: *Predict my turns*, where the adapter offers it |
+| `[LARR]` keys | `AdapterFirstPerson` | `CameraUpdate` |
 | Needs from the adapter | `kCapFirstPerson` | `kCapInputFeed` (observing the reads) and `kCapViewTurn` |
 
 Either works without the other. A good forecast leaves less background to uncover; the mask cleans the weapon's edge for whatever warp is left,
@@ -26,14 +26,14 @@ game's depth, the weapon's edge is only as exact as the rendered resolution, and
    is Latewarp's `NoWarpMask` and no generic mask is built. `fp_depth` also gives the motion analysis its first-person slice.
 
 No adapter, one on probation, a menu, or no weapon out: the frame goes the ordinary way. So does one whose coverage would be
-incomplete (more than 256 first-person draws, bound stream output). *Adapter details* says why the mask is not in use, and what the replay costs.
+incomplete (more than 256 first-person draws, bound stream output). *Game adapter* on the Lab page says why the mask is not in use, and what the replay costs.
 The weapon's own sway and animation step at the game's frame rate. Vulkan has neither way yet.
 
 ### The scenery behind the hands
 
-*Remember the scenery behind the weapon* (`FillBehindWeapon`: 0 off, else automatic, the default) starts in any game whose frames bring all of this for
+It is remembered by itself in any game whose frames bring all of this for
 30 frames in a row (`shared/fill_rule.hpp`): the exact mask, the HUD-less picture, the HUD as a layer (taken from the two pictures or the game's
-own), depth, the game's own camera confirmed by its motion, no generated frames, and video memory to spare. The panel and the log say what is
+own), depth, the game's own camera confirmed by its motion, no generated frames, and video memory to spare. The log says what is
 missing. On Direct3D 11 two more pixels round the mask are not remembered: an upscaler smears the hands' colour that far.
 
 ### Direct3D 12: a plane the game writes, or distance
@@ -58,12 +58,12 @@ another signal, `depth` for distance.
 
 ## Predictive view
 
-`CameraUpdate` is 2 for on, 0 for off; anything else in an old file is taken as off. What the game reads is not changed by it (only the trial *Turn the view ahead through the mouse* does that, see below): the hook notes each
+`CameraUpdate` is 2 for on, 0 for off; anything else in an old file is taken as off. What the game reads is not changed by it (only the mouse lead does that, see below): the hook notes each
 mouse read and passes it on. Missing, stale or overflowed reads skip the frame.
 
-The view is turned by the unread counts plus a forecast: speed times the remaining horizon times strength. `PredictHorizon` is in milliseconds, 0 for
-the presenter's median. The speed comes from the reports' own times. Reports older than 12 ms and reversals give no forecast; it eases when the
-mouse slows, and fades when the next report is overdue. The unread counts are never reduced by strength. A frame without a forecast still
+The view is turned by the unread counts plus a forecast: speed times the remaining horizon, the presenter's
+median. The speed comes from the reports' own times. Reports older than 12 ms and reversals give no forecast; it eases when the
+mouse slows, and fades when the next report is overdue. The unread counts are always used in full. A frame without a forecast still
 renders them (`late` in the panel's counters and recordings).
 
 Each adapter turns the camera at its engine's own place and puts it back ([the three](game-adapters.md#the-three-adapters)). In X-Ray the original and rendered
@@ -72,7 +72,7 @@ and HUD transforms, the saved camera and the inverse matrices are checked first;
 `ReShade.log` says which check failed. [camera_update.hpp](../src/presenter/camera/camera_update.hpp) recovers the game's pose from the relative rotation, learns from
 that, and warps from the image's rendered pose.
 
-To see that it works: tick it, close the menu, turn, and reopen the menu. *Adapter details* counts the frames with a forecast and with only the unread
+To see that it works: tick it, close the menu, turn, and reopen the menu. *Game adapter* on the Lab page counts the frames with a forecast and with only the unread
 input. In recordings, join `sources.csv` and `outputs.csv` by `run_id` and source `frame` to `shown_frame`, and read `requested`, `active` and `reason`
 (`FeedReason` in [protocol.hpp](../src/shared/protocol.hpp)). Turns are radians. The `overscan_*` columns are always 0; the `fed_*` ones are 0 but for
 the mouse lead below: the counts lent when that image's mouse was read (sources.csv), and radians (outputs.csv).
@@ -81,7 +81,7 @@ the mouse lead below: the counts lent when that image's mouse was read (sources.
 
 ## The mouse lead (trial, off by default)
 
-`MouseLead=1` (E140): the same turn without an adapter, made by the game itself. At the game's own mouse reads
+*Predict my turns* where no adapter offers the above, `MouseLead=1` (E140): the same turn without an adapter, made by the game itself. At the game's own mouse reads
 ([mouse_lead.cpp](../src/addon/camera/mouse_lead.cpp)) it is lent forecast movement, in whole counts. The books are one number an axis: what the game was
 given beyond the hand. Each read moves it to the newest forecast, so nothing adds up, and it returns to 0 when the mouse stops.
 
@@ -90,7 +90,7 @@ given beyond the hand. Each read moves it to the newest forecast, so nothing add
 - **Nothing is lent** while a mouse button is held and 250 ms after (the read that brings the button takes everything back before it), in menus, out
   of the foreground, while the camera does not follow the mouse, before the turn per count is learned, beside an adapter's own view turn (that one
   wins), without a live presenter, or with an anti-cheat in the process.
-- **How far:** as the shown camera runs ahead, `MouseLeadMs` at most, and 5 degrees. At 0 (the default) it is learned
+- **How far:** as the shown camera runs ahead, `MouseLeadMs` at most (read with `Lab=1` only), and 5 degrees. At 0 (the default) it is learned
   ([lead_strength.hpp](../src/presenter/input/lead_strength.hpp)): every 8 ms the forecast for twelve distances is kept and later held against the hand's
   own movement. The strength is where (what the picture is still short of the camera shown)² + 9 × (how far the aim was off the hand)² is least, over the
   last minute of turning. The 9 comes from one player's choice in one session (13 ms, after trying 20 to 27). 13 ms until 500 looks are in; kept in

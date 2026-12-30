@@ -8,15 +8,25 @@
 
 * **Lasers and muzzle flashes get no treatment of their own any more.** What 3.0.2 and 3.0.3 did for them never held GAMMA's laser in play. They
   count as scenery, as in 3.0.0.
+* **Settings LARR decides better by itself:** mouse and controller between frames, mouse timing, even pacing, present lead, GPU priority, manual mouse gain,
+  the limit for walking and strafing, the scenery behind the weapon, *Strength* and *Look ahead*. They work as they did by default. Their keys in
+  `ReShade.ini` are no longer read.
+* **The latency mode *Neutral*** (a saved one becomes *Balanced*) and ***Menu size***.
 
 ### Changed
 
-* **The menu is grouped by what you want to change.** *Feel*: the latency mode, everything that turns the view ahead (the adapter's predictive view and
-  the mouse trial), the mouse timing and input. *Picture*: the HUD, hands and weapon, screen edges, people and marks. *Adapter*: only what the game adapter
-  itself provides. Settings that are still being tried say *(trial)*. *Reset adapter settings* now resets only the adapter's own switches.
-* ***Move people and vehicles at every refresh* is on the *Picture* tab** (off by default).
+* **A new, short menu.** *Settings* has only what is a matter of taste or costs something you can notice: *Response* (*Fastest*, which was *Newest*, or
+  *Balanced*), *Object smoothing*, *Predict my turns*, support for the game, and the on-screen counter. *Fix a problem* goes by what you see: the HUD
+  moves, the weapon smears, turning feels wrong, each with *Learn again* and *Try another way*. A status line says how LARR has the camera, the HUD, the
+  weapon and moving objects.
+* **An update keeps your settings.** They used to go back to the defaults.
+* ***Predict my turns*** is one switch for what were two: the way that leaves your aim alone where LARR supports the game, else the one through the mouse,
+  with its warning. It never changes from the first to the second by itself.
+* **Everything for testing is on a *Lab* page**, which shows with `Lab=1` under `[LARR]` in `ReShade.ini`.
+* ***Object smoothing*** is the new name of *Move people and vehicles at every refresh*, ***Pin markers to objects*** (Lab) that of *Marks on things turn
+  with the scenery*.
 * **Moving people and vehicles, and marks that turn with the scenery, no longer need a game adapter.** The camera LARR finds by itself is enough, on every
-  frame where it fits what the picture did. Without an adapter, people and vehicles also need *Find the hands and weapon without an adapter* and a HUD
+  frame where it fits what the picture did. Without an adapter, *Object smoothing* also needs the hands and weapon found by distance (below) and a HUD
   that LARR has apart from the picture.
 * **Black bars are always looked for.** The *Find black bars* setting is gone, and `BlackBars` in the settings file is no longer read.
 * **Zooming without a game adapter:** the turn keeps to your hand as you aim down sights or through a scope. LARR learns how the game's mouse speed goes
@@ -38,29 +48,22 @@
 * **Anomaly (X-Ray): a HUD copy that broke off half way no longer counts as proof** that LARR knows how the game draws its HUD.
 * **After a pause, frames from before it are not shown**, also when the game starts counting its frames anew. Found in the code, never seen in play.
 
-* **Settings that do more or less depending on *Newest*, *Balanced* or *Neutral* say so**, for the one you have chosen: the mouse trial, overscan and
-  the scenery at screen edges.
-
 ### Trials, off by default
 
-* **Remember scenery at screen edges** (*Picture* tab, `EdgeMemory=1`). On a quick turn back, missing edges are filled from two game frames ago.
+* **Remember scenery at screen edges** (*Lab*, `EdgeMemory=1`). On a quick turn back, missing edges are filled from two game frames ago.
   Moving things can leave a ghost.
-* **Hands and weapon without an adapter** (*Picture* tab, `HandsByMotion=2`), found by the distance they are held at. One or two odd frames no
+* **Hands and weapon without an adapter** (*Lab*, or *Try another way* under *The weapon or character smears*; `HandsByMotion=2`), found by the distance they are held at. One or two odd frames no
   longer make it let go of the weapon, nor does a weapon that lags behind as you start to turn.
-* **...with the scenery behind them remembered.** *Remember the scenery behind the weapon* and *Remember scenery at screen edges* work with these hands
+* **...with the scenery behind them remembered.** The scenery behind the weapon and *Remember scenery at screen edges* work with these hands
   too, without an adapter: with the camera LARR finds by itself, and with a HUD that is only found in the picture. That HUD is then filled behind
   the same way.
 * **...and it remembers.** What it learned about a game is kept over a switch to the adapter's outline and back, and for the next start: the weapon is
   held from the start. When that proves wrong, it is let go at the first frame that says so and learned anew.
-* **Overscan** (*Picture* tab, `OverscanPercent=5`, 0 to 10%, starts at 0 for everyone: an old `Overscan` in the settings file is not read). You set the game's field of view wider, LARR shows the middle of it, and a turn uncovers real
-  scenery at the edge instead of a gap. The menu says which number to set. The HUD stays as it is and sharp; the scenery and the weapon are enlarged and
-  a little softer, and the wider view costs the game frame rate. Works in HDR too. Only where LARR has the game's HUD apart from its picture; elsewhere
-  the menu says why not. First tried in 2.5.0's time with an engine since dropped.
-* **Turn the view ahead through the mouse** (*Feel* tab, `MouseLead=1`). Needs no adapter, nor a game that tells LARR its camera: the game is handed your mouse movement a little early
+* ***Predict my turns* through the mouse** (`MouseLead=1`). Needs no adapter, nor a game that tells LARR its camera: the game is handed your mouse movement a little early
   and gives back what was too much, so it draws where you are about to look. Your real aim runs ahead of your hand while you turn, by up to some 2 to 4
   degrees. A mouse button brings it back first, a key does not. How far ahead it goes
   is learned from your own play: LARR compares what it expected of your hand with what your hand did, and goes less far the more often it was wrong. That
-  takes some seconds of looking around, goes on while you play, and is remembered per game. The slider sets it by hand (`MouseLeadMs`, 0 is auto). It stays on while the view sways a little at
+  takes some seconds of looking around, goes on while you play, and is remembered per game. It stays on while the view sways a little at
   rest, so the next turn starts with it, and stops where the camera no longer follows the mouse. For games that read raw
   input or DirectInput. Single-player only: it can be taken for cheating, and it stays off where it finds an anti-cheat.
 
@@ -76,7 +79,7 @@
   ReShade draw before the HUD; LARR took the effects for lying over it and lost the HUD's exact opacity. LARR leaves the effects to such a game.
 * **Lasers and other light on the weapon hold still with it** (Direct3D 11, with an adapter and an upscaler). Taken out in 3.0.4.
 * **Dots, prompts and names on things in the world turn with the scenery** instead of stepping with the game's frames, where LARR has the
-  picture without its HUD. *Marks on things turn with the scenery* on the *Picture* tab, `MarksWithScenery=0` switches it off.
+  picture without its HUD (*Marks on things turn with the scenery*).
 * **The game's own camera is no longer let go for seconds** when something held before the eyes fills the picture.
 * **The installer** no longer takes LARR's own copy of ReShade for the game's when it is run again.
 

@@ -95,12 +95,10 @@ overlay above the game.
    -slforcetagging -slviewextension
    ```
 
-After an update, per-game settings in `ReShade.ini` reset to defaults on first launch (except
-*Record detailed diagnostics*, *Panel size*, frame counter size, and the predictive view with its
-strength, look ahead and exact mouse timing; the learned camera model is kept).
+An update keeps your settings. Only a setting that no longer exists, or a value of one, goes back to the default.
 
-An installed FrameWarp (LARR's name up to 2.5.0) is replaced. Its logs, what it learned and the settings any update keeps
-stay.
+An installed FrameWarp (LARR's name up to 2.5.0) is replaced. Its logs and what it learned stay; of its
+settings the predictive view and the counter size do.
 
 To uninstall, double-click `uninstall.bat` and choose the game. It reverts everything recorded in
 `LARR\install.json`.
@@ -112,99 +110,44 @@ accepts `-Game`, `-GameDir`, `-Latewarp <dll-or-dir>`, `-EngineIni <path>`, `-No
 ## Use
 
 1. Run the game in **borderless** mode, with the game's frame generation turned off. For a game that
-   only runs in exclusive fullscreen, tick **Force borderless window** (Picture tab) and restart the game.
+   only runs in exclusive fullscreen, tick **Force a borderless window** (*Fix a problem*) and restart the game.
 2. Open the ReShade overlay (Home key) and go to **Add-ons > LARR**. The presenter starts
    automatically with the game. Until Latewarp is ready, the header shows `Starting NVIDIA warp...`. If it
    cannot be used, the header shows `Paused`, with the reason in orange below it.
 
-The panel has five tabs. Rest the mouse on an option to see its tooltip. Settings are remembered per game in
-`ReShade.ini` (`[LARR]`), except **Enabled** and the comparison/debug switches (**Show original picture**,
-**Debug strip**, **Show the mask**). **Reset all settings** in Overview restores the defaults,
-the adapter's included.
+The menu has two pages: **Settings**, for what is a matter of taste or costs something you can notice, and **Fix a problem**, for when something looks
+wrong. LARR decides the rest by itself and says what came of it under **Status**. Settings are remembered per game in `ReShade.ini` (`[LARR]`),
+except **LARR** and **Show original**, which start as on and off with every game.
 
-**Overview**
-
-| Setting | What it does |
-|---|---|
-| **Enabled** | Turns LARR on or off. |
-| **Show original picture** | Shows the game's own frames without warping, for comparison. |
-| **Frame counter** | On by default (top right). Shows **GAME** (game fps taken in) and **OUT** (refreshes shown per second). Pick the corner or turn it off, and pick its size (1x to 4x, kept over updates). Counters drawn into the game (such as the Steam overlay's) sit under LARR's overlay. |
-| **Show latency** | Off by default. Adds **FT** (game frame time in ms) and **LARR** (ms added `+` or removed `-` relative to the game's own latency, median of the last second; blank while nothing is warped) under the frame counter. |
-| **Panel size** | Scales the panel 1x to 4x (applied on slider release; kept over updates). |
-| **Start presenter** | Shown when the presenter is not running; launches it again. |
-
-**Feel**
+**Settings**
 
 | Setting | What it does |
 |---|---|
-| **Latency** | How far behind the newest game frame the displayed camera sits. **Newest**: always the latest input, with more artifacts at the screen edge. **Balanced** (default): the latest input whenever nothing unrendered is uncovered, falling back up to one game frame during fast turns; with the predictive view on, a steady, short time behind your input instead. **Neutral**: no latency added or removed. |
-| **Prevent GPU queueing** | On by default (DirectX 12 and 11). While the GPU is the limit, starts each game frame just late enough that it hardly waits for the GPU: less delay at the same frame rate. Stands aside while the game's NVIDIA Reflex is on. |
-| **Turn the view ahead of the game** | Predictive view, shown where the game adapter offers it. Off by default (kept over updates). Renders each game frame turned by unread mouse input plus a forecast; only the rendered view turns, not what the game reads. **Strength** and **Look ahead** tune the forecast; **Exact mouse timing** (on by default) uses the game's own mouse read and turn per count where the adapter tells them. See [docs/viewmodel-mask-and-predicted-camera.md](docs/viewmodel-mask-and-predicted-camera.md). |
-| **Turn the view ahead through the mouse** | Trial, off by default, single-player only. Needs no adapter: the game is handed your mouse movement a little early, so your real aim runs a few degrees ahead of your hand while you turn. Less lag in **Balanced**; in **Newest** and **Neutral** it leaves less of the picture to be filled in. **Strength** 0 learns how far ahead to go. |
-| **Mouse moves the view between frames** | On by default. Raw mouse input drives the reprojected camera between game frames. |
-| **Controller moves the view between frames** | On by default. The XInput right stick drives camera rotation between game frames, with rate and response curve learned from the game's camera. |
-| **Learn the mouse timing** | On by default. LARR learns from the camera and your mouse when the game reads the mouse and how far it turns. Off: each image is timed by when it comes. |
-| **Smooth walking and strafing** | No limit by default. Camera turns are always reprojected; this caps how many refreshes after each game frame walking/strafing glides (0 = movement at the game's frame rate). |
+| **LARR** | On or off. |
+| **Show original** | Shows the game's own frames, to compare. |
+| **Response** | **Fastest**: the least delay; in quick turns the screen edges are filled in by guesswork. **Balanced** (default): fast, with clean screen edges in quick turns. |
+| **Object smoothing** | Off by default. People, vehicles and other moving things move at your screen's rate, not the game's. After a sudden stop or turn one can be shown a little too far, for one game frame. The menu says why when it is not in use. |
+| **Predict my turns** | Off by default. The game draws where you are about to look, so less has to be filled in. With support for the game (below) **your aim is not changed**. In other games it works through the mouse: **single-player only, your real aim runs a few degrees ahead while you turn.** LARR never changes from the first way to the second by itself. See [docs/viewmodel-mask-and-predicted-camera.md](docs/viewmodel-mask-and-predicted-camera.md). |
+| ***Game* support** | Shown for games LARR knows ([game adapters](docs/game-adapters.md)), on by default. Off: LARR finds the camera, weapon and HUD by itself, as in any other game. |
+| **On-screen counter** | **Off**, **FPS** (default) or **FPS and latency**, its corner and its size. **GAME**: the game's frames a second. **OUT**: how often LARR shows a new picture. **FT**: the time the game takes for a frame. **LARR**: what LARR adds (`+`) or takes off (`-`) against the game's own delay, in ms. Counters drawn into the game (such as the Steam overlay's) sit under LARR's picture. |
+| **Status** | How LARR has the camera, the HUD, the weapon and moving objects right now. |
 
-**Picture**
+**Fix a problem**
 
-| Setting | What it does |
+| Problem | What to do |
 |---|---|
-| **Take the HUD from** | **Automatic (default)**: the game's own HUD layer or HUD-less picture where available, else the learned HUD point, else detected. Can also force one of them. **Find the HUD again** forgets what was learned. |
-| **Keep still while turning** | On by default. The weapon and the character stay in place while the view turns. |
-| **Find the hands and weapon without an adapter** | Trial, off by default. Finds them by the distance they are held at, in any game. |
-| **Remember the scenery behind the weapon** | On by default; shown where the outline of the weapon is known. Fills what a turn uncovers beside the weapon with the scenery from earlier frames. The panel says why when it is not in use. |
-| **Remember scenery at screen edges** | Trial, off by default. On a quick turn back, missing edges are filled from two game frames ago. |
-| **Overscan** | Trial, off by default. You set a wider field of view in the game, LARR shows the middle of it, and a turn uncovers real scenery at the edge. Costs sharpness and frame rate. |
-| **Move people and vehicles at every refresh** | Trial, off by default. What moves in the scene by itself is moved on between the game's frames by its own motion. The panel says why when it is not in use. |
-| **Marks on things turn with the scenery** | On by default. Dots, prompts and names the game puts on things in the world stay on them while you turn. |
-| **ReShade effects on LARR's picture** | On by default; takes effect when the presenter starts. Draws the game's ReShade preset on LARR's picture every refresh and disables the game's effects meanwhile. Depth-based effects get no depth on LARR's picture. |
-| **Force borderless window** | Off by default; applies on restart. Forces a fullscreen borderless window for games that only run in exclusive fullscreen. |
+| **The HUD moves or smears** | **Try another way** goes through four ways of telling the HUD from the scenery; the last press comes back to automatic. **Learn again** forgets where the game draws its HUD. |
+| **The weapon or character smears** | The same for the weapon, the hands or the character. |
+| **Turning feels wrong** | **Learn again** forgets how your mouse and controller turn the view in this game. |
+| **Force a borderless window** | For a game that only runs in fullscreen. Needs a game restart. |
+| **ReShade effects on LARR's picture** | On by default. Draws the game's ReShade preset on LARR's picture at every refresh and switches the game's effects off meanwhile. Effects that use depth get none. Applies from LARR's next start. |
+| **Prevent GPU queueing** | On by default (DirectX 12 and 11). While the GPU is the limit, each game frame starts just late enough that it hardly waits for the GPU: less delay at the same frame rate. Stands aside while the game's NVIDIA Reflex is on. |
+| **Record a problem** | Saves details in the game's `LARR\logs` folder. It also switches on **Ctrl+Shift+M** (mark), **Ctrl+Shift+D** (capture frames) and **Ctrl+Shift+F8** (record a sequence). |
+| **Reset everything** | Every setting for this game back to its default. What LARR has learned stays. |
 
-**Adapter** (named after the game, such as *Adapter: Anomaly*) holds what the game adapter itself provides.
-Without one for the game, the tab says so. See [docs/game-adapters.md](docs/game-adapters.md).
-
-| Setting | What it does |
-|---|---|
-| **Use this adapter** | On by default. Off: LARR treats the game like any other. Switches at once, to compare in play: give it some seconds of looking around, as the HUD and the mouse timing are learned first. An adapter that was off when the game started comes on after a restart. |
-| **What the adapter provides** | One switch for each thing the adapter gives (camera, mouse input, weapon outline, HUD), with whether it is in use now. They switch at once, except that one that was off when the game started comes on after a restart. |
-| **Reset adapter settings** | The switches above back to their defaults. |
-
-**Advanced** holds the rest, for testing and troubleshooting, in four sections.
-
-*Recording*
-
-| Setting | What it does |
-|---|---|
-| **Debug strip** | Draws a top-left indicator for every presented frame. |
-| **Show the mask** | Tints the active no-warp mask (magenta = kept still; green = learned HUD still learning). |
-| **Record detailed diagnostics** | Off by default. Enables routine logs, CSV recordings, and hotkeys: **Ctrl+Shift+M** (mark), **Ctrl+Shift+D** (capture frames), **Ctrl+Shift+F8** (record sequence). **Capture in 5 seconds** below it takes 1 to 10 captures, 3 seconds apart, without the keys. |
-
-*Detection*: how the HUD, the weapon and the character are found where neither the game nor its adapter tells them
-
-| Setting | What it does |
-|---|---|
-| **Keep the HUD still** | On by default. Off: a HUD that has to be detected turns with the picture. |
-| **Find the HUD** | **Upscaler output + camera motion check (default)**, **From the upscaler output**, or **Learned from camera motion** (used when no upscaler output is available). |
-| **Keep near-camera motion still** | On by default. Marks near-camera motion (such as animated hands/weapons) for character/weapon classification in the generic mask. |
-| **Character/weapon by how much it follows the turn** | On by default. Uses per-region follow-share history to build the generic character/weapon mask. |
-| **...measured against the turn from your input** | On by default. Separates input-driven turns from camera turns the game makes on its own. |
-| **Keep still what the camera turns around (third-person)** | On by default. Identifies third-person characters that move little on screen during camera turns. |
-| **Hold sight reticles** | On by default. Adds sight-window pixels enclosed by a held weapon to the generic mask. |
-
-*Timing and input*
-
-| Setting | What it does |
-|---|---|
-| **Automatic present lead** / **Present lead (ms)** | On by default (manual initial value 6 ms). Adjusts how early each refresh starts so it reaches the vblank with the freshest camera. |
-| **Presenter GPU priority** | **Realtime (default)**, **High**, or **Normal**. |
-| **Even pacing (controller)** | On by default. Paces right-stick rotation to stick input fitted against the game's camera rather than frame arrival times. |
-| **Reset camera model** | Re-learns how the game's camera responds to mouse input. |
-| **Manual mouse gain** | Off by default. Sets the turn per mouse count and the input delay by hand. |
-
-*Upscaler readout*: what the game's FSR, DLSS or Streamline hands over. Only what the game uses is shown.
-
-Settings unused by the current path are greyed out with tooltips explaining why.
+**Lab** is a third page for testing, shown with `Lab=1` under `[LARR]`: trials (hands and weapon without an adapter, *Pin markers to objects*, scenery at
+screen edges), captures without the keys, the debug strip and the mask, a switch for each part of the game adapter, the detection rules, and readouts.
+What is set there counts only while `Lab=1` is there.
 
 Old `ReShade.ini` keys of removed settings are ignored harmlessly.
 
@@ -257,7 +200,7 @@ unwarped.
 Depth** add-on (`DisabledAddons=Generic Depth` under `[ADDON]` in `ReShade.ini`). Games with DLSS or
 FSR do not need Generic Depth.
 
-**Diagnostics**: tick **Record detailed diagnostics** before reproducing an issue. Routine logs write
+**Diagnostics**: tick **Record a problem** (*Fix a problem*) before reproducing an issue. Routine logs write
 to `LARR\logs\` next to the presenter (previous run rotated to `logs\previous\`), or
 `%LOCALAPPDATA%\LARR\<game-folder>\` if the install folder is read-only. Press **Ctrl+Shift+M**
 to mark a moment, then include current/previous logs and `ReShade.log`. Developer installs can force
