@@ -16,6 +16,8 @@ held before the eyes, ReShade's effects before the HUD. After any change to the 
 --game mouse=raw (E140) hands the script to the game as raw input, which LARR's mouse lead (--set MouseLead=1) changes; without it that trial has
 nothing to work on. The game plays Windows' part itself. --game fire=1 adds mouse buttons.
 
+--game zoom=0.84 (E142) zooms in and out, the turn per count with it, --game zoom=0.2,0.1 a scope that turns by a tenth: "zoom" in the result.
+
 --build is the build judged, from any checkout; the game itself (build/test_game) comes from this one. --load repeats an earlier run's GPU
 load (printed), to compare two builds. ReShade's dxgi.dll and nvngx_latewarp.dll come from the FrameWarp folder this checkout belongs to,
 or from --reshade and --latewarp. It needs a display that is awake, an NVIDIA GPU and nothing else using it. Exit code: 0 pass, 1 fail, 2 could not be run. Details: result.json and
@@ -338,6 +340,12 @@ def judge(folder, case, seconds, res):
         check("shown turn follows the script", None if case == "modded" else rms < 0.45 * grms and lag < glag + 1000 / max(1, res["game_fps"]), f"{lag:.1f} ms behind, off by {rms:.3f} deg rms, {p99:.3f} p99, {most:.2f} at most; the game's frames alone {glag:.1f} ms, {grms:.3f} deg rms" + (" (judged in the plain case: over 30 s one slow GPU frame of another program decides it)" if case == "modded" else ""))
         d = [math.degrees(math.hypot(b[1] - a[1], b[2] - a[2])) for a, b in zip(points("f", warped), points("f", warped)[1:])]
         res["turn_step_max_deg"] = round(max(d), 3)
+        # (--game zoom=..., E142: the shown turn by itself in the half second after each change of the field of view, and elsewhere. Told, not judged)
+        changes = [b["qpc_read"] for a, b in zip(game, game[1:]) if a.get("zoomed", 0) in (0, 1) and b.get("zoomed", 0) != a.get("zoomed", 0)]
+        if changes:
+            inside = lambda q: (i := bisect.bisect_right(changes, q)) > 0 and q - changes[i - 1] < 0.5 * freq
+            of = lambda only: (lambda e: {"refreshes": len(e), "median_deg": round(e[len(e) // 2], 4), "p95_deg": round(e[int(len(e) * 0.95)], 4), "p99_deg": round(e[int(len(e) * 0.99)], 4)} if e else None)(sorted(error(points("f", only), lag)))
+            res["zoom"] = {"changes": len(changes), "after": of([r for r in warped if inside(r["present_call"])]), "elsewhere": of([r for r in warped if not inside(r["present_call"])])}
     # (E141: Windows refused LARR's hook on the game's mouse thread: nothing measured of the mouse lead counts then)
     if "the message hook was refused" in log: check("Windows let LARR watch the game's mouse", False, "the message hook was refused")
     # --- the pictures

@@ -26,6 +26,8 @@
 //   mouse=raw (E140): the script comes to the game as raw input does, a WM_INPUT message each report, read with GetRawInputData as each frame starts -
 //   what LARR's mouse lead changes ([LARR] MouseLead=1, or at=<s>:MouseLead=1). Windows' part is played by the game itself, under that function,
 //   in its own process. game.csv then tells the hand from what the game was given. fire=1: with mouse buttons pressed now and then.
+//   zoom=<share>[,<turn>] (E142): twice in every 8 s the field of view goes to this share of its angle for 1.5 s, there and back in 0.15 s, and a
+//   count turns the view by as much less, or by the share <turn>. The script is then what the hand's counts turned the view by. Not with mouse=raw.
 //   lists: how many submissions the load is made in (12). In one alone the GPU lets the presenter in once a frame, not once a refresh.
 #include <windows.h>
 #include <timeapi.h>
@@ -244,6 +246,7 @@ double since(std::int64_t q) { return double(q - g_start) / double(g_freq); }
 std::string g_case = "plain";
 POINT g_at{};  // (the corner of the display it runs on)
 bool g_loading = false;
+double g_zoom = 1, g_zoom_turn = 1;  // (zoom=)
 bool g_cart = false, g_no_camera = false;  // (cart=1: something that moves by itself; camera=none: Streamline is told of none, as Anomaly's)
 float cart_at(double t) { return g_cart ? float(3.5 * std::sin(1.1 * t) + 0.0001) : 0; }
 reshade::api::effect_runtime* g_effects = nullptr;
@@ -263,6 +266,15 @@ void script(double t, double& yaw, double& pitch) {
     yaw = (60 * std::sin(2 * kPi * 0.13 * u) + 12 * std::sin(2 * kPi * 0.71 * u)) * kPi / 180;
     pitch = 10 * std::sin(2 * kPi * 0.29 * u) * kPi / 180;
 }
+
+// How far the view is zoomed at a moment: 0 not, 1 all the way
+double zoomed(double t) {
+    if (g_zoom == 1 || t < 8) return 0;
+    const double part = std::fmod(t, 8.0) < 4 ? std::fmod(t, 8.0) - 1 : std::fmod(t, 8.0) - 4.5;
+    return std::clamp(std::min(part, 1.65 - part) / 0.15, 0.0, 1.0);
+}
+double zoom_of(double share, double t) { return 1 + (share - 1) * zoomed(t); }
+std::atomic<std::int64_t> g_view{0};  // (zoom=: the view turned so far, 1e-7 rad: yaw in the high half, pitch in the low one)
 
 // mouse=raw: the reports of the script, where Windows would keep them
 bool g_raw = false, g_fire = false, g_fired = false;
@@ -323,7 +335,11 @@ void mouse_thread() {
         const std::int64_t q = now();
         script(since(q), yaw, pitch);
         const std::int64_t nx = std::llround(yaw / kGain), ny = std::llround(pitch / kGain);
-        std::fprintf(out, "%lld,%.7f,%.7f\n", q, double(nx) * kGain, double(ny) * kGain);
+        static double view[2]{};
+        view[0] += double(nx - x) * kGain * zoom_of(g_zoom_turn, since(q)); view[1] += double(ny - y) * kGain * zoom_of(g_zoom_turn, since(q));
+        if (g_zoom == 1) { view[0] = double(nx) * kGain; view[1] = double(ny) * kGain; }
+        std::fprintf(out, "%lld,%.7f,%.7f\n", q, view[0], view[1]);
+        g_view = (std::llround(view[0] * 1e7) << 32) | std::int64_t(std::uint32_t(std::int32_t(std::llround(view[1] * 1e7))));
         if (g_fire) {  // (every other time in a report that moves too, else in one of its own)
             static std::int64_t next = q + 9 * g_freq;
             static unsigned presses = 0, dice = 12345;
@@ -381,7 +397,7 @@ Cam camera(double yaw, double pitch, double t, UINT w, UINT h) {
     c.right[0] = float(cy); c.right[2] = float(-sy);
     c.up[0] = float(-sy * sp); c.up[1] = float(cp); c.up[2] = float(-cy * sp);
     c.near_z = kNear; c.bars = g_case == "bars" ? 0.75f : 1.0f;
-    c.tan_y = kTanY * float(g_wide); c.tan_x = c.tan_y * float(w) / (float(h) * c.bars);
+    c.tan_y = g_zoom == 1 ? kTanY * float(g_wide) : float(std::tan(std::atan(kTanY) * zoom_of(g_zoom, t))); c.tan_x = c.tan_y * float(w) / (float(h) * c.bars);
     return c;
 }
 
@@ -1061,8 +1077,8 @@ bool play(Run& run, HWND window, UINT width, UINT height, double until) {
         Kept& k = kept[f];
         if (k.frame) {
             const double ms = g.gpu_ms(f);
-            std::fprintf(g_game, "%u,%lld,%.7f,%.7f,%lld,%.3f,%lld,%lld,%lld,%lld,%d\n", k.frame, k.read, k.yaw, k.pitch, k.presented, ms,
-                         k.raw.hand[0], k.raw.hand[1], k.raw.given[0] - k.raw.hand[0], k.raw.given[1] - k.raw.hand[1], int(k.raw.button));
+            std::fprintf(g_game, "%u,%lld,%.7f,%.7f,%lld,%.3f,%lld,%lld,%lld,%lld,%d,%.3f\n", k.frame, k.read, k.yaw, k.pitch, k.presented, ms,
+                         k.raw.hand[0], k.raw.hand[1], k.raw.given[0] - k.raw.hand[0], k.raw.given[1] - k.raw.hand[1], int(k.raw.button), zoomed(since(k.read)));
             if (find && since(now()) < began + 3 && n > 5 && n % 4 == 0 && ms > 0.01) run.load = UINT(std::fmin(std::fmax(run.load * std::fmin(1.5, std::fmax(0.7, 14.0 / ms)), 5), 20000));
             const float* p = k.slot >= 0 ? g.pixels(f) : nullptr;
             if (k.slot >= 0 && k.look) {
@@ -1099,6 +1115,7 @@ bool play(Run& run, HWND window, UINT width, UINT height, double until) {
         k.read = now();
         const std::int64_t counts = g_counts;
         k.yaw = double(counts >> 32) * kGain; k.pitch = double(std::int32_t(counts & 0xFFFFFFFF)) * kGain;
+        if (g_zoom != 1) { const std::int64_t v = g_view; k.yaw = double(v >> 32) * 1e-7; k.pitch = double(std::int32_t(v & 0xFFFFFFFF)) * 1e-7; }
         if (g_raw) { k.raw = g_read; k.yaw = double(g_read.given[0]) * kGain; k.pitch = double(g_read.given[1]) * kGain; }
         k.frame = run.frame++;
         const Cam cam = run.made[k.frame % 256] = camera(k.yaw, k.pitch, since(k.read), g.w, g.h);
@@ -1173,6 +1190,7 @@ int main(int argc, char** argv) {
         else if (a.rfind("at=", 0) == 0 && a.find(':') != std::string::npos) run.events.push_back({std::atof(a.c_str() + 3), a.substr(a.find(':') + 1)});
         else if (a == "look=1") run.look = true;
         else if (a.rfind("wide=", 0) == 0) g_wide = 1 + 2 * std::clamp(std::atof(a.c_str() + 5), 0.0, 10.0) / 100;
+        else if (a.rfind("zoom=", 0) == 0) { g_zoom = g_zoom_turn = std::clamp(std::atof(a.c_str() + 5), 0.05, 1.0); if (const auto at = a.find(','); at != std::string::npos) g_zoom_turn = std::atof(a.c_str() + at + 1); }
         else if (a == "leave=1") run.leave = true;
         else if (a == "late=1") g_effects_late = true;
         else if (a == "mouse=raw") g_raw = true;
@@ -1187,7 +1205,7 @@ int main(int argc, char** argv) {
     }
     LARGE_INTEGER q; QueryPerformanceFrequency(&q); g_freq = q.QuadPart; g_start = now();
     std::printf("qpc %lld from %lld\n", g_freq, g_start);
-    g_game = csv("game.csv", "frame,qpc_read,yaw,pitch,qpc_present,gpu_ms,hand_x,hand_y,lent_x,lent_y,button");
+    g_game = csv("game.csv", "frame,qpc_read,yaw,pitch,qpc_present,gpu_ms,hand_x,hand_y,lent_x,lent_y,button,zoomed");
     g_refresh = csv("refresh.csv", "serial,flags,present_call,target_vblank,camera_qpc,source_frame,source_present,fx,fy,fz,sx,sy,sz,px,py,pz,present_count,present_refresh,sync_refresh,sync_qpc,model_latency_ms,ahead_ms,hz_x1000");
     g_picture = csv("picture.csv", "serial,flags,source_frame,room,room_still,weapon,weapon_b,hud,hud_b,bars,bars_b,mark,mark_still,beam,beam_lost,panel,panel_b,beam_seen,cart,cart_later,cart_seen");
     WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"FwTestGame";

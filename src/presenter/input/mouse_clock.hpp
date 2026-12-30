@@ -10,7 +10,8 @@
 // With both, a turning image tells its own read: the moment at which the counts add up to its camera. That holds only for a camera that
 // turns by the counts and nothing else. So every turning image is checked - the counts must add up to its camera within kLate before and
 // kSlack after the usual read - and nothing is told before kProve images did, or once too many do not (a smoothed camera, a stick).
-// Another turn per count (a scope) is found from the last kWindow images; until then an image says less than it seems to.
+// Another turn per count (a scope) is found from the last kWindow images; until then an image says less than it seems to. Where the picture's
+// field of view is known, it says so before any image does (E142, ZoomLaw).
 #include "presenter/camera/pose.hpp"
 #include <algorithm>
 #include <array>
@@ -20,6 +21,59 @@
 #include <vector>
 
 namespace fw {
+
+// How a game's turn per count goes with its field of view (E142). Of every field of view the picture rested at, the counts per radian found there
+// are kept; a rule that all of them follow - in proportion to the angle (X-Ray), to its tangent, or not at all - holds for the others too, and
+// while the view is on its way. A scope that follows none (Fallout 4's, S.T.A.L.K.E.R. 2's) is known from its second time on.
+class ZoomLaw {
+public:
+    // The counts per radian expected at `fov` (radians, vertical) by those in use at `from`; 0: nothing to go by. rests: the picture stays there.
+    double expect(double fov, double from, double per, bool rests) const {
+        if (rests) if (const Place* p = find(fov)) return p->per;
+        if (const int rule = follows(); rule >= 0) {
+            const Place* closest = nullptr;  // (from the place nearest: a rule that holds within kHolds is off by less there)
+            for (const Place& p : places_) if (p.fov > 0 && (!closest || std::fabs(std::log(p.fov / fov)) < std::fabs(std::log(closest->fov / fov)))) closest = &p;
+            return closest->per * shape(rule, closest->fov) / shape(rule, fov);
+        }
+        // (never zoomed so far: a strong scope most likely turns less by about as much as it magnifies. A little zoom: wait and see)
+        const bool strong = fov * kStrong < from || from * kStrong < fov;
+        return rests && strong ? per * from / fov : 0.0;
+    }
+    void found(double fov, double per) {
+        Place* p = const_cast<Place*>(find(fov));
+        if (!p) { p = &places_[next_++ % places_.size()]; p->fov = fov; }
+        p->per = per;
+    }
+    static bool same(double a, double b, double within = kSame) { return b > 0 && std::fabs(a / b - 1) < within; }
+
+private:
+    struct Place { double fov = 0, per = 0; };
+    static constexpr double kSame = 0.02, kStrong = 1.5, kHolds = 0.04, kApart = 1.08;
+    static constexpr int kRules = 3;
+    static double shape(int rule, double fov) { return rule == 0 ? fov : rule == 1 ? std::tan(fov * 0.5) : 1.0; }
+    const Place* find(double fov) const {
+        for (const Place& p : places_) if (same(fov, p.fov)) return &p;
+        return nullptr;
+    }
+    // The rule the places follow, all of them, and the best of those; -1: none, or only one place so far.
+    int follows() const {
+        int best = -1;
+        double least = kHolds;
+        for (int r = 0; r < kRules; ++r) {
+            double low = 1e300, high = 0, narrow = 1e300, wide = 0;
+            for (const Place& p : places_) if (p.fov > 0) {
+                const double k = std::fabs(p.per) * shape(r, p.fov);
+                low = std::min(low, k); high = std::max(high, k);
+                narrow = std::min(narrow, p.fov); wide = std::max(wide, p.fov);
+            }
+            if (wide < narrow * kApart) return -1;
+            if (high / low - 1 < least) { least = high / low - 1; best = r; }
+        }
+        return best;
+    }
+    std::array<Place, 8> places_{};
+    std::size_t next_ = 0;
+};
 
 class MouseClock {
 public:
@@ -37,7 +91,8 @@ public:
     // One image: its stamp (s), its camera's yaw (unwrapped) and pitch, whether its camera goes on from the one before (no cut;
     // images missing in between do no harm) and the mouse was the game's.
     // frames: how many of the game's frames on from the image before (images missing in between).
-    Told add(double t, double yaw, double pitch, bool follows, const MouseHistory& mouse, int frames = 1) {
+    // fov: the picture's vertical field of view (radians; 0: not known).
+    Told add(double t, double yaw, double pitch, bool follows, const MouseHistory& mouse, int frames = 1, double fov = 0) {
         take(mouse);
         waiting_.push_back(stamped(t, yaw, pitch, follows && have_last_ && t > last_t_, frames));
         have_last_ = true;
@@ -46,7 +101,10 @@ public:
             learn(waiting_.front());
             waiting_.pop_front();
         }
-        return tell(newest_);
+        zoomed(fov);
+        const Told r = tell(newest_);
+        if (Axis& x = axis_[0]; resting_ && x.proven && x.fits >= kFits) law_.found(fov, x.per);
+        return r;
     }
     bool proven() const { return axis_[0].proven; }
     double wait(int k = 0) const { return newest_.t - newest_.read(axis_[k].wait); }  // (s, of the newest image)
@@ -86,7 +144,7 @@ private:
         double usual = 0, trouble = 0;  // (counts per radian over the last kKeep images; contradictions of late)
         int off = 0, late = 0, noticed = 0;
         double wrong = 0.5;
-        int agreed = 0;
+        int agreed = 0, fits = 0;  // (fits: turning images in a row that agreed, at this field of view)
     };
 
     Image stamped(double t, double yaw, double pitch, bool follows, int frames) {
@@ -218,6 +276,7 @@ private:
         if (turning && std::fabs(step) > 1e-6) {  // (a camera that stands: a menu, says nothing of how it turns)
             x.wrong += 0.02 * ((agrees && close ? 0.0 : 1.0) - x.wrong);
             x.agreed = std::min(x.agreed + 1, 1000000);
+            x.fits = agrees && close ? std::min(x.fits + 1, 1000000) : 0;
             if (!x.proven && x.agreed >= kProve && x.wrong < 0.15) x.proven = true;
             if (x.proven && x.wrong > 0.35) { x.proven = false; x.agreed = 0; x.wrong = 0.5; }
         }
@@ -265,8 +324,32 @@ private:
         if (best == 0 && off(x.per, true) < 0.4 && own / x.per > 1.09 && own / x.per < 6) best = own;
         if (best == 0) return;
         remember(x, x.per);
-        x.per = best; x.trouble = 0;
+        x.per = best; x.trouble = 0; x.fits = 0;
         x.ppp = 0.0004 * best * best; x.pap = 0;
+    }
+    // E142: into a scope and out the turn per count changes at once, and settle() takes ten turning images or more to see it. The field of view
+    // tells it with the image itself. Wrong, it is contradicted like any other.
+    void zoomed(double fov) {
+        const double before = last_fov_;
+        last_fov_ = fov;
+        resting_ = fov > 0 && ZoomLaw::same(fov, before, 1e-3);
+        if (!(fov > 0)) return;
+        Axis& x = axis_[0];
+        if (!(at_fov_ > 0) || x.per == 0) { at_fov_ = fov; return; }
+        if (ZoomLaw::same(fov, at_fov_, resting_ ? 0.005 : 1e-3)) return;
+        const double per = law_.expect(fov, at_fov_, x.per, resting_);
+        if (resting_) x.fits = 0;
+        if (per == 0) { if (resting_) at_fov_ = fov; return; }
+        at_fov_ = fov;
+        const double by = per / x.per;
+        if (!(by > 0) || std::fabs(by - 1) < 1e-4) return;
+        for (Axis& a : axis_) {
+            if (a.per == 0) continue;
+            if (std::fabs(by - 1) > 0.08) remember(a, a.per);
+            a.per *= by; a.ppp *= by * by; a.pap *= by; a.trouble = 0;
+            for (Point& p : a.recent) p.theta = a.theta + (p.theta - a.theta) / by;  // (the last images as if turned by the new one: they still add up)
+        }
+        held_per_ *= by;
     }
     static void remember(Axis& x, double per) {
         for (double& v : x.known) if (v != 0 && std::fabs(per / v - 1) < 0.08) { v = per; return; }
@@ -357,6 +440,7 @@ private:
         related_ = std::min(related_ + 1, 4 * kRelated);
     }
 
+    static constexpr int kFits = 12;                // (turning images in a row before a turn per count is that field of view's)
     static constexpr int kRelated = 30;             // (images on which both must have held first)
     static constexpr double kKeep = 1 - 1.0 / 100;  // (the memory of the search for the wait: turning images)
     static constexpr double kKeepLate = 1 - 1.0 / 15;       // (the short one: another wait of late)
@@ -381,6 +465,9 @@ private:
     Image learned_;
     double ratio_ = 0, later_ = 0;  // relate(): the pitch's counts per radian by the yaw's, and how much longer before the image it is read (s)
     int related_ = 0;
+    ZoomLaw law_;
+    double last_fov_ = 0, at_fov_ = 0;  // (the last image's; the one the turn per count in use is for)
+    bool resting_ = false;
     bool telling_ = false, lending_ = false, have_learned_ = false, have_last_ = false;
     double last_t_ = 0, stopped_ = -1e300;  // (stopped_: the image at which the lead last lost its turn per count)
 };

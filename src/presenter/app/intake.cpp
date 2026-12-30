@@ -873,7 +873,8 @@ CameraUpdate LoopState::learned_times(CameraUpdate update, const SlotMeta& m, co
                              (!found || camera_exact_now);  // (a frame in between that only an estimate explains teaches nothing, and forgets nothing)
         if (mouse_clock_frame) mouse_clock_yaw += yaw_between(mouse_clock_camera.fwd, game.fwd, up);
         const int frames = mouse_clock_frame && m.frame_id > mouse_clock_frame ? static_cast<int>(std::min<std::uint64_t>(m.frame_id - mouse_clock_frame, 9)) : 1;
-        MouseClock::Told t = mouse_clock.add(stamp, mouse_clock_yaw, elevation(game.fwd, up), follows && g_app.model.mouse_gate(), g_app.model.mouse, frames);
+        MouseClock::Told t = mouse_clock.add(stamp, mouse_clock_yaw, elevation(game.fwd, up), follows && g_app.model.mouse_gate(), g_app.model.mouse, frames,
+                                              cam.view_to_clip[5] > 0 ? 2 * std::atan(1.0 / cam.view_to_clip[5]) : 0);
         mouse_clock_camera = game;
         mouse_clock_frame = m.frame_id;
         if (t.read > 0) {
