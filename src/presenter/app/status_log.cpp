@@ -155,7 +155,6 @@ void LoopState::publish_periodic_status(const Settings& settings, bool warped, c
         st.delay_ms = float(px.delay * 1000.0);
         st.tau_x_ms = float(std::max(0.0, px.tau) * 1000.0); st.tau_y_ms = float(std::max(0.0, py.tau) * 1000.0);  // (kNoSmoothing shown as 0)
         st.latency_ms = float(g_app.model.latency() * 1000.0);
-        st.effective_prediction_ms = float(g_app.model.effective_prediction() * 1000.0);
         st.mv_scale_x = mv_scale.valid ? float(mv_scale.scale(0, source.depth_rect.w)) : 0.0f;
         // What the presenter costs the GPU (shared with the game), every 10 s.
         if (diag() && now - last_usage_log >= 10.0) {

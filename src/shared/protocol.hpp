@@ -221,7 +221,6 @@ struct PresenterStatus {
     std::uint32_t calibrated_x, calibrated_y;
     std::uint32_t frame_generation;  // 1: the game presents more images than it renders (frame generation): stepped aside
     float tau_x_ms, tau_y_ms, latency_ms;
-    float effective_prediction_ms;
     float display_hz;  // measured refresh rate of the display the overlay is on (0 = not measured yet)
     float mv_scale_x;  // fitted game motion vector -> uv scale (0: not fitted)
     std::uint32_t latewarp;        // NVIDIA Latewarp: 0 starting, 1 unavailable (message says why), 2 ready
