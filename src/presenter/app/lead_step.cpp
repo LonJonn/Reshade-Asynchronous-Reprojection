@@ -43,7 +43,7 @@ void LoopState::publish_lead() {
 // The image as one drawn with its view turned from the aim, by what the game was lent when it read the mouse for it.
 CameraUpdate LoopState::lent_image(CameraUpdate u, const SlotMeta& m, const Camera& cam, const CameraBasis& basis) {
     const mouselead::Channel* const c = lead_channel();
-    if (!c || !c->written || cam.estimated || view_mode(u.active)) { lent_images.reset(); lead_frame = 0; return u; }
+    if (!c || !c->written || !camera_known(cam) || view_mode(u.active)) { lent_images.reset(); lead_frame = 0; return u; }
     const bool marked = m.qpc_sim_start != 0;
     const double stamp = seconds(marked ? m.qpc_sim_start : m.qpc_constants);
     // (by the image before: this one's own is learned from the aim found here)
@@ -52,7 +52,7 @@ CameraUpdate LoopState::lent_image(CameraUpdate u, const SlotMeta& m, const Came
         for (int k = 0; k < 2; ++k) if (source_update.turn_per_count[k] != 0) lead_per[k] = source_update.turn_per_count[k];
     }
     const Vec3 up = g_app.model.world_up();
-    const bool follows = lead_frame && m.frame_id > lead_frame && m.frame_id < lead_frame + 8 && !cam.reset;
+    const bool follows = lead_frame && m.frame_id > lead_frame && m.frame_id < lead_frame + 8 && !cam.reset && (!cam.estimated || camera_exact_now);
     const double turned[2] = {follows ? yaw_between(lead_camera.fwd, basis.fwd, up) : 0, follows ? elevation(basis.fwd, up) - elevation(lead_camera.fwd, up) : 0};
     const LentImages::Found f = lent_images.find(*c, std::int64_t((stamp - lead_wait) * double(g_qpc_frequency)), g_qpc_frequency, turned, lead_per, follows);
     const double step = follows ? stamp - lead_stamp : 0;

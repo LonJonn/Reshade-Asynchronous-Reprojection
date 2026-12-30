@@ -178,7 +178,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         // the gate says so (the camera search's pick and the fit then sit out), as a reset on a cut; otherwise the generic way below.
         const DirectCameraGate::Frame direct = intake.direct;
         intake.direct = {};
-        bool direct_used = false;
+        bool direct_used = false, camera_still_now = false, camera_agrees_now = false;
         std::uint32_t direct_reason = direct_camera::kUnavailable;
         const auto follow_direct = [&](double rw, double rh) {
             Camera game = m.camera;
@@ -245,6 +245,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                 for (const auto& p : camera_some) camera_values.push_back(std::hypot(p.mx, p.my));
                 const float camera_size = camera_values.size() >= 32 ? CameraSearch::median(camera_values) : 0.0f;
                 const bool camera_moving_now = camera_size >= CameraSearch::kMovingPx, camera_follows = camera_last_frame && camera_last_frame + 1 == m.frame_id;
+                camera_still_now = !camera_moving_now && camera_values.size() >= 32;
                 if (direct.present) {
                     // (not in play the picture's motion is the menu's: Fallout 4's Pip-Boy had the camera rejected for the 10 s of play after it, E113)
                     const DirectCameraGate::Judged judged = not_in_play() ? DirectCameraGate::kNotJudged : direct_gate.judge(direct, camera_some, rw, rh);
@@ -285,7 +286,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                     const bool best_ahead = picked.ahead;
                     const int pairs = picked.pairs;
                     const bool agrees = best && best_error <= limit;
-                    camera_have_last = agrees;
+                    camera_have_last = camera_agrees_now = agrees;
                     if (agrees) camera_last = *best;
                     // (followed on frames that move only: on a still one any matrix agrees - AC6 took one with a field of view of 174 degrees, kept for the frames after)
                     camera_found = agrees && camera_moving_now && CameraSearch::motion_of(CameraSearch::form_of(*best, turned), CameraSearch::matrix_of(*best), CameraSearch::matrix_of(*best_last), camera_motion);
@@ -464,6 +465,9 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             mv_scale.locked[0] = sh.motion_scale_x / s.depth_rect.w;
             mv_scale.locked[1] = sh.motion_scale_y / s.depth_rect.h;
         }
+        // (camera_agrees_now: the value found agrees with this frame's motion, however small; camera_use_state 1: with the last frame that moved)
+        camera_exact_now = !cam.estimated || direct_used || (sampled && (camera_agrees_now || (camera_still_now && camera_use_state == 1)));
+        camera_unknown = cam.reset ? kCameraLost : camera_exact_now ? 0 : std::min(camera_unknown + 1, int(kCameraLost));
         const CameraBasis basis = to_basis(cam);
         const CameraUpdate update = learned_times(lent_image(told(m.update, settings.exact_frame_time != 0), m, cam, basis), m, cam, basis, settings);
         // Frames that come without a simulation time and with an estimated camera (the ReShade path, its motion estimated or found;
@@ -513,7 +517,6 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             f.use_layers = settings.use_ui_tags != 0;
             f.in_play = !not_in_play();
             f.effects = sh.reshade_fx_active && !fx.drawing();
-            f.scrgb = renderer.swap_format() == DXGI_FORMAT_R16G16B16A16_FLOAT;
             f.ready = !(f.percent > 0) || renderer.prepare_overscan();
             f.time = now_seconds();
             renderer.set_overscan(overscan.step(f), !f.in_play || sh.overlay_open);
@@ -838,7 +841,8 @@ bool LoopState::take_in(int newest, const Settings& settings) {
 
 // E066, E071: what an adapter tells (CameraUpdate::aim_qpc and the turn per count) for a game without that, learned from its own camera
 // (MouseClock). A game that marks its simulation's start is learned by that mark: some read the mouse there (X-Ray), others a frame or more
-// before it (S.T.A.L.K.E.R. 2). Not for an estimated camera (its noise is no turn), not with the game's frame generation (its images come in
+// before it (S.T.A.L.K.E.R. 2). Not for an estimated camera (its noise is no turn) - but for the mouse lead (E140) for one LARR found by itself,
+// which turns as exactly as the game's: any game without an adapter that hands no camera over. Not with the game's frame generation (its images come in
 // another rhythm: found badly or not at all), and never again once an adapter told, while it is on.
 CameraUpdate LoopState::learned_times(CameraUpdate update, const SlotMeta& m, const Camera& cam, const CameraBasis& basis, const Settings& settings) {
     if (settings.adapter_off & kAdapterTiming) engine_tells = false;  // (switched off in the panel: as a game without one)
@@ -849,12 +853,14 @@ CameraUpdate LoopState::learned_times(CameraUpdate update, const SlotMeta& m, co
     times_learned = false;
     const bool marked = m.qpc_sim_start != 0;
     if (mouse_clock_frame && marked != mouse_clock_marked) { mouse_clock.reset(); mouse_clock_frame = 0; }  // (another line of stamps)
-    if (settings.learned_frame_time && !engine_tells && !frame_generation && !cam.estimated && !source.motion_estimated) {
+    const bool found = cam.estimated && lead && lead->wanted && camera_known(cam);
+    if (settings.learned_frame_time && !engine_tells && !frame_generation && (found || (!cam.estimated && !source.motion_estimated))) {
         mouse_clock_marked = marked;
         const double stamp = seconds(marked ? m.qpc_sim_start : m.qpc_constants);
         const Vec3 up = g_app.model.world_up();
         const CameraBasis game = game_basis(basis, update);
-        const bool follows = mouse_clock_frame && m.frame_id > mouse_clock_frame && m.frame_id < mouse_clock_frame + 8 && !cam.reset;
+        const bool follows = mouse_clock_frame && m.frame_id > mouse_clock_frame && m.frame_id < mouse_clock_frame + 8 && !cam.reset &&
+                             (!found || camera_exact_now);  // (a frame in between that only an estimate explains teaches nothing, and forgets nothing)
         if (mouse_clock_frame) mouse_clock_yaw += yaw_between(mouse_clock_camera.fwd, game.fwd, up);
         const int frames = mouse_clock_frame && m.frame_id > mouse_clock_frame ? static_cast<int>(std::min<std::uint64_t>(m.frame_id - mouse_clock_frame, 9)) : 1;
         MouseClock::Told t = mouse_clock.add(stamp, mouse_clock_yaw, elevation(game.fwd, up), follows && g_app.model.mouse_gate(), g_app.model.mouse, frames);

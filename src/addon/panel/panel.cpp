@@ -523,6 +523,11 @@ void Panel::development() {
     if (ImGui::Checkbox("Remember scenery at screen edges", &edges)) s.edge_memory = edges;
     hint("On a quick turn back, missing edges are filled from two game frames ago. Moving things can leave a ghost. Remembered per game.");
     if (edges && missing) note((std::string("Not in use now: ") + missing + ".").c_str());
+    bool carry = s.carry_objects != 0;
+    if (ImGui::Checkbox("Move people and vehicles at every refresh", &carry)) s.carry_objects = carry;
+    hint("The view turns at the display's rate, but what moves in the scene by itself steps at the game's. On: it is moved on between the "
+         "game's frames by its own motion. A sudden stop or turn shows a little past where it was for one game frame. Remembered per game.");
+    if (carry && alive) note(p.objects_state == fw::kObjectsOn ? "In use." : (std::string("Not in use now: ") + fw::objects_text(p.objects_state) + ".").c_str());
     overscan();
     mouse_lead();
 }
@@ -669,15 +674,6 @@ void Panel::adapter_tab() {
         }
     }
 
-    if (adapter.offered & fw::adapters::kCapFirstPerson) {
-        ImGui::SeparatorText("People and vehicles");
-        bool carry = s.carry_objects != 0;
-        if (ImGui::Checkbox("Move people and vehicles at every refresh (trial)", &carry)) s.carry_objects = carry;
-        hint("The view turns at the display's rate, but what moves in the scene by itself steps at the game's. On: it is moved on between the "
-             "game's frames by its own motion. A sudden stop or turn shows a little past where it was for one game frame. Remembered per game.");
-        if (carry && alive) note(p.objects_state == fw::kObjectsOn ? "In use." : (std::string("Not in use now: ") + fw::objects_text(p.objects_state) + ".").c_str());
-    }
-
     ImGui::SeparatorText("What the adapter provides");
     note("These switch at once. One that was off when the game started comes on after a restart.");
     for (const auto& part : kAdapterParts) {
@@ -724,11 +720,10 @@ void Panel::adapter_tab() {
         s.predict_horizon_ms = d.predict_horizon_ms;
         s.exact_frame_time = d.exact_frame_time;
         s.edge_memory = d.edge_memory;
-        s.carry_objects = d.carry_objects;
         fw::adapters::host::reset_switches();
         s.adapter_off = fw::adapters::host::switched_off();
     }
-    hint("Predictive view, its strength and look ahead, people and vehicles, and the switches above back to their defaults.");
+    hint("Predictive view, its strength and look ahead, and the switches above back to their defaults.");
     if (ImGui::TreeNode("Adapter details (for troubleshooting)")) { adapter_details(); ImGui::TreePop(); }
 }
 

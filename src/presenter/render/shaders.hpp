@@ -1487,6 +1487,24 @@ float hu_least(float3 d, float3 f, float3 h) {
     const float3 need = d < 0 ? -d / max(h, 1e-4) : d / max(max(f, 1.0) - h, 1e-4);
     return saturate(max(need.r, max(need.g, need.b)));
 }
+// (flag 128: linear scRGB, where scenery goes far above the HUD's white. A white line over a sky of 3 is darker than the sky, and by the least that
+// explains it the sky shows through. The pixels around tell: where the HUD goes on in one colour, the frame varies by the share of the scenery's
+// variation that shows through - none of it: solid. Two of them have to say so, for a HUD's colour changes too)
+float hu_around(int2 p, float3 f, float3 h) {
+    float most = 0, second = 0;
+    [unroll] for (int k = 0; k < 9; ++k) {
+        if (k == 4) continue;
+        const int2 q = clamp(p + int2(k % 3, k / 3) - 1, 0, int2(out_size) - 1);
+        const float3 g = hh_frame(q).rgb, b = hh_hudless(q).rgb;
+        if (!any(abs(g - b) > max(threshold, 0.02 * b))) continue;  // (no HUD there)
+        const float3 by = abs(h - b), seen = abs(f - g);
+        const float most_by = max(by.r, max(by.g, by.b));
+        if (most_by < 0.05) continue;
+        const float a = saturate(1.0 - max(seen.r, max(seen.g, seen.b)) / most_by);
+        if (a > most) { second = most; most = a; } else second = max(second, a);
+    }
+    return second;
+}
 [numthreads(8, 8, 1)] void cs_hudless_split(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= out_size)) return;
     hh_reading = true;
@@ -1525,7 +1543,9 @@ float hu_least(float3 d, float3 f, float3 h) {
         if ((flags & 1) && hh_count(40) == 0) {  // (not a menu's, just closed)
             a = max(a, hu_ui_u[id.xy].a - 0.02);
         }
+        if ((flags & 128) && a < 1 && max(h.r, max(h.g, h.b)) > 1.0) a = max(a, hu_around(int2(id.xy), f, h));
     }
+    if ((flags & 128) && a > 0.998) a = 1;  // (a step of a half float under solid lets bright scenery through)
     hu_ui_u[id.xy] = a > 0 ? float4(max(f - h * (1.0 - a), 0.0), a) : float4(0, 0, 0, 0);
     // (a game that sharpens: where there is no HUD the frame itself, so the sharpened picture is what turns)
     hu_hudless_u[id.xy] = matches && !(!kept && hh_sharpens() && a <= 0) ? hudless : frame;

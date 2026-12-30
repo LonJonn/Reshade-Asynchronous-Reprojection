@@ -369,6 +369,12 @@ struct LoopState {
     std::uint64_t camera_last_frame = 0, camera_used = 0, camera_used_before = 0, camera_moving = 0, camera_none = 0, camera_capped = 0, camera_used_ahead = 0;
     std::map<std::uint32_t, int> camera_from;  // (the places the used frames came from, for the log)
     bool camera_found = false, camera_have_last = false;
+    // E140: this frame's camera moved as one of the game's own does, though it came without: found by the search or the direct camera, or standing
+    // still since one was. camera_unknown: frames in a row since it last did (kCameraLost: none did yet, or not for long).
+    static constexpr int kCameraLost = 45;
+    bool camera_exact_now = false;
+    int camera_unknown = kCameraLost;
+    bool camera_known(const Camera& cam) const { return !cam.estimated || camera_unknown < kCameraLost; }
     bool camera_followed_now = false;  // (this frame's camera is the game's own, found: the scenery's motion can come from it - Renderer::fill_from_camera)
     MatrixCandidate camera_last{};  // (the value the camera was found in last frame)
     std::vector<float> camera_errors_now;

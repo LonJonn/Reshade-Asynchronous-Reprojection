@@ -446,10 +446,12 @@ DWORD WINAPI keep_up(void*) {
             else if (since(g_read, now) > 0.5 && ++g_untaken > 1000) { g_not_taken = now; g_untaken = 0; }
             // (the hand moves and no read this could use brings it)
             if (g_shared && g_shared->feed.raw_count != raw_seen) { raw_seen = g_shared->feed.raw_count; raw_moved_at = now; }
-            if (why != kOff && why != kAntiCheat && why != kHookFailed) {
+            // (while a menu, another window or a free cursor has the mouse the game need not read it: that says nothing)
+            static LONG64 unread_since = 0;
+            if (why == kMenu || why == kNotFront || why == kNotFollowing) unread_since = 0, raw_moved_at = 0;
+            else if (why != kOff && why != kAntiCheat && why != kHookFailed) {
                 bool read = false;
                 for (const LONG64 at : g_moved) read |= at && since(at, now) < 3;
-                static LONG64 unread_since = 0;
                 if (read || since(raw_moved_at, now) > 0.5) unread_since = 0;
                 else if (!unread_since) unread_since = now;
                 if (unread_since && since(unread_since, now) > 1.5) why = kNoRead;
