@@ -113,7 +113,7 @@ struct RenderHistory {
                  const CameraUpdate& next, std::uint64_t frame, bool cut) {
         previous = prior;
         consecutive = shown && frame == shown + 1 && !cut;
-        corrected = apart(old) || apart(next);
+        corrected = view_mode(old.active) || view_mode(next.active);  // (a pending pitch alone turns no image)
     }
     void delta(const CameraBasis& current, Vec3 up, double out[2]) const {
         out[0] = consecutive ? yaw_between(current.fwd, previous.fwd, up) : 0;

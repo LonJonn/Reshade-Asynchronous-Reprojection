@@ -95,63 +95,19 @@ Prediction LoopState::predict_target_camera(const Settings& settings, double now
         now_ahead += std::clamp(ahead - now_ahead, -0.6e-3, 0.25e-3);
         if (now_ahead != 0) p = predict(t_camera + now_ahead);
     } else if (settings.auto_prediction == 6) {
-        // Lowest latency without edge fill: the latest camera time whose view stays between the game's last two
-        // frames' cameras (per axis) - everything the warp reveals then was rendered by one of them (the older
-        // one's part is what Latewarp has to fill). From now back to one game frame before the newest. The time follows
-        // gradually: back faster (1.5 ms per refresh, a flick's edge), forward slowly (0.25 ms).
-        const double ahead = std::max(0.0, g_app.model.latency() - g_app.model.effective_prediction());
-        const double frame = g_app.model.frame_interval();
-        double previous[2] = {0, 0};
-        if (render_history.corrected || (shown_frame != source_frame && apart(source_update)))
-            render_history.delta(source_basis, g_app.model.world_up(), previous);
-        else g_app.model.previous_source_delta(previous);
-        constexpr double kTolerance = 1e-3;  // radians (~0.06 degrees)
-        auto covered = [&](const Prediction& q) {
-            const double d[2] = {q.yaw, q.pitch};
-            for (int k = 0; k < 2; ++k)
-                if (d[k] < std::min(0.0, previous[k]) - kTolerance || d[k] > std::max(0.0, previous[k]) + kTolerance) return false;
-            return true;
-        };
-        // (predict(t) shows the camera as of t - ahead: the oldest allowed is one frame before the newest frame)
-        const double oldest = std::min(0.0, g_app.model.source_time() - (frame > 0 ? frame : 0.0) + ahead - t_camera);
-        double allowed = ahead;
-        const Prediction furthest = predict(t_camera + ahead);
-        // (forward only while the camera turns: standing still everything is covered, which says nothing - the time crept up to
-        // all of `ahead` in about a second, 0.25 ms a refresh, and the next turn started a whole game frame further on, with
-        // the room of none: a big smear across the screen every time, in every game, while a turn kept going never had it)
-        const bool turning = std::fabs(previous[0]) > kTolerance || std::fabs(previous[1]) > kTolerance ||
-                             std::fabs(furthest.yaw) > kTolerance || std::fabs(furthest.pitch) > kTolerance;
-        if (apart(source_update)) {
-            allowed = latest_covered(oldest, ahead, [&](double t) {
-                const Prediction q = predict(t_camera + t);
-                const double d[2] = {q.yaw, q.pitch};
-                double out = 0;
-                for (int k = 0; k < 2; ++k)
-                    out = std::max({out, d[k] - std::max(0.0, previous[k]) - kTolerance, std::min(0.0, previous[k]) - kTolerance - d[k]});
-                return out;
-            });
-        } else if (!covered(furthest)) {
-            double lo = oldest, hi = ahead;
-            for (int it = 0; it < 8; ++it) {
-                const double mid = 0.5 * (lo + hi);
-                if (covered(predict(t_camera + mid))) lo = mid; else hi = mid;
-            }
-            allowed = lo;
-        }
-        // (even pacing driving the turn - PoseModel::input_paced_theta: the allowed time steps back whenever a game frame
-        // carrying less game time comes - EDF6's one-tick frames - and following it took back up to 1.5 ms of the turn in
-        // a refresh: a dip of a fifth of its step, now and then (2026-11-19, seq_4). So the lowest allowed time of the last
-        // second, followed at most 0.1 ms a refresh either way: the pace of the turn stays the stick's; now and then a
-        // sliver of edge, a fraction of a tick, may want the edge fill)
-        const bool paced = g_app.model.paced_last();
-        paced_allowed.emplace_back(now, allowed);
-        while (!paced_allowed.empty() && paced_allowed.front().first < now - 1.0) paced_allowed.pop_front();
-        if (paced) {
-            double low = allowed;
-            for (const auto& a : paced_allowed) low = std::min(low, a.second);
-            now_ahead = std::clamp(now_ahead + std::clamp(low - now_ahead, -0.1e-3, 0.1e-3), oldest, ahead);
-        } else
-            now_ahead = std::clamp(now_ahead + std::clamp(allowed - now_ahead, -1.5e-3, turning ? 0.25e-3 : 0.0), oldest, ahead);
+        // (camera/balanced_time.hpp: as new as it can be with nothing uncovered that the game has not drawn)
+        BalancedTime::Frame f;
+        f.now = t_camera;
+        f.source_time = g_app.model.source_time();
+        f.interval = g_app.model.frame_interval();
+        f.ahead = std::max(0.0, g_app.model.latency() - g_app.model.effective_prediction());
+        f.turned = view_mode(source_update.active);
+        // (a view turned ahead, now or before: between the cameras the images were rendered with; else between the model's own)
+        const bool rendered = render_history.corrected || f.turned;
+        if (rendered) render_history.delta(source_basis, g_app.model.world_up(), f.previous);
+        else g_app.model.previous_source_delta(f.previous);
+        balanced_time.step(f, now_ahead, [&](double t) { return rendered ? predict(t) : g_app.model.predict(t); },
+                           [] { return g_app.model.paced_last(); });
         if (now_ahead != 0) p = predict(t_camera + now_ahead);
     } else {
         now_ahead = 0;

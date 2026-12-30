@@ -1,5 +1,6 @@
 #pragma once
 #include "presenter/camera/pose.hpp"
+#include "presenter/camera/balanced_time.hpp"
 #include "presenter/camera/camera_update.hpp"
 #include "presenter/camera/camera_estimator.hpp"
 #include "presenter/detect/motion_search.hpp"

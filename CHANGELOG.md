@@ -37,6 +37,10 @@
 
 ### Fixed
 
+* ***Balanced* turns evenly again** in games where LARR times your mouse itself or support for the game is on, while your turns are not predicted
+  (S.T.A.L.K.E.R. 2). Each game frame was shown moving too slowly and then jumped to the next.
+* **Less repeated scenery at the screen's edges while you sprint or walk** in games whose delay changes from moment to moment (S.T.A.L.K.E.R. 2). Your
+  movement was shown up to about two game frames late; now it is about one.
 * **The whole HUD holds still in more Direct3D 11 games, without an adapter and with nothing to learn.** Where the game draws its HUD onto the finished
   picture, LARR now takes the picture just before the first piece of HUD, in every frame: health bars, panels and an inventory that was only just
   opened are all in it, also while you stand still. It used to skip games that keep a depth buffer attached while they draw the HUD (Anomaly,
@@ -51,7 +55,8 @@
 ### Trials, off by default
 
 * **Hands and weapon without an adapter** (*Lab*, or *Try another way* under *The weapon or character smears*; `HandsByMotion=2`), found by the distance they are held at. One or two odd frames no
-  longer make it let go of the weapon, nor does a weapon that lags behind as you start to turn.
+  longer make it let go of the weapon, nor does a weapon that lags behind as you start to turn. Hands that swing out of the picture in a sprint are held
+  from the first frame they are back.
 * **...with the scenery behind them remembered.** It works with these hands
   too, without an adapter: with the camera LARR finds by itself, and with a HUD that is only found in the picture. That HUD is then filled behind
   the same way.

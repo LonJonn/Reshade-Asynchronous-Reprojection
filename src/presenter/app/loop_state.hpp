@@ -439,7 +439,7 @@ struct LoopState {
     PlannedFrame planned[16];
     int planned_at = 0;
     std::int64_t frame_tick = 0, frame_vblank = 0, timing_seen = 0;
-    std::deque<std::pair<double, double>> paced_allowed;  // (Auto latency 6 with even pacing: the allowed times of the last second)
+    BalancedTime balanced_time;  // (Auto latency 6)
     std::uint64_t log_paced = 0;  // (presents whose turn even pacing made, since the last log line)
     // Auto latency "camera as of now": the time ahead of Auto's camera in use (s).
     double now_ahead = 0;

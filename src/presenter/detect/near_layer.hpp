@@ -42,6 +42,7 @@ public:
     bool add(const std::uint32_t* v, bool turned = true) {
         double total = 0, far_told = 0, far_stays = 0;
         for (int b = 0; b <= kBins; ++b) total += v[b * 4];
+        ready_ = 0;
         if (total <= 0) return use(kNoneNear);
         first_ = next(v, total, 0);
         first_.pixels /= total; first_.told /= total; first_.stays /= total; first_.goes /= total;
@@ -86,14 +87,19 @@ public:
             if (l.hi > reach_ + 2) return use(kTouching);
             end = l.hi; share += l.pixels / total;
         }
-        if (end < 0) return use(kNoneNear);
+        if (end < 0) {
+            // (hands that swing out of the picture and back in a sprint, three times a second: what a frame shows is known some frames later, and
+            // those that brought them back went without a mask - E144. So what is known stays ready: nothing seen is that near, nothing is held)
+            if (!contradicted_) ready_ = float(std::exp2(-(reach_ + 1) / 8.0));
+            return use(kNoneNear);
+        }
         if (contradicted_) return use(kContradicted);
         if (share > kLargest && !proof) return use(kTouching);
         cut_ = float(std::exp2(-(end + 1 + kGap / 2) / 8.0));  // (in the middle of the gap)
         return use(kInUse);
     }
-    // Pixels nearer than this (their nearness above it) are the layer; 0: none this frame.
-    float cut() const { return why_ == kInUse ? cut_ : 0.0f; }
+    // Pixels nearer than this (their nearness above it) are the layer, also where the last frame had none (kNoneNear); 0: none is to be held.
+    float cut() const { return why_ == kInUse ? cut_ : why_ == kNoneNear ? ready_ : 0.0f; }
     Why why() const { return why_; }
     bool proven() const { return reach_ >= 0; }
     // What was known before (a bin, of worth()): held from the first frame on, though none has proved it yet. rest: known, but not looked at for a while.
@@ -135,7 +141,7 @@ private:
     bool recalled_ = false, dropped_ = false;
     std::uint32_t ridden_ = 0;
     bool contradicted_ = false;
-    float cut_ = 0;
+    float cut_ = 0, ready_ = 0;
     Why why_ = kLearning;
 };
 

@@ -76,7 +76,7 @@ can decide is no setting at all. The pages are in [panel.cpp](../src/addon/panel
 | Things that move by themselves | Off (`carry_objects = 0`, trial): moved on between game frames by the game's vector less the camera's motion (a camera as for marks), in the picture and depth Latewarp is given ([object_motion.hpp](../src/presenter/render/object_motion.hpp)). Latewarp itself ignores its motion vectors, and shows the backbuffer unwarped where the view shifts a pixel by less than about 0.4 px. |
 | Menus and loading screens | Shown unwarped where the adapter says the player is not in play, or [play_judge.hpp](../src/presenter/detect/play_judge.hpp) finds that the camera ignores the mouse. |
 | Follow share | On; input-driven and other camera motion are distinguished (feeds the generic no-warp mask). |
-| Camera latency | *Balanced* (`auto_prediction = 6`): as new as it can be without uncovering what the game has not drawn. *Fastest* (5): the camera of this moment. |
+| Camera latency | *Balanced* (`auto_prediction = 6`, [balanced_time.hpp](../src/presenter/camera/balanced_time.hpp)): as new as it can be without uncovering what the game has not drawn. *Fastest* (5): the camera of this moment. |
 | Movement between game frames | Glides over the whole game frame (`PoseModel::shown_movement`). Turns are always reprojected. |
 | Present lead | Automatic ([present_lead.hpp](../src/presenter/pacing/present_lead.hpp)). |
 | ReShade effects on output | On (`reshade_on_output = 1`); takes effect when the presenter starts. |
@@ -107,7 +107,8 @@ The loaded module is verified again after NGX initialization and first evaluatio
 [near_layer.hpp](../src/presenter/detect/near_layer.hpp) looks for an empty gap in depth behind the nearest things. What is before the gap counts as hands
 and weapon once, in 10 frames with a moving camera, it stayed on the screen while the rest went with the camera. From then on it is held at rest too, as
 `kPVmCover`, by the same route as an adapter's coverage (`kExactViewmodel`), and the generic mask is not built. The third frame that contradicts it with none
-between that proves it, or a missing gap (a wall against the weapon), takes the mask away: the picture is then as without it. A weapon lags behind as a turn
+between that proves it, or a missing gap (a wall against the weapon), takes the mask away: the picture is then as without it. With nothing that near the
+mask stays on, empty, so hands that come back are in it at once (a frame's depth is judged some frames later). A weapon lags behind as a turn
 begins: a layer proven in turns that still looks as when last proven gets ten frames. What 60 frames of turning proved in full is kept in
 `LARR\profiles\<game exe>.hands.txt` (version, bin, depth reversed) and held from the next start's first frame on; until a frame has proved it, the first that
 contradicts it takes the mask away, and ten of them the file's value too (-1). The calibration's reset leaves it. Each loss is a line in the log with its counts. The scenery behind it is not remembered. Without the game's HUD layers
@@ -117,7 +118,7 @@ While the game's own frame generation is detected (`presents_total`, `frames_tot
 
 ## Camera prediction and diagnostics
 
-[pose.hpp](../src/presenter/camera/pose.hpp) learns the camera response to mouse/controller input and predicts the display camera. [camera_motion.hpp](../src/shared/camera_motion.hpp) handles matrix-derived motion, and [frame_clock.hpp](../src/presenter/pacing/frame_clock.hpp) regularizes frame timing when simulation timestamps are unavailable.
+[pose.hpp](../src/presenter/camera/pose.hpp) learns the camera response to mouse/controller input and predicts the display camera. The camera's position is never predicted: it glides from the frame before the newest to the newest, as far behind the clock as the last 8 frames' delays ask for (`position_wait`). [camera_motion.hpp](../src/shared/camera_motion.hpp) handles matrix-derived motion, and [frame_clock.hpp](../src/presenter/pacing/frame_clock.hpp) regularizes frame timing when simulation timestamps are unavailable.
 
 Routine diagnostics and log-only measurements are opt-in. Log rotation occurs when diagnostics first open in a run; crash and add-on initialization-failure reports are exceptions.
 

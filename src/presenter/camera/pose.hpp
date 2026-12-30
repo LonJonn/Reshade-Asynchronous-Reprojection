@@ -444,10 +444,27 @@ public:
     // The wall time the camera's position is shown for, set before each refresh's predictions: the position follows the wall
     // clock alone (a game frame and the game's latency behind it - see predict), not the time asked for the turn, which the
     // edge limit and Auto latency move about.
-    void set_position_clock(double now) { position_clock_ = now; }
+    void set_position_clock(double now) {
+        const double dt = position_clock_ > 0 ? now - position_clock_ : 0;
+        position_clock_ = now;
+        const double want = position_wait();
+        if (want <= 0) { position_lag_ = 0; return; }
+        // (gradually: walking is shown at most kPositionPace faster or slower for it; far off - a hitch, a loading screen - at once)
+        if (position_lag_ <= 0 || dt < 0 || dt > 0.1 || std::fabs(want - position_lag_) > 0.1) position_lag_ = want;
+        else position_lag_ += std::clamp(want - position_lag_, -kPositionPace * dt, kPositionPace * dt);
+    }
     // The game time the position is shown for, a game frame and the game's latency behind the wall clock - and the turn with it, where the camera's own turn is shown and not the input's
     // (the sway of walking is a turn and a move that cancel on the screen: they stay at one moment).
-    double position_tau() const { return position_clock_ - latency_ - frame_interval_; }
+    double position_tau() const { return position_clock_ - (position_lag_ > 0 ? position_lag_ : latency_ + frame_interval_); }
+    // How far behind the wall clock that has to be: as a frame comes, the position is at the frame before it, and glides from there to the new
+    // one. By the last few frames: the game's latency can change by a whole frame and back within a second (S.T.A.L.K.E.R. 2: 40 to 67 ms), and
+    // by latency_, the slowest of the last 90, a sprint was shown up to 1.7 frames back, 30 cm - all of it uncovered at the screen's edges (E144).
+    double position_wait() const {
+        if (position_waits_.size() < kPositionFrames) return 0;
+        std::vector<double> v(position_waits_.begin(), position_waits_.end());
+        std::nth_element(v.begin(), v.begin() + kPositionRank, v.end());
+        return v[kPositionRank];
+    }
     // ...and how it was turned then (unwrapped yaw, pitch - as Frame::theta), the same way.
     void theta_at(double t, double out[2]) const {
         out[0] = src_.theta[0]; out[1] = src_.theta[1];
@@ -495,6 +512,8 @@ public:
         for (Frame& f : frames_) f.t -= lag;
         src_.t -= lag;
         for (double& l : latencies_) l += lag;
+        for (double& w : position_waits_) w += lag;
+        if (position_lag_ > 0) position_lag_ += lag;
         if (!latencies_.empty()) latency_ += lag;
         for (AxisParams& p : params_) p.delay += lag;
         moved_back_ += lag;
@@ -513,7 +532,7 @@ public:
         blend_[0] = blend_[1] = 0; blend_pos_ = {};
         orbit_samples_.clear(); orbit_moves_.clear(); orbit_consistent_ = orbit_used_ = 0; orbit_active_ = false;
         orbit_side_consistent_ = orbit_lift_consistent_ = orbit_side_used_ = orbit_lift_used_ = 0;
-        intervals_.clear(); frame_interval_ = 0; latencies_.clear();
+        intervals_.clear(); frame_interval_ = 0; latencies_.clear(); position_waits_.clear(); position_lag_ = 0;
     }
 
     // A new rendered frame: t is the game's simulation (input) time, ingest_t when we received it.
@@ -652,6 +671,11 @@ public:
             std::sort(sorted.begin(), sorted.end());
             const double q = std::clamp(settings_.latency_percentile, 0.0, 1.0);
             latency_ = sorted[static_cast<std::size_t>(q * double(sorted.size() - 1))];
+        }
+
+        if (f.continuous && frames_.size() >= 2 && observed > 0 && observed < 0.25) {
+            position_waits_.push_back(ingest_t - frames_[frames_.size() - 2].t);
+            if (position_waits_.size() > kPositionFrames) position_waits_.pop_front();
         }
 
         update_follows();
@@ -1379,6 +1403,10 @@ private:
     double moved_back_ = 0;                               // move_times_back, in all
     double display_ahead_ = 0;  // set_display_ahead
     double position_clock_ = 0;  // set_position_clock
+    static constexpr std::size_t kPositionFrames = 8, kPositionRank = 6;
+    static constexpr double kPositionPace = 0.3;
+    double position_lag_ = 0;             // (position_tau; 0: not known yet)
+    std::deque<double> position_waits_;   // (position_wait: of the last frames, from the frame before to this one's coming)
     Vec3 blend_pos_{};
     std::deque<double> orbit_samples_;            // per-frame pivot distances of clear turns the pivot explains
     double orbit_consistent_ = 0, orbit_used_ = 0;  // the agreed pivot (0: none), and the one in use (glides to it)

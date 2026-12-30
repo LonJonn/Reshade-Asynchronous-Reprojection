@@ -6,6 +6,7 @@
 #include "addon/transport/producer.hpp"
 #include "support/gpu_test_helpers.hpp"
 #include "presenter/render/renderer.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -50,7 +51,9 @@ void rule() {
         EXPECT(l.add(turning.v), "proven");
         EXPECT(l.cut() < 1 / 13.0f && l.cut() > 1 / 26.0f, "the cut lies in the gap: %.4f", l.cut());
         for (int i = 0; i < 1000; ++i) EXPECT(l.add(still.v), "held at rest");
-        EXPECT(!l.add(scene(0).v) && l.why() == NearLayer::kNoneNear && l.cut() == 0, "nothing in the hands: no mask");
+        for (int i = 0; i < 5; ++i)
+            EXPECT(!l.add(scene(0).v) && l.why() == NearLayer::kNoneNear && l.cut() < 1 / 13.0f && l.cut() > 1 / 26.0f, "nothing in the hands: ready for them, the scenery beyond (%.4f)", l.cut());
+        EXPECT(!l.add(Bins{}.v) && l.cut() == 0, "no picture: nothing ready");
         EXPECT(l.add(still.v), "...and back");
         const Bins reload = scene(1).put(3.4, 13, 9000, 1, 0.3, 0.05);
         for (int i = 0; i < 200; ++i) EXPECT(l.add(reload.v), "a reload: neither stays nor goes, still held");
@@ -67,6 +70,7 @@ void rule() {
         for (int i = 1; i < NearLayer::kDoubt; ++i) EXPECT(l.add(odd.v) && l.add(still.v), "...one at rest does not");
         EXPECT(!l.add(odd.v), "the third with no proof between: let go");
         EXPECT(!l.add(still.v) && l.why() == NearLayer::kContradicted, "...and it stays out until proven again");
+        EXPECT(!l.add(scene(0).v) && l.why() == NearLayer::kNoneNear && l.cut() == 0, "...nor is it ready with nothing near");
         EXPECT(l.add(turning.v), "...by one frame");
         EXPECT(!l.add(Bins(still).put(13, 40, 30000, 0, 0).v) && l.why() == NearLayer::kTouching, "no gap to the scenery: not held");
         // a longer weapon has to prove itself
@@ -305,7 +309,15 @@ void path(bool nvidia) {
         for (int i = 0; i < 8; ++i) { m = rig.run(made(g)); EXPECT(!m.empty() && wrong(m) == 0, "at rest: still held"); }
         g.gun_out = false;
         for (int i = 0; i < 4; ++i) m = rig.run(made(g));
-        EXPECT(m.empty(), "nothing in the hands: no mask");
+        EXPECT(std::count(m.begin(), m.end(), 1) == 0, "nothing in the hands: nothing held");
+        // a sprint (E144): the hands out of the picture and back, each time held in the frame that brings them back
+        for (int swing = 0; swing < 3; ++swing) {
+            g.gun_out = true;
+            for (int i = 0; i < 6; ++i) { m = rig.run(made(g)); EXPECT(!m.empty() && wrong(m) == 0, "swing %d, frame %d back: held", swing, i); }
+            g.gun_out = false;
+            for (int i = 0; i < 6; ++i) m = rig.run(made(g));
+            EXPECT(std::count(m.begin(), m.end(), 1) == 0, "swing %d: away, nothing held", swing);
+        }
         g.wall = 5; g.turn = 0.05;
         for (int i = 0; i < 4; ++i) m = rig.run(made(g));
         EXPECT(m.empty(), "a wall at the gun's distance: not held");

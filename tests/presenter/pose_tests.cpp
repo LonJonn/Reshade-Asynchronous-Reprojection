@@ -1,8 +1,10 @@
+#include "presenter/camera/balanced_time.hpp"
 #include "presenter/camera/camera_update.hpp"
 #include "presenter/pacing/frame_clock.hpp"
 #include "presenter/input/mouse_clock.hpp"
 #include "presenter/camera/pose.hpp"
 #include "shared/input_feed.hpp"
+#include <algorithm>
 #include <deque>
 #include <memory>
 #include <random>
@@ -604,6 +606,74 @@ static void position_across_skipped_frames() {
                "every %d-th frame missing: the position shown went back the walk %.2f, ahead of it %.2f (walk %.2f a refresh)",
                drop_every, worst_back, worst_ahead, per_refresh);
     }
+}
+
+// A game whose latency goes from 40 to 67 ms and back every second, as S.T.A.L.K.E.R. 2's (E144): a walk is shown close behind the newest
+// frame whichever it is at, without standing still or running ahead for it.
+static void position_follows_the_latency() {
+    PoseModel model;
+    const double fps = 60.0, speed = 120.0;
+    auto camera_then = [&](double t) { CameraBasis c = camera_at(0, 0); c.pos = c.fwd * (speed * t); return c; };
+    const auto latency = [](double t) { return std::fmod(t, 1.0) < 0.5 ? 0.040 : 0.067; };
+    std::uint64_t frame = 0;
+    double next = 0, newest = 0, prev = 0, came = 0;
+    bool have = false;
+    std::vector<double> behind;
+    int still = 0, fast = 0, steps = 0;
+    for (int r = 0; r < 240 * 6; ++r) {
+        const double now = r / 240.0;
+        while (std::max(next + latency(next), came) <= now) {
+            came = std::max(next + latency(next), came);
+            model.add_source(++frame, next, came, camera_then(next), false, came);
+            newest = next;
+            next += 1.0 / fps;
+        }
+        if (now < 2.0) continue;
+        model.set_position_clock(now);
+        const double along = dot(model.predict(now).camera.pos, camera_at(0, 0).fwd);
+        behind.push_back((newest - along / speed) * fps);
+        if (have) { const double step = (along - prev) / (speed / 240.0); ++steps; still += step < 0.1; fast += step > 1.6; }
+        prev = along; have = true;
+    }
+    std::sort(behind.begin(), behind.end());
+    const double most = behind[behind.size() * 9 / 10];
+    std::printf("a walk with the latency changing: %.2f frames behind the newest at the 90th percentile, %d of %d refreshes still, %d fast\n", most, still, steps, fast);
+    // (harsher than the game: 27 ms at once, twice a second. By the slowest of the last 90 frames it was 2.52 frames behind and never still; as each
+    // rise comes there is nothing new to show for 27 ms, and it takes some frames to tell a rise from one late frame)
+    EXPECT(most < 1.9, "close behind the newest frame (%.2f frames)", most);
+    EXPECT(still < steps / 10 && fast < steps / 20, "...and mostly even (%d still, %d fast of %d)", still, fast, steps);
+}
+
+// Balanced with a pitch newer than the image's (CameraUpdate::pending_pitch) in a steady turn: as even as without (E144; it went by the
+// rendered cameras then, and fell back 1.5 ms a refresh).
+static void balanced_goes_on_with_a_pending_pitch() {
+    CameraUpdate u{};
+    u.aim_qpc = 5; u.pending_pitch = 0.02f;
+    RenderHistory history;
+    history.advance(camera_at(0, 0), u, 4, u, 5, false);
+    EXPECT(history.consecutive && !history.corrected && !view_mode(u.active), "a pending pitch turns no image");
+    u.active = kCameraPredict;
+    history.advance(camera_at(0, 0), u, 4, {}, 5, false);
+    EXPECT(history.corrected, "a view turned ahead does");
+
+    BalancedTime balanced;
+    const double rate = 1.0, frame = 1.0 / 60.0, refresh = 1.0 / 240.0, back = 0.050, ahead = 0.050;  // (rad/s; the image's age as it comes; to the moment itself)
+    double in_use = 0, prev = 0, least = 1e9, most = 0;
+    for (int r = 0; r < 240 * 4; ++r) {
+        const double now = 1 + r * refresh;
+        BalancedTime::Frame f;
+        f.now = now;
+        f.source_time = std::floor((now - back) / frame) * frame;
+        f.interval = frame; f.ahead = ahead;
+        f.previous[0] = -rate * frame;
+        const auto predict = [&](double t) { Prediction p; p.yaw = rate * (t - ahead - f.source_time); return p; };
+        balanced.step(f, in_use, predict, [] { return false; });
+        const double shown = rate * f.source_time + predict(now + in_use).yaw;
+        if (r > 480) { const double step = (shown - prev) / (rate * refresh); least = std::min(least, step); most = std::max(most, step); }
+        prev = shown;
+    }
+    std::printf("Balanced in a steady turn: a refresh's step %.2f to %.2f of even\n", least, most);
+    EXPECT(least > 0.6 && most < 1.1, "an even turn (%.2f to %.2f)", least, most);
 }
 
 // A camera with no smoothing and no delay (the LARR test game): fitted as one (kNoSmoothing). Without that entry the grid's
@@ -1517,6 +1587,8 @@ int main(int argc, char** argv) {
     flick_forecast_rules();
     feed_horizon_rules();
     position_across_skipped_frames();
+    position_follows_the_latency();
+    balanced_goes_on_with_a_pending_pitch();
     frame_clock_tests();
     input_paced_tests();
     rotation_conventions();
