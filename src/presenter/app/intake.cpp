@@ -857,6 +857,7 @@ CameraUpdate LoopState::learned_times(CameraUpdate update, const SlotMeta& m, co
     if (engine_silent > 120 && lead && lead->wanted) engine_tells = false;  // (E140: its predictive view switched off for the mouse lead)
     const bool had = times_learned;
     times_learned = false;
+    lead_turn[0] = lead_turn[1] = 0;
     const bool marked = m.qpc_sim_start != 0;
     if (mouse_clock_frame && marked != mouse_clock_marked) { mouse_clock.reset(); mouse_clock_frame = 0; }  // (another line of stamps)
     const bool found = cam.estimated && lead && lead->wanted && camera_known(cam);
@@ -876,7 +877,10 @@ CameraUpdate LoopState::learned_times(CameraUpdate update, const SlotMeta& m, co
             times_learned = true;
             t.read = marked && mouse_clock.at_stamp() ? stamp - 1e-6 : read_in_use(t.read, stamp);  // (the mark is the read: exact, where the learned one is within milliseconds)
             update.aim_qpc = static_cast<std::int64_t>(t.read * double(g_qpc_frequency));
-            for (int k = 0; k < 2; ++k) update.turn_per_count[k] = static_cast<float>(t.gain[k]);
+            for (int k = 0; k < 2; ++k) {
+                update.turn_per_count[k] = static_cast<float>(t.gain[k]);
+                lead_turn[k] = static_cast<float>(t.lend[k]);
+            }
             update.pending_pitch = static_cast<float>(t.pending_pitch);
             update = told(update, true);
         }

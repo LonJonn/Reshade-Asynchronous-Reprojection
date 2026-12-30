@@ -281,6 +281,7 @@ struct LoopState {
     CameraBasis lead_camera{};       // (the image before, as drawn)
     std::uint64_t lead_frame = 0;
     double lead_look_at = 0, lead_stamp = 0, lead_wait = 0, lead_per[2] = {}, lead_idle = 0;
+    float lead_turn[2] = {};  // radians a count turns by, to lend by (MouseClock::Told::lend; 0: not known now)
     LONG64 lead_told = 0;
     LeadStrength lead_strength;
     float lead_saved = 0;

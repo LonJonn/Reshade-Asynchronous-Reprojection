@@ -1302,10 +1302,11 @@ struct MadeUpGame {
     std::mt19937 rng{11};
     double now = 10, next_read = 10, yaw = 0, pitch = 0, target = 0, counts[2] = {};
     double worst = 0, sum = 0, gain_off = 0;
-    int images = 0, told = 0;
+    int images = 0, told = 0, lent = 0;                // (lent: images with a turn per count for the mouse lead)
+    double sway = 0;                                   // rad/s the camera moves by itself while the mouse rests
     std::deque<std::array<double, 4>> coming;          // comes, read, yaw, pitch
     void run(double seconds, bool judge) {
-        worst = sum = gain_off = 0; images = told = 0;
+        worst = sum = gain_off = 0; images = told = lent = 0;
         std::uniform_real_distribution<double> uneven(-0.004, 0.004);
         for (const double end = now + seconds; now < end; now += 0.001) {
             const long dx = std::lround(9 * std::sin(now * 5.1) + 5 * std::sin(now * 13.7)), dy = std::lround(4 * std::sin(now * 3.3));
@@ -1319,6 +1320,7 @@ struct MadeUpGame {
                 coming.pop_front();
                 const MouseClock::Told t = clock.add(comes, y, p, true, mouse);
                 ++images;
+                lent += t.lend[0] != 0;
                 if (t.read == 0) continue;
                 ++told;
                 if (!judge) continue;
@@ -1329,9 +1331,11 @@ struct MadeUpGame {
         }
     }
     void rest(double seconds) {                        // the mouse still: only then is anything taken up or given up
-        coming.clear();
-        for (const double end = now + seconds; now < end; now += 0.001)
-            if (now >= next_read) { next_read += frame; yaw = target; clock.add(now + (later < 0 ? 0.0 : frame * later), yaw, pitch, true, mouse); }
+        coming.clear(); images = lent = 0;
+        for (const double end = now + seconds; now < end; now += 0.001) {
+            target += sway * 0.001;
+            if (now >= next_read) { next_read += frame; yaw = target; ++images; lent += clock.add(now + (later < 0 ? 0.0 : frame * later), yaw, pitch, true, mouse).lend[0] != 0; }
+        }
     }
 };
 static void mouse_clock_learns() {
@@ -1379,6 +1383,26 @@ static void mouse_clock_at_the_mark() {
     g.later = -1;
     g.run(10, false); g.rest(0.4); g.run(5, true);
     EXPECT(g.told == g.images && g.clock.at_stamp() && g.gain_off < 0.02, "the marks are the reads (%.2f ms, gain %.1f %% off)", g.clock.wait() * 1000, g.gain_off * 100);
+}
+// E140: the mouse lead goes on over a view that sways while the mouse rests, and into the turn after it; not where the camera stands.
+static void mouse_clock_lends() {
+    MadeUpGame g;
+    g.later = -1;
+    g.run(10, false); g.rest(0.4); g.run(2, false);
+    EXPECT(g.lent == g.images, "in use (%d of %d)", g.lent, g.images);
+    for (int i = 0; i < 5; ++i) {
+        g.sway = i % 2 ? 0.035 : -0.035;  // (2 degrees a second: Anomaly, 30 December 2026)
+        g.rest(1.5);
+        EXPECT(g.lent == g.images, "a view that sways takes nothing away (%d of %d)", g.lent, g.images);
+        g.run(0.3, false);
+        EXPECT(g.lent == g.images, "the turn after it begins with it (%d of %d)", g.lent, g.images);
+    }
+    g.menu = true; g.run(0.3, false); g.run(3, false);
+    EXPECT(g.lent < g.images / 10, "a menu: not lent (%d of %d)", g.lent, g.images);
+    g.menu = false; g.run(0.5, false); g.run(2, false);
+    EXPECT(g.lent == g.images, "out of it: lent again (%d of %d)", g.lent, g.images);
+    g.gain = 0.0004; g.run(1.5, false); g.run(3, false);
+    EXPECT(g.lent > g.images * 9 / 10, "a scope: by its own turn per count (%d of %d)", g.lent, g.images);
 }
 static void mouse_clock_stays_out() {
     for (int kind = 0; kind < 2; ++kind) {
@@ -1493,6 +1517,7 @@ int main() {
     mouse_clock_learns();
     mouse_clock_keeps_the_rhythm();
     mouse_clock_at_the_mark();
+    mouse_clock_lends();
     mouse_clock_stays_out();
     times_moved_back();
     told_by_the_engine();

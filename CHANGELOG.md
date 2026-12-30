@@ -42,7 +42,8 @@
   and gives back what was too much, so it draws where you are about to look. Your real aim runs ahead of your hand while you turn, by up to some 2 to 4
   degrees. A mouse button brings it back first, a key does not. How far ahead it goes
   is learned from your own play: LARR compares what it expected of your hand with what your hand did, and goes less far the more often it was wrong. That
-  takes some seconds of looking around, goes on while you play, and is remembered per game. The slider sets it by hand (`MouseLeadMs`, 0 is auto). For games that read raw
+  takes some seconds of looking around, goes on while you play, and is remembered per game. The slider sets it by hand (`MouseLeadMs`, 0 is auto). It stays on while the view sways a little at
+  rest, so the next turn starts with it, and stops where the camera no longer follows the mouse. For games that read raw
   input or DirectInput. Single-player only: it can be taken for cheating, and it stays off where it finds an anti-cheat.
 
 ## 3.0.3 (development, not released)

@@ -26,7 +26,7 @@ mouselead::Channel* LoopState::lead_channel() {
 void LoopState::publish_lead() {
     mouselead::Channel* const c = lead_channel();
     if (!c) return;
-    const float* const per = source_update.turn_per_count;
+    const float* const per = lead_turn;
     const LONG why = frame_generation ? mouselead::kGenerated : engine_tells ? mouselead::kAdapterTells
                    : !times_learned || per[0] == 0 ? mouselead::kLearning : mouselead::kOn;
     c->per_count[0] = why == mouselead::kOn ? per[0] : 0;
@@ -63,7 +63,7 @@ CameraUpdate LoopState::lent_image(CameraUpdate u, const SlotMeta& m, const Came
     // (by the image before: this one's own is learned from the aim found here)
     if (times_learned) {
         lead_wait = marked && mouse_clock.at_stamp() ? 0 : mouse_clock.wait();
-        for (int k = 0; k < 2; ++k) if (source_update.turn_per_count[k] != 0) lead_per[k] = source_update.turn_per_count[k];
+        for (int k = 0; k < 2; ++k) if (lead_turn[k] != 0) lead_per[k] = lead_turn[k];
     }
     const Vec3 up = g_app.model.world_up();
     const bool follows = lead_frame && m.frame_id > lead_frame && m.frame_id < lead_frame + 8 && !cam.reset && (!cam.estimated || camera_exact_now);

@@ -23,7 +23,9 @@ namespace fw {
 
 class MouseClock {
 public:
-    struct Told { double read = 0, gain[2] = {}, pending_pitch = 0; };  // read: s (0: nothing told); gain: radians per count (0: none)
+    // read: s (0: nothing told); gain: radians per count (0: none). lend: the same for the mouse lead (E140), kept through doubts about
+    // single images as long as the last of them add up as a whole.
+    struct Told { double read = 0, gain[2] = {}, pending_pitch = 0, lend[2] = {}; };
 
     static constexpr double kLeast = -0.5, kStep = 0.1;  // the waits tried, in frames: kLeast and on by kStep
     static constexpr int kWaits = 56, kBack = 8;
@@ -286,10 +288,16 @@ private:
         if (!x.have_wait || x.per == 0) {  // (lost in the middle of a turn: as it was, until the mouse rests)
             r.read = b.read(held_wait_); r.gain[0] = 1 / held_per_;
             if (related_ >= kRelated) r.gain[1] = 1 / (held_per_ * ratio_);
+            if (!lending_) return r;
+            r.lend[0] = r.gain[0]; r.lend[1] = r.gain[1];
             return r;
         }
         r.read = b.read(x.wait);
         if (x.trouble < 1.7) r.gain[0] = 1 / x.per;
+        double path = 0;
+        const bool sound = adds_up(x, std::max(stopped_, b.t - kRecent), path);
+        if (lending_ && x.trouble >= 1.7 && !sound) { lending_ = false; stopped_ = b.t; }
+        else if (!lending_ && sound && (x.trouble < 1.3 || path >= kShown)) lending_ = true;
         if (x.running && x.off == 0) {
             // Of all reads the likeliest: the counts' distance from the camera's against the read's from the usual one. (Not the nearest moment
             // the counts agree at: where a turn reverses that may be far off, or none.)
@@ -316,7 +324,25 @@ private:
                 r.pending_pitch = std::clamp(own && p.running ? c - p.at : c - counts(1, at), least, most) / per;
             }
         }
+        if (lending_) {
+            r.lend[0] = 1 / x.per;
+            r.lend[1] = r.gain[1] != 0 ? r.gain[1] : tied ? 1 / (x.per * ratio_) : 0;
+        }
         return r;
+    }
+    // Whether the turn per count in use still explains the last images as a whole. `trouble` alone does not tell: a view that sways while the
+    // mouse rests adds to it, only a turn takes from it, and so each turn after a rest began without the lead (Anomaly, 30 December). A
+    // camera that stands while the mouse moves (a menu), or turns by another count (a scope), does not add up. path: the counts gone by.
+    static bool adds_up(const Axis& x, double since, double& path) {
+        if (x.recent.empty()) return true;
+        const Point& b = x.recent.back();
+        for (std::size_t i = x.recent.size() - 1; i-- > 0;) {
+            const Point& a = x.recent[i];
+            if (a.image.t < since) break;
+            path += std::fabs(x.recent[i + 1].count - a.count);
+            if (std::fabs((b.count - a.count) - (b.theta - a.theta) * x.per) > 3 + kStray * std::fabs(x.per) + 0.1 * path + 2 * (a.noise + b.noise)) return false;
+        }
+        return true;
     }
     // Pitch and yaw turn by their counts in one proportion, scope or not, and are read a fixed time apart: once seen, the yaw tells for both
     // (a player turns far more than they look up: the pitch alone is found late and lost often).
@@ -338,6 +364,9 @@ private:
     static constexpr double kDrift = 0.001;         // (how much the turn per count may change by itself, a share per image)
     static constexpr double kUneven = 0.002;        // (s: how far a stamp usually is from its read plus the wait)
     static constexpr double kApart = 0.35;          // (frames: another wait altogether, not the same one better known)
+    static constexpr double kStray = 0.015;         // (rad: a camera that moves a little by itself - a sway, a step)
+    static constexpr double kShown = 30;            // (counts of a turn that adds up: enough to lend again)
+    static constexpr double kRecent = 0.4;          // (s: how far back they are asked)
     static constexpr int kSeen = 40;         // (turning images before a wait is looked for)
     static constexpr int kGaps = 5;           // (images the usual frame time is taken over)
     std::deque<double> stamps_;
@@ -352,8 +381,8 @@ private:
     Image learned_;
     double ratio_ = 0, later_ = 0;  // relate(): the pitch's counts per radian by the yaw's, and how much longer before the image it is read (s)
     int related_ = 0;
-    bool telling_ = false, have_learned_ = false, have_last_ = false;
-    double last_t_ = 0;
+    bool telling_ = false, lending_ = false, have_learned_ = false, have_last_ = false;
+    double last_t_ = 0, stopped_ = -1e300;  // (stopped_: the image at which the lead last lost its turn per count)
 };
 
 // A learned read as the presenter uses it, for an image stamped `stamp`: a little late on purpose. One taken too early counts mouse twice, and
