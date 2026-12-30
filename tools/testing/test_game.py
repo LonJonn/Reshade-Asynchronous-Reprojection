@@ -404,10 +404,14 @@ def judge(folder, case, seconds, res):
                             ("moving objects smoothed", lambda s: s["objects"] == "1"), ("turns predicted", lambda s: s["lead"] in ("0", "16")), ("LARR's own watch content", lambda s: s["fallen"] == "0")):
             lacks = [s["why"] for s in told if not there(s)]
             check("in use: " + what, len(told) > 5 and len(lacks) < 0.2 * len(told), f"in {len(told) - len(lacks)} of {len(told)} seconds" + (f"; else: {max(set(lacks), key=lacks.count)}" if lacks else ""))
+        # (from when the turn per count is learned, which it has 15 s for; a view that stands still, reason 12, has nothing to turn)
+        begins = re.search(r"^status ([\d.]+) .*lead=0 ", said, re.M)
+        since = float(begins[1]) if begins else seconds
+        check("the mouse is learned soon", since - first < 15, f"{since - first:.0f} s after the first picture" if begins else "never")
         with open(logs / "outputs.csv", newline="", errors="replace") as f:  # (rows() keeps numbers only)
-            led = [r.get("active") for r in csv.DictReader(f) if None not in r.values() and r["warped"] == "1" and steady(float(r["qpc"]))]
+            led = [r.get("active") for r in csv.DictReader(f) if None not in r.values() and r["warped"] == "1" and r.get("reason") != "12" and (float(r["qpc"]) - start) / freq > since + 1]
         ahead = led.count("mouse")
-        check("pictures turned ahead with the hand", ahead > 0.5 * len(led), f"{ahead} of {len(led)} refreshes")
+        check("pictures turned ahead with the hand", len(led) > 300 and ahead > 0.95 * len(led), f"{ahead} of {len(led)} refreshes with the view turning, once learned")
         never = sorted(set(re.findall(r"fallback: (.+? - not once so far: .+)", log)))
         check("nothing asked for in vain", not never, "; ".join(never[:4]) or "nothing")
     # --- each event: how long until it warps again for good (20 refreshes in a row), and what the picture and turn are after that
