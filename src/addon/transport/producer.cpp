@@ -1795,7 +1795,8 @@ void Producer::on_tag_d3d11(std::uint64_t frame, Tex kind, ID3D11Resource* sourc
     D3D11_TEXTURE2D_DESC sd{};
     texture->GetDesc(&sd);
     if (sd.SampleDesc.Count != 1) return;
-    if (kind == kDepth) { scene_depth_w_ = sd.Width; scene_depth_h_ = sd.Height; }
+    // (the part the frame is in, not the texture: Anomaly draws 1720x720 in the corner of a 3440x1440 one)
+    if (kind == kDepth) { scene_depth_w_ = ext_w && ext_h ? ext_w : sd.Width; scene_depth_h_ = ext_w && ext_h ? ext_h : sd.Height; }
     // A depth in a depth format (DLSS's in Baldur's Gate 3: R24G8): as R32F (see d11_depth_view), the area that holds the frame. With the
     // frame at an offset (a Streamline game's extent), the whole texture and the area kept as the extent: the motion vectors tagged with
     // the same extent come at the texture's size, and the presenter takes depth and vectors of one size as one grid.

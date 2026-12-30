@@ -234,8 +234,8 @@ inline const char* objects_text(std::uint32_t state) {
         case kObjectsGenerated: return "the game's frame generation is on";
         case kObjectsMemory: return "video memory is low";
         case kObjectsNoVectors: return "the game does not tell how its picture moves";
-        case kObjectsNoCamera: return "the game's camera is not known exactly yet";
-        case kObjectsNoOutline: return "the weapon's outline or the game's separate HUD is missing";
+        case kObjectsNoCamera: return "LARR has not found the game's camera yet: look around";
+        case kObjectsNoOutline: return "it needs the picture without its HUD, and the hands' outline: an adapter's, or \"Find the hands and weapon without an adapter\"";
         case kObjectsMask: return "the mask view is on";
         default: return "waiting for the game's pictures";
     }

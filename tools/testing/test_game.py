@@ -360,6 +360,8 @@ def judge(folder, case, seconds, res):
             # (the laser is told, not judged: LARR gives it no treatment of its own since 3.0.4, Leon's decision of 29 December 2026)
             check("inventory is not seen through", mean("panel", pics) < 0.005, f"off by {mean('panel', pics):.4f}")
             res.update(panel_off=round(mean("panel", pics), 4), mark_off=round(mean("mark", marks), 4) if marks else None, laser_off=round(mean("beam", laser), 4) if laser else None)
+            carts = [p for p in pics if p["cart_seen"] > 300 and abs(p["cart"] - p["cart_later"]) > 0.01]
+            if carts: res["cart"] = {"pictures": len(carts), "off_as_drawn": round(mean("cart", carts), 4), "off_a_frame_later": round(mean("cart_later", carts), 4)}  # (--game cart=1: held as drawn the first is near 0; moved on, the two come nearer to each other)
             overlay = (folder / "ReShade.log").read_text(errors="replace") if (folder / "ReShade.log").exists() else ""
             fell = re.findall(r"fallback(?: over)?: .+", log + overlay)
             check("nothing fell back in play", not fell, "; ".join(fell[:4]) or "none said")

@@ -31,8 +31,8 @@ inline Act step(State& s, bool overwriting, bool blended, std::uint64_t by) {
     return Act::None;
 }
 
-// The same with a depth buffer bound all along (E141; X-Ray), a frame at a time. The caller vouches that the depth buffer is not
-// the scene's - else what blends over the picture could be the scene's own glass and smoke. The picture is a draw of a full-screen
+// The same with a depth buffer bound all along (E141; X-Ray), a frame at a time. The caller vouches that the depth buffer holds
+// no scene of the back buffer's size - else what blends over the picture could be the scene's own glass and smoke. The picture is a draw of a full-screen
 // quad or less, whatever blends after it the HUD (additive too: ROMEO's health bar, E117). Used by ui_layer.cpp in any
 // Direct3D 11 game, and by the X-Ray adapter, which knows its game.
 class AfterPicture {

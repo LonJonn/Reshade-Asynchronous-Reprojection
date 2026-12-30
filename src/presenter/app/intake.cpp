@@ -626,21 +626,24 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             }
         };
         if (!whole) fill_scenery();
-        // The HUD's marks on things in the world (Settings::carry_marks, E118): with a camera that is the game's own, and in play.
+        // The camera known exactly for this very frame: the engine's, the game's proven by its vectors, or found by the search and agreeing with
+        // this frame's motion (E142: no adapter needed). A camera merely estimated from the motion is not: what moves by itself bends it.
+        const bool camera_sure = direct_used || (!source_was_estimated ? camera_check.verdict == CameraCheck::kTrusted : camera_exact_now);
+        // The HUD's marks on things in the world (Settings::carry_marks, E118): with such a camera, and in play.
         int marks = 0;
         if (settings.carry_marks && settings.use_ui_tags && !settings.show_mask && !frame_generation && memory_guard.level == 0) {
-            if ((direct_used || (!source_was_estimated && camera_check.verdict == CameraCheck::kTrusted)) && !not_in_play()) {
+            if (camera_sure && !not_in_play()) {
                 if (renderer.carry_marks(s, cam, m.update, cam.reset != 0 || m.frame_id != marks_frame + 1)) { marks_frame = m.frame_id; marks = 1; }
                 else if (marks = renderer.marks_note().empty() ? 0 : -1; marks && !marks_said) { marks_said = true; logf("marks on things in the world: held still - %s", renderer.marks_note().c_str()); }
             }
         } else renderer.release_marks();
-        // What moves by itself (Settings::carry_objects, E077): the game's own vectors and camera only, and the hands' exact outline.
+        // What moves by itself (Settings::carry_objects, E077): the game's own vectors only, such a camera, and the hands' outline.
         const std::uint32_t objects = !settings.carry_objects || !settings.use_ui_tags ? kObjectsOff
                                     : settings.show_mask ? kObjectsMask
                                     : frame_generation ? kObjectsGenerated
                                     : memory_guard.level != 0 ? kObjectsMemory
                                     : !s.has_motion || s.motion_estimated || !mv_scale.valid ? kObjectsNoVectors
-                                    : !direct_used && (source_was_estimated || camera_check.verdict != CameraCheck::kTrusted) ? kObjectsNoCamera : kObjectsOn;
+                                    : !camera_sure ? kObjectsNoCamera : kObjectsOn;
         sh.presenter.objects_state = objects;
         if (objects == kObjectsOn) {
             const std::size_t n = frame_times.size();

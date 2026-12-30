@@ -47,10 +47,11 @@ void LoopState::say_dropouts(const Settings& settings, std::uint32_t hud_known, 
         const std::string line = part.step(t, !play || !asked ? Dropout::kNotAsked : there ? Dropout::kThere : Dropout::kMissing, why);
         if (!line.empty()) logf("%s", line.c_str());
     };
-    const bool own = direct_used || (!source_was_estimated && camera_check.verdict == CameraCheck::kTrusted);
+    // (one LARR found counts where no adapter hands one over; where one does, going back to a found one is told)
+    const bool own = direct_used || (!source_was_estimated && camera_check.verdict == CameraCheck::kTrusted) || (!direct_came && source_was_estimated && camera_exact_now);
     // (nothing has moved yet - a main menu - so there was nothing to check the camera against: no lack. One that is wrong disagrees)
     const bool still = direct_came ? direct_reason == direct_camera::kUnproven : !source_was_estimated && camera_check.verdict == CameraCheck::kUndecided;
-    say(camera_out, !still, own, direct_came ? direct_camera::reason_text(direct_reason) : "none came with the frame that fits its motion: estimated from it");
+    say(camera_out, !still, own, direct_came ? direct_camera::reason_text(direct_reason) : "none came with the frame, and none found fits its motion: estimated from it");
     say(hud_out, settings.use_ui_tags != 0, game_has_hud_layers, "none came with the frame: the HUD is looked for in the finished picture");
     say(opacity_out, game_has_hud_layers && hud_known != kHudNotCopied && hud_known != kHudNone, hud_known == kHudOpacity, hud_known_text(hud_known));
     // (what only lacks the camera is the camera's line, above)

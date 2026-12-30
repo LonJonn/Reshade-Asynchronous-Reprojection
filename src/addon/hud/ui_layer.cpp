@@ -667,7 +667,8 @@ void drawn_back_buffer(command_list* cmd) {
     if (take) g_take_hudless(bb, 0x4u /* D3D12_RESOURCE_STATE_RENDER_TARGET */, list);
     if (give_up) g_take_hudless(0, 0, list);
 }
-// Fourth pattern on Direct3D 11 with a depth buffer bound that is not the scene's (E141; X-Ray, without its adapter): exact from the
+// Fourth pattern on Direct3D 11 with a depth buffer bound that cannot test the scene at this size (E141; X-Ray, without its adapter - the
+// scene's own buffer, but its frame is smaller than the screen): exact from the
 // first frame, in menus and with a still camera alike - nothing to learn. true: this draw was one onto such a back buffer.
 bool drawn_with_depth(command_list* cmd, std::uint32_t vertices) {
     std::uint64_t bb = 0;
@@ -684,7 +685,7 @@ bool drawn_with_depth(command_list* cmd, std::uint32_t vertices) {
         act = g_after_picture.draw({cmd->get_native(), bb, ps != g_bound_ps.end() ? ps->second : 0, vertices, (blend & kKindBits) != 0, (blend & kKeepsOpacity) != 0});
         if (act == fw::fourth::Act::Take && !g_after_logged) {
             g_after_logged = true;
-            fw::diag_log(reshade::log::level::info, "LARR: the game draws its HUD onto the back buffer after the finished picture, a depth buffer bound that is not the scene's (Direct3D 11) - a HUD-less copy taken before it");
+            fw::diag_log(reshade::log::level::info, "LARR: the game draws its HUD onto the back buffer after the finished picture, a depth buffer bound that holds no scene of the screen's size (Direct3D 11) - a HUD-less copy taken before it");
         }
     }
     if (act != fw::fourth::Act::None && g_take_before) g_take_before(bb, act == fw::fourth::Act::Take ? 5 : 3, cmd->get_native());

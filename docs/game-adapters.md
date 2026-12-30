@@ -68,12 +68,13 @@ Traits go by the game alone. `Adapter=off` does not take them away, and an adapt
 | The view turn (`kCapViewTurn`) | The camera must be turned after gameplay has used it and before culling and drawing. That is one function inside the engine. The hands hang on the camera and must be turned with it, so the engine's objects must be known too. |
 | The exact aim, gain and pending pitch | They are in the engine's memory. The core can only fit the camera's motion to the mouse. |
 | Whether the player is in play, behind an opaque menu | The core holds the picture by itself where the camera ignores the mouse (`presenter/detect/play_judge.hpp`). A hidden world whose camera does follow the mouse looks like play from outside: only the engine shows that the player has no body, or that the aim stands still. |
-| The engine's own camera (`kCapDirectCamera`) | Without Streamline the core searches constant buffers for a camera and fits it. Which matrix is the world's view, before any jitter, is known only at the engine's own function. |
+| The engine's own camera (`kCapDirectCamera`) | Mostly a saving. The core searches constant buffers for a camera, proves it against the motion vectors and follows it (Anomaly without its adapter: on all frames that moved, off by 0.00 of the motion). It takes some seconds of looking around first, some 0.4 ms of the presenter's time a game frame, and a frame it cannot prove is estimated. An adapter has it from the first frame and knows cuts. |
 | The foreground mouse (`kCapForegroundMouse`) | The observer itself knows no engine. It hooks a message thread inside the game's process, though, which an anti-cheat may take for an attack. The core never does that to a game it does not know: an adapter vouches for a single-player game without one. |
 | Who holds the mouse (`mouse_capture::Evidence`) | A visible Windows cursor does not always mean a menu (X-Ray never updates it for its own). Only the engine's reads show who gets the mouse. |
 | The traits | Each was found necessary, or was measured, in one game only. |
 
-What needs none: the camera and HUD-less picture where Streamline hands them over, depth, motion vectors, the picture's timing, the
+What needs none: the camera where Streamline hands it over or the search finds it, and with it the scenery behind the hands, marks and moving
+people and vehicles; the HUD-less picture where Streamline hands it over or, on Direct3D 11, the HUD is drawn onto the finished picture; depth, motion vectors, the picture's timing, the
 fitted mouse gain, and the warp itself.
 
 ## Capabilities

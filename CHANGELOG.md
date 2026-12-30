@@ -15,6 +15,9 @@
   the mouse trial), the mouse timing and input. *Picture*: the HUD, hands and weapon, screen edges, people and marks. *Adapter*: only what the game adapter
   itself provides. Settings that are still being tried say *(trial)*. *Reset adapter settings* now resets only the adapter's own switches.
 * ***Move people and vehicles at every refresh* is on the *Picture* tab** (off by default).
+* **Moving people and vehicles, and marks that turn with the scenery, no longer need a game adapter.** The camera LARR finds by itself is enough, on every
+  frame where it fits what the picture did. Without an adapter, people and vehicles also need *Find the hands and weapon without an adapter* and a HUD
+  that LARR has apart from the picture.
 * **Black bars are always looked for.** The *Find black bars* setting is gone, and `BlackBars` in the settings file is no longer read.
 * **No stall as warping starts.** What the GPU needs for marks, the scenery behind the weapon and moving people and vehicles is prepared before the
   first picture. In the test game the oldest picture shown went from about 250 ms to 50 ms.
@@ -24,7 +27,8 @@
 * **The whole HUD holds still in more Direct3D 11 games, without an adapter and with nothing to learn.** Where the game draws its HUD onto the finished
   picture, LARR now takes the picture just before the first piece of HUD, in every frame: health bars, panels and an inventory that was only just
   opened are all in it, also while you stand still. It used to skip games that keep a depth buffer attached while they draw the HUD (Anomaly,
-  GAMMA), and learned a drawing point there that missed parts. It works while the upscaler renders below the screen's resolution; at full
+  GAMMA), and learned a drawing point there that missed parts. It works while the upscaler renders below the screen's resolution, also where the game keeps
+  that smaller picture in the corner of a full-size buffer (Anomaly; the first builds of 3.0.4 missed that and still used the learned point); at full
   resolution (DLAA) the HUD is found as before.
 * **LARR no longer uses up a small Windows table for message hooks.** After many starts from different folders Windows could refuse the hook that
   LARR reads the game's mouse with, and DirectInput's too: Anomaly then got no keyboard or mouse at all until the PC was restarted.
