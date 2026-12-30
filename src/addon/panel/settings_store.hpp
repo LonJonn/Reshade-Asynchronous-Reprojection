@@ -34,7 +34,6 @@ inline constexpr Row kRows[] = {
     {"RecordDiagnostics", &Settings::record_diagnostics},
 
     {"MarksWithScenery", &Settings::carry_marks, kLab},
-    {"EdgeMemory", &Settings::edge_memory, kLab},
     {"KeepStillHud", &Settings::no_warp_mask, kLab},
     {"HudFromDlssOutput", &Settings::hud_from_scene, kLab},
     {"NearCameraRule", &Settings::near_camera_rule, kLab},

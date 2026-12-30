@@ -10,7 +10,7 @@ namespace fw {
 inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); return v.QuadPart; }
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
-constexpr std::uint32_t kVersion = 139;  // (raised with every change of layout; 110, 118 to 121 and 123 are taken by parked or dropped builds)
+constexpr std::uint32_t kVersion = 140;  // (raised with every change of layout; 110, 118 to 121 and 123 are taken by parked or dropped builds)
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -177,7 +177,6 @@ struct Settings {
     float predict_strength;            // 0..1.5, default 1: the share of the forecast applied
     float predict_horizon_ms;          // the forecast's horizon, ms; 0: auto, the presenter's (PredictFeed::horizon_ms)
     std::uint32_t capture_presses;     // counted up by the panel's timed captures (addon/panel/capture_timer.hpp): each one is a Ctrl+Shift+D
-    std::uint32_t edge_memory;         // E134 trial, default off. Needs the proven hand fill and room for one more view.
     std::uint32_t carry_objects;       // default off (E077): people, vehicles and thrown things moved on at every refresh by the motion the
                                        // game's vectors give them (presenter/render/object_motion.hpp; saved per game)
     std::uint32_t hands_by_motion;     // default off (E082): with keep_attached, the weapon and hands found by their motion are held also in games that

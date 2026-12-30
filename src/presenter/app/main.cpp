@@ -410,10 +410,7 @@ void LoopState::prepare_optional_pipelines() {
     };
     const bool outline = startup.viewmodel_mask != 0;  // (what two of them cannot do without)
     if (startup.carry_marks) prepare("marks on things in the world", &Renderer::prepare_marks, &Renderer::marks_note);
-    if (outline || hands_by_layer(startup)) {
-        prepare("scenery behind the weapon", &Renderer::prepare_filled, &Renderer::fill_note);
-        if (startup.edge_memory) prepare("scenery at screen edges", &Renderer::prepare_edges, &Renderer::fill_note);
-    }
+    if (outline || hands_by_layer(startup)) prepare("scenery behind the weapon", &Renderer::prepare_filled, &Renderer::fill_note);
     if (startup.carry_objects && outline) prepare("people and vehicles moved between frames", &Renderer::prepare_objects, &Renderer::objects_note);
 }
 
@@ -724,7 +721,7 @@ void LoopState::run() {
         log_present_call_max = std::max(log_present_call_max, double(renderer.last_present_call_ms()));
 
         poll_renderer_notes_and_fit(now);
-        publish_periodic_status(settings, warped, hybrid_decision, now);
+        publish_periodic_status(warped, hybrid_decision, now);
     }
     renderer.wait_idle();
     // (a recording's collector reads the renderer: done with it before the renderer goes - the clip is still written out)

@@ -75,12 +75,6 @@ void Panel::trials() {
     if (ImGui::Checkbox("Pin markers to objects", &marks)) s.carry_marks = marks;
     hint("Dots, prompts and names the game puts on a thing in the world stay on it while you turn, instead of holding still and jumping with each of the "
          "game's frames. Works where LARR has the picture without its HUD and knows the game's camera, its adapter's or one it found. On by default.");
-
-    bool edges = s.edge_memory != 0;
-    if (ImGui::Checkbox("Remember scenery at screen edges", &edges)) s.edge_memory = edges;
-    hint("On a quick turn back, missing edges are filled from two game frames ago. Moving things can leave a ghost. Off by default.");
-    if (edges && !s.viewmodel_mask && !fw::hands_by_layer(s)) note("Not in use now: it needs the outline of the weapon.");
-    else if (edges) note(s.auto_prediction == 5 ? "With Fastest: helps most, its turns uncover the most at the edges." : "With Balanced: seldom needed, its edges are mostly covered already.");
 }
 
 void Panel::adapter_parts() {

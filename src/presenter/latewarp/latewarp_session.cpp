@@ -1,5 +1,4 @@
 #include "presenter/app/loop_state.hpp"
-#include "shared/camera_motion.hpp"
 
 namespace fw::presenter {
 
@@ -95,7 +94,7 @@ WarpResult LoopState::evaluate_latewarp(ID3D12GraphicsCommandList* list, const S
         session.hybrid_log_state);
     hybrid_decision = prep.decision;
     hybrid_vm_used = prep.hybrid_vm_used;
-    const bool filled = (hybrid_vm_used || renderer.filled_whole()) && renderer.use_filled(source, inputs);  // (this frame's, filled when it was taken in)
+    if (hybrid_vm_used || renderer.filled_whole()) renderer.use_filled(source, inputs);  // (this frame's, filled when it was taken in)
     if (settings.carry_objects && source_frame == objects_frame)  // (E077: what moves by itself, where it is at this refresh)
         renderer.carry_objects(inputs, object_clock.at(planned_camera_t, source_time, objects_interval));
     if (prep.state_changed) {
@@ -129,21 +128,6 @@ WarpResult LoopState::evaluate_latewarp(ID3D12GraphicsCommandList* list, const S
     } else if (sub.evaluated) {
         const std::string line = session.latewarp_state.evaluated(sub.eval_ok, session.latewarp.status(), now);
         if (!line.empty()) logf("%s", line.c_str());
-    }
-    if (warped && filled && settings.edge_memory && !not_in_play() && !sh.overlay_open && memory_guard.level == 0 &&
-        now - source_time <= .25 && renderer.edges_allocated()) {
-        const auto target = m4_from(view_matrix(p.camera, origin, z_sign).data());
-        const auto current = m4_from(view_matrix(source_basis, origin, z_sign).data());
-        const auto proj = m4_from(projection.data());
-        M4 inv_target{}, inv_proj{};
-        if (invert(target, inv_target) && invert(proj, inv_proj)) {
-            Mat4 to_current{};
-            for (int i = 0; i < 4; ++i) {
-                const auto row = mul(mul(mul(inv_proj[i], inv_target), current), proj);
-                for (int j = 0; j < 4; ++j) to_current[4*i+j] = float(row[j]);
-            }
-            renderer.draw_edges(to_current.data());
-        }
     }
     if (warped && hybrid_vm_used) ++session.hybrid_vm_warps_total;
     if (warped) first_eval = false;

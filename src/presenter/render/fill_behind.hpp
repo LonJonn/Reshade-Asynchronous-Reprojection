@@ -35,9 +35,6 @@ public:
         std::uint32_t depth_rect[4] = {};                     // the frame's area in the depth: x, y, w, h
         float clip_to_prev[16] = {};                          // row vectors
         bool depth_inverted = true;
-        // Optional short edge history. A zero time also cancels it (menus, loading, memory pressure).
-        double edge_time = 0;
-        float projection_x = 0, projection_y = 0;
         bool cut = false;                                     // nothing of the frame before may be used
     };
     // Shader code by entry point (the presenter's built-in pack), and what to do with a texture no longer used while the GPU may still be.
@@ -46,7 +43,6 @@ public:
 
     // Prepares only the pipelines and descriptor heap (no full-size textures or GPU submissions).
     bool prepare(ID3D12Device* device, const Compile& compile);
-    bool prepare_edges(ID3D12Device* device, const Compile& compile);  // (...and the edge history's)
     // Records the fill for this frame. false: not done (note() says why), result() is not of this frame.
     bool run(ID3D12Device* device, ID3D12GraphicsCommandList* list, const Frame& f, const Compile& compile, const Retire& retire);
     // For Latewarp in the frame's own textures' place, in NON_PIXEL_SHADER_RESOURCE.
@@ -54,9 +50,7 @@ public:
     ID3D12Resource* ui() const { return ui_.Get(); }
     ID3D12Resource* depth() const { return depth_[now_].Get(); }
     ID3D12Resource* unseen() const { return unseen_[now_].Get(); }  // the no-warp mask that is left (R8, the picture's size)
-    bool draw_edges(ID3D12Device* device, ID3D12GraphicsCommandList* list, ID3D12Resource* output, const float* target_to_current);
-    bool edges_allocated() const { return old_scene_ != nullptr; }
-    void forget() { have_ = false; edge_count_ = 0; }      // the next frame starts without a frame before it
+    void forget() { have_ = false; }      // the next frame starts without a frame before it
     void release(const Retire& retire);   // the textures given back (about 130 MB at 3440x1440)
     bool allocated() const { return colour_[0] != nullptr; }
     const std::string& note() const { return note_; }
@@ -65,7 +59,6 @@ public:
 private:
     using Texture = Microsoft::WRL::ComPtr<ID3D12Resource>;
     bool pipelines(ID3D12Device* device, const Compile& compile);
-    bool edge_pipelines(ID3D12Device* device, const Compile& compile);
     bool textures(ID3D12Device* device, const Frame& f, const Retire& retire);
 
     static constexpr unsigned kPasses = 6, kTables = 4, kViews = 19;
@@ -73,14 +66,6 @@ private:
     Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_[kPasses];
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap_;
     Texture colour_[2], unseen_[2], hidden_[2], depth_[2], shown_[2], ui_, light_, gain_, grown_;
-    // Swap these into the ping-pong pair on intake. No extra full-frame copy.
-    Texture old_scene_, old_hidden_, old_depth_;
-    Microsoft::WRL::ComPtr<ID3D12PipelineState> edge_light_, edge_draw_;
-    unsigned edge_count_ = 0, edge_table_ = 0;
-    float previous_[16]{}, to_old_[16]{}, sx_ = 0, sy_ = 0;
-    double last_time_ = 0, older_time_ = 0;
-    std::uint32_t rect_[4]{};
-    bool inverted_ = false, gain_ready_ = false;
     unsigned now_ = 0, table_ = 0;
     bool have_ = false, failed_ = false;
     std::string note_, pipeline_note_;

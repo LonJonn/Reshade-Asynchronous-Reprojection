@@ -145,8 +145,8 @@ except **LARR** and **Show original**, which start as on and off with every game
 | **Record a problem** | Saves details in the game's `LARR\logs` folder. It also switches on **Ctrl+Shift+M** (mark), **Ctrl+Shift+D** (capture frames) and **Ctrl+Shift+F8** (record a sequence). |
 | **Reset everything** | Every setting for this game back to its default. What LARR has learned stays. |
 
-**Lab** is a third page for testing, shown with `Lab=1` under `[LARR]`: trials (hands and weapon without an adapter, *Pin markers to objects*, scenery at
-screen edges), captures without the keys, the debug strip and the mask, a switch for each part of the game adapter, the detection rules, and readouts.
+**Lab** is a third page for testing, shown with `Lab=1` under `[LARR]`: trials (hands and weapon without an adapter, *Pin markers to
+objects*), captures without the keys, the debug strip and the mask, a switch for each part of the game adapter, the detection rules, and readouts.
 What is set there counts only while `Lab=1` is there.
 
 Old `ReShade.ini` keys of removed settings are ignored harmlessly.

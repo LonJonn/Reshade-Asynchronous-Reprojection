@@ -118,7 +118,7 @@ void LoopState::poll_renderer_notes_and_fit(double now) {
     sh.presenter.vram_adapter_mb = float(vram.total_mb); sh.presenter.vram_adapter_size_mb = float(vram.size_mb);
 }
 
-void LoopState::publish_periodic_status(const Settings& settings, bool warped, const HybridDecision& hybrid_decision, double now) {
+void LoopState::publish_periodic_status(bool warped, const HybridDecision& hybrid_decision, double now) {
     if (now - stat_start >= 0.5) {
         {  // (a wait for the GPU that ran out over a second: its command allocator replaced, not reset - see Renderer::reset_allocator)
             static std::uint64_t replaced_logged = 0;
@@ -275,10 +275,6 @@ void LoopState::publish_periodic_status(const Settings& settings, bool warped, c
                 if (log_paced)
                     logf("even pacing: the stick's turn shown evenly on %.0f%% of presents", 100.0 * double(log_paced) / std::max(1.0, double(log_presents)));
                 log_paced = 0;
-                if (settings.edge_memory)  // (E135: said also when it did nothing)
-                    logf("screen edges from memory: drawn on %.1f%% of presents (%llu)", 100.0 * double(renderer.edges_drawn) / std::max(1.0, double(log_presents)),
-                         static_cast<unsigned long long>(renderer.edges_drawn));
-                renderer.edges_drawn = 0;
                 log_swap_wait_ms = log_present_call_ms = log_present_call_max = 0; log_presents = 0; log_since = now;
             }
         }

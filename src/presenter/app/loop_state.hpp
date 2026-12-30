@@ -235,7 +235,7 @@ struct LoopState {
     void write_output_csv(const Settings& settings, bool same_picture, bool warped, const Prediction& applied,
                           const HybridDecision& hybrid_decision, bool hybrid_vm_used, int mark);
     void poll_renderer_notes_and_fit(double now);
-    void publish_periodic_status(const Settings& settings, bool warped, const HybridDecision& hybrid_decision, double now);
+    void publish_periodic_status(bool warped, const HybridDecision& hybrid_decision, double now);
     int handle_capture_keys(const Settings& settings);
     bool service_latewarp();
     WarpResult evaluate_latewarp(ID3D12GraphicsCommandList* list, const Settings& settings, const Prediction& p, double now);

@@ -325,7 +325,7 @@ public:
             renderer_.follow_share(source_, cam.clip_to_prev_clip, true, true);
             renderer_.build_no_warp_mask(source_, cam.clip_to_prev_clip, true, true, true, true, false, true, true);
         }
-        if (fill_ && !renderer_.fill_behind_hands(source_, cam.clip_to_prev_clip, true, false, false, 0, nullptr, plain_)) std::printf("not filled: %s\n", renderer_.fill_note().c_str());
+        if (fill_ && !renderer_.fill_behind_hands(source_, cam.clip_to_prev_clip, true, false, false, plain_)) std::printf("not filled: %s\n", renderer_.fill_note().c_str());
         if (objects_) {
             find_objects();
             std::printf("objects: %u depth pixels moving (as of the frame before) %s\n", renderer_.objects().moving(), renderer_.objects().note().c_str());

@@ -50,11 +50,9 @@
 
 ### Trials, off by default
 
-* **Remember scenery at screen edges** (*Lab*, `EdgeMemory=1`). On a quick turn back, missing edges are filled from two game frames ago.
-  Moving things can leave a ghost.
 * **Hands and weapon without an adapter** (*Lab*, or *Try another way* under *The weapon or character smears*; `HandsByMotion=2`), found by the distance they are held at. One or two odd frames no
   longer make it let go of the weapon, nor does a weapon that lags behind as you start to turn.
-* **...with the scenery behind them remembered.** The scenery behind the weapon and *Remember scenery at screen edges* work with these hands
+* **...with the scenery behind them remembered.** It works with these hands
   too, without an adapter: with the camera LARR finds by itself, and with a HUD that is only found in the picture. That HUD is then filled behind
   the same way.
 * **...and it remembers.** What it learned about a game is kept over a switch to the adapter's outline and back, and for the next start: the weapon is
