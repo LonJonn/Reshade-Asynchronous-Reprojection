@@ -41,6 +41,25 @@ int main() {
         p.run(2, Dropout::kMissing); p.t += 30; p.run(0.2, Dropout::kMissing); p.run(1, Dropout::kThere);
         EXPECT(p.said.size() == 2 && std::strstr(p.said[1].c_str(), "lasted 2.0 s, no frames"), "a loading screen: %s", p.said.size() < 2 ? "" : p.said[1].c_str());
     }
+    {   // the view turned by the mouse lead is there (E140: it was logged as a fallback while it was applied), as the adapter's is
+        const auto frame = [](std::uint32_t requested, std::uint32_t active, LONG reason) {
+            fw::CameraUpdate u{};
+            u.requested = requested; u.active = active; u.reason = reason;
+            return u;
+        };
+        Play p;
+        const auto run = [&](double seconds, const fw::CameraUpdate& u) { p.run(seconds, fw::view_dropout(u), fw::feed_reason_text(u.reason)); };
+        for (const std::uint32_t mode : {fw::kCameraMouse, fw::kCameraPredict, fw::kCameraLate}) run(20, frame(fw::kCameraPredict, mode, fw::kFeedOn));
+        EXPECT(p.said.empty(), "a turned view is no fallback: %s", p.said.empty() ? "" : p.said[0].c_str());
+        // at rest, in a menu, without the presenter: nothing is asked of it, nor where the setting is off
+        for (const LONG why : {fw::kViewStationary, fw::kFeedMenu, fw::kFeedNothing, fw::kFeedNoPresenter, fw::kViewInvalid}) run(20, frame(fw::kCameraPredict, fw::kCameraOff, why));
+        run(20, frame(fw::kCameraOff, fw::kCameraOff, fw::kFeedOff));
+        EXPECT(p.said.empty(), "nothing to turn is no fallback: %s", p.said.empty() ? "" : p.said[0].c_str());
+        // one that is really missing is still said, and over with the mouse lead's next turn
+        run(2, frame(fw::kCameraPredict, fw::kCameraOff, fw::kViewLearning)); run(1, frame(fw::kCameraPredict, fw::kCameraMouse, fw::kFeedOn));
+        EXPECT(p.said.size() == 2 && p.said[0] == "fallback: the camera - learning sensitivity" && std::strstr(p.said[1].c_str(), "lasted 2.0 s, back"),
+               "a missing turn: %zu lines, %s", p.said.size(), p.said.empty() ? "" : p.said[0].c_str());
+    }
     if (!failures) std::printf("dropout tests passed\n");
     return failures ? 1 : 0;
 }

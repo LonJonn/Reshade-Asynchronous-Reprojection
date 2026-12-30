@@ -59,10 +59,8 @@ void LoopState::say_dropouts(const Settings& settings, std::uint32_t hud_known, 
     say(marks_out, marks != 0, marks > 0, renderer.marks_note().c_str());
     const std::uint32_t objects = sh.presenter.objects_state;
     say(objects_out, own && source.has_viewmodel && objects != kObjectsOff && objects != kObjectsMask, objects == kObjectsOn, objects_text(objects));
-    // (the view not turned because nothing turns, or nobody plays, is no lack)
-    const LONG r = LONG(source_update.reason);
-    const bool turned = view_mode(source_update.active);
-    say(view_out, source_update.requested == kCameraPredict && r != kFeedNoPresenter && r != kFeedMenu && r != kFeedNothing && r != kViewStationary && r != kViewInvalid, turned, feed_reason_text(r));
+    const Dropout::State view = view_dropout(source_update);
+    say(view_out, view != Dropout::kNotAsked, view == Dropout::kThere, feed_reason_text(source_update.reason));
 }
 
 void LoopState::write_output_csv(const Settings& settings, bool same_picture, bool warped, const Prediction& applied,

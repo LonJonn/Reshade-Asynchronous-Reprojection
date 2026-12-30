@@ -1,10 +1,10 @@
 # The tests, laid out as src is. pipeline/: both sides together. support/: what they share. harness/: programs run by hand or by
 # tools/testing, no CTest.
 
-# fw_program(<target> <file> [SOURCES <in src>...] [LIBS ...] [RESHADE] [STATIC_CRT] [PRESENTER] [SHADERS] [WMAIN])
+# fw_program(<target> <file> [SOURCES <in src>...] [LIBS ...] [DEPENDS <targets built first>...] [RESHADE] [STATIC_CRT] [PRESENTER] [SHADERS] [WMAIN])
 #   RESHADE: the add-on's third-party headers. PRESENTER: with the presenter's core. SHADERS: its built-in shaders too.
 function(fw_program target file)
-  cmake_parse_arguments(T "RESHADE;STATIC_CRT;PRESENTER;SHADERS;WMAIN" "" "SOURCES;LIBS" ${ARGN})
+  cmake_parse_arguments(T "RESHADE;STATIC_CRT;PRESENTER;SHADERS;WMAIN" "" "SOURCES;LIBS;DEPENDS" ${ARGN})
   list(TRANSFORM T_SOURCES PREPEND "${PROJECT_SOURCE_DIR}/src/")
   add_executable(${target} ${file} ${T_SOURCES})
   target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -24,6 +24,9 @@ function(fw_program target file)
     target_sources(${target} PRIVATE "${CMAKE_BINARY_DIR}/shaders.rc")
     set_source_files_properties("${CMAKE_BINARY_DIR}/shaders.rc" PROPERTIES OBJECT_DEPENDS "${CMAKE_BINARY_DIR}/shaders.pack")
     add_dependencies(${target} shader_pack)
+  endif()
+  if(T_DEPENDS)
+    add_dependencies(${target} ${T_DEPENDS})
   endif()
   if(T_WMAIN)
     set_target_properties(${target} PROPERTIES LINK_FLAGS "/ENTRY:wmainCRTStartup")
@@ -135,22 +138,26 @@ fw_test(foreground_mouse foreground_mouse_tests pipeline/foreground_mouse_tests.
 # (end to end on the real GPU: the producer on one device, the presenter's renderer and Latewarp on another)
 fw_test(pipeline pipeline_tests pipeline/pipeline_tests.cpp SOURCES ${producer} LIBS user32 dxgi RESHADE PRESENTER SHADERS BESIDE_PRESENTER TIMEOUT 60)
 
-# --- programs, no CTest ---
+# One parallel MSBuild invocation for the deterministic checks. mouse_lead still runs its hooks under CTest.
+add_custom_target(check_binaries DEPENDS dropout_tests mouse_arbiter_tests play_judge_tests present_lead_tests
+                  hud_learn_tests latewarp_state_tests mouse_lead_tests)
+
+# --- programs, no CTest: left out of the default build (--target <name>), but for the test game ---
 # (E050: pipelines compiled while extra devices come and go - see the file)
 fw_program(device_churn_harness harness/device_churn_harness.cpp LIBS d3d12 dxgi d3dcompiler)
 # (E050: the game's end under a real ReShade and the add-on - see the file)
-add_library(exit_harness_sl SHARED harness/exit_harness_sl.cpp)
+add_library(exit_harness_sl SHARED EXCLUDE_FROM_ALL harness/exit_harness_sl.cpp)
 target_link_libraries(exit_harness_sl PRIVATE fw_options)
 set_target_properties(exit_harness_sl PROPERTIES OUTPUT_NAME sl.interposer RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/exit_harness")
-fw_program(exit_harness harness/exit_harness.cpp LIBS d3d12 dxgi user32)
+fw_program(exit_harness harness/exit_harness.cpp LIBS d3d12 dxgi user32 DEPENDS exit_harness_sl)
 set_target_properties(exit_harness PROPERTIES OUTPUT_NAME Stalker2-Win64-Shipping RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/exit_harness")
-# (E084: a made-up game for the whole of it, run by tools/testing/test_game.py: it needs a display)
-fw_program(test_game harness/test_game.cpp SOURCES addon/support/inline_hook.cpp LIBS d3d11 d3d12 dxgi d3dcompiler user32 winmm RESHADE)
+# (E084: a made-up game for the whole of it, run by tools/testing/test_game.py: it needs a display, and exit_harness_sl's DLL beside it)
+fw_program(test_game harness/test_game.cpp SOURCES addon/support/inline_hook.cpp LIBS d3d11 d3d12 dxgi d3dcompiler user32 winmm DEPENDS exit_harness_sl RESHADE)
 set_target_properties(test_game PROPERTIES OUTPUT_NAME LARRTestGame RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test_game")
 # (E049: captured game frames through mask, renderer and Latewarp, turned to any camera - tools/testing/warp_bench.py. It needs 310.7,
 # captures and the GPU to itself)
 fw_program(warp_bench harness/warp_bench.cpp SOURCES addon/viewmodel/viewmodel_cover12.cpp ${first_person} ${producer}
            LIBS user32 dxgi d3dcompiler RESHADE PRESENTER SHADERS WMAIN)
-# Arbitrary projection and history, no presenter or game (E134). Build this probe explicitly.
+# Arbitrary projection and history, no presenter or game (E134).
 fw_program(latewarp_probe harness/latewarp_probe.cpp PRESENTER)
-set_target_properties(latewarp_probe PROPERTIES EXCLUDE_FROM_ALL TRUE)
+set_target_properties(device_churn_harness exit_harness warp_bench latewarp_probe PROPERTIES EXCLUDE_FROM_ALL TRUE)

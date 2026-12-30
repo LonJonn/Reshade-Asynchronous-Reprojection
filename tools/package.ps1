@@ -10,8 +10,16 @@ if (-not $version) { throw "Version not found in CMakeLists.txt" }
 $env:FW_RELEASE = "1"  # (the panel says the version alone: cmake\build_id.cmake)
 try { cmake --build (Join-Path $root "build") --config Release } finally { $env:FW_RELEASE = $null }
 if ($LASTEXITCODE) { throw "Build failed" }
-ctest --test-dir (Join-Path $root "build") -C Release --output-on-failure
+$report = Join-Path $root "build/release-tests.xml"
+ctest --test-dir (Join-Path $root "build") -C Release --output-on-failure --no-tests=error -j 8 --output-junit $report
 if ($LASTEXITCODE) { throw "Tests failed" }
+[xml]$results = Get-Content -LiteralPath $report -Raw
+foreach ($test in $results.testsuite.testcase) {
+    if ($null -ne $test.skipped -or $test.status -in @('notrun','disabled') -or
+        $test.'system-out' -match 'SKIP: no NVIDIA|nothing warped here|SKIP input checks') {
+        throw "Required test coverage missing in $($test.name)"
+    }
+}
 
 $build = Join-Path $root "build\Release"
 $name = "LARR-$version"

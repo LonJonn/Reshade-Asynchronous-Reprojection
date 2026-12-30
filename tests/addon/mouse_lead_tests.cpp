@@ -3,6 +3,7 @@
 // is what it was, byte for byte. The rules on made-up mice, then the real hooks in this process: Windows' part of each kind of read is played by
 // functions of the test's own, put under the hooks as another tool's would be. No input is sent to Windows, no pointer moved.
 //
+// --rules-only: without the real hooks - made-up time only, the same on every PC.
 // --replay <mouse.bin> <reads.bin> <out.csv> <horizon ms> <auto mode> [seed]: recorded reports (qpc, dx, dy: 3 int64 each) and reads (qpc, radians per count
 // x 1e12 yaw and pitch, button: 4 int64 each) through the same code, a read a line.
 #define DIRECTINPUT_VERSION 0x0800
@@ -17,6 +18,7 @@
 #include "shared/foreground_mouse.hpp"
 #include "presenter/input/mouse_lead.hpp"
 #include "presenter/input/lead_strength.hpp"
+#include "presenter/camera/camera_update.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -239,6 +241,62 @@ void images() {
         EXPECT(right >= images * 98 / 100, "times off by up to %.0f ms: %d of %d images told right", jitter_ms, right, images);
         std::printf("images' reads, times off by up to %.0f ms: %d of %d right, the worst %d counts off\n", jitter_ms, right, images, worst);
     }
+}
+
+// ---- a fixed run of mouse reports, from the game's reads to the aim the presenter goes by ----
+// A turn, faster, slower, back the other way and a stop; one image the presenter never took, and a cut. The drawn camera runs ahead of the hand;
+// what was lent taken out of it again, the aim is the hand's at every image.
+void images_to_aim() {
+    struct Part { int ms; long x, y; };  // (a report a ms)
+    constexpr Part kHand[] = {{128, 3, -1}, {96, 5, -2}, {64, 2, 0}, {128, -3, 1}, {128, 0, 0}};
+    constexpr int kEvery = 16, kMissed = 9, kCut = 20;  // ms a frame; frames
+    const fw::Vec3 up{0, 0, 1};
+    const fw::CameraBasis start{{}, {0, 1, 0}, {0, 0, 1}, {1, 0, 0}};
+    World w;
+    const double per[2] = {w.c->per_count[0], w.c->per_count[1]};
+    fw::LentImages reads;
+    fw::RenderHistory history;
+    fw::CameraBasis drawn_before = start;
+    fw::CameraUpdate before{};
+    std::uint64_t shown = 0;
+    int ms = 0, frame = 0, turned_ahead = 0, handed_over = 0;
+    double scene = 0;  // (rad: a cut looks another way)
+    for (const Part& part : kHand) for (int i = 0; i < part.ms; ++i) {
+        w.now += World::kFreq / 1000;
+        if (part.x || part.y) w.move(part.x, part.y);
+        if (++ms % kEvery) continue;
+        ++frame;
+        w.read();
+        const bool cut = frame == kCut;
+        if (cut) scene = 1;
+        if (frame == kMissed) continue;
+        const auto camera = [&](const long counts[2]) { return fw::apply_rotation(start, up, scene + double(counts[0]) * per[0], double(counts[1]) * per[1], start.pos); };
+        const fw::CameraBasis hand = camera(w.hand), drawn = camera(w.given);
+        const bool follows = shown && !cut;
+        const double turned[2] = {follows ? fw::yaw_between(drawn_before.fwd, drawn.fwd, up) : 0, follows ? fw::elevation(drawn.fwd, up) - fw::elevation(drawn_before.fwd, up) : 0};
+        // (stamped 1 ms after the read)
+        const auto found = reads.find(*w.c, w.now + World::kFreq / 1000, World::kFreq, turned, per, follows);
+        EXPECT(found.any && found.lent[0] == w.books.lent(0) && found.lent[1] == w.books.lent(1), "image %d: %ld, %ld told, %ld, %ld lent", frame, found.lent[0], found.lent[1], w.books.lent(0), w.books.lent(1));
+        fw::CameraUpdate u{};
+        u.requested = fw::kCameraPredict; u.reason = fw::kViewStationary;
+        const bool lent = found.lent[0] || found.lent[1];
+        if (lent) { u = fw::turned_by_mouse(u, drawn, up, double(found.lent[0]) * per[0], double(found.lent[1]) * per[1]); ++turned_ahead; }
+        const fw::CameraBasis aim = fw::aim_basis(drawn, u, up);
+        EXPECT(std::fabs(fw::yaw_between(hand.fwd, aim.fwd, up)) < 1e-5 && std::fabs(fw::elevation(aim.fwd, up) - fw::elevation(hand.fwd, up)) < 1e-5,
+               "image %d: the aim is %.6f, %.6f rad off the hand", frame, fw::yaw_between(hand.fwd, aim.fwd, up), fw::elevation(aim.fwd, up) - fw::elevation(hand.fwd, up));
+        // from the image before to this one: the turn as drawn, both as lent; none over a cut or an image not taken
+        const bool lent_before = fw::view_mode(before.active), next = shown && frame == int(shown) + 1 && !cut;
+        history.advance(drawn_before, before, shown, u, std::uint64_t(frame), cut);
+        double back[2];
+        history.delta(drawn, up, back);
+        EXPECT(history.consecutive == next && history.corrected == (lent || lent_before), "image %d: follows %d, corrected %d", frame, int(history.consecutive), int(history.corrected));
+        EXPECT(std::fabs(back[0] + (next ? turned[0] : 0)) < 1e-9 && std::fabs(back[1] + (next ? turned[1] : 0)) < 1e-9, "image %d: back by %.6f, %.6f, turned %.6f, %.6f", frame, back[0], back[1], turned[0], turned[1]);
+        handed_over += lent != lent_before;
+        drawn_before = drawn; before = u; shown = std::uint64_t(frame);
+    }
+    EXPECT(turned_ahead >= 10 && handed_over >= 2 && !fw::view_mode(before.active), "%d images turned ahead, %d changes between lent and not", turned_ahead, handed_over);
+    EXPECT(w.books.settled() && w.given[0] == w.hand[0] && w.given[1] == w.hand[1], "at the end %ld, %ld lent", w.books.lent(0), w.books.lent(1));
+    std::printf("a fixed run: %d images, %d turned ahead, the aim the hand's at each\n", frame - 1, turned_ahead);
 }
 
 // ---- the real hooks ----
@@ -652,7 +710,9 @@ int main(int argc, char** argv) {
     balance();
     modules();
     images();
-    hooks();
+    images_to_aim();
+    if (argc > 1 && !std::strcmp(argv[1], "--rules-only")) std::printf("rules only: the real hooks were not tested\n");
+    else hooks();
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures ? 1 : 0;
 }

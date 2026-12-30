@@ -19,6 +19,23 @@ inline CameraBasis game_basis(const CameraBasis& observed, const CameraUpdate& u
     return {observed.pos, axis(u.game.right), axis(u.game.up), axis(u.game.fwd)};
 }
 
+// E140: an image drawn with its view turned from the aim by yaw and pitch (radians), which the game was lent at its mouse read.
+inline CameraUpdate turned_by_mouse(CameraUpdate u, const CameraBasis& drawn, Vec3 up, double yaw, double pitch) {
+    const auto axes = [](const CameraBasis& b) {
+        ViewAxes a;
+        const Vec3* const from[3] = {&b.right, &b.up, &b.fwd};
+        float* const to[3] = {a.right, a.up, a.fwd};
+        for (int i = 0; i < 3; ++i) { to[i][0] = float(from[i]->x); to[i][1] = float(from[i]->y); to[i][2] = float(from[i]->z); }
+        return a;
+    };
+    u.render = axes(drawn);
+    u.game = axes(apply_rotation(drawn, up, -yaw, -pitch, drawn.pos));
+    u.active = kCameraMouse;
+    u.reason = kFeedOn;
+    u.applied[0] = float(yaw); u.applied[1] = float(pitch);
+    return u;
+}
+
 // The image's camera is not the one the model goes by: turned ahead, or its pitch a view behind the aim's (CameraUpdate::pending_pitch).
 inline bool apart(const CameraUpdate& u) { return view_mode(u.active) || u.pending_pitch != 0; }
 // The camera the model goes by: the game's own, with the pitch its aim had at the read the image is timed by.

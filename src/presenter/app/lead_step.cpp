@@ -80,21 +80,10 @@ CameraUpdate LoopState::lent_image(CameraUpdate u, const SlotMeta& m, const Came
         return u;
     }
     lead_idle = 0;
-    const auto axes = [](const CameraBasis& b) {
-        ViewAxes a;
-        const Vec3* const from[3] = {&b.right, &b.up, &b.fwd};
-        float* const to[3] = {a.right, a.up, a.fwd};
-        for (int i = 0; i < 3; ++i) { to[i][0] = float(from[i]->x); to[i][1] = float(from[i]->y); to[i][2] = float(from[i]->z); }
-        return a;
-    };
-    u.render = axes(basis);
-    u.game = axes(apply_rotation(basis, up, -yaw, -pitch, basis.pos));
-    u.active = kCameraMouse;
-    u.reason = kFeedOn;
+    u = turned_by_mouse(u, basis, up, yaw, pitch);
     u.read_qpc = f.read;
     u.unread[0] = u.unread[1] = 0;
     u.forecast[0] = float(f.lent[0]); u.forecast[1] = float(f.lent[1]);
-    u.applied[0] = float(yaw); u.applied[1] = float(pitch);
     return u;
 }
 

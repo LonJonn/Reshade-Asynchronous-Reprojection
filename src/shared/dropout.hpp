@@ -5,6 +5,7 @@
 //
 // One Dropout per part, stepped once a game frame. A lack shorter than kSaid is not worth a line. A part that has not worked yet is given
 // kStart of play first: it is being proven. Out of play, or with nothing to ask of it (no weapon out), it is not a lack.
+#include "shared/protocol.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <string>
@@ -51,5 +52,15 @@ private:
     double last_ = 0, missing_ = -1, unproven_ = 0;
     bool said_ = false, worked_ = false;
 };
+
+// The view turned ahead, of one frame in play: there however it was turned (the adapter's or the mouse lead, E140). Not turned because nothing
+// turns, or nobody plays, is no lack.
+inline Dropout::State view_dropout(const CameraUpdate& u) {
+    if (u.requested != kCameraPredict) return Dropout::kNotAsked;
+    switch (u.reason) {
+        case kFeedNoPresenter: case kFeedMenu: case kFeedNothing: case kViewStationary: case kViewInvalid: return Dropout::kNotAsked;
+        default: return view_mode(u.active) ? Dropout::kThere : Dropout::kMissing;
+    }
+}
 
 }  // namespace fw
