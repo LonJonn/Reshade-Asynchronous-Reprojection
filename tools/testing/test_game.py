@@ -321,7 +321,7 @@ def judge(folder, case, seconds, res):
         k = min(max((q - a["qpc"]) / max(1, b["qpc"] - a["qpc"]), 0), 1)
         return a["yaw"] + (b["yaw"] - a["yaw"]) * k, a["pitch"] + (b["pitch"] - a["pitch"]) * k
     def error(points, lag):
-        return [math.degrees(math.hypot(y - s[0], p - s[1])) for q, y, p in points for s in [at(q - lag * freq / 1000)]]
+        return [math.degrees(math.hypot(math.remainder(y - s[0], 2 * math.pi), p - s[1])) for q, y, p in points for s in [at(q - lag * freq / 1000)]]
     def fit(points):  # (each stretch by itself: a change of size or device changes the game's own delay)
         starts = [0] + [i for i in range(1, len(points)) if points[i][0] - points[i - 1][0] > freq] + [len(points)]
         lags, e = [], []

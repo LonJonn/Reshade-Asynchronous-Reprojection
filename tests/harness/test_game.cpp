@@ -264,7 +264,7 @@ void script(double t, double& yaw, double& pitch) {
     t = t < 2 ? 0 : t - 2;
     const double whole = std::floor(t / 8), part = t - whole * 8, u = whole * 7 + (part < 7 ? part : 7);
     yaw = (60 * std::sin(2 * kPi * 0.13 * u) + 12 * std::sin(2 * kPi * 0.71 * u)) * kPi / 180;
-    pitch = 10 * std::sin(2 * kPi * 0.29 * u) * kPi / 180;
+    pitch = (g_zoom == 1 ? 10 : 2) * std::sin(2 * kPi * 0.29 * u) * kPi / 180;  // (zoom=: what is not turned back in the zoom stays, and adds up)
 }
 
 // How far the view is zoomed at a moment: 0 not, 1 all the way
