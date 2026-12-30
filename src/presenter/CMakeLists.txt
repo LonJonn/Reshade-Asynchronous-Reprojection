@@ -4,6 +4,8 @@ target_link_libraries(fw_presenter_core PUBLIC fw_options d3d12 dxgi dcomp d3dco
                       "${FW_NGX_LIB}" advapi32 bcrypt version shlwapi shell32 ole32)
 target_include_directories(fw_presenter_core SYSTEM PUBLIC "${FW_NGX_INCLUDE}")
 target_include_directories(fw_presenter_core SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/reshade/include)  # (output_effects.cpp: ReShade loaded as a library)
+target_precompile_headers(fw_presenter_core PRIVATE <windows.h> <d3d12.h> <dxgi1_6.h> <wrl/client.h>
+                          <algorithm> <atomic> <cmath> <cstdint> <cstdio> <cstring> <memory> <string> <vector>)
 set_target_properties(fw_presenter_core PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
 
 # The presenter's shaders compiled at build time and built into it (FW_SHADERS - see Renderer::bake_shaders): a game's

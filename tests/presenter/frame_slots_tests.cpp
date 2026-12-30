@@ -1,4 +1,5 @@
-// Which frame is taken in next (presenter/app/frame_slots.hpp): after a pause, and when the game's frame numbers start over.
+// Which frame is taken in next (presenter/app/frame_slots.hpp): from the start, after a pause, when the game's frame numbers start over and
+// when its device is made anew.
 #include "presenter/app/frame_slots.hpp"
 #include <cstdio>
 #include <memory>
@@ -117,9 +118,42 @@ void test_new_count_in_a_pause() {
     g.publish(0, 1, 2050);
     EXPECT(g.newest() == 0 && g.frame == 0, "followed after the pause");
 }
+
+void test_presenter_starts_in_mid_game() {
+    auto storage = std::make_unique<Game>();
+    Game& g = *storage;
+    EXPECT(g.newest() == -1, "no frame yet");
+    // (the game has been running for long: every slot full, the last copy still on the GPU)
+    g.publish(2, 70001, 900000); g.publish(3, 70002, 900010); g.publish(0, 70003, 900020); g.publish(1, 70004, 900030, 0, false);
+    EXPECT(g.newest() == 0 && g.frame == 0, "the newest whose copies are complete");
+    g.take(0);
+    EXPECT(g.newest() == -1 && g.frame == 70003, "never back to the ones before it");
+    g.done = g.fence;
+    EXPECT(g.newest() == 1, "then the next");
+}
+
+// (Producer::attach on another device: slots free, a new fence that counts from 1. LoopState then starts from frame 0, with no pause kept)
+void test_device_made_anew() {
+    auto storage = std::make_unique<Game>();
+    Game& g = *storage;
+    for (int i = 0; i < kSlots; ++i) g.publish(i, 8000 + i, 5000 + i * 10, 0, false);
+    g.pause(8003, 5040);
+    EXPECT(g.paused_through == 4 && g.newest() == -1, "the old device's copies never finished");
+    for (auto& m : g.slots) { m.state = kFree; m.frame_id = 0; }
+    g.fence = g.done = 0;
+    g.frame = g.paused_through = 0;  // (came stays: a time, not a count)
+    EXPECT(g.newest() == -1, "nothing of the old device's");
+    g.publish(0, 1, 6000);
+    EXPECT(g.newest() == 0, "the first frame of the new device, whatever its number and its fence");
+    g.take(0);
+    g.publish(1, 2, 6010);
+    EXPECT(g.newest() == 1 && g.frame == 1, "and on");
+}
 }  // namespace
 
 int main() {
+    test_presenter_starts_in_mid_game();
+    test_device_made_anew();
     test_play();
     test_pause();
     test_pause_ends_before_the_copies();

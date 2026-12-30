@@ -1,5 +1,5 @@
 #pragma once
-// No-op reshade::api::device stub shared by add-on unit tests that only override a few methods.
+// No-op reshade::api::device and command_list stubs shared by add-on unit tests that only override a few methods.
 #include <reshade.hpp>
 
 namespace fw_test {
@@ -50,6 +50,58 @@ struct FakeReShadeDevice : reshade::api::device {
     uint64_t get_resource_view_gpu_address(reshade::api::resource_view) const override { return 0; }
     void get_acceleration_structure_size(reshade::api::acceleration_structure_type, reshade::api::acceleration_structure_build_flags, uint32_t, const reshade::api::acceleration_structure_build_input*, uint64_t*, uint64_t*, uint64_t*) const override {}
     bool get_pipeline_shader_group_handles(reshade::api::pipeline, uint32_t, uint32_t, void*) override { return false; }
+};
+
+// A no-op command list: whose device it is and what it is called, nothing recorded.
+struct FakeCommandList final : reshade::api::command_list {
+    reshade::api::device* dev = nullptr;
+    uint64_t native = 0;
+    uint64_t get_native() const override { return native; }
+    void get_private_data(const uint8_t[16], uint64_t* data) const override { if (data) *data = 0; }
+    void set_private_data(const uint8_t[16], const uint64_t) override {}
+    reshade::api::device* get_device() override { return dev; }
+    void barrier(uint32_t, const reshade::api::resource*, const reshade::api::resource_usage*, const reshade::api::resource_usage*) override {}
+    void begin_render_pass2(uint32_t, const reshade::api::render_pass_render_target_desc*, const reshade::api::render_pass_depth_stencil_desc*, reshade::api::render_pass_flags) override {}
+    void end_render_pass() override {}
+    void bind_render_targets_and_depth_stencil(uint32_t, const reshade::api::resource_view*, reshade::api::resource_view) override {}
+    void bind_pipeline(reshade::api::pipeline_stage, reshade::api::pipeline) override {}
+    void bind_pipeline_states(uint32_t, const reshade::api::dynamic_state*, const uint32_t*) override {}
+    void bind_viewports(uint32_t, uint32_t, const reshade::api::viewport*) override {}
+    void bind_scissor_rects(uint32_t, uint32_t, const reshade::api::rect*) override {}
+    void push_constants(reshade::api::shader_stage, reshade::api::pipeline_layout, uint32_t, uint32_t, uint32_t, const void*) override {}
+    void push_descriptors(reshade::api::shader_stage, reshade::api::pipeline_layout, uint32_t, const reshade::api::descriptor_table_update&) override {}
+    void bind_descriptor_tables2(reshade::api::shader_stage, reshade::api::pipeline_layout, uint32_t, uint32_t, const reshade::api::descriptor_table*, uint32_t, const uint32_t*) override {}
+    void bind_index_buffer(reshade::api::resource, uint64_t, uint32_t) override {}
+    void bind_vertex_buffers(uint32_t, uint32_t, const reshade::api::resource*, const uint64_t*, const uint32_t*) override {}
+    void bind_stream_output_buffers(uint32_t, uint32_t, const reshade::api::resource*, const uint64_t*, const uint64_t*, const reshade::api::resource*, const uint64_t*) override {}
+    void draw(uint32_t, uint32_t, uint32_t, uint32_t) override {}
+    void draw_indexed(uint32_t, uint32_t, uint32_t, int32_t, uint32_t) override {}
+    void dispatch(uint32_t, uint32_t, uint32_t) override {}
+    void draw_or_dispatch_indirect(reshade::api::indirect_command, reshade::api::resource, uint64_t, uint32_t, uint32_t) override {}
+    void copy_resource(reshade::api::resource, reshade::api::resource) override {}
+    void copy_buffer_region(reshade::api::resource, uint64_t, reshade::api::resource, uint64_t, uint64_t) override {}
+    void copy_buffer_to_texture(reshade::api::resource, uint64_t, uint32_t, uint32_t, reshade::api::resource, uint32_t, const reshade::api::subresource_box*) override {}
+    void copy_texture_region(reshade::api::resource, uint32_t, const reshade::api::subresource_box*, reshade::api::resource, uint32_t, const reshade::api::subresource_box*, reshade::api::filter_mode) override {}
+    void copy_texture_to_buffer(reshade::api::resource, uint32_t, const reshade::api::subresource_box*, reshade::api::resource, uint64_t, uint32_t, uint32_t) override {}
+    void resolve_texture_region(reshade::api::resource, uint32_t, const reshade::api::subresource_box*, reshade::api::resource, uint32_t, uint32_t, uint32_t, uint32_t, reshade::api::format) override {}
+    void clear_depth_stencil_view(reshade::api::resource_view, const float*, const uint8_t*, uint32_t, const reshade::api::rect*) override {}
+    void clear_render_target_view(reshade::api::resource_view, const float[4], uint32_t, const reshade::api::rect*) override {}
+    void clear_unordered_access_view_uint(reshade::api::resource_view, const uint32_t[4], uint32_t, const reshade::api::rect*) override {}
+    void clear_unordered_access_view_float(reshade::api::resource_view, const float[4], uint32_t, const reshade::api::rect*) override {}
+    void generate_mipmaps(reshade::api::resource_view) override {}
+    void begin_query(reshade::api::query_heap, reshade::api::query_type, uint32_t) override {}
+    void end_query(reshade::api::query_heap, reshade::api::query_type, uint32_t) override {}
+    void copy_query_heap_results(reshade::api::query_heap, reshade::api::query_type, uint32_t, uint32_t, reshade::api::resource, uint64_t, uint32_t) override {}
+    void begin_debug_event(const char*, const float[4]) override {}
+    void end_debug_event() override {}
+    void insert_debug_marker(const char*, const float[4]) override {}
+    void dispatch_mesh(uint32_t, uint32_t, uint32_t) override {}
+    void dispatch_rays(reshade::api::resource, uint64_t, uint64_t, reshade::api::resource, uint64_t, uint64_t, uint64_t, reshade::api::resource, uint64_t, uint64_t, uint64_t, reshade::api::resource, uint64_t, uint64_t, uint64_t, uint32_t, uint32_t, uint32_t) override {}
+    void copy_acceleration_structure(reshade::api::resource_view, reshade::api::resource_view, reshade::api::acceleration_structure_copy_mode) override {}
+    void build_acceleration_structure(reshade::api::acceleration_structure_type, reshade::api::acceleration_structure_build_flags, uint32_t, const reshade::api::acceleration_structure_build_input*, reshade::api::resource, uint64_t, reshade::api::resource_view, reshade::api::resource_view, reshade::api::acceleration_structure_build_mode) override {}
+    void query_acceleration_structures(uint32_t, const reshade::api::resource_view*, reshade::api::query_heap, reshade::api::query_type, uint32_t) override {}
+    void update_buffer_region(const void*, reshade::api::resource, uint64_t, uint64_t) override {}
+    void update_texture_region(const reshade::api::subresource_data&, reshade::api::resource, uint32_t, const reshade::api::subresource_box*) override {}
 };
 
 }  // namespace fw_test

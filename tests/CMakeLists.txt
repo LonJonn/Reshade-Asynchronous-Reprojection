@@ -69,6 +69,8 @@ fw_test(game_cost game_cost_tests addon/game_cost_tests.cpp SOURCES ${cost})
 # (E029: the add-on's own camera_search.cpp, compiled whole and driven through its callbacks on a fake Direct3D 11 device)
 fw_test(camera_search_d3d11 camera_search_d3d11_tests addon/camera_search_d3d11_tests.cpp SOURCES ${cost} addon/support/inline_hook.cpp LIBS d3d12 RESHADE STATIC_CRT)
 target_compile_definitions(camera_search_d3d11_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+# (HUD learning's add-on side: alternating shaders, loading screens, resize and device churn on a fake ReShade device)
+fw_test(hud_points hud_points_tests addon/hud_points_tests.cpp SOURCES ${cost} RESHADE)
 fw_test(d3d11_transport d3d11_tests addon/d3d11_tests.cpp SOURCES addon/viewmodel/viewmodel_cover.cpp addon/diagnostics/constants_probe.cpp LIBS d3d11 d3dcompiler)
 # (E044: the first-person plane on Direct3D 12 - copied, measured, trusted and covered through the producer - and the probe's capture)
 fw_test(viewmodel_cover12 viewmodel_cover12_tests addon/viewmodel_cover12_tests.cpp
@@ -138,9 +140,10 @@ fw_test(foreground_mouse foreground_mouse_tests pipeline/foreground_mouse_tests.
 # (end to end on the real GPU: the producer on one device, the presenter's renderer and Latewarp on another)
 fw_test(pipeline pipeline_tests pipeline/pipeline_tests.cpp SOURCES ${producer} LIBS user32 dxgi RESHADE PRESENTER SHADERS BESIDE_PRESENTER TIMEOUT 60)
 
-# One parallel MSBuild invocation for the deterministic checks. mouse_lead still runs its hooks under CTest.
+# One parallel MSBuild invocation for the deterministic checks. Tests with --rules-only run their CPU rules under check and full suite under CTest.
 add_custom_target(check_binaries DEPENDS dropout_tests mouse_arbiter_tests play_judge_tests present_lead_tests
-                  hud_learn_tests latewarp_state_tests mouse_lead_tests)
+                  hud_learn_tests hud_points_tests frame_slots_tests latewarp_state_tests
+                  mouse_lead_tests pose_tests near_layer_tests fill_behind_tests black_bars_tests overscan_tests)
 
 # --- programs, no CTest: left out of the default build (--target <name>), but for the test game ---
 # (E050: pipelines compiled while extra devices come and go - see the file)

@@ -532,6 +532,13 @@ void dump(Test& t, const char* file, int part) {
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+#if OVERSCAN
+    if (argc == 2 && !std::strcmp(argv[1], "--rules-only")) {  // (no GPU)
+        rule();
+        std::printf("rules only: nothing was drawn\n%s\n", g_failures ? "FAILED" : "all passed");
+        return g_failures ? 1 : 0;
+    }
+#endif
     wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH);
     std::filesystem::path dir = std::filesystem::path(exe).parent_path(), logs = dir / L"logs", pictures;
     const char* dump_to = nullptr; bool only_cost = false; int part = -1;

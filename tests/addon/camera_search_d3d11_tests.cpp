@@ -47,59 +47,8 @@ struct FakeDevice final : fw_test::FakeReShadeDevice {
     }
 };
 
-// The immediate context: only its device is asked for.
-struct FakeContext final : command_list {
-    device* dev = nullptr;
-    uint64_t get_native() const override { return 0; }
-    void get_private_data(const uint8_t[16], uint64_t* data) const override { if (data) *data = 0; }
-    void set_private_data(const uint8_t[16], const uint64_t) override {}
-    device* get_device() override { return dev; }
-    void barrier(uint32_t, const resource*, const resource_usage*, const resource_usage*) override {}
-    void begin_render_pass2(uint32_t, const render_pass_render_target_desc*, const render_pass_depth_stencil_desc*, render_pass_flags) override {}
-    void end_render_pass() override {}
-    void bind_render_targets_and_depth_stencil(uint32_t, const resource_view*, resource_view) override {}
-    void bind_pipeline(pipeline_stage, pipeline) override {}
-    void bind_pipeline_states(uint32_t, const dynamic_state*, const uint32_t*) override {}
-    void bind_viewports(uint32_t, uint32_t, const viewport*) override {}
-    void bind_scissor_rects(uint32_t, uint32_t, const rect*) override {}
-    void push_constants(shader_stage, pipeline_layout, uint32_t, uint32_t, uint32_t, const void*) override {}
-    void push_descriptors(shader_stage, pipeline_layout, uint32_t, const descriptor_table_update&) override {}
-    void bind_descriptor_tables2(shader_stage, pipeline_layout, uint32_t, uint32_t, const descriptor_table*, uint32_t, const uint32_t*) override {}
-    void bind_index_buffer(resource, uint64_t, uint32_t) override {}
-    void bind_vertex_buffers(uint32_t, uint32_t, const resource*, const uint64_t*, const uint32_t*) override {}
-    void bind_stream_output_buffers(uint32_t, uint32_t, const resource*, const uint64_t*, const uint64_t*, const resource*, const uint64_t*) override {}
-    void draw(uint32_t, uint32_t, uint32_t, uint32_t) override {}
-    void draw_indexed(uint32_t, uint32_t, uint32_t, int32_t, uint32_t) override {}
-    void dispatch(uint32_t, uint32_t, uint32_t) override {}
-    void draw_or_dispatch_indirect(indirect_command, resource, uint64_t, uint32_t, uint32_t) override {}
-    void copy_resource(resource, resource) override {}
-    void copy_buffer_region(resource, uint64_t, resource, uint64_t, uint64_t) override {}
-    void copy_buffer_to_texture(resource, uint64_t, uint32_t, uint32_t, resource, uint32_t, const subresource_box*) override {}
-    void copy_texture_region(resource, uint32_t, const subresource_box*, resource, uint32_t, const subresource_box*, filter_mode) override {}
-    void copy_texture_to_buffer(resource, uint32_t, const subresource_box*, resource, uint64_t, uint32_t, uint32_t) override {}
-    void resolve_texture_region(resource, uint32_t, const subresource_box*, resource, uint32_t, uint32_t, uint32_t, uint32_t, format) override {}
-    void clear_depth_stencil_view(resource_view, const float*, const uint8_t*, uint32_t, const rect*) override {}
-    void clear_render_target_view(resource_view, const float[4], uint32_t, const rect*) override {}
-    void clear_unordered_access_view_uint(resource_view, const uint32_t[4], uint32_t, const rect*) override {}
-    void clear_unordered_access_view_float(resource_view, const float[4], uint32_t, const rect*) override {}
-    void generate_mipmaps(resource_view) override {}
-    void begin_query(query_heap, query_type, uint32_t) override {}
-    void end_query(query_heap, query_type, uint32_t) override {}
-    void copy_query_heap_results(query_heap, query_type, uint32_t, uint32_t, resource, uint64_t, uint32_t) override {}
-    void begin_debug_event(const char*, const float[4]) override {}
-    void end_debug_event() override {}
-    void insert_debug_marker(const char*, const float[4]) override {}
-    void dispatch_mesh(uint32_t, uint32_t, uint32_t) override {}
-    void dispatch_rays(resource, uint64_t, uint64_t, resource, uint64_t, uint64_t, uint64_t, resource, uint64_t, uint64_t, uint64_t, resource, uint64_t, uint64_t, uint64_t, uint32_t, uint32_t, uint32_t) override {}
-    void copy_acceleration_structure(resource_view, resource_view, acceleration_structure_copy_mode) override {}
-    void build_acceleration_structure(acceleration_structure_type, acceleration_structure_build_flags, uint32_t, const acceleration_structure_build_input*, resource, uint64_t, resource_view, resource_view, acceleration_structure_build_mode) override {}
-    void query_acceleration_structures(uint32_t, const resource_view*, query_heap, query_type, uint32_t) override {}
-    void update_buffer_region(const void*, resource, uint64_t, uint64_t) override {}
-    void update_texture_region(const subresource_data&, resource, uint32_t, const subresource_box*) override {}
-};
-
 FakeDevice g_device;
-FakeContext g_context;
+fw_test::FakeCommandList g_context;  // (the immediate context: only its device is asked for)
 const pipeline_layout kLayout{0x5eed0001};
 
 resource_desc constant_buffer(std::uint64_t size) {

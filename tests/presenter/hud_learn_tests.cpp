@@ -110,6 +110,11 @@ void in_use_cases() {
         }
         check(r.fail() == 0 && r.unstable().empty(), "an inventory opened over the HUD again and again: the point kept");
     }
+    {   // the HUD drawn by other shaders every frame, six times as much of it on one as on the next: its usual tiles are always there
+        Rules r;
+        for (int i = 0; i < 3000; ++i) { auto f = frame(kHud, true, i % 2 ? 0.12 : 0.02, i % 2 ? 500 : 100, 0.97, 0.5); f.kept = 0.9; r.add(f); }
+        check(r.fail() == 0 && r.unstable().empty(), "a HUD whose shaders change every frame: the point kept");
+    }
     {   // a point that lands on another place by spells: its whole HUD, then part of the hotbar
         Rules r;
         for (int k = 0; k < 6; ++k) {
@@ -144,6 +149,16 @@ void pick_cases() {
         check(r.pick() == 0, "EDF6: the part scored first: not picked");
         for (int i = 0; i < 40; ++i) r.add(with_ref(frame(kHud, false, 0.13, 400, 0.99, 0.6), 300, 297, 120));
         check(r.pick() == kHud, "EDF6: ...the point holding the whole HUD picked once scored");
+    }
+    {   // Metro: two shaders by turns, each with half the HUD, and the place after the picture, with all of it whichever draws
+        constexpr std::uint32_t kPlace = 2;
+        Rules r;
+        for (int i = 0; i < 400; ++i) {
+            const bool odd = i % 2 != 0;
+            r.add(with_ref(frame(odd ? kPart : kOther, false, 0.05, 200, 0.98, 0.5), 300, odd ? 165 : 120, 5));
+            r.add(with_ref(frame(kPlace, false, odd ? 0.10 : 0.07, 400, 0.97, 0.5), 300, 285, 60));
+        }
+        check(r.pick() == kPlace, "shaders by turns: the place that holds the HUD on every frame, not a shader's half");
     }
     {   // the detection runs but has confirmed nothing yet: wait
         Rules r;

@@ -105,6 +105,29 @@ int main() {
         s.released();
         EXPECT(s.begin_try(0.1), "tried at once");
     }
+    {   // A window dragged to another size while it fails, a new size every 10 ms: one try at a time, each after its release, nothing unwarped
+        // shown meanwhile. Then the wait as before, and back with the first try that works.
+        LatewarpState s;
+        fail_out(s, 0);
+        double t = 0;
+        int tries = 0;
+        for (int i = 0; i < 200; ++i) {
+            t += 0.01;
+            s.retry_now(t);
+            EXPECT(!s.begin_try(t), "size %d: not before the release", i);
+            s.released();
+            if (!s.begin_try(t)) continue;
+            ++tries;
+            s.retry_now(t);
+            EXPECT(!s.begin_try(t) && !s.may_show(false), "size %d: tried once, the game's own picture meanwhile", i);
+            s.evaluated(false, "evaluate failed", t);
+            EXPECT(s.aside() && s.pending_release() == LatewarpState::kReleaseFeature, "size %d: aside again", i);
+        }
+        EXPECT(tries == 200, "each new size is tried (%d)", tries);
+        s.released();
+        EXPECT(!s.begin_try(t + 1), "the size stays: not tried all the time");
+        EXPECT(s.begin_try(t + 31) && !s.evaluated(true, "ok", t + 31).empty() && s.ready() && s.may_show(false), "then it works again");
+    }
     {   // The panel's message holds 255 bytes: what is shown must survive a long reason.
         LatewarpState s;
         s.unavailable(std::string(600, 'x'), false);
