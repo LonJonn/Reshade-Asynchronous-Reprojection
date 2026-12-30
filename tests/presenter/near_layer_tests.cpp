@@ -1,5 +1,6 @@
 // The hands and weapon by the layer of depth they fill (detect/near_layer.hpp): the rule on made-up bins, then the whole path through the
 // presenter's renderer, on the software adapter (--nvidia: on the card).
+//   --rules-only: the rule alone, no device at all.
 //   near_layer_tests <capture prefix>...   recorded captures (<prefix>_depth.f16 ...) in turn through the same path, what was learned kept from
 //   one to the next: how the mask of each one's last frame compares with the adapter's, where that was saved. "forget" between two starts over.
 #include "addon/transport/producer.hpp"
@@ -143,6 +144,31 @@ void rule() {
     NearLayer squeezed;
     for (int i = 0; i < NearLayer::kProve; ++i) squeezed.add(scene(1).put(2.4, 60, 50000, 1, 0).put(1.01, 1.05, 9000, 1, 1).v);
     EXPECT(squeezed.cut() > 1 / 1.5f && squeezed.cut() < 1 / 1.09f, "a squeezed depth range: %.3f", squeezed.cut());
+}
+
+// The hands lost to scenery that comes near, and taken up again: the scenery is never held with them, and nothing is forgotten for it.
+void scenery_comes_near() {
+    // (hands from 3.4 to 13 near planes away, a wall that fills the rest of the view)
+    const auto view = [](double wall, bool turning) { return Bins{}.put(3.4, 13, 9000, turning, 0.98).put(wall, wall * 1.3, 90000, turning, 0); };
+    const auto known = [&](NearLayer& l) { for (int i = 0; i < 2 * NearLayer::kProve; ++i) l.add(view(100, true).v); return l.proven(); };
+    for (const bool turning : {false, true}) {
+        NearLayer l;
+        EXPECT(known(l), "known in the open");
+        for (int visit = 0; visit < 20; ++visit) {
+            for (const double wall : {60.0, 40.0, 30.0, 20.0}) for (int i = 0; i < 20; ++i)
+                EXPECT(l.add(view(wall, turning).v) && l.cut() > 1 / wall && l.cut() < 1 / 13.0, "a wall at %.0f, turning %d: the hands alone (cut %.4f)", wall, turning, l.cut());
+            for (const double wall : {16.0, 14.0}) for (int i = 0; i < 40; ++i)
+                EXPECT(!l.add(view(wall, turning).v) && l.cut() == 0 && l.why() == NearLayer::kTouching, "a wall at %.0f, turning %d: no gap, nothing held (%u)", wall, turning, l.why());
+            EXPECT(l.proven(), "the hands are still known (visit %d)", visit);
+            if (turning) EXPECT(l.add(view(20, true).v), "a step back while turning: held with the first frame");
+            else EXPECT(l.add(view(20, false).v), "a step back at rest: held with the first frame");
+        }
+    }
+    // a cut to a loading screen (no picture), then another place: held at once, by a cut that fits the new scenery
+    NearLayer l;
+    EXPECT(known(l), "known before the cut");
+    for (int i = 0; i < 300; ++i) EXPECT(!l.add(Bins{}.v) && l.cut() == 0, "nothing on the screen: nothing held");
+    EXPECT(l.add(view(20, false).v) && l.cut() > 1 / 20.0, "after it: the hands at once, without the wall behind them");
 }
 
 // --- the whole path ---
@@ -372,10 +398,18 @@ int replay(int argc, char** argv, bool nvidia) {
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc == 2 && !std::strcmp(argv[1], "--rules-only")) {
+        rule();
+        scenery_comes_near();
+        std::printf("rules only: the path through the renderer was not tested\n");
+        if (!failures) std::printf("near_layer_tests: all passed\n");
+        return failures ? 1 : 0;
+    }
     bool nvidia = false, captures = false;
     for (int i = 1; i < argc; ++i) (std::strcmp(argv[i], "--nvidia") == 0 ? nvidia : captures) = true;
     if (captures) return replay(argc, argv, nvidia);
     rule();
+    scenery_comes_near();
     path(nvidia);
     if (!failures) std::printf("near_layer_tests: all passed\n");
     return failures ? 1 : 0;

@@ -51,5 +51,7 @@ target_compile_options(LARRAddon PRIVATE /Zi)
 target_link_options(LARRAddon PRIVATE /DEBUG /OPT:REF /OPT:ICF /PDBALTPATH:%_PDB%)  # (the file name alone in the add-on, not the path it was built in)
 # NGX headers only (no library); Khronos Vulkan headers for Vulkan games.
 target_include_directories(LARRAddon SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/reshade/include ${PROJECT_SOURCE_DIR}/third_party/imgui ${PROJECT_SOURCE_DIR}/third_party/vulkan/include "${FW_NGX_INCLUDE}")
+target_precompile_headers(LARRAddon PRIVATE <windows.h> <d3d11.h> <d3d12.h> <dxgi1_6.h> <wrl/client.h>
+                          <algorithm> <atomic> <cmath> <cstdint> <cstdio> <cstring> <memory> <mutex> <string> <unordered_map> <vector>)
 set_target_properties(LARRAddon PROPERTIES OUTPUT_NAME "LARR" PREFIX "" SUFFIX ".addon64"
                       MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

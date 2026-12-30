@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 using namespace fw;
 
@@ -1512,13 +1513,20 @@ static void told_by_the_engine() {
     EXPECT(!told(u, true).aim_qpc, "nonsense: not told");
 }
 
-int main() {
+// --rules-only: the learned mouse times and what is lent by them (a view that sways, menus, scopes), not the camera model.
+int main(int argc, char** argv) {
     engine_clock_rules();
     mouse_clock_learns();
     mouse_clock_keeps_the_rhythm();
     mouse_clock_at_the_mark();
     mouse_clock_lends();
     mouse_clock_stays_out();
+    if (argc == 2 && !std::strcmp(argv[1], "--rules-only")) {
+        std::printf("rules only: the camera model was not tested\n");
+        if (failures) { std::printf("%d failure(s)\n", failures); return 1; }
+        std::printf("pose tests passed\n");
+        return 0;
+    }
     times_moved_back();
     told_by_the_engine();
     glide_after_stop();

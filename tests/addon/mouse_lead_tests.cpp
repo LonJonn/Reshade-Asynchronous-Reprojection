@@ -299,6 +299,50 @@ void images_to_aim() {
     std::printf("a fixed run: %d images, %d turned ahead, the aim the hand's at each\n", frame - 1, turned_ahead);
 }
 
+// The same with a view that sways by itself, also while the hand rests (Anomaly, 30 December 2026: 2 degrees a second): the sway is never
+// taken for something lent, nothing stays lent at rest, and each turn after a rest is led again.
+void sway_to_aim() {
+    constexpr int kEvery = 16;  // ms a frame
+    constexpr long kOff = 3;    // counts: the sway is one a frame, so a read that took back one or two may be told as the one before it
+    const fw::Vec3 up{0, 0, 1};
+    const fw::CameraBasis start{{}, {0, 1, 0}, {0, 0, 1}, {1, 0, 0}};
+    World w;
+    const double per[2] = {w.c->per_count[0], w.c->per_count[1]};
+    fw::LentImages reads;
+    fw::CameraBasis before = start;
+    bool follows = false;
+    double sway = 0;
+    int ms = 0, images = 0;
+    for (int part = 0; part < 8; ++part) {
+        const bool turning = part % 2 == 0;
+        const double speed = part % 4 < 2 ? 0.035 : -0.035;  // (rad/s: with the turn after it, and against it)
+        int since = 0, led = 0;
+        for (int i = 0; i < (turning ? 320 : 1600); ++i) {
+            w.now += World::kFreq / 1000;
+            sway += speed * 0.001;
+            if (turning) w.move(3, part % 4 ? 1 : -1);
+            if (++ms % kEvery) continue;
+            ++images; ++since;
+            w.read();
+            const auto camera = [&](const long counts[2]) { return fw::apply_rotation(start, up, sway + double(counts[0]) * per[0], double(counts[1]) * per[1], start.pos); };
+            const fw::CameraBasis hand = camera(w.hand), drawn = camera(w.given);
+            const double turned[2] = {follows ? fw::yaw_between(before.fwd, drawn.fwd, up) : 0, follows ? fw::elevation(drawn.fwd, up) - fw::elevation(before.fwd, up) : 0};
+            const auto found = reads.find(*w.c, w.now + World::kFreq / 1000, World::kFreq, turned, per, follows);
+            EXPECT(found.any && std::labs(found.lent[0] - w.books.lent(0)) <= kOff && std::labs(found.lent[1] - w.books.lent(1)) <= kOff, "part %d, image %d: %ld, %ld told, %ld, %ld lent", part, since, found.lent[0], found.lent[1], w.books.lent(0), w.books.lent(1));
+            fw::CameraUpdate u{};
+            if (found.lent[0] || found.lent[1]) { u = fw::turned_by_mouse(u, drawn, up, double(found.lent[0]) * per[0], double(found.lent[1]) * per[1]); if (!led) led = since; }
+            const fw::CameraBasis aim = fw::aim_basis(drawn, u, up);
+            EXPECT(std::fabs(fw::yaw_between(hand.fwd, aim.fwd, up)) < kOff * std::fabs(per[0]) + 1e-5 && std::fabs(fw::elevation(aim.fwd, up) - fw::elevation(hand.fwd, up)) < kOff * std::fabs(per[1]) + 1e-5,
+                   "part %d, image %d: the aim is %.6f rad off the hand and the sway", part, since, fw::yaw_between(hand.fwd, aim.fwd, up));
+            if (!turning && since > 4) EXPECT(!found.lent[0] && !found.lent[1], "part %d, image %d of a rest: %ld, %ld told as lent", part, since, found.lent[0], found.lent[1]);
+            before = drawn; follows = true;
+        }
+        if (turning) EXPECT(led && led <= 8, "part %d: led from image %d of the turn (0: never)", part, led);
+        else EXPECT(w.books.settled() && w.given[0] == w.hand[0] && w.given[1] == w.hand[1], "part %d: at rest %ld, %ld lent", part, w.books.lent(0), w.books.lent(1));
+    }
+    std::printf("a view that sways: %d images, the aim the hand's and the sway's within %ld counts at each\n", images, kOff);
+}
+
 // ---- the real hooks ----
 struct Report { LONG x, y; USHORT buttons, flags; };
 std::vector<Report> g_told;                 // message by message: each report by its handle
@@ -711,6 +755,7 @@ int main(int argc, char** argv) {
     modules();
     images();
     images_to_aim();
+    sway_to_aim();
     if (argc > 1 && !std::strcmp(argv[1], "--rules-only")) std::printf("rules only: the real hooks were not tested\n");
     else hooks();
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);

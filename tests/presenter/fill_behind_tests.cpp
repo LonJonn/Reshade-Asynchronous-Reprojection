@@ -1,5 +1,6 @@
 // E049: FillBehind on the GPU - a camera turning over a made-up wall with "hands" in front. What went behind them must come back exactly
 // where the camera's motion puts it, what was never seen must stay masked, a cut must forget, the frame's own textures must not change.
+// --rules-only: when it is used at all, without the GPU.
 #include "support/gpu_test_helpers.hpp"
 #include "presenter/render/fill_behind.hpp"
 #include "shared/fill_rule.hpp"
@@ -206,6 +207,10 @@ void edge_test(Gpu& g, const fw::FillBehind::Compile& compile, const fw::FillBeh
 
 int main(int argc, char** argv) {
     rule();
+    if (argc == 2 && !std::strcmp(argv[1], "--rules-only")) {
+        std::printf("rules only: the fill itself was not tested\n%s\n", g_failed ? "FAILED" : "all passed");
+        return g_failed ? 1 : 0;
+    }
     Gpu g;
     fw::FillBehind fill;
     const auto compile = [](const char* entry, std::string& error) {
