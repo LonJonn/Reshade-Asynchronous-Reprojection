@@ -408,9 +408,10 @@ void LoopState::prepare_optional_pipelines() {
         if (ok) logf("optional pipelines prepared: %s (%.2f ms)", what, ms);
         else logf("optional pipelines prepare failed: %s - %s (%.2f ms)", what, (renderer.*note)().c_str(), ms);
     };
-    const bool outline = startup.viewmodel_mask != 0;  // (what two of them cannot do without)
+    // (what two of them cannot do without: an adapter's, or the hands' layer - which automatic takes once the game hands over its HUD, not known yet)
+    const bool outline = startup.viewmodel_mask != 0 || (startup.keep_attached && startup.hands_by_motion != kHandsByMotion);
     if (startup.carry_marks) prepare("marks on things in the world", &Renderer::prepare_marks, &Renderer::marks_note);
-    if (outline || startup.hands_by_motion != kHandsByMotion) prepare("scenery behind the weapon", &Renderer::prepare_filled, &Renderer::fill_note);
+    if (outline) prepare("scenery behind the weapon", &Renderer::prepare_filled, &Renderer::fill_note);
     if (startup.carry_objects && outline) prepare("people and vehicles moved between frames", &Renderer::prepare_objects, &Renderer::objects_note);
 }
 

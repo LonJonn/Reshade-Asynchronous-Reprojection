@@ -65,7 +65,10 @@ public:
             // (the hands stay, something behind them that is within the reach goes with the scenery: the reach is too long)
             if (!too_far) beyond_ = 0;
             else if (++beyond_ >= (recalled_ ? 1 : kDoubt)) { reach_ = reach; beyond_ = turns_ = 0; }
+            // (E147: what is in the hands reaches a little further than known, and this frame proves all of it: held now, learned as before)
+            grown_ = reach_ >= 0 && !recalled_ && reach > reach_ + 2 && reach <= reach_ + 2 + kGap && near_lo_ >= 0 && std::abs(first_.lo - near_lo_) <= 1 ? reach : -1;
             if (reach_ >= 0 && reach <= reach_ + 2) {
+                near_lo_ = first_.lo;
                 against_ = std::max(0, against_ - 1);
                 recalled_ = false;
                 if (turned && reach >= reach_ - 2) turns_ = std::min(turns_ + 1, kKeep);
@@ -76,15 +79,16 @@ public:
         } else if (against) {
             const bool sways = turned && turns_ >= kProve && as_proven();
             if (++doubts_ >= (recalled_ ? 1 : sways ? kSway : kDoubt)) { contradicted_ = true; turns_ = 0; }
-            proofs_ = 0; longest_ = -1;
+            proofs_ = 0; longest_ = grown_ = -1;
             // (one that runs on into the scenery is not held anyway, and says nothing of where the hands are: grass, with the weapon away)
             if (first_.hi <= reach_ + 2 && (!sways || contradicted_) && ++against_ >= kDrop) { forget(); dropped_ = true; }
         }
         if (reach_ < 0) return use(kLearning);
         // this frame's layer: what ends within the reach, with a gap behind it
         int end = -1;
+        const int most = std::max(reach_ + 2, grown_);
         for (Layer l = next(v, total, 0); l.lo >= 0 && l.lo <= reach_ + 2; l = next(v, total, l.hi + 1)) {
-            if (l.hi > reach_ + 2) return use(kTouching);
+            if (l.hi > most) return use(kTouching);
             end = l.hi; share += l.pixels / total;
         }
         if (end < 0) {
@@ -137,6 +141,7 @@ private:
     bool use(Why why) { why_ = why; return why == kInUse; }
     Layer first_, proven_;
     int reach_ = -1, longest_ = -1, proofs_ = 0, against_ = 0, doubts_ = 0, beyond_ = 0;
+    int near_lo_ = -1, grown_ = -1;  // (where the hands known begin; the bin they reach to just now, further than reach_)
     int turns_ = 0;  // frames of turning that proved all of it, since it was last contradicted (to kKeep)
     bool recalled_ = false, dropped_ = false;
     std::uint32_t ridden_ = 0;

@@ -81,6 +81,19 @@ void rule() {
         for (int i = 0; i < NearLayer::kDrop; ++i) l.add(scene(1).put(3.4, 13, 9000, 1, 0).v);
         EXPECT(!l.proven(), "contradicted time and again: forgotten");
     }
+    {   // the weapon in the hands reaches a little further than learned (E147: S.T.A.L.K.E.R. 2, 13.4 near planes known, 17.4 seen, all of it staying
+        // with the camera: half a second without it, though that very frame proved it)
+        const Bins further = scene(1).put(3.4, 17, 9300, 1, 1), further_still = scene(0).put(3.4, 17, 9300, 0, 0), wall = scene(1).put(3.4, 13, 9000, 1, 1).put(13, 17, 9000, 1, 0);
+        NearLayer l;
+        for (int i = 0; i < 2 * NearLayer::kProve; ++i) l.add(turning.v);
+        EXPECT(!l.add(further_still.v) && l.why() == NearLayer::kTouching, "at rest it may be a wall: not held");
+        EXPECT(l.add(further.v) && l.cut() < 1 / 17.0f && l.cut() > 1 / 30.0f, "the frame that proves all of it: held at once, whole (%.4f)", l.cut());
+        for (int i = 0; i < 30; ++i) EXPECT(l.add(further_still.v), "...and at rest after it");
+        EXPECT(l.add(turning.v) && l.add(still.v) && !l.add(further_still.v), "...until it is short again");
+        l.add(further.v);
+        for (int i = 0; i < 5; ++i) l.add(wall.v);
+        EXPECT(!l.add(wall.v), "a wall there instead: let go");
+    }
     {   // a weapon that lags behind as a turn begins (E139): it goes with the scenery, but looks as it always did
         const Bins sways = scene(1).put(3.4, 13, 9000, 1, 0.05), wall = scene(1).put(3.4, 13, 14000, 1, 0);
         NearLayer l;

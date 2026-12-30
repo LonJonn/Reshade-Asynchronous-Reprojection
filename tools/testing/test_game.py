@@ -13,6 +13,10 @@ test, and all of them before main: generic 45 s (ReShade takes about 25 to find 
 modded (E119, 30 s, Direct3D 11 only) is a game drawn as GAMMA is, under the X-Ray adapter: a laser on the weapon (told, not judged), a mark on a wall, an item
 held before the eyes, ReShade's effects before the HUD. After any change to the adapter, the HUD, the weapon or the marks.
 
+played (E147, 30 s) is what a player has: another program's overlay in the process first (Steam's own, from its folder), every option of the menu on, all
+the rest automatic, no adapter. It fails where something is switched on and not in use, whatever LARR itself says of why. Run it after any change.
+--played: the same for any other case (modded, generic).
+
 --game mouse=raw (E140) hands the script to the game as raw input, which LARR's mouse lead (--set MouseLead=1) changes; without it that trial has
 nothing to work on. The game plays Windows' part itself. --game fire=1 adds mouse buttons.
 
@@ -61,7 +65,10 @@ EVENTS = {
 }
 EVENTS = {case: [(t + 5, what) for t, what in events] for case, events in EVENTS.items()}  # (the first warp comes some 6 s in)
 HIDES = {"minimize": "restore", "Enabled=0": "Enabled=1", "ShowOriginal=1": "ShowOriginal=0", "loading=1": "loading=0"}  # (the warped picture away, and back)
-LENGTH = {"modded": 30, "generic": 45, "switches": 80, "window": 52, "cycles": 68}  # (others 15 s: 6 to the first warp, 3 to settle, 5 judged - E107)
+# (what is switched on in the menu; everything else is left to LARR: a setting that hides what automatic does must not get in here)
+PLAYED = {"Adapter": "off", "MouseLead": "1", "CameraUpdate": "2", "CarryMovingThings": "1"}
+OVERLAY = Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")) / "Steam/gameoverlayrenderer64.dll"
+LENGTH = {"played": 30, "modded": 30, "generic": 45, "switches": 80, "window": 52, "cycles": 68}  # (others 15 s: 6 to the first warp, 3 to settle, 5 judged - E107)
 
 
 class Watch:
@@ -142,6 +149,9 @@ def rows(path):
 def events_of(args, case): return sorted(EVENTS.get(case, []) + [(float(t), what) for t, _, what in (a.partition(":") for a in args.at)], key=lambda e: e[0])
 
 
+def everything(args, case): return args.played or case == "played"
+
+
 def run(args, case, folder):
     build = Path(args.build).resolve()
     (folder / "LARR").mkdir(parents=True)
@@ -163,6 +173,7 @@ def run(args, case, folder):
     version = re.search(rb"\0(\d+\.\d+\.\d+)\0", addon)[1].decode()
     stamp = int.from_bytes(addon[(pe := int.from_bytes(addon[60:64], "little")) + 8:pe + 12], "little")
     settings = [f"SettingsVersion={version}+{stamp:08x}"] + ([] if any(s.startswith("FrameCap=") for s in args.set) else ["FrameCap=0"]) + ([] if case != "modded" else ["ReShadeOnOutput=0"] + ([] if any(s.startswith("Adapter=") for s in args.set) else ["Adapter=xray"])) + args.set
+    if everything(args, case): settings += [f"{k}={v}" for k, v in PLAYED.items() if not any(s.startswith(k + "=") for s in args.set)]
     if case == "modded":  # (an effect that changes nothing, on: ReShade then draws, and when is what matters)
         (folder / "reshade-shaders/Shaders/TestEffect.fx").write_text("texture B : COLOR; sampler S { Texture = B; };\nvoid V(uint id : SV_VertexID, out float4 p : SV_Position, out float2 uv : TEXCOORD) "
             "{ uv = float2(id == 2 ? 2 : 0, id == 1 ? 2 : 0); p = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); }\n"
@@ -170,7 +181,7 @@ def run(args, case, folder):
         (folder / "ReShadePreset.ini").write_text("Techniques=TestEffect@TestEffect.fx\nTechniqueSorting=TestEffect@TestEffect.fx\n")
     (folder / "ReShade.ini").write_text("[GENERAL]\nPresetPath=.\\ReShadePreset.ini\nEffectSearchPaths=.\\reshade-shaders\\Shaders\\**\nTextureSearchPaths=\n[OVERLAY]\nTutorialProgress=4\n"
                                         "[LARR]\nTestBench=1\nDiagnosticsOn=1\nRecordDiagnostics=1\n" + "".join(s + "\n" for s in settings))
-    command = [str(folder / "LARRTestGame.exe"), str(args.seconds), f"case={case}"] + ([f"load={args.load}"] if args.load else []) + [f"api={args.api}"] + ([f"x={args.at_xy[0]}", f"y={args.at_xy[1]}"] if args.at_xy else []) + args.game + [f"at={t:.3f}:{what}" for t, what in events_of(args, case)]
+    command = [str(folder / "LARRTestGame.exe"), str(args.seconds), f"case={case}"] + ([f"load={args.load}"] if args.load else []) + [f"api={args.api}"] + ([f"x={args.at_xy[0]}", f"y={args.at_xy[1]}"] if args.at_xy else []) + args.game + ([a for a in ("mouse=raw", f"overlay={OVERLAY}") if not any(g.split("=")[0] == a.split("=")[0] for g in args.game)] if everything(args, case) else []) + [f"at={t:.3f}:{what}" for t, what in events_of(args, case)]
     presenter, seen = folder / "LARR/LARRPresenter.exe", {}
     began, watch, seconds = time.time(), Watch(), args.seconds or LENGTH.get(case, 15)
     command[1] = str(seconds)
@@ -334,6 +345,9 @@ def judge(folder, case, seconds, res):
         return max(lags), math.sqrt(statistics.fmean(x * x for x in e)), e[int(len(e) * 0.99)], e[-1]
     def points(prefix, only): return [(r["present_call"], math.atan2(r[prefix + "x"], r[prefix + "z"]), math.asin(max(-1, min(1, r[prefix + "y"])))) for r in only]
     if case != "generic":  # (an estimated camera lives in a space of its own)
+        # (turned ahead with the hand the picture is some 20 ms younger from then on: judged from when it is)
+        if res["played"] and (begins := re.search(r"^status ([\d.]+) .*lead=0 ", said, re.M)):
+            warped = [r for r in warped if r["present_call"] > start + (float(begins[1]) + 1.5) * freq] or warped
         lag, rms, p99, most = fit(points("f", warped))
         glag, grms, _, _ = fit(points("s", warped))  # (the game's frames held; Balanced shows up to one of them later, evenly)
         res.update(turn_lag_ms=lag, turn_rms_deg=round(rms, 4), turn_p99_deg=round(p99, 4), turn_max_deg=round(most, 3), game_lag_ms=glag, game_rms_deg=round(grms, 4))
@@ -362,7 +376,9 @@ def judge(folder, case, seconds, res):
             check("picture is the turned room", mean("room", moved) < 0.4 * mean("room_still", moved), f"off by {mean('room', moved):.4f} where the frame as it was is off by {mean('room_still', moved):.4f} ({len(moved)} of {len(pics)} pictures, in motion)")
         else: check("picture is the turned room", False, f"no picture in motion among {len(pics)}")
         res.update(hud_off=round(mean("hud", pics), 4), weapon_off=round(mean("weapon", pics), 4))
-        check("HUD stands still", mean("hud", pics) < 0.02, f"off by {mean('hud', pics):.4f}; the weapon by {mean('weapon', pics):.4f}" + ("" if case == "modded" else " (no adapter tells it: not judged)"))
+        check("HUD stands still", mean("hud", pics) < 0.02, f"off by {mean('hud', pics):.4f}; the weapon by {mean('weapon', pics):.4f}" )
+        # (E147: from E082 on this was printed and "not judged" while automatic held nothing here, in every run, until Leon saw it in a game)
+        if case in ("plain", "played"): check("weapon stands still", mean("weapon", pics) < 0.005, f"off by {mean('weapon', pics):.4f}")
         if case == "modded":
             check("weapon and held item stand still", mean("weapon", pics) < 0.02, f"off by {mean('weapon', pics):.4f}")
             marks = [p for p in pics if p["mark_still"] + p["mark"] > 0.05]
@@ -380,6 +396,20 @@ def judge(folder, case, seconds, res):
             check("ReShade drew before the HUD", drawn > 100 and re.search(r"compiled.*TestEffect", overlay), f"asked for by the game on {drawn} frames, its effect " + ("compiled" if re.search(r"compiled.*TestEffect", overlay) else "NOT compiled"))
         if case == "bars": res["bars_off"] = round(mean("bars", pics), 4); check("bars stay black", mean("bars", pics) < 0.003, f"off by {res['bars_off']}")
     elif case != "generic" and not list(folder.glob("shown_*.ppm")): check("picture is the turned room", False, "no picture handed over")
+    # --- what is switched on is in use (E147): what the menu would say, from when all of it can be learned
+    if res["played"]:
+        check("the overlay is in the process", "overlay: in the process" in said, str(OVERLAY))
+        told = [dict(p.split("=") for p in m[2].split()) | {"why": m[3]} for m in re.finditer(r"^status ([\d.]+) ([^|]+) \| (.+)$", said, re.M) if first + 8 < float(m[1]) < seconds - 0.5]
+        for what, there in (("the HUD held as the game's own", lambda s: s["hud"] == "1"), ("the weapon found", lambda s: s["weapon"] == "3" or s["outline"] == "1"),
+                            ("moving objects smoothed", lambda s: s["objects"] == "1"), ("turns predicted", lambda s: s["lead"] in ("0", "16")), ("LARR's own watch content", lambda s: s["fallen"] == "0")):
+            lacks = [s["why"] for s in told if not there(s)]
+            check("in use: " + what, len(told) > 5 and len(lacks) < 0.2 * len(told), f"in {len(told) - len(lacks)} of {len(told)} seconds" + (f"; else: {max(set(lacks), key=lacks.count)}" if lacks else ""))
+        with open(logs / "outputs.csv", newline="", errors="replace") as f:  # (rows() keeps numbers only)
+            led = [r.get("active") for r in csv.DictReader(f) if None not in r.values() and r["warped"] == "1" and steady(float(r["qpc"]))]
+        ahead = led.count("mouse")
+        check("pictures turned ahead with the hand", ahead > 0.5 * len(led), f"{ahead} of {len(led)} refreshes")
+        never = sorted(set(re.findall(r"fallback: (.+? - not once so far: .+)", log)))
+        check("nothing asked for in vain", not never, "; ".join(never[:4]) or "nothing")
     # --- each event: how long until it warps again for good (20 refreshes in a row), and what the picture and turn are after that
     if said_events:
         slow, table = [], []
@@ -429,12 +459,13 @@ def judge(folder, case, seconds, res):
 def main():
     root = Path(subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=SOURCE, capture_output=True, text=True).stdout.strip() or SOURCE).parent.parent
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--case", nargs="+", default=["plain"], choices=["plain", "modded", "resize", "reload", "bars", "generic", "killed", "splash", *EVENTS])
+    p.add_argument("--case", nargs="+", default=["plain"], choices=["plain", "played", "modded", "resize", "reload", "bars", "generic", "killed", "splash", *EVENTS])
     p.add_argument("--build", default=SOURCE / "build/Release"); p.add_argument("--api", nargs="+", default=["d3d12", "d3d11"], choices=["d3d12", "d3d11"]); p.add_argument("--seconds", type=int, default=0, help="15, or what the case needs"); p.add_argument("--load", type=int, default=0)
     p.add_argument("--reshade", default=root / "Games/Anomaly/bin/dxgi.dll"); p.add_argument("--latewarp", default=root / "Data/dependencies/latewarp/310.7/nvngx_latewarp.dll")
     p.add_argument("--game", action="append", default=[], help="passed to the game: look=1 saves pictures, lists=<n> how it submits its load")
     p.add_argument("--at", action="append", default=[], metavar="seconds:what", help="something to happen, as in EVENTS")
     p.add_argument("--set", action="append", default=[], metavar="Key=value", help="a [LARR] setting of ReShade.ini"); p.add_argument("--keep", help="keep the recordings in this new folder")
+    p.add_argument("--played", action="store_true", help="the case as a player has it: every option on, an overlay in the process")
     p.add_argument("--display", default="virtual", choices=["virtual", "main"]); p.add_argument("--hz", type=int, default=120, help="the virtual display's rate: the nearest it has")
     args, args.at_xy = p.parse_args(), None
     if args.display == "main": return cases(args)
@@ -463,7 +494,7 @@ def cases(args):
         try:
             res = run(args, case, folder)
             if res is None: return 2
-            res["display"] = args.display
+            res["display"], res["played"] = args.display, everything(args, case)
             checks, notes = judge(folder, case, args.seconds or LENGTH.get(case, 15), res)
             left = hooks_left()  # (full before: told, not this build's doing)
             checks.append(("Windows still has room for message hooks", left if had else None, "yes" if left else HOOKS_FULL)); had = left

@@ -28,6 +28,8 @@
 //   in its own process. game.csv then tells the hand from what the game was given. fire=1: with mouse buttons pressed now and then.
 //   zoom=<share>[,<turn>] (E142): twice in every 8 s the field of view goes to this share of its angle for 1.5 s, there and back in 0.15 s, and a
 //   count turns the view by as much less, or by the share <turn>. The script is then what the hand's counts turned the view by. Not with mouse=raw.
+//   overlay=<dll> (E147): another program's overlay in the process before anything of LARR's, as a game store's launcher puts it there.
+//   Once a second a "status" line says what LARR's menu would say of the HUD, the weapon, moving objects and the mouse lead.
 //   lists: how many submissions the load is made in (12). In one alone the GPU lets the presenter in once a frame, not once a refresh.
 #include <windows.h>
 #include <timeapi.h>
@@ -958,6 +960,29 @@ constexpr struct { const char* key; std::uint32_t fw::Settings::*value; } kSetti
     {"FrameCap", &fw::Settings::frame_cap}, {"CarryMovingThings", &fw::Settings::carry_objects},
     {"HandsByMotion", &fw::Settings::hands_by_motion}, {"AdapterOff", &fw::Settings::adapter_off}};
 
+// What the menu's status is made of, once a second (E147): the test fails where something is switched on and not in use.
+void say_status() {
+    static double next = 0;
+    const double t = since(now());
+    if (t < next) return;
+    next = t + 1;
+    long lead_state = -1;
+    if (const HANDLE map = OpenFileMappingW(FILE_MAP_READ, FALSE, fw::mouselead::map_name(GetCurrentProcessId()).c_str())) {
+        if (const auto* lead = static_cast<const fw::mouselead::Channel*>(MapViewOfFile(map, FILE_MAP_READ, 0, 0, sizeof(fw::mouselead::Channel)))) { lead_state = lead->wanted ? lead->state : fw::mouselead::kOff; UnmapViewOfFile(lead); }
+        CloseHandle(map);
+    }
+    const HANDLE map = OpenFileMappingW(FILE_MAP_READ, FALSE, fw::map_name(GetCurrentProcessId()).c_str());
+    if (!map) return;
+    if (const auto* shared = static_cast<const fw::Shared*>(MapViewOfFile(map, FILE_MAP_READ, 0, 0, sizeof(fw::Shared)))) {
+        const auto& p = shared->presenter;
+        if (shared->version == fw::kVersion)
+            std::printf("status %.1f hud=%u weapon=%u outline=%u objects=%u lead=%ld fallen=%u | %s | %s\n", t, p.hud_source, p.character_source, p.viewmodel_state, p.objects_state, lead_state, p.self_check,
+                        fw::objects_text(p.objects_state), lead_state < 0 ? "no mouse lead" : fw::mouselead::reason_text(lead_state));
+        UnmapViewOfFile(shared);
+    }
+    CloseHandle(map);
+}
+
 template <class G>
 bool happen(const std::string& what, G& g, HWND window) {
     const std::size_t eq = what.find('=');
@@ -1095,6 +1120,7 @@ bool play(Run& run, HWND window, UINT width, UINT height, double until) {
         }
         const double t = since(now());
         const bool last = g_case == "killed" && t >= until;
+        say_status();
         if (t >= until && run.leave) { std::printf("load %u, frames %u\nleaving with everything held\n", run.load, run.frame - 100); std::fflush(nullptr); ExitProcess(0); }
         if (t >= until && !last) break;
         if (last) { std::printf("load %u, frames %u\nkilled with a frame on the GPU\n", run.load, run.frame - 100); std::fflush(nullptr); }
@@ -1188,6 +1214,7 @@ int main(int argc, char** argv) {
         else if (a == "look=1") run.look = true;
         else if (a.rfind("zoom=", 0) == 0) { g_zoom = g_zoom_turn = std::clamp(std::atof(a.c_str() + 5), 0.05, 1.0); if (const auto at = a.find(','); at != std::string::npos) g_zoom_turn = std::atof(a.c_str() + at + 1); }
         else if (a == "leave=1") run.leave = true;
+        else if (a.rfind("overlay=", 0) == 0) std::printf("overlay: %s\n", LoadLibraryA(a.c_str() + 8) ? "in the process" : "could not be loaded");
         else if (a == "late=1") g_effects_late = true;
         else if (a == "mouse=raw") g_raw = true;
         else if (a == "fire=1") g_fire = true;

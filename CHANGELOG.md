@@ -51,6 +51,8 @@
 * **The menu says when the weapon is found.** It kept saying *Look around to find it* while the weapon was held.
 * ***Predict my turns* works beside Steam's overlay.** LARR could not get at the game's mouse reads where Steam had got there first, and left the option
   off for the whole session: "the game's mouse reads could not be reached".
+* **No stall in the first second of *Object smoothing* without a game adapter** (a picture up to 0.2 s old in the test game).
+* **The weapon is not let go for half a second** when it suddenly reaches a little further into the picture than LARR had learned (S.T.A.L.K.E.R. 2).
 * ***Balanced* turns evenly again** in games where LARR times your mouse itself or support for the game is on, while your turns are not predicted
   (S.T.A.L.K.E.R. 2). Each game frame was shown moving too slowly and then jumped to the next.
 * **Less repeated scenery at the screen's edges while you sprint or walk** in games whose delay changes from moment to moment (S.T.A.L.K.E.R. 2). Your
