@@ -1305,6 +1305,7 @@ struct MadeUpGame {
     double worst = 0, sum = 0, gain_off = 0;
     int images = 0, told = 0, lent = 0;                // (lent: images with a turn per count for the mouse lead)
     double sway = 0;                                   // rad/s the camera moves by itself while the mouse rests
+    double fov = 0;                                    // the picture's field of view, told with each image (0: not known)
     std::deque<std::array<double, 4>> coming;          // comes, read, yaw, pitch
     void run(double seconds, bool judge) {
         worst = sum = gain_off = 0; images = told = lent = 0;
@@ -1319,7 +1320,7 @@ struct MadeUpGame {
             while (!coming.empty() && coming.front()[0] <= now) {
                 const auto [comes, read, y, p] = coming.front();
                 coming.pop_front();
-                const MouseClock::Told t = clock.add(comes, y, p, true, mouse);
+                const MouseClock::Told t = clock.add(comes, y, p, true, mouse, 1, fov);
                 ++images;
                 lent += t.lend[0] != 0;
                 if (t.read == 0) continue;
@@ -1335,7 +1336,7 @@ struct MadeUpGame {
         coming.clear(); images = lent = 0;
         for (const double end = now + seconds; now < end; now += 0.001) {
             target += sway * 0.001;
-            if (now >= next_read) { next_read += frame; yaw = target; ++images; lent += clock.add(now + (later < 0 ? 0.0 : frame * later), yaw, pitch, true, mouse).lend[0] != 0; }
+            if (now >= next_read) { next_read += frame; yaw = target; ++images; lent += clock.add(now + (later < 0 ? 0.0 : frame * later), yaw, pitch, true, mouse, 1, fov).lend[0] != 0; }
         }
     }
 };
@@ -1363,6 +1364,42 @@ static void mouse_clock_learns() {
     // From here the camera is something else's: given up.
     g.smoothing = 0.15; g.drift = 0.8; g.run(20, false); g.rest(0.4); g.run(5, false);
     EXPECT(!g.clock.proven() && g.told == 0, "a camera that no longer turns by the counts: dropped (%d of %d told)", g.told, g.images);
+}
+// E142: the turn per count by the field of view. Zoomed with a turn per count `turn` of the plain one's: how far off it is told, at most, in the
+// first moment there (0.1 s after the zoom, images on their way over).
+static double zoomed_to(MadeUpGame& g, double fov, double gain) {
+    g.fov = fov; g.gain = gain;
+    g.run(0.1, false);
+    g.run(0.25, true);
+    const double off = g.told ? g.gain_off : 1;
+    g.run(3, false);
+    return off;
+}
+static void mouse_clock_goes_by_the_zoom() {
+    const auto ready = [](MadeUpGame& g) { g.later = -1; g.fov = 1.31; g.run(10, false); g.rest(0.4); g.run(2, true); };
+    {   // X-Ray's way: by the angle. One zoom shows it, then any other is right at once
+        MadeUpGame g; ready(g);
+        const double first = zoomed_to(g, 1.10, 0.001 * 1.10 / 1.31), back = zoomed_to(g, 1.31, 0.001), other = zoomed_to(g, 0.5, 0.001 * 0.5 / 1.31), strong = zoomed_to(g, 0.157, 0.001 * 0.157 / 1.31);
+        EXPECT(first > 0.1 && back < 0.02 && other < 0.05 && strong < 0.06, "by the angle: %.0f %% off at the first zoom, then %.1f, a new zoom %.1f, a scope %.1f %%", first * 100, back * 100, other * 100, strong * 100);
+    }
+    {   // a scope that goes by nothing (Fallout 4: 6 times the size, a tenth of the turn): known the second time
+        MadeUpGame g; ready(g);
+        zoomed_to(g, 0.157, 0.0001); g.run(6, false);
+        const double back = zoomed_to(g, 1.31, 0.001), again = zoomed_to(g, 0.157, 0.0001);
+        EXPECT(back < 0.03 && again < 0.06, "a scope with a turn of its own: back %.1f, again %.1f %% off", back * 100, again * 100);
+    }
+    {   // a game that turns the same at every zoom: left alone once seen, and small zooms never touched
+        MadeUpGame g; ready(g);
+        const double small = zoomed_to(g, 1.10, 0.001);
+        g.run(6, false);
+        const double strong = zoomed_to(g, 0.4, 0.001);
+        EXPECT(small < 0.02 && strong < 0.03, "the same at every zoom: %.1f, a strong one %.1f %% off", small * 100, strong * 100);
+    }
+    {   // a cutscene's lens while the mouse rests leaves nothing behind
+        MadeUpGame g; ready(g);
+        g.fov = 0.5; g.rest(2); g.fov = 1.31; g.rest(0.4); g.run(1, true);
+        EXPECT(g.told == g.images && g.gain_off < 0.02, "after a cutscene: %.1f %% off", g.gain_off * 100);
+    }
 }
 // The wait goes with the game's frames: another frame rate changes nothing that has to be learned again; another latency setting is found.
 static void mouse_clock_keeps_the_rhythm() {
@@ -1518,6 +1555,7 @@ int main(int argc, char** argv) {
     engine_clock_rules();
     mouse_clock_learns();
     mouse_clock_keeps_the_rhythm();
+    mouse_clock_goes_by_the_zoom();
     mouse_clock_at_the_mark();
     mouse_clock_lends();
     mouse_clock_stays_out();

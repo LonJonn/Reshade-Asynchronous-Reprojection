@@ -19,6 +19,9 @@
   frame where it fits what the picture did. Without an adapter, people and vehicles also need *Find the hands and weapon without an adapter* and a HUD
   that LARR has apart from the picture.
 * **Black bars are always looked for.** The *Find black bars* setting is gone, and `BlackBars` in the settings file is no longer read.
+* **Zooming without a game adapter:** the turn keeps to your hand as you aim down sights or through a scope. LARR learns how the game's mouse speed goes
+  with its field of view and has the right one from the first zoomed picture on, instead of finding it anew each time. A scope with a speed of its own is
+  known from the second time you use it. Needs a camera that the game hands over or LARR finds.
 * **No stall as warping starts.** What the GPU needs for marks, the scenery behind the weapon and moving people and vehicles is prepared before the
   first picture. In the test game the oldest picture shown went from about 250 ms to 50 ms.
 

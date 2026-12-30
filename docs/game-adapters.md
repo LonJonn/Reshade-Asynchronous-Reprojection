@@ -152,7 +152,9 @@ from a recorded session.
 **Without an adapter** the same is learned from the game's camera against the raw mouse counts (`MouseClock`), used once proven and dropped on
 contradiction. `LearnedFrameTime=0` turns it off. The wait from read to image is learned in frames of the game, not in time; where the game marks
 its simulation's start and the read is that mark, only the turn per count is learned. Not learned: an estimated camera, and under the game's
-frame generation.
+frame generation. `ZoomLaw` (E142) keeps the turn per count found at each field of view the picture rests at. Where all of them follow one rule (by the
+angle, by its tangent, or the same at every zoom) it holds for any other zoom and while the view is on its way; otherwise each zoom's own is taken up
+again when the view comes to rest there. Before anything is known, only a zoom of 1.5 times or more is guessed, by its angle.
 
 ## The three adapters
 

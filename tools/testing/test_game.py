@@ -346,6 +346,9 @@ def judge(folder, case, seconds, res):
             inside = lambda q: (i := bisect.bisect_right(changes, q)) > 0 and q - changes[i - 1] < 0.5 * freq
             of = lambda only: (lambda e: {"refreshes": len(e), "median_deg": round(e[len(e) // 2], 4), "p95_deg": round(e[int(len(e) * 0.95)], 4), "p99_deg": round(e[int(len(e) * 0.99)], 4)} if e else None)(sorted(error(points("f", only), lag)))
             res["zoom"] = {"changes": len(changes), "after": of([r for r in warped if inside(r["present_call"])]), "elsewhere": of([r for r in warped if not inside(r["present_call"])])}
+            if m := re.search(r"^\[([\d.]+)\] frame times: by the mouse read learned", log, re.M):  # (and the same from when the turn per count was learned: no zoom matters before)
+                known = [r for r in warped if r["present_call"] > (float(m[1]) + 0.5) * freq]
+                res["zoom"].update(learned_s=round(float(m[1]) - start / freq, 1), learned_after=of([r for r in known if inside(r["present_call"])]), learned_elsewhere=of([r for r in known if not inside(r["present_call"])]))
     # (E141: Windows refused LARR's hook on the game's mouse thread: nothing measured of the mouse lead counts then)
     if "the message hook was refused" in log: check("Windows let LARR watch the game's mouse", False, "the message hook was refused")
     # --- the pictures
