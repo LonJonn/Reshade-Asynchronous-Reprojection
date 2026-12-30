@@ -361,8 +361,8 @@ void Panel::input_status() {
     else if (p.stick_gain_x == 0.0f && p.stick_gain_y == 0.0f)
         ImGui::Text("Controller: connected, learning how the right stick turns the camera");
     else
-        ImGui::Text("Controller: yaw %.2f rad/s (curve %.0f), pitch %.2f rad/s (curve %.0f) at full stick%s", p.stick_gain_x, p.stick_power_x,
-                    p.stick_gain_y, p.stick_power_y, s.use_controller ? "" : " (learned, not applied)");
+        ImGui::Text("Controller: yaw %.2f rad/s (curve %.0f), pitch %.2f rad/s (curve %.0f) at full stick", p.stick_gain_x, p.stick_power_x,
+                    p.stick_gain_y, p.stick_power_y);
 }
 
 void Panel::recording() {

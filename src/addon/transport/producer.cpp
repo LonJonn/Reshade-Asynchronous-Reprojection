@@ -34,9 +34,7 @@ DXGI_FORMAT copy_format(DXGI_FORMAT f) {
 // ones read from ReShade.ini afterwards).
 void default_settings(Settings& s) {
     s = Settings{};
-    s.enabled = 1; s.use_mouse = 1; s.use_ui_tags = 1;
-    s.present_lead_ms = 6.0f;  // manual value, used when the automatic lead is off
-    s.present_lead_auto = 1;
+    s.enabled = 1; s.use_ui_tags = 1;
     s.frame_cap = 1;  // prevent GPU queueing, standing aside while the game's Reflex is on
     s.hold_reticles = 1;  // look for sight windows to hold reticles drawn without depth
     s.game_hud_layers = 1;  // the HUD from the game's own HUD layer / final picture where found
@@ -53,16 +51,8 @@ void default_settings(Settings& s) {
     s.reshade_on_output = 1;  // the game's ReShade effects on LARR's picture (user 2026-11-12: on every path, the HUD-less picture's too - at their cost each refresh)
     s.hud_from_scene = 2;  // HUD from the upscaler's output + camera-motion check (learned HUD without an upscaler output)
     s.auto_prediction = 6;  // Balanced
-    s.manual_gain_x = s.manual_gain_y = 0.0f; s.manual_delay_ms = 0.0f;
-    s.use_controller = 1;  // the right stick drives rotation too
-    s.even_pacing = 1;     // the stick's turn shown evenly (PoseSettings::input_paced)
-    s.movement_frames = fw::kMovementNoLimit;  // walking and strafing glide over the whole game frame
     s.predict_strength = 1.0f;  // (the predictive view, when on: the whole forecast, auto horizon)
-    s.exact_frame_time = 1;
     s.carry_marks = 1;
-    s.fill_behind = 1;  // (automatic: where the game's frames bring what it takes - shared/fill_rule.hpp)
-    s.hold_menus = 1;
-    s.learned_frame_time = 1;  // (games without an adapter that tells it - E071)
     // (viewmodel_mask: automatic - the add-on sets it at each present while the game adapter offers first-person draws)
 }
 

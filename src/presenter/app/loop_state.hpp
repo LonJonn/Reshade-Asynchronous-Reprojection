@@ -217,7 +217,7 @@ struct LoopState {
     bool take_in(int newest, const Settings& settings);
     bool take_in_finish(const Settings& settings);
     CameraUpdate learned_times(CameraUpdate update, const SlotMeta& m, const Camera& cam, const CameraBasis& basis, const Settings& settings);
-    void take_engine_time(const CameraUpdate& update, const Settings& settings);
+    void take_engine_time(const CameraUpdate& update);
     bool take_in_start(int newest, const Settings& settings);
     FrameSlots frame_slots() { return {sh.slots, renderer.game_fence_completed(), seconds, paused_through}; }
     int find_newest();
@@ -225,7 +225,7 @@ struct LoopState {
     void resync_pacing();
     void update_latency_and_lead(const Settings& settings, bool same_picture, bool warped, const Prediction& applied, double now);
     void configure_pose(const Settings& settings);
-    void judge_play(const CameraBasis& aim, bool cut, std::uint32_t epoch, bool estimated, bool trusted, const Settings& settings);
+    void judge_play(const CameraBasis& aim, bool cut, std::uint32_t epoch, bool estimated, bool trusted);
     // The player is not in play - an adapter's word, else the presenter's own judgement: the frame is shown as the game made it.
     bool not_in_play() const { return sh.game_play == kPlayNot || (sh.game_play == kPlayUnknown && play_judge.held()); }
     Prediction predict_target_camera(const Settings& settings, double now);
@@ -267,7 +267,7 @@ struct LoopState {
     FrameClock frame_clock;
     EngineClock engine_clock;
     PlayJudge play_judge;
-    // The same learned, for a game without an adapter that tells it (Settings::learned_frame_time, learned_times)
+    // The same learned, for a game without an adapter that tells it (E071: learned_times)
     MouseClock mouse_clock;
     CameraBasis mouse_clock_camera{};
     std::uint64_t mouse_clock_frame = 0;

@@ -17,8 +17,8 @@ const store::Ini kIni{[](const char* key) { const auto i = g_file.find(key); ret
 
 Settings defaults() {
     Settings s{};
-    s.auto_prediction = 6; s.frame_cap = 1; s.fps_counter = 2; s.fps_counter_scale = 1; s.use_mouse = 1; s.carry_marks = 1; s.keep_attached = 1;
-    s.predict_strength = 1; s.hud_from_scene = 2;
+    s.auto_prediction = 6; s.frame_cap = 1; s.fps_counter = 2; s.fps_counter_scale = 1; s.carry_marks = 1; s.keep_attached = 1; s.follow_share = 1;
+    s.hud_from_scene = 2;
     return s;
 }
 struct Loaded { Settings s = defaults(); store::Store store; };
@@ -51,14 +51,14 @@ void from_before_3_the_defaults() {
         EXPECT(l.s.auto_prediction == 6 && l.s.predict_camera == 2 && l.s.fps_counter_scale == 3, "from before 3.0.0 only what was kept then too");
     }
     const Loaded next = load("3.0.4+1", true);
-    EXPECT(next.s.auto_prediction == 6 && next.s.follow_share == 0, "...and the start after does not take the old ones for a choice");
+    EXPECT(next.s.auto_prediction == 6 && next.s.follow_share == 1, "...and the start after does not take the old ones for a choice");
 }
 void what_no_page_shows_is_the_default() {
-    g_file = {{"UseMouse", "0"}, {"PredictStrength", "0.5"}, {"MarksWithScenery", "0"}};
+    g_file = {{"FollowShare", "0"}, {"MarksWithScenery", "0"}};
     const Loaded l = load("3.0.0+1");
-    EXPECT(l.s.use_mouse == 1 && l.s.predict_strength == 1 && l.s.carry_marks == 1 && g_writes == 0, "a value nothing would show is not used");
+    EXPECT(l.s.follow_share == 1 && l.s.carry_marks == 1 && g_writes == 0, "a value nothing would show is not used");
     const Loaded lab = load("3.0.0+1", true);
-    EXPECT(lab.s.use_mouse == 0 && lab.s.predict_strength == 0.5f && lab.s.carry_marks == 0 && g_writes == 0, "the lab reads it, and it was still there");
+    EXPECT(lab.s.follow_share == 0 && lab.s.carry_marks == 0 && g_writes == 0, "the lab reads it, and it was still there");
 }
 void changes_are_written_once() {
     g_file.clear();
@@ -66,18 +66,15 @@ void changes_are_written_once() {
     l.store.save(kIni, l.s);
     EXPECT(g_file.empty(), "an untouched setting is not written: a better default reaches it later");
     l.s.auto_prediction = 5;
-    l.s.predict_horizon_ms = 0.1f;
     l.store.save(kIni, l.s);
     l.store.save(kIni, l.s);
-    EXPECT(g_writes == 2 && g_file["AutoLatency"] == "5", "a change is written, once");
-    const Loaded again = load("3.0.4+1", true);
-    EXPECT(again.s.predict_horizon_ms == 0.1f && g_writes == 0, "a fraction comes back as it was");
+    EXPECT(g_writes == 1 && g_file["AutoLatency"] == "5", "a change is written, once");
     l.store.reset(kIni, defaults());
-    EXPECT(g_file["AutoLatency"] == "6" && g_file.size() == 2, "reset: the keys that are there, back to the default");
+    EXPECT(g_file["AutoLatency"] == "6" && g_file.size() == 1, "reset: the keys that are there, back to the default");
 }
 void no_row_twice() {
     std::set<std::string> keys;
-    for (const auto& r : store::kRows) EXPECT(keys.insert(r.key).second && (r.u != nullptr) != (r.f != nullptr), r.key);
+    for (const auto& r : store::kRows) EXPECT(keys.insert(r.key).second, r.key);
 }
 }  // namespace
 

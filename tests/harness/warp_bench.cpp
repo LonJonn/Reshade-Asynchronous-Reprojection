@@ -238,7 +238,7 @@ public:
     }
     void mask(bool on, int sign, float margin) { mask_.on = on; mask_.sign = sign; mask_.margin = margin; }
     bool apply_option(const std::string& name, double v) {
-        if (name == "fill") { fill_ = v != 0; if (!fill_) renderer_.release_filled(); }  // (Settings::fill_behind)
+        if (name == "fill") { fill_ = v != 0; if (!fill_) renderer_.release_filled(); }
         else if (name == "objects") { objects_ = v != 0; if (!objects_) renderer_.release_objects(); }  // (Settings::carry_objects)
         else if (name == "near") { near_ = v >= 0; renderer_.set_near_layer(near_); renderer_.set_near_memory(int(v), true); }  // (Settings::hands_by_motion 2: the hands from this bin on; with mask none)
         else if (name == "plain") plain_ = v != 0;                                                     // (the game hands over no HUD-less picture)

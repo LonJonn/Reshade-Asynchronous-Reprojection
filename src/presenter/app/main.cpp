@@ -316,20 +316,16 @@ void controller_thread() {
     }
 }
 
-// GPU scheduler priority class for the whole process, from the UI (applied live).
-std::uint32_t g_applied_priority = 0xFFFFFFFF;
-void apply_gpu_priority(std::uint32_t setting) {
-    if (setting == g_applied_priority) return;
+// GPU scheduler priority class for the whole process: realtime, high where Windows refuses that.
+void raise_gpu_priority() {
     // (inside the game too, and the game's own work with it - the class is the process's: on its queue priority alone
     // the warp's presents missed their refresh, two refreshes apart half the time while turning - Cyberpunk 2077,
     // 2026-10-27: 60 pictures a second on screen of the 120 drawn)
-    g_applied_priority = setting;
     using SetClassFn = LONG(APIENTRY*)(HANDLE, int);
     auto fn = reinterpret_cast<SetClassFn>(GetProcAddress(GetModuleHandleW(L"gdi32.dll"), "D3DKMTSetProcessSchedulingPriorityClass"));
-    const int wanted = setting == 1 ? 4 : setting == 2 ? 2 : 5;  // D3DKMT class: 2 normal, 4 high, 5 realtime
     const char* result = "unavailable";
     if (fn) {
-        if (fn(GetCurrentProcess(), wanted) == 0) result = wanted == 5 ? "realtime" : wanted == 4 ? "high" : "normal";
+        if (fn(GetCurrentProcess(), 5) == 0) result = "realtime";  // (D3DKMT class: 2 normal, 4 high, 5 realtime)
         else if (fn(GetCurrentProcess(), 4) == 0) result = "high (fallback)";
         else result = "normal (refused)";
     }
@@ -414,7 +410,7 @@ void LoopState::prepare_optional_pipelines() {
     };
     const bool outline = startup.viewmodel_mask != 0;  // (what two of them cannot do without)
     if (startup.carry_marks) prepare("marks on things in the world", &Renderer::prepare_marks, &Renderer::marks_note);
-    if (startup.fill_behind && (outline || hands_by_layer(startup))) {
+    if (outline || hands_by_layer(startup)) {
         prepare("scenery behind the weapon", &Renderer::prepare_filled, &Renderer::fill_note);
         if (startup.edge_memory) prepare("scenery at screen edges", &Renderer::prepare_edges, &Renderer::fill_note);
     }
@@ -485,7 +481,7 @@ void LoopState::run() {
             // (forecast only while the camera shown follows the mouse: the model's gate open, the camera following, a gain fitted)
             LONG reason = kFeedOn;
             if (!g_app.visible || !settings.enabled || settings.show_original || !g_app.has_frames || !source.has_depth) reason = kFeedNoPresenter;
-            else if (not_in_play() || !settings.use_mouse || !g_app.model.camera_follows_mouse() || !g_app.model.mouse_gate() ||
+            else if (not_in_play() || !g_app.model.camera_follows_mouse() || !g_app.model.mouse_gate() ||
                      (g_app.model.gain(0) == 0.0 && g_app.model.gain(1) == 0.0)) reason = kFeedNotFollowing;
             fd.horizon_ms = float(feed_horizon.horizon() * 1000.0);
             // (Balanced shows no camera ahead of the rendered ones, so what it shows says 0 and the view was never turned: a fixed one there,
@@ -499,8 +495,8 @@ void LoopState::run() {
             if (settings.predict_camera == kCameraPredict) {
                 if (reason != feed_reason_was) logf("predictive view input: %s", feed_status_text(reason));
                 if (t - feed_logged >= 5.0) {
-                    logf("predictive view input: horizon %.1f ms (auto; from an engine view %.1f; override %.1f), strength %.2f, speed from report times; %s",
-                         feed_horizon.horizon() * 1000.0, double(fd.ahead_ms), double(settings.predict_horizon_ms), double(settings.predict_strength),
+                    logf("predictive view input: horizon %.1f ms (from an engine view %.1f), speed from report times; %s",
+                         feed_horizon.horizon() * 1000.0, double(fd.ahead_ms),
                          feed_status_text(reason));
                     if (shown_frame && source_update.requested == settings.predict_camera)
                         logf("camera update: frame %llu requested %s, active %s (%s)", static_cast<unsigned long long>(shown_frame),
@@ -516,7 +512,6 @@ void LoopState::run() {
         const bool memory_aside = memory_guard.aside();
         const bool latewarp_aside = service_latewarp();
         sh.presenter.memory_guard = memory_guard.status();
-        apply_gpu_priority(settings.gpu_priority);
         // The game's frame generation is on: step aside, its own picture shows.
         const bool paced = wait_for_refresh(settings, frame_generation, latewarp_aside);
         if (!renderer.session_open(sh.session)) {
@@ -1122,7 +1117,7 @@ static int presenter_main(HINSTANCE instance, DWORD pid, const std::filesystem::
 
     // Render thread priority matters as much as GPU priority for hitting every vblank.
     SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
-    apply_gpu_priority(g_app.shared->settings.gpu_priority);
+    raise_gpu_priority();
     {
         const std::uint32_t hags = hardware_scheduling(g_app.shared->adapter);
         g_app.shared->presenter.hardware_scheduling = hags;

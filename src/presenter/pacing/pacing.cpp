@@ -10,29 +10,26 @@ bool LoopState::wait_for_refresh(const Settings& settings, bool generation_aside
     // With a frame latency of 1 the swapchain only frees us at the display's vblank. With a lead we allow
     // one queued frame and wake `lead` ms before each vblank instead, one frame per refresh (a new target
     // is always a later vblank than the previous one).
-    if (settings.present_lead_auto && vblank.valid()) auto_lead.glide(vblank.period * 1000.0 / double(g_qpc_frequency));
-    const double lead_ms = settings.present_lead_auto ? auto_lead.lead_ms : double(settings.present_lead_ms);
-    const bool paced = lead_ms > 0 && vblank.valid();
+    const bool paced = vblank.valid();
+    if (paced) auto_lead.glide(vblank.period * 1000.0 / double(g_qpc_frequency));
     frame_tick = frame_vblank = 0;
     paced_last = paced;
     renderer.set_frame_latency(paced ? 2 : 1);
     if (paced) {
         const double f = double(g_qpc_frequency);
-        const std::int64_t lead = static_cast<std::int64_t>(lead_ms * 1e-3 * f);
-        // (the manual lead counts from 2.5 ms after a vblank, as the setting always has)
-        const std::int64_t compose = settings.present_lead_auto ? 0 : static_cast<std::int64_t>(2.5e-3 * f);
+        const std::int64_t before = static_cast<std::int64_t>(auto_lead.lead_ms * 1e-3 * f);
         const std::int64_t now_q = qpc_now();
         // (Pacing to the screen's own refreshes, VRR or not: LARR's window is always composed by Windows, so a VRR
         // screen runs at its maximum with it - a pace below that, Blur Busters' VRR rule, only repeated frames;
         // tried 2026-10-07, the TV stayed at 119 Hz with NVIDIA's windowed G-SYNC on, for the presenter as well.)
-        std::int64_t v = vblank.next_after(now_q - compose + lead);  // first vblank whose deadline - lead is ahead
+        std::int64_t v = vblank.next_after(now_q + before);  // first vblank whose wake-up is still ahead
         if (last_target_vblank && v <= last_target_vblank + static_cast<std::int64_t>(vblank.period / 2))
             v = last_target_vblank + static_cast<std::int64_t>(vblank.period);
         last_target_vblank = v;
         // New game frames are taken in while waiting for the refresh, each as its own GPU submission, so
         // the refresh itself only warps (taking a frame in costs several ms of GPU at 4K). One that
         // arrives too close to the refresh waits until just after it.
-        const std::int64_t tick = v + compose - lead;
+        const std::int64_t tick = v - before;
         frame_tick = tick; frame_vblank = v;
         const std::int64_t budget = static_cast<std::int64_t>((intake_ms + 1.0) * 1e-3 * f);
         const bool can_take_in = g_app.visible && !generation_aside && !latewarp_aside && renderer.session_open(sh.session) &&
@@ -139,7 +136,7 @@ void LoopState::update_latency_and_lead(const Settings& settings, bool same_pict
             if (e.target && vblank.period > 0) auto_lead.shown(ps.present_count, std::llround(double(ps.sync_qpc - e.target) / vblank.period));
         }
     }
-    auto_lead.settle(settings.present_lead_auto != 0);
+    auto_lead.settle();
 }
 
 }  // namespace fw::presenter

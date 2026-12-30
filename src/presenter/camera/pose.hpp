@@ -382,25 +382,16 @@ inline double velocity_term(double tau, double w, double h) {
 }
 
 struct PoseSettings {
-    bool use_mouse = true;
     double rotation_extrapolation = 1.0;  // scales the camera-velocity term
-    // The most refreshes after a game frame over which the position (walking, strafing) glides to that frame's from the frame
-    // before; the input's turn is not limited. 0: none, movement steps at the game's frame rate; < 0: no limit (the whole interval).
-    int movement_refreshes = -1;
-    bool blend_positions = false;
     double blend_tau = 0.05;              // seconds over which a new frame's correction of the prediction fades in
     double latency_percentile = 0.9;      // of recent frame delays (0.5 = median); p90 halves how often a late frame forces extrapolation
     double max_horizon = 0.1;             // seconds
     double prediction = 0.0;              // seconds shown ahead of the game's own latency
     double auto_fraction = 1.0;           // > 0: prediction = -auto_fraction * (measured game frame interval)
-    bool manual_gain = false;
-    double manual_gain_x = 0, manual_gain_y = 0, manual_delay = 0;
     bool freeze_fit = false;  // (testing: the mouse parameters stay as seeded)
-    bool use_stick = false;   // the controller's right stick drives rotation too (it is learned either way)
     bool async_fit = false;   // fit on a worker thread (the presenter: the render thread only copies the history)
-    int input_paced_frames = 12;        // (the game frames the fit takes)
+    int input_paced_frames = 12;        // (even pacing, input_paced_theta: the game frames the fit takes)
     double input_paced_residual = 0.05; // (an axis used only where the fit leaves under this share of the turn over its frames unexplained)
-    bool input_paced = false; // Even pacing: between game frames the turn shown goes with the input, not the frames' times (see input_paced_theta)
 };
 
 struct Prediction {
@@ -454,35 +445,9 @@ public:
     // clock alone (a game frame and the game's latency behind it - see predict), not the time asked for the turn, which the
     // edge limit and Auto latency move about.
     void set_position_clock(double now) { position_clock_ = now; }
-    // The display's refresh interval (s), for PoseSettings::movement_refreshes.
-    void set_refresh_interval(double seconds) { refresh_interval_ = seconds; }
-    // The share (0..1) of the game frame interval over which the position glides to the newest frame's: the limit's refreshes of
-    // it. Past it the position stays the newest frame's until the next comes - less time warped by up to a frame's movement, the
-    // most the warp is asked for, right after a frame comes.
-    double movement_window() const {
-        if (settings_.movement_refreshes < 0) return 1.0;
-        if (settings_.movement_refreshes == 0) return 0.0;
-        if (frame_interval_ <= 0 || refresh_interval_ <= 0) return 1.0;
-        return std::clamp(settings_.movement_refreshes * refresh_interval_ / frame_interval_, 0.0, 1.0);
-    }
-    // `back`, how far behind the newest frame the position is (game frames: 1 right after the frame came, 0 once the glide has
-    // ended), squeezed into the movement window: the glide takes the window's share of the interval and holds after it.
-    double windowed_back(double back) const {
-        const double w = movement_window();
-        if (w >= 1.0) return back;
-        if (w <= 0.0) return 0.0;
-        return std::clamp((back - (1.0 - w)) / w, 0.0, 1.0);
-    }
-    // The game time the position is shown for with no limit: a game frame and the game's latency behind the wall clock.
-    double position_tau_free() const { return position_clock_ - latency_ - frame_interval_; }
-    // The game time the position is shown for - and the turn with it, where the camera's own turn is shown and not the input's
+    // The game time the position is shown for, a game frame and the game's latency behind the wall clock - and the turn with it, where the camera's own turn is shown and not the input's
     // (the sway of walking is a turn and a move that cancel on the screen: they stay at one moment).
-    double position_tau() const {
-        const double tau = position_tau_free();
-        if (movement_window() >= 1.0 || frame_interval_ <= 0 || frames_.empty()) return tau;
-        const double newest = frames_.back().t;
-        return newest - windowed_back((newest - tau) / frame_interval_) * frame_interval_;
-    }
+    double position_tau() const { return position_clock_ - latency_ - frame_interval_; }
     // ...and how it was turned then (unwrapped yaw, pitch - as Frame::theta), the same way.
     void theta_at(double t, double out[2]) const {
         out[0] = src_.theta[0]; out[1] = src_.theta[1];
@@ -705,7 +670,6 @@ public:
             const double off[2] = {old_abs[0] - (src_.theta[0] + p.yaw), old_abs[1] - (src_.theta[1] + p.pitch)};
             if (std::fabs(off[0]) < 0.15 && std::fabs(off[1]) < 0.15) { blend_[0] = off[0]; blend_[1] = off[1]; }
             const Vec3 dp = old_pos - p.camera.pos;
-            if (length(dp) < 100.0 && settings_.blend_positions) blend_pos_ = dp;
         }
         // (on the displayed camera's clock: with the camera shown ahead of Auto's time, the fade starts there too)
         blend_t_ = now + display_ahead_;
@@ -799,13 +763,13 @@ public:
             const double tau = p.tau;
             delta[k] = own_ahead ? glide(k, h) * settings_.rotation_extrapolation : turned_then[k] - src_.theta[k];
             const double g = gain(k);
-            if (settings_.use_mouse && gate_ && follows_ && g != 0.0) {
-                const double d = settings_.manual_gain ? settings_.manual_delay : p.delay;
+            if (gate_ && follows_ && g != 0.0) {
+                const double d = p.delay;
                 // Input after the source's cutoff up to the displayed camera time, smoothed like the game.
                 const double end = src_.t + h + d;
                 delta[k] += g * mouse.filtered(k, src_.t + d, std::min(now, end), end, tau);
             }
-            if (settings_.use_stick && gate_ && p.stick_gain != 0.0) {
+            if (gate_ && p.stick_gain != 0.0) {
                 // The stick up to the displayed camera time; beyond now it is taken as still held where it is.
                 const double end = src_.t + h + p.delay;
                 delta[k] += p.stick_gain * stick.filtered(k, src_.t + p.delay, end, end, tau, p.stick_power);
@@ -850,7 +814,7 @@ public:
         for (int k = 0; k < 2; ++k) {
             const double g = gain(k);
             if (g == 0.0) continue;
-            const double d = settings_.manual_gain ? settings_.manual_delay : in_use(k).delay;
+            const double d = in_use(k).delay;
             const double e = g * mouse.filtered(k, a.t + d, b.t + d, b.t + d, in_use(k).tau);
             expected += e * e;
             observed += (b.theta[k] - a.theta[k]) * (b.theta[k] - a.theta[k]);
@@ -861,15 +825,12 @@ public:
         else if (observed > (1.0 / 3.0) * expected) follows_ = true;
     }
 
-    double gain(int axis) const {
-        if (settings_.manual_gain) return axis ? settings_.manual_gain_y : settings_.manual_gain_x;
-        return in_use(axis).gain;
-    }
+    double gain(int axis) const { return in_use(axis).gain; }
     // The axis's model in use: the engine's own turn per count where it is told, else the fitted one (always, with the stick in use: its
     // gain was fitted with the smoothing and delay beside it).
     AxisParams in_use(int axis) const {
         AxisParams p = params_[axis];
-        if (exact_[axis] == 0.0 || settings_.manual_gain || (settings_.use_stick && p.stick_gain != 0.0 && stick.deflected(src_.t - kInputLately, 1e300))) return p;
+        if (exact_[axis] == 0.0 || (p.stick_gain != 0.0 && stick.deflected(src_.t - kInputLately, 1e300))) return p;
         p.gain = exact_[axis]; p.tau = kNoSmoothing; p.delay = 0;
         return p;
     }
@@ -883,12 +844,12 @@ public:
         out = 0;
         bool model = false;
         const double g = gain(k);
-        if (settings_.use_mouse && gate_ && follows_ && g != 0.0) {
+        if (gate_ && follows_ && g != 0.0) {
             model = true;
-            const double c = src_.t + (settings_.manual_gain ? settings_.manual_delay : p.delay);
+            const double c = src_.t + p.delay;
             if (tau > 0) out += g * (mouse.filtered(k, c - settle, c, c, 0.0) - mouse.filtered(k, c - settle, c, c, tau));
         }
-        if (settings_.use_stick && gate_ && p.stick_gain != 0.0) {
+        if (gate_ && p.stick_gain != 0.0) {
             model = true;
             const double c = src_.t + p.delay;
             if (tau > 0) out += p.stick_gain * (stick.filtered(k, c - settle, c, c, 0.0, p.stick_power) - stick.filtered(k, c - settle, c, c, tau, p.stick_power));
@@ -914,7 +875,7 @@ public:
     // (the follow share's two parts); kInputLately: how far back input still counts (a smoothed camera finishing its turn).
     static constexpr double kInputLately = 0.25;
     bool input_active(double a, double b) const {
-        return (settings_.use_mouse && mouse.moved(a, b)) || (settings_.use_stick && stick.deflected(a, b));
+        return mouse.moved(a, b) || stick.deflected(a, b);
     }
     // The camera's turn between frame times a and b (yaw, pitch; radians) that the input explains, as predict applies it:
     // the camera at time t takes the input up to t + delay, smoothed - the difference of that at b and at a. false: no
@@ -927,13 +888,13 @@ public:
             const double tau = p.tau;
             const double settled = std::max(10.0 * tau, 0.05);  // (input older than this counts in full at both)
             const double g = gain(k);
-            if (!stick_only && settings_.use_mouse && gate_ && follows_ && g != 0.0) {
-                const double d = settings_.manual_gain ? settings_.manual_delay : p.delay;
+            if (!stick_only && gate_ && follows_ && g != 0.0) {
+                const double d = p.delay;
                 const double lo = a + d - settled;
                 out[k] += g * (mouse.filtered(k, lo, b + d, b + d, tau) - mouse.filtered(k, lo, a + d, a + d, tau));
                 any = true;
             }
-            if (settings_.use_stick && gate_ && p.stick_gain != 0.0) {
+            if (gate_ && p.stick_gain != 0.0) {
                 const double lo = a + p.delay - settled;
                 out[k] += p.stick_gain * (stick.filtered(k, lo, b + p.delay, b + p.delay, tau, p.stick_power) -
                                           stick.filtered(k, lo, a + p.delay, a + p.delay, tau, p.stick_power));
@@ -945,10 +906,9 @@ public:
     // Even pacing is the stick's (the mouse lately: none - a hand's own movement is uneven and the game follows it closely: a
     // fitted line only lagged behind a flick, replays of DOOM, RE2, AC6 - the shown camera 3-17 mrad further off the game's)
     bool input_paced_now(double now) const {
-        return settings_.input_paced && settings_.use_stick && stick.deflected(src_.t - kInputLately, now) &&
-               !(settings_.use_mouse && mouse.moved(src_.t - kInputLately, now));
+        return stick.deflected(src_.t - kInputLately, now) && !mouse.moved(src_.t - kInputLately, now);
     }
-    // Even pacing (PoseSettings::input_paced): the camera's turn at time t (unwrapped yaw, pitch) from the input, not from when
+    // Even pacing: the camera's turn at time t (unwrapped yaw, pitch) from the input, not from when
     // the game's frames came. A game's frames can carry uneven game time while they come evenly - Earth Defense Force 6
     // simulates in 60 Hz ticks, drawn at ~47 fps its frames carry one tick or two, a held stick turns its camera 0.476 or 0.952
     // degrees a frame - and between frames timed as they came the turn shown ran at 21 and 43 degrees a second in turn. The
@@ -1419,7 +1379,6 @@ private:
     double moved_back_ = 0;                               // move_times_back, in all
     double display_ahead_ = 0;  // set_display_ahead
     double position_clock_ = 0;  // set_position_clock
-    double refresh_interval_ = 0;  // set_refresh_interval
     Vec3 blend_pos_{};
     std::deque<double> orbit_samples_;            // per-frame pivot distances of clear turns the pivot explains
     double orbit_consistent_ = 0, orbit_used_ = 0;  // the agreed pivot (0: none), and the one in use (glides to it)

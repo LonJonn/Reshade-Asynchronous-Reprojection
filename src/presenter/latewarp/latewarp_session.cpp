@@ -95,7 +95,7 @@ WarpResult LoopState::evaluate_latewarp(ID3D12GraphicsCommandList* list, const S
         session.hybrid_log_state);
     hybrid_decision = prep.decision;
     hybrid_vm_used = prep.hybrid_vm_used;
-    const bool filled = (hybrid_vm_used || renderer.filled_whole()) && renderer.use_filled(source, inputs);  // (Settings::fill_behind: this frame's, filled when it was taken in)
+    const bool filled = (hybrid_vm_used || renderer.filled_whole()) && renderer.use_filled(source, inputs);  // (this frame's, filled when it was taken in)
     if (settings.carry_objects && source_frame == objects_frame)  // (E077: what moves by itself, where it is at this refresh)
         renderer.carry_objects(inputs, object_clock.at(planned_camera_t, source_time, objects_interval));
     if (prep.state_changed) {

@@ -43,11 +43,11 @@ inline CameraBasis aim_basis(const CameraBasis& observed, const CameraUpdate& u,
     const CameraBasis game = game_basis(observed, u);
     return u.pending_pitch != 0 ? apply_rotation(game, up, 0, u.pending_pitch, game.pos) : game;
 }
-// What is told and is not to be used (Settings::exact_frame_time off), or makes no sense, is as not told.
-inline CameraUpdate told(CameraUpdate u, bool use) {
+// What is told and makes no sense is as not told.
+inline CameraUpdate told(CameraUpdate u) {
     const bool sane = std::isfinite(u.pending_pitch) && std::fabs(u.pending_pitch) < 0.5 &&
                       std::fabs(u.turn_per_count[0]) < 0.05 && std::fabs(u.turn_per_count[1]) < 0.05;  // (a NaN is neither)
-    if (use && u.aim_qpc && sane) return u;
+    if (u.aim_qpc && sane) return u;
     u.aim_qpc = 0;
     u.turn_per_count[0] = u.turn_per_count[1] = u.pending_pitch = 0;
     return u;

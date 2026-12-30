@@ -10,8 +10,7 @@ namespace fw {
 inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); return v.QuadPart; }
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
-constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
-constexpr std::uint32_t kVersion = 138;  // (raised with every change of layout; 110, 118 to 121 and 123 are taken by parked or dropped builds)
+constexpr std::uint32_t kVersion = 139;  // (raised with every change of layout; 110, 118 to 121 and 123 are taken by parked or dropped builds)
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -132,18 +131,12 @@ struct SlotMeta {
 struct Settings {
     std::uint32_t enabled;         // presenter shows warped frames
     std::uint32_t show_original;   // A/B: present latest game frame without warp
-    std::uint32_t use_mouse;       // raw mouse drives rotation
     std::uint32_t use_ui_tags;     // pass HUD-less + UI to Latewarp (HUD stays still)
     std::uint32_t reset_calibration;  // incremented by UI
-    std::uint32_t manual_gain;     // 1: use manual gains below instead of learned
-    float manual_gain_x, manual_gain_y;  // radians per count
-    float manual_delay_ms;
     std::uint32_t overlay_debug;   // presenter draws a debug indicator
     std::uint32_t auto_prediction; // the latency mode (latency_mode). 5: the camera as of now ("Fastest"; "Newest" until 3.0.4, and so in the notes);
                                    // 6: the lowest latency that uncovers nothing the game has not rendered (now .. one game frame back); where the images come with
                                    // the view turned ahead, a steady time behind the mouse instead (camera_update.hpp, kSteadyShare - E075)
-    float present_lead_ms;         // render this long before the next vblank (0: right after the previous one)
-    std::uint32_t gpu_priority;    // presenter GPU scheduling class: 0 realtime (default), 1 high, 2 normal
     std::uint32_t no_warp_mask;    // games without HUD layers: detect the HUD and keep it unwarped
     std::uint32_t show_mask;       // debug: tint the no-warp mask (magenta) and the HUD score still learning (green)
     std::uint32_t hold_reticles;   // option, on by default (saved per game): search sight windows for reticles to keep still in the mask
@@ -154,8 +147,6 @@ struct Settings {
     std::uint32_t record_diagnostics;  // opt-in: detailed CSV recordings in logs\ (saved per game in ReShade.ini)
     std::uint32_t turn_rule;           // default on: what stays nearly still on screen while the camera turns is held (orbit cameras; saved per game)
     std::uint32_t near_camera_rule;    // character/weapon detection: near-camera pixels moving against the camera count (default on, saved per game)
-    std::uint32_t use_controller;      // the controller's right stick drives rotation too (option, on by default, saved per game)
-    std::uint32_t present_lead_auto;   // default on: the present lead follows the measured warp time (present_lead_ms unused)
     std::uint32_t frame_cap;           // default on: prevent GPU queueing (hold the game just below its GPU rate) while its NVIDIA Reflex is off (add-on; saved per game)
     std::uint32_t game_hud_layers;     // default on: the HUD from the game's own HUD layer / a HUD-less copy of its final picture where the add-on
                                        // finds one (Direct3D 11, Direct3D 12 and Vulkan; ui_layer.hpp); off: HUD detection only (add-on; saved per game)
@@ -177,32 +168,14 @@ struct Settings {
                                        // its frames a second; LAT, the whole latency, until 2026-11-18), and LARR, what the warp
                                        // adds (+) or takes off (-) against the game's own latency (the camera's age on screen
                                        // minus the game's input to finished frame) - see main.cpp, LatencyRows (saved per game)
-    std::uint32_t even_pacing;         // default on: while the controller's right stick turns the camera, the turn shown goes with the stick,
-                                       // fitted to the game's camera over its last frames, not with when the game's frames came - even at any
-                                       // frame rate, also where frames carry uneven game time (PoseSettings::input_paced; saved per game)
-    std::uint32_t movement_frames;     // default kMovementNoLimit: the most refreshes after a game frame over which walking and strafing are
-                                       // interpolated; the camera's turns always are. 0: none - movement steps at the game's frame rate
-                                       // (PoseSettings::movement_refreshes; saved per game)
     std::uint32_t viewmodel_mask;      // automatic (E020, not saved; the old ViewmodelMask key is ignored): set by the add-on at each present
                                        // to 1 while the game adapter offers its first-person draws (kCapFirstPerson, enabled, not detached);
                                        // 2 where the outline is those draws again (Direct3D 11): it ends at the hands' own edge.
                                        // The NVIDIA mask uses the adapter coverage (kViewmodel) and first-person depth range (fp_depth).
     std::uint32_t predict_camera;      // kCameraOff or kCameraPredict ("Predictive view"), saved as CameraUpdate (camera_selection). Never
                                        // changes what the game reads: only the rendered camera is turned.
-    float predict_strength;            // 0..1.5, default 1: the share of the forecast applied (saved)
-    float predict_horizon_ms;          // the forecast's horizon, ms; 0: auto, the presenter's (PredictFeed::horizon_ms) (saved)
-    std::uint32_t exact_frame_time;    // images whose engine tells (CameraUpdate::aim_qpc): shown by its own mouse read, turn per count and
-                                       // aim instead of what is learned (default on; saved; nothing to any other game)
-    std::uint32_t fill_behind;         // 0 off, else automatic (default): the scenery behind the
-                                       // first-person hands remembered from the frames before and given to Latewarp in place of a hole
-                                       // (presenter/render/fill_behind.hpp). Only where the game's frames bring what it takes, proven first
-                                       // (shared/fill_rule.hpp); without it the warp as before (saved per game)
-    std::uint32_t hold_menus;          // default on: where no adapter tells whether the player is in play (Shared::game_play), the presenter
-                                       // judges it from the camera and the mouse (presenter/detect/play_judge.hpp) and shows menus and loading
-                                       // screens as the game made them (saved per game)
-    std::uint32_t learned_frame_time;  // default on (E071): a game no adapter tells when it read the mouse for an image: that moment and the
-                                       // turn per count learned from its camera against the mouse, used once proven
-                                       // (presenter/input/mouse_clock.hpp; saved per game)
+    float predict_strength;            // 0..1.5, default 1: the share of the forecast applied
+    float predict_horizon_ms;          // the forecast's horizon, ms; 0: auto, the presenter's (PredictFeed::horizon_ms)
     std::uint32_t capture_presses;     // counted up by the panel's timed captures (addon/panel/capture_timer.hpp): each one is a Ctrl+Shift+D
     std::uint32_t edge_memory;         // E134 trial, default off. Needs the proven hand fill and room for one more view.
     std::uint32_t carry_objects;       // default off (E077): people, vehicles and thrown things moved on at every refresh by the motion the
@@ -310,7 +283,7 @@ struct PresenterStatus {
     std::uint32_t viewmodel_state;
     std::uint32_t viewmodel_refreshes, viewmodel_warped;
     char viewmodel_note[96];
-    std::uint32_t fill_state;  // (Settings::fill_behind: FillRule::Why - 0 in use, else why not)
+    std::uint32_t fill_state;  // (FillRule::Why - 0 in use, else why not)
     std::uint32_t picture_w, picture_h;  // (black bars found: the size of the picture between them. 0: none)
     std::uint32_t objects_state;  // ObjectsState
 };

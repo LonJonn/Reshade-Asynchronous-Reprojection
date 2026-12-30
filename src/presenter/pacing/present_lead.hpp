@@ -88,30 +88,23 @@ struct PresentLead {
         prev_count = present_count; prev_r = static_cast<int>(r);
     }
     // Once a second of matched presents (120 of them): the usual refresh count, and the lead from the warp's measured time.
-    // automatic: false with the lead set by hand - counted for the log alone, nothing learned from it.
-    void settle(bool automatic = true) {
-        if (!automatic) {
-            ready.clear();
-            if (from >= 0) { margin_ms = before_ms; from = -1; }
-        }
+    void settle() {
         if (matched < 120) return;
         int mode = 0;
         for (int k = 1; k < 8; ++k) if (refreshes[k] > refreshes[mode]) mode = k;
         // (the usual count only from a window that mostly agrees: one of mostly late frames would hide them)
         const bool agreed = refreshes[mode] * 10 >= matched * 9;
-        if (automatic) {
-            const bool timed = ready.size() >= 60;
-            double p99 = 0;
-            if (timed) {
-                const std::size_t k = std::min(ready.size() - 1, ready.size() * 99 / 100);
-                std::nth_element(ready.begin(), ready.begin() + static_cast<std::ptrdiff_t>(k), ready.end());
-                p99 = ready[k];
-                ready.clear();
-            }
-            if (!(timed && try_longer(mode, agreed, p99)) && usual >= 0)
-                margin_ms = late ? std::max(margin_ms, std::min(margin_ms + (late > 2 ? 0.5 : 0.25), 4.0)) : std::max(margin_ms - 0.05, floor_ms);
-            if (timed) target_ms = std::clamp(p99 + kFinished + margin_ms, 1.0, most_ms);
+        const bool timed = ready.size() >= 60;
+        double p99 = 0;
+        if (timed) {
+            const std::size_t k = std::min(ready.size() - 1, ready.size() * 99 / 100);
+            std::nth_element(ready.begin(), ready.begin() + static_cast<std::ptrdiff_t>(k), ready.end());
+            p99 = ready[k];
+            ready.clear();
         }
+        if (!(timed && try_longer(mode, agreed, p99)) && usual >= 0)
+            margin_ms = late ? std::max(margin_ms, std::min(margin_ms + (late > 2 ? 0.5 : 0.25), 4.0)) : std::max(margin_ms - 0.05, floor_ms);
+        if (timed) target_ms = std::clamp(p99 + kFinished + margin_ms, 1.0, most_ms);
         if (usual < 0 || agreed) usual = mode;
         low_ms = lead_ms;
         late_logged += late; matched_logged += matched;

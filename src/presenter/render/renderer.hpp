@@ -131,7 +131,7 @@ public:
     IngestedSource ingest(const Shared& shared, int slot, const std::function<void(const IngestedSource&)>& after_depth = {});
     // Latewarp inputs referring to the private textures of the last ingest.
     LatewarpInputs latewarp_inputs(const IngestedSource& src, bool use_ui_tags);
-    // E049 (Settings::fill_behind): the scenery behind the first-person hands filled from the frames before, once a game frame, after
+    // E049: the scenery behind the first-person hands filled from the frames before, once a game frame, after
     // ingest - see fill_behind.hpp. false: not for this frame (no exact mask, no HUD-less picture or HUD layer, nothing to do).
     // tight: the mask ends at the hands' own edge (FillBehind::Frame::tight). whole: the HUD is not known apart from the picture; the hands by their
     // layer of depth and all else the no-warp mask holds (after build_no_warp_mask) are taken together, and the scenery behind all of it filled.

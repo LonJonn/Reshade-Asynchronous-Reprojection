@@ -4,11 +4,7 @@ namespace fw::presenter {
 
 void LoopState::configure_pose(const Settings& settings) {
     PoseSettings ps;
-    ps.use_mouse = settings.use_mouse != 0;
-    ps.use_stick = settings.use_controller != 0;
-    ps.input_paced = settings.even_pacing != 0;  // (Even pacing: the stick's turn shown evenly - PoseModel::input_paced_theta)
     ps.async_fit = true;  // (the fit runs on its own thread: tens of ms with a controller)
-    ps.movement_refreshes = settings.movement_frames >= fw::kMovementNoLimit ? -1 : int(settings.movement_frames);
     ps.prediction = 0;
     // 5 and 6 start from half a game frame, or a quarter when the game sends no HUD layers - the HUD/weapon mask
     // misses some pixels (semi-transparent HUD), and a shorter warp moves them less. A whole game frame
@@ -17,11 +13,7 @@ void LoopState::configure_pose(const Settings& settings) {
     // by), and showing the moment between the last two frames instead held the view on the camera
     // (slow wander in a replay: 11 px with a quarter, 3 px with a whole frame).
     ps.auto_fraction = source_motion_estimated ? 1.0 : game_has_hud_layers ? 0.5 : 0.25;
-    const double moved_back = g_app.model.moved_back();  // (set by when the images come: EngineClock's times lie before that)
-    ps.max_horizon = 0.1 + moved_back;
-    ps.manual_gain = settings.manual_gain != 0;
-    ps.manual_gain_x = settings.manual_gain_x; ps.manual_gain_y = settings.manual_gain_y;
-    ps.manual_delay = settings.manual_delay_ms / 1000.0 + moved_back;
+    ps.max_horizon = 0.1 + g_app.model.moved_back();  // (set by when the images come: EngineClock's times lie before that)
     g_app.model.configure(ps);
     {
         CURSORINFO cursor{sizeof(cursor)};
@@ -82,7 +74,6 @@ Prediction LoopState::predict_target_camera(const Settings& settings, double now
     const double t_camera = frame_tick && seconds(frame_tick) <= now ? seconds(frame_tick) : now;
     planned_camera_t = t_camera;
     g_app.model.set_position_clock(t_camera);
-    g_app.model.set_refresh_interval(vblank.period > 0 ? vblank.period / double(g_qpc_frequency) : 0.0);
     auto relative = [&](Prediction p) {
         return apart(source_update)
             ? from_render(p, source_basis, g_app.model.world_up()) : p;
@@ -167,7 +158,7 @@ Prediction LoopState::predict_target_camera(const Settings& settings, double now
     }
     g_app.model.set_display_ahead(now_ahead);
     {   // (the predicted camera's auto horizon: how far past its frame's input cutoff the camera shown is - median, ~2 s)
-        const double cutoff = settings.manual_gain ? settings.manual_delay_ms / 1000.0 + g_app.model.moved_back() : g_app.model.params(0).delay;
+        const double cutoff = g_app.model.params(0).delay;
         // (not while the picture stands still - a loading screen, a hitch: the camera runs on past an old frame to the horizon's limit, and
         // the first views after it were turned that far: up to 24 degrees in S.T.A.L.K.E.R. 2 (E053), 100 ms ahead in Anomaly (E056))
         if (!picture_stands(t_camera - g_app.model.source_time(), g_app.model.latency(), g_app.model.frame_interval())) {

@@ -249,13 +249,13 @@ void LoopState::publish_periodic_status(const Settings& settings, bool warped, c
                 st.lat_behind_ms = float(median(lat_behind)); st.lat_display_ms = float(median(lat_display));
                 st.lat_age_ms = float(median(lat_age));
                 st.presents_queued = lat_queued.empty() ? 0.0f : float(median(lat_queued));
-                st.present_lead_ms = paced_last ? float(settings.present_lead_auto ? auto_lead.lead_ms : settings.present_lead_ms) : 0.0f;
+                st.present_lead_ms = paced_last ? float(auto_lead.lead_ms) : 0.0f;
                 if (!lat_behind.empty())
                     logf("latency: game %.1f ms (input to frame, p90) | displayed camera %.1f ms behind when rendered | present to screen %.1f ms "
-                         "| camera age on screen %.1f ms (medians; %zu presents matched) | present lead %.2f ms (%s, margin %.2f) | "
+                         "| camera age on screen %.1f ms (medians; %zu presents matched) | present lead %.2f ms (margin %.2f) | "
                          "presents queued %.1f | late %d of %d (usual: shown %d refreshes after the target vblank)",
                          g_app.model.latency() * 1000.0, st.lat_behind_ms, st.lat_display_ms, st.lat_age_ms, lat_age.size(), st.present_lead_ms,
-                         settings.present_lead_auto ? "automatic" : "manual", auto_lead.margin_ms, st.presents_queued, auto_lead.late_logged,
+                         auto_lead.margin_ms, st.presents_queued, auto_lead.late_logged,
                          auto_lead.matched_logged, auto_lead.usual);
                 {
                     const auto& hk = sh.hooks;

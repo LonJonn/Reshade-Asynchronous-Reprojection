@@ -16,7 +16,7 @@ public:
     static constexpr int kProve = 30, kKeep = 120, kRest = 1200;  // (game frames)
     enum Why : std::uint32_t { kOn = 0, kOff, kNoOutline, kMemory, kGenerated, kNoDepth, kNoHudless, kNoLayer, kEstimated, kCameraUnproven, kNoHands, kProving, kFailed, kWhyCount };
     struct Frame {
-        bool wanted = false;           // the setting
+        bool wanted = false;           // (not while the mask is shown)
         bool outline = false;          // the game's adapter offers the hands' outline
         bool memory_short = false;     // the memory guard has let go of something
         bool room = true;              // ...or its textures would not fit well within the budget (asked before it starts only)
@@ -49,7 +49,7 @@ public:
 
     static const char* text(std::uint32_t why) {
         static const char* const kText[kWhyCount] = {
-            "in use", "switched off", "the hands' outline is not known: it takes an adapter, or \"Find the hands and weapon without an adapter\" (Picture)", "too little video memory", "the game generates frames",
+            "in use", "switched off", "the hands' outline is not known: it takes an adapter, or \"Find the hands and weapon without an adapter\" on the Lab page", "too little video memory", "the game generates frames",
             "the game gives no depth", "the game's picture without its HUD is not known", "the HUD is not known as a layer",
             "the camera is estimated, not the game's own", "the game's camera has not been confirmed by its motion yet (turn for a few seconds)",
             "no hands or weapon on the screen", "checking", "it could not be drawn"};

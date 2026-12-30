@@ -430,12 +430,12 @@ static void frame_clock_tests() {
 
 static double tick_rand(std::uint32_t& s) { s = s * 1664525u + 1013904223u; return double(s >> 8) / double(1u << 24); }
 
-// Even pacing (PoseSettings::input_paced): a game simulating in 60 Hz ticks, drawn at ~47 fps, its frames coming evenly with
+// Even pacing: a game simulating in 60 Hz ticks, drawn at ~47 fps, its frames coming evenly with
 // one tick or two of turn (EDF6), the right stick held throughout, the learned stick gain 60% off (as EDF6's was) - the turn
-// shown at 120 Hz in the steady part, one frame back (Auto). Off: its steps follow the frames' ticks; on: even.
-static double paced_turn_spread(bool paced, double* mean_step = nullptr) {
+// shown at 120 Hz in the steady part, one frame back (Auto): even, where it follows the frames' ticks without (spread 1.4 mrad).
+static void input_paced_tests() {
     PoseModel m;
-    PoseSettings ps; ps.auto_fraction = 0.5; ps.use_stick = true; ps.use_mouse = false; ps.freeze_fit = true; ps.input_paced = paced;
+    PoseSettings ps; ps.auto_fraction = 0.5; ps.freeze_fit = true;
     m.configure(ps);
     AxisParams yaw{}, pitch{};
     yaw.stick_gain = 0.8; yaw.stick_power = 1; yaw.tau = 0; yaw.delay = 0;
@@ -468,21 +468,14 @@ static double paced_turn_spread(bool paced, double* mean_step = nullptr) {
     double sum = 0, sq = 0;
     for (std::size_t i = 1; i < shown.size(); ++i) { const double d = shown[i] - shown[i - 1]; sum += d; sq += d * d; }
     const double n = double(shown.size() - 1), mean = sum / n;
-    if (mean_step) *mean_step = mean;
-    return std::sqrt(std::max(sq / n - mean * mean, 0.0));
-}
-static void input_paced_tests() {
-    double mean_off = 0, mean_on = 0;
-    const double off = paced_turn_spread(false, &mean_off), on = paced_turn_spread(true, &mean_on);
-    std::printf("input-paced turn: a refresh's step %.3f / %.3f mrad (true %.3f), spread off %.3f mrad, on %.3f mrad\n",
-                mean_off * 1000, mean_on * 1000, 0.5 / 120 * 1000, off * 1000, on * 1000);
-    EXPECT(on < off * 0.3, "the turn shown is even with input pacing (spread %.3f against %.3f mrad)", on * 1000, off * 1000);
-    EXPECT(std::fabs(mean_on / (0.5 / 120) - 1.0) < 0.05, "...at the game's own rate (%.3f against %.3f mrad)", mean_on * 1000, 0.5 / 120 * 1000);
+    const double spread = std::sqrt(std::max(sq / n - mean * mean, 0.0));
+    std::printf("input-paced turn: a refresh's step %.3f mrad (true %.3f), spread %.3f mrad\n", mean * 1000, 0.5 / 120 * 1000, spread * 1000);
+    EXPECT(spread < 0.4e-3, "the turn shown is even with input pacing (spread %.3f mrad)", spread * 1000);
+    EXPECT(std::fabs(mean / (0.5 / 120) - 1.0) < 0.05, "...at the game's own rate (%.3f against %.3f mrad)", mean * 1000, 0.5 / 120 * 1000);
 }
 
 // A game played with a controller: the camera turns at a rate the right stick sets, through a squared
-// response curve. The model learns gain and curve; predicting with the held stick beats both holding the
-// frame and the same model with the controller option off.
+// response curve. The model learns gain and curve; predicting with the held stick beats holding the frame.
 static double stick_x(double t) { return 0.9 * std::sin(t * 0.9) + 0.3 * std::sin(t * 3.1); }
 static double stick_y(double t) { return 0.5 * std::sin(t * 0.6 + 1.0); }
 static void controller_stick() {
@@ -501,8 +494,7 @@ static void controller_stick() {
     EXPECT(x.gain == 0, "no mouse gain from stick-only play (%g)", x.gain);
     // (the presenter warps once both axes reach kMinFitQuality - Settings::wait_for_model: controller play alone must get there)
     EXPECT(x.quality >= kMinFitQuality && y.quality >= kMinFitQuality, "stick-only play trusted for warping (quality yaw %.2f, pitch %.2f)", x.quality, y.quality);
-    // Tracking with the latency the presenter uses in games without HUD layers (1/4 frame behind): reuse the warmed-up
-    // model with the controller option on, and compare against the same session with the controller option off.
+    // Tracking with the latency the presenter uses in games without HUD layers (1/4 frame behind): reuse the warmed-up model.
     auto measure = [](PoseModel& m, Game& h) {
         double sse = 0, hold_sse = 0;
         int n = 0;
@@ -517,19 +509,11 @@ static void controller_stick() {
         }
         return std::make_pair(std::sqrt(sse / n), std::sqrt(hold_sse / n));
     };
-    PoseSettings ps; ps.auto_fraction = 0.25; ps.use_stick = true;
+    PoseSettings ps; ps.auto_fraction = 0.25;
     model.configure(ps);
     const auto with_stick = measure(model, g);
-    PoseModel m_off;
-    Game h; h.model = &m_off;
-    h.gain_x = h.gain_y = 0; h.stick_gain_x = g.stick_gain_x; h.stick_gain_y = g.stick_gain_y;
-    ps.use_stick = false;
-    m_off.configure(ps);
-    for (int i = 0; i < 12000; ++i) { h.sx = stick_x(h.t); h.sy = stick_y(h.t); h.step(0, 0); }
-    const auto without = measure(m_off, h);
-    std::printf("  stick tracking rms %.2f mrad, option off %.2f mrad, holding the frame %.2f mrad\n",
-                with_stick.first * 1000, without.first * 1000, with_stick.second * 1000);
-    EXPECT(with_stick.first < without.first * 0.5, "the held stick predicts the camera clearly better than without it");
+    std::printf("  stick tracking rms %.2f mrad, holding the frame %.2f mrad\n", with_stick.first * 1000, with_stick.second * 1000);
+    EXPECT(with_stick.first < 2e-3 && with_stick.first < with_stick.second * 0.2, "the held stick predicts the camera (%.2f mrad)", with_stick.first * 1000);
 }
 
 // Mouse and controller in one session (3 s of each in turn), with scripted camera swings now and then (a grab: the game turns
@@ -664,48 +648,6 @@ static void fit_unsmoothed_camera(int input_case = 0) {
         EXPECT(x.quality > (gain_margin > 0.01 ? 0.97 : 0.98), "%s, path %d: yaw quality %.3f", kCase[input_case], path, x.quality);
     }
 }
-
-// Movement interpolation limit (PoseSettings::movement_refreshes): walking at 60 fps, shown at 120 Hz. With 0 the position
-// shown is the newest frame's at every refresh; with 1 (half the frame interval) it has glided there by the half and no
-// farther behind than without a limit before it; with a limit above the interval, the same as without. The turn the input
-// gives is the same throughout.
-static void movement_limit_windows() {
-    const double fps = 60.0, speed = 120.0, latency = 0.030, refresh = 1.0 / 120.0;
-    auto camera_then = [&](double t) { CameraBasis c = camera_at(0.3 * t, 0.0); c.pos = c.fwd * (-speed * t); return c; };
-    const int limits[4] = {-1, 0, 1, 8};
-    PoseModel models[4];
-    for (int i = 0; i < 4; ++i) { PoseSettings ps; ps.movement_refreshes = limits[i]; models[i].configure(ps); models[i].set_refresh_interval(refresh); }
-    std::uint64_t frame = 0;
-    double next_frame_t = 0, newest_t = 0;
-    double worst_zero = 0, worst_one_late = 0, worst_one_vs_free = 0, worst_big = 0, free_late = 0;
-    for (int r = 0; r < 600; ++r) {
-        const double now = r / 120.0;
-        while (next_frame_t + latency <= now) {
-            ++frame;
-            for (auto& m : models) m.add_source(frame, next_frame_t, next_frame_t + latency, camera_then(next_frame_t), false, next_frame_t + latency);
-            newest_t = next_frame_t;
-            next_frame_t += 1.0 / fps;
-        }
-        if (now < 1.0) continue;
-        double behind[4];
-        for (int i = 0; i < 4; ++i) {
-            models[i].set_position_clock(now);
-            behind[i] = length(models[i].predict(now).camera.pos - camera_then(newest_t).pos);
-        }
-        const double since = now - (newest_t + latency);  // (the newest frame has been shown this long)
-        worst_zero = std::max(worst_zero, behind[1]);
-        worst_one_vs_free = std::max(worst_one_vs_free, behind[2] - behind[0]);
-        worst_big = std::max(worst_big, std::fabs(behind[3] - behind[0]));
-        if (since >= 0.5 / fps) {
-            worst_one_late = std::max(worst_one_late, behind[2]); free_late = std::max(free_late, behind[0]);
-        }
-    }
-    EXPECT(worst_zero < 1e-3, "no interpolation: the position shown is the newest frame's (off by %.4f)", worst_zero);
-    EXPECT(worst_one_vs_free < 1e-3, "one refresh: never farther behind the newest frame than without a limit (%.4f)", worst_one_vs_free);
-    EXPECT(free_late > 0.1 && worst_one_late < 0.5 * free_late, "one refresh: the glide has ended by half the interval (%.3f against %.3f)", worst_one_late, free_late);
-    EXPECT(worst_big < 1e-3, "a limit past the frame interval is no limit (%.4f)", worst_big);
-}
-
 
 // report_speed: with Windows' 8 ms merged reports (their arrival jittered) the speed stays close to the true one, where the counts
 // in the last 16 ms swing; it stops soon after the mouse does, and a move after a rest is not spread back over the rest.
@@ -1545,9 +1487,9 @@ static void told_by_the_engine() {
     Prediction p;
     p.camera = aim_basis(image, u, kUp);
     EXPECT(fw::apart(u) && std::fabs(from_render(p, image, kUp).pitch - 0.02) < 1e-6, "pending: the aim's");
-    EXPECT(told(u, true).aim_qpc == 5 && !told(u, false).aim_qpc && told(u, false).pending_pitch == 0 && told(u, false).turn_per_count[0] == 0, "off: not told");
+    EXPECT(told(u).aim_qpc == 5 && told(u).pending_pitch == 0.02f, "told");
     u.pending_pitch = std::numeric_limits<float>::quiet_NaN();
-    EXPECT(!told(u, true).aim_qpc, "nonsense: not told");
+    EXPECT(!told(u).aim_qpc && told(u).pending_pitch == 0 && told(u).turn_per_count[0] == 0, "nonsense: not told");
 }
 
 // --rules-only: the learned mouse times and what is lent by them (a view that sways, menus, scopes), not the camera model.
@@ -1574,7 +1516,6 @@ int main(int argc, char** argv) {
     forecast_braking();
     flick_forecast_rules();
     feed_horizon_rules();
-    movement_limit_windows();
     position_across_skipped_frames();
     frame_clock_tests();
     input_paced_tests();

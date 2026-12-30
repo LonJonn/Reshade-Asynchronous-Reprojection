@@ -468,7 +468,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         camera_exact_now = !cam.estimated || direct_used || (sampled && (camera_agrees_now || (camera_still_now && camera_use_state == 1)));
         camera_unknown = cam.reset ? kCameraLost : camera_exact_now ? 0 : std::min(camera_unknown + 1, int(kCameraLost));
         const CameraBasis basis = to_basis(cam);
-        const CameraUpdate update = learned_times(lent_image(told(m.update, settings.exact_frame_time != 0), m, cam, basis), m, cam, basis, settings);
+        const CameraUpdate update = learned_times(lent_image(told(m.update), m, cam, basis), m, cam, basis, settings);
         // Frames that come without a simulation time and with an estimated camera (the ReShade path, its motion estimated or found;
         // an upscaler's data alone): timed at the game's steady pace instead of when they were presented (see FrameClock).
         const double presented = seconds(m.qpc_sim_start ? m.qpc_sim_start : m.qpc_constants);
@@ -476,7 +476,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         if (!m.qpc_sim_start && (s.motion_estimated || cam.estimated)) source_time = frame_clock.next(m.frame_id, presented);
         else { source_time = presented; frame_clock.reset(); }
         source_presented = source_time;
-        take_engine_time(update, settings);
+        take_engine_time(update);
         source_frame = m.frame_id;
         g_bench.note_frame(m.frame_id, m.qpc_present);
         frame_times.emplace_back(m.frame_id, source_time);
@@ -486,7 +486,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         const CameraBasis aim = aim_basis(basis, update, g_app.model.world_up());
         g_app.model.add_source(m.frame_id, source_time, seconds(qpc_now()), aim, cam.reset != 0, now_seconds(), cam.position_epoch);
         judge_play(aim, cam.reset != 0, cam.position_epoch, cam.estimated && !camera_followed_now,
-                   (!cam.estimated || estimate_trusted) && !overlay_frame, settings);
+                   (!cam.estimated || estimate_trusted) && !overlay_frame);
         if (rec(g_app.csv_sources)) {
             const auto& c = cam;
             wr(g_app.csv_sources,
@@ -569,14 +569,14 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             if (const int bin = layer.worth(); bin >= 0 ? bin != g_app.hands_bin || renderer.near_inverted() != g_app.hands_inverted : layer.dropped() && g_app.hands_bin >= 0)
                 save_hands(bin, renderer.near_inverted());
         }
-        // The scenery behind the hands (Settings::fill_behind). A frame missed between leaves nothing to follow it by: it starts again.
+        // The scenery behind the hands. A frame missed between leaves nothing to follow it by: it starts again.
         // E064: by itself, in any game whose frames bring what it takes (shared/fill_rule.hpp).
         // Without an adapter the hands are known by their layer of depth, the camera may be one LARR found (exact on the frames it was judged on), and
         // where the HUD is not known apart from the picture (whole), it is taken with the hands as the no-warp mask holds both: after that is built.
         const bool by_layer = hands_by_layer(settings), whole = by_layer && !game_has_hud_layers;
         const auto fill_scenery = [&] {
             FillRule::Frame f;
-            f.wanted = settings.fill_behind && !settings.show_mask;
+            f.wanted = !settings.show_mask;
             f.outline = settings.viewmodel_mask != 0 || by_layer;
             f.memory_short = memory_guard.level > 0;
             f.room = renderer.fill_allocated() || vram.budget_mb <= 0 || vram.own_mb + renderer.fill_megabytes(s) < 0.9 * vram.budget_mb;
@@ -854,7 +854,7 @@ CameraUpdate LoopState::learned_times(CameraUpdate update, const SlotMeta& m, co
     const bool marked = m.qpc_sim_start != 0;
     if (mouse_clock_frame && marked != mouse_clock_marked) { mouse_clock.reset(); mouse_clock_frame = 0; }  // (another line of stamps)
     const bool found = cam.estimated && lead && lead->wanted && camera_known(cam);
-    if (settings.learned_frame_time && !engine_tells && !frame_generation && (found || (!cam.estimated && !source.motion_estimated))) {
+    if (!engine_tells && !frame_generation && (found || (!cam.estimated && !source.motion_estimated))) {
         mouse_clock_marked = marked;
         const double stamp = seconds(marked ? m.qpc_sim_start : m.qpc_constants);
         const Vec3 up = g_app.model.world_up();
@@ -876,7 +876,7 @@ CameraUpdate LoopState::learned_times(CameraUpdate update, const SlotMeta& m, co
                 lead_turn[k] = static_cast<float>(t.lend[k]);
             }
             update.pending_pitch = static_cast<float>(t.pending_pitch);
-            update = told(update, true);
+            update = told(update);
         }
     } else if (mouse_clock_frame) {
         mouse_clock.reset();
@@ -888,9 +888,9 @@ CameraUpdate LoopState::learned_times(CameraUpdate update, const SlotMeta& m, co
 
 // The frame's time from its engine's own mouse read, where that is told (EngineClock) or learned (MouseClock): source_time, and the model's past with it when the
 // engine's times are taken up or given up, so that the camera shown does not jump.
-void LoopState::take_engine_time(const CameraUpdate& update, const Settings& settings) {
+void LoopState::take_engine_time(const CameraUpdate& update) {
     double back = 0;
-    if ((settings.exact_frame_time || times_learned) && !times_given_up) source_time = engine_clock.next(source_time, seconds(update.aim_qpc), back);
+    if (!times_given_up) source_time = engine_clock.next(source_time, seconds(update.aim_qpc), back);
     else if (engine_clock.known()) { back = -g_app.model.moved_back(); engine_clock.reset(); }
     times_given_up = false;
     if (back != 0) {
@@ -907,8 +907,8 @@ void LoopState::take_engine_time(const CameraUpdate& update, const Settings& set
 }
 
 // One image for the judgement of whether the player is in play, where the game's adapter does not say (PlayJudge).
-void LoopState::judge_play(const CameraBasis& aim, bool cut, std::uint32_t epoch, bool estimated, bool trusted, const Settings& settings) {
-    if (sh.game_play != kPlayUnknown || !settings.hold_menus) { play_judge.reset(); return; }
+void LoopState::judge_play(const CameraBasis& aim, bool cut, std::uint32_t epoch, bool estimated, bool trusted) {
+    if (sh.game_play != kPlayUnknown) { play_judge.reset(); return; }
     PlayJudge::Image i;
     i.t = source_time;
     const Vec3* const from[3] = {&aim.fwd, &aim.up, &aim.pos};

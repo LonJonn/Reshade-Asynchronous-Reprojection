@@ -116,17 +116,10 @@ int main() {
         EXPECT(kept > 0.98, "no refresh skipped under a heavy GPU");
         EXPECT(s.wait_ms < 2.6 && s.late * 100 < s.presents, "back to normal after it");
     }
-    // The lead set by hand, and pictures that no frame statistics match: nothing learned, nothing piled up.
+    // Pictures that no frame statistics match: nothing piled up.
     {
         Display c;
         c.run(20, 240, light);
-        const double margin = c.lead.margin_ms, target = c.lead.target_ms;
-        for (unsigned i = 1; i <= 5000; ++i) {
-            c.lead.finished(6.0);
-            c.lead.shown(100000 + i, i % 2);  // (every other one late)
-            c.lead.settle(false);
-        }
-        EXPECT(c.lead.margin_ms == margin && c.lead.target_ms == target, "nothing learned from a lead set by hand");
         for (int i = 0; i < 100000; ++i) { c.lead.finished(6.0); c.lead.settle(); }
         EXPECT(c.lead.ready.size() <= 480, "times without matched presents do not pile up");
     }
