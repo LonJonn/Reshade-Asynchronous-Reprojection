@@ -36,8 +36,6 @@ inline constexpr Row kRows[] = {
 
     {"MarksWithScenery", &Settings::carry_marks, nullptr, kLab},
     {"EdgeMemory", &Settings::edge_memory, nullptr, kLab},
-    {"OverscanPercent", nullptr, &Settings::overscan_pct, kLab},
-    {"OverscanView", nullptr, &Settings::overscan_view, kLab},
     {"KeepStillHud", &Settings::no_warp_mask, nullptr, kLab},
     {"HudFromDlssOutput", &Settings::hud_from_scene, nullptr, kLab},
     {"NearCameraRule", &Settings::near_camera_rule, nullptr, kLab},

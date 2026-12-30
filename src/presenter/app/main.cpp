@@ -404,7 +404,7 @@ void LoopState::start_effects() {
 void LoopState::prepare_optional_pipelines() {
     if (!session.latewarp_state.ready()) return;
     const Settings startup = sh.settings;
-    if (!startup.enabled || !startup.use_ui_tags) return;
+    if (!startup.enabled || !startup.use_ui_tags || startup.show_mask) return;
     const auto prepare = [this](const char* what, bool (Renderer::*make)(), const std::string& (Renderer::*note)() const) {
         const double t0 = now_seconds();
         const bool ok = (renderer.*make)();
@@ -412,8 +412,6 @@ void LoopState::prepare_optional_pipelines() {
         if (ok) logf("optional pipelines prepared: %s (%.2f ms)", what, ms);
         else logf("optional pipelines prepare failed: %s - %s (%.2f ms)", what, (renderer.*note)().c_str(), ms);
     };
-    if (startup.overscan_pct > 0) prepare("overscan", &Renderer::prepare_overscan, &Renderer::overscan_note);
-    if (startup.show_mask) return;
     const bool outline = startup.viewmodel_mask != 0;  // (what two of them cannot do without)
     if (startup.carry_marks) prepare("marks on things in the world", &Renderer::prepare_marks, &Renderer::marks_note);
     if (startup.fill_behind && (outline || hands_by_layer(startup))) {
@@ -515,17 +513,8 @@ void LoopState::run() {
             }
             publish_lead();
         }
-        // E137: with overscan in use the picture stays up through a failing warp and short video memory - cropped, unwarped: the zoom must not jump.
-        const bool zoom_held = overscan.on() && settings.overscan_pct > 0 && settings.enabled && !frame_generation;
-        const bool memory_aside = memory_guard.aside() && !zoom_held;
-        const bool latewarp_aside = service_latewarp(zoom_held);
-        renderer.set_overscan_percent(settings.overscan_pct);
-        sh.presenter.overscan_state = !(settings.overscan_pct > 0) ? kOverscanOff : !settings.enabled ? kOverscanReprojectionOff : frame_generation ? kOverscanGenerated
-                                    : latewarp_aside ? kOverscanNoWarp : overscan.state() == kOverscanOff ? kOverscanLooking : overscan.state();
-        if (sh.presenter.overscan_state != overscan_said) {
-            overscan_said = sh.presenter.overscan_state;
-            logf("overscan: %s", overscan_said == kOverscanOff ? "off" : overscan_said == kOverscanOn ? "in use, the picture is cropped after the warp" : (std::string("not in use now - ") + overscan_text(overscan_said)).c_str());
-        }
+        const bool memory_aside = memory_guard.aside();
+        const bool latewarp_aside = service_latewarp();
         sh.presenter.memory_guard = memory_guard.status();
         apply_gpu_priority(settings.gpu_priority);
         // The game's frame generation is on: step aside, its own picture shows.
@@ -653,8 +642,7 @@ void LoopState::run() {
             logf("the game: %s (%s)", said ? "not in play - a menu, a loading screen, a cutscene: its picture shown as it is" : "in play",
                  sh.game_play == kPlayUnknown ? "judged by the camera and the mouse" : "told by its adapter");
         }
-        if (source.valid && settings.enabled && !settings.show_original && !sh.overlay_open && !not_in_play_now && source.has_depth &&
-            !memory_guard.aside() && !session.latewarp_state.aside()) {
+        if (source.valid && settings.enabled && !settings.show_original && !sh.overlay_open && !not_in_play_now && source.has_depth) {
             applied = predict_target_camera(settings, now);
             result = evaluate_latewarp(list, settings, applied, now);
             recorded = true;
@@ -662,7 +650,7 @@ void LoopState::run() {
         // Menus and loading screens often skip the game's usual frame (no DLSS call, no tags): when several
         // presents in a row bring no frame, step aside and let the game's own picture show.
         // (Latewarp tried again after it failed: not before it has warped)
-        const bool has_frames = source.valid && sh.presents_without_frame < 3 && (zoom_held || session.latewarp_state.may_show(warped));
+        const bool has_frames = source.valid && sh.presents_without_frame < 3 && session.latewarp_state.may_show(warped);
         // The same picture as the one presented last - this frame shown as it is again (the camera has not
         // moved, or nothing is warped), nothing drawn on it that changes: nothing to draw or present. With a still
         // camera the GPU does nothing at all between game frames.
@@ -680,7 +668,7 @@ void LoopState::run() {
         }
         const bool as_is = !warped && !settings.overlay_debug && !settings.show_mask && has_frames && !g_rec.busy &&
                            !renderer.fps_counter_dirty();
-        const bool same_picture = as_is && shown_frame && as_is_frame == shown_frame && as_is_w == renderer.width() && as_is_h == renderer.height() && as_is_overscan == settings.overscan_pct;
+        const bool same_picture = as_is && shown_frame && as_is_frame == shown_frame && as_is_w == renderer.width() && as_is_h == renderer.height();
         // (development, TestBench: this refresh's picture copied for the test game's scorer - BenchDoor)
         const int bench_slot = g_bench.on && !same_picture ? g_bench.arm(g_app.pid, renderer) : -1;
         const std::int64_t bench_call = qpc_now();
@@ -728,7 +716,7 @@ void LoopState::run() {
         }
         presented_last = !same_picture;
         as_is_frame = as_is ? shown_frame : 0;
-        as_is_w = renderer.width(); as_is_h = renderer.height(); as_is_overscan = settings.overscan_pct;
+        as_is_w = renderer.width(); as_is_h = renderer.height();
         const int mark = handle_capture_keys(settings);
         write_output_csv(settings, same_picture, warped, applied, hybrid_decision, hybrid_vm_used, mark);
         record_timeline(sh, settings);

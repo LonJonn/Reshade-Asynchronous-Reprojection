@@ -58,7 +58,6 @@ namespace {
 constexpr int kFrames = 2;                 // in flight
 constexpr UINT kScoreW = 384, kScoreH = 216;
 constexpr float kNear = 0.05f, kTanY = 0.7f;
-double g_wide = 1;  // (wide=<m>, E137: the game drawn m% wider at each side, 1 + 2 m / 100; judged against the narrow view)
 constexpr double kPi = 3.14159265358979, kGain = 0.0005;  // (radians a count)
 constexpr int kLoadDraws = 60;
 
@@ -126,7 +125,7 @@ bool mark(Cam c, float2 p) {
     float z = dot(d, c.fwd);
     if (!modded || item || z < 0.1) return false;
     float2 at = float2(dot(d, c.right) / c.tan_x, -dot(d, c.up) / c.tan_y) / z * 0.5 + 0.5;
-    float2 q = abs(p - at * size) * (c.tan_y / 0.7);  // (drawn wider, wide=: that much smaller, its own size again on the screen)
+    float2 q = abs(p - at * size);
     return max(q.x, q.y) < 24 && (max(q.x, q.y) > 15 || min(q.x, q.y) < 5);
 }
 bool panel(float2 p) { p = abs(p - float2(0.22, 0.42) * size); return modded && p.x < 190 && p.y < 150; }  // (an inventory: grey, and nothing to be seen through it)
@@ -397,7 +396,7 @@ Cam camera(double yaw, double pitch, double t, UINT w, UINT h) {
     c.right[0] = float(cy); c.right[2] = float(-sy);
     c.up[0] = float(-sy * sp); c.up[1] = float(cp); c.up[2] = float(-cy * sp);
     c.near_z = kNear; c.bars = g_case == "bars" ? 0.75f : 1.0f;
-    c.tan_y = g_zoom == 1 ? kTanY * float(g_wide) : float(std::tan(std::atan(kTanY) * zoom_of(g_zoom, t))); c.tan_x = c.tan_y * float(w) / (float(h) * c.bars);
+    c.tan_y = g_zoom == 1 ? kTanY : float(std::tan(std::atan(kTanY) * zoom_of(g_zoom, t))); c.tan_x = c.tan_y * float(w) / (float(h) * c.bars);
     return c;
 }
 
@@ -984,7 +983,6 @@ bool happen(const std::string& what, G& g, HWND window) {
         bool found = false;
         if (shared && shared->version == fw::kVersion)
             for (const auto& s : kSettings) if (key == s.key) { shared->settings.*(s.value) = std::uint32_t(std::atoi(value.c_str())); found = true; }
-        if (shared && shared->version == fw::kVersion && key == "OverscanPercent") { shared->settings.overscan_pct = float(std::atof(value.c_str())); found = true; }
         if (shared) UnmapViewOfFile(shared);
         if (map) CloseHandle(map);
         if (!found) { std::printf("no such event, or an add-on of another protocol\n"); return false; }
@@ -1138,7 +1136,7 @@ bool play(Run& run, HWND window, UINT width, UINT height, double until) {
             auto floats = [&](int at, std::initializer_list<float> v) { std::memcpy(raw + 32 + at, v.begin(), v.size() * 4); };
             put(0, proj); put(64, unproj); put(192, to_prev);
             floats(328, {1, 1}); std::memcpy(raw + 32 + 344, cam.pos, 12); std::memcpy(raw + 32 + 356, cam.up, 12); std::memcpy(raw + 32 + 368, cam.right, 12); std::memcpy(raw + 32 + 380, cam.fwd, 12);
-            floats(392, {kNear, 1000, 2 * std::atan(cam.tan_y), cam.tan_x / cam.tan_y});
+            floats(392, {kNear, 1000, 2 * std::atan(kTanY), cam.tan_x / cam.tan_y});
             raw[32 + 412] = g_case == "modded" ? 0 : 1; raw[32 + 413] = 1;  // (depth inverted, camera motion in the vectors)
             SlResource res[4]; SlTag tags[4];
             const std::uint32_t state[4] = {D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE}, type[4] = {0, 1, 2, 23};
@@ -1155,7 +1153,6 @@ bool play(Run& run, HWND window, UINT width, UINT height, double until) {
         if (picture) {
             const Cam& source = run.made[pick.source_frame % 256];
             s = {aimed(pick, source), source, {}, {g.w, g.h}, 0, look, UINT(run.held[pick.source_frame % 256]), UINT(g_case == "modded"), {run.cart[pick.source_frame % 256].first, run.cart[pick.source_frame % 256].second}};
-            for (Cam* narrow : {&s.cam, &s.prev}) { narrow->tan_x /= float(g_wide); narrow->tan_y /= float(g_wide); }
             k.slot = pick.slot; k.e = pick; k.look = look;
         }
         if (!g.frame(f, c, run.lists, picture ? &s : nullptr, pick.slot, tag)) return false;
@@ -1189,7 +1186,6 @@ int main(int argc, char** argv) {
         else if (a.rfind("swing=", 0) == 0) run.swing = std::clamp(std::atoi(a.c_str() + 6), 0, 90);
         else if (a.rfind("at=", 0) == 0 && a.find(':') != std::string::npos) run.events.push_back({std::atof(a.c_str() + 3), a.substr(a.find(':') + 1)});
         else if (a == "look=1") run.look = true;
-        else if (a.rfind("wide=", 0) == 0) g_wide = 1 + 2 * std::clamp(std::atof(a.c_str() + 5), 0.0, 10.0) / 100;
         else if (a.rfind("zoom=", 0) == 0) { g_zoom = g_zoom_turn = std::clamp(std::atof(a.c_str() + 5), 0.05, 1.0); if (const auto at = a.find(','); at != std::string::npos) g_zoom_turn = std::atof(a.c_str() + at + 1); }
         else if (a == "leave=1") run.leave = true;
         else if (a == "late=1") g_effects_late = true;

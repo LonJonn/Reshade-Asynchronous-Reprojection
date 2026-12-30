@@ -105,8 +105,13 @@ float4 fps_counter(int2 p, float4 c) {
     }
     return c;
 }
-// What is drawn over the picture, in our output alone (ps, ps_overscan).
-float4 ps_marks(int2 p, float2 at, float4 c) {
+float4 ps(float4 pos : SV_Position) : SV_Target {
+    int2 p = int2(pos.xy);
+    // Scale to fit when the frame and the window differ in size (1:1 when they match, as usual).
+    uint sw, sh;
+    src.GetDimensions(sw, sh);
+    const int2 sp = min(int2(pos.xy * float2(sw, sh) / float2(size)), int2(sw, sh) - 1);
+    float4 c = src.Load(int3(sp, 0));
     // Debug strip (top-left, 16 cells of 48x48 px): one white cell advances every presented frame,
     // the rest is green while warping / red while showing the original. Only exists in our output.
     const uint strip = marker & 3u;
@@ -118,21 +123,12 @@ float4 ps_marks(int2 p, float2 at, float4 c) {
     // 4), amber and blinking while it is written out (8) - only in our output, never in the game's picture.
     if (marker & 12u) {
         const float r = max(10.0, float(size.y) / 90.0);
-        const float d = length(at - float2(float(size.x) - 3.0 * r, 3.0 * r));
+        const float d = length(pos.xy - float2(float(size.x) - 3.0 * r, 3.0 * r));
         const bool lit = (marker & 4u) || ((counter / 30u) & 1u) == 0;
         if (d < r * 1.25 && lit) c = d < r ? ((marker & 4u) ? float4(1, 0.05, 0.05, 1) : float4(1, 0.65, 0, 1)) : float4(0, 0, 0, 1);
     }
     c = fps_counter(p, c);
     return float4(c.rgb, 1);
-}
-float4 ps(float4 pos : SV_Position) : SV_Target {
-    int2 p = int2(pos.xy);
-    // Scale to fit when the frame and the window differ in size (1:1 when they match, as usual).
-    uint sw, sh;
-    src.GetDimensions(sw, sh);
-    const int2 sp = min(int2(pos.xy * float2(sw, sh) / float2(size)), int2(sw, sh) - 1);
-    float4 c = src.Load(int3(sp, 0));
-    return ps_marks(p, pos.xy, c);
 }
 )";
 
@@ -1518,8 +1514,6 @@ float hu_around(int2 p, float3 f, float3 h) {
     // (flag 16: copied by a game adapter in this very frame, right before its HUD - never another frame's. Fallout 4's scope: its black
     // surround covers two thirds of a 21:9 screen, and by the half-screen rule it and the HUD moved with the scenery - E100)
     const bool matches = (flags & 16) || hh_matches();
-    // (flag 64, E137: not in play with overscan - a menu over everything is laid on uncropped)
-    if ((flags & 64) && !matches) { hu_ui_u[id.xy] = float4(f, 1.0); hu_hudless_u[id.xy] = frame; return; }
     const float3 d = f - h;
     // (flag 8: a HUD-less picture in R11G11B10_FLOAT holding the frame's values - Cyberpunk's HDR10 picture - keeps 6, 6, 5 bits
     // of mantissa, and the conversion cuts rather than rounds: the frame brighter in 91/82/98% of R/G/B, by ~2% of the value -

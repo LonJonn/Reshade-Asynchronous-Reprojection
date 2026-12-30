@@ -123,9 +123,6 @@ fw_test(renderer_defer renderer_defer_tests presenter/renderer_defer_tests.cpp S
 # (E078: black bars - the rule, then the whole path on the GPU. Warped pictures only with --latewarp-dir <310.7 folder>)
 fw_test(black_bars black_bars_tests presenter/black_bars_tests.cpp SOURCES ${producer} LIBS user32 dxgi RESHADE PRESENTER SHADERS
         BESIDE_PRESENTER TIMEOUT 120 ALONE)
-# (E137: overscan, through Latewarp where its DLL lies beside; --dump, --cost by hand)
-fw_test(overscan overscan_tests presenter/overscan_tests.cpp SOURCES ${producer} LIBS user32 dxgi RESHADE PRESENTER SHADERS
-        BESIDE_PRESENTER TIMEOUT 180 ALONE)
 # (E049: the scenery behind the hands, remembered - GPU, no vendor files)
 fw_test(fill_behind fill_behind_tests presenter/fill_behind_tests.cpp PRESENTER TIMEOUT 60 ALONE)
 # (E118: HUD marks on things in the world, turned with the scenery - GPU, no vendor files)
@@ -145,7 +142,7 @@ fw_test(pipeline pipeline_tests pipeline/pipeline_tests.cpp SOURCES ${producer} 
 # One parallel MSBuild invocation for the deterministic checks. Tests with --rules-only run their CPU rules under check and full suite under CTest.
 add_custom_target(check_binaries DEPENDS dropout_tests mouse_arbiter_tests play_judge_tests present_lead_tests
                   hud_learn_tests hud_points_tests frame_slots_tests latewarp_state_tests
-                  mouse_lead_tests pose_tests near_layer_tests fill_behind_tests black_bars_tests overscan_tests)
+                  mouse_lead_tests pose_tests near_layer_tests fill_behind_tests black_bars_tests)
 
 # --- programs, no CTest: left out of the default build (--target <name>), but for the test game ---
 # (E050: pipelines compiled while extra devices come and go - see the file)

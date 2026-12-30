@@ -42,8 +42,7 @@ void LatewarpSession::initialize(Renderer& renderer) {
     }
 }
 
-// zoom_held (E137): the picture stays up, cropped and unwarped, while Latewarp fails - aside, the game's wide picture would jump in.
-bool LoopState::service_latewarp(bool zoom_held) {
+bool LoopState::service_latewarp() {
     // Latewarp given up on: let go of here, where no command list is open, once the GPU is past it.
     if (session.latewarp_state.pending_release() != LatewarpState::kKeep && now_seconds() >= session.latewarp_release_next) {
         exit_if_device_lost();
@@ -55,8 +54,8 @@ bool LoopState::service_latewarp(bool zoom_held) {
             session.latewarp_release_next = now_seconds() + 1.0;  // (work still running after 2 s: later)
         }
     }
-    if (session.latewarp_state.begin_try(now_seconds()) && !zoom_held) source.valid = false;  // (tried on a new game frame, not the one shown last)
-    const bool latewarp_aside = session.latewarp_state.aside() && !(zoom_held && session.latewarp_state.state() == LatewarpState::kFailed);
+    if (session.latewarp_state.begin_try(now_seconds())) source.valid = false;  // (tried on a new game frame, not the one shown last)
+    const bool latewarp_aside = session.latewarp_state.aside();
     sh.presenter.latewarp = session.latewarp_state.ready() ? 2u : 1u;
     if (!session.latewarp_state.ready() && now_seconds() - session.latewarp_told >= 0.5) {  // (aside, nothing below the pause runs: said here)
         session.latewarp_told = now_seconds();
