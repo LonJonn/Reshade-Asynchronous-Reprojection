@@ -10,7 +10,7 @@ namespace fw {
 inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); return v.QuadPart; }
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
-constexpr std::uint32_t kVersion = 140;  // (raised with every change of layout; 110, 118 to 121 and 123 are taken by parked or dropped builds)
+constexpr std::uint32_t kVersion = 141;  // (raised with every change of layout; 110, 118 to 121 and 123 are taken by parked or dropped builds)
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -191,6 +191,8 @@ struct Settings {
 constexpr std::uint32_t kAdapterTiming = (1u << 2) | (1u << 3);  // (kCapInputFeed, kCapViewTurn: when the game read the mouse for an image)
 // The latency modes there are: 5 Fastest, 6 Balanced (default); anything else, from an older ReShade.ini (7 Neutral), is Balanced.
 inline std::uint32_t latency_mode(std::uint32_t saved) { return saved == 5 ? 5 : 6; }
+// PresenterStatus::self_check: a simpler way in use since what LARR had learned proved uneven (E146, presenter/camera/self_check.hpp).
+enum SelfCheckBits : std::uint32_t { kSelfCheckCamera = 1, kSelfCheckWeapon = 2 };
 inline bool hands_by_layer(const Settings& s) { return s.hands_by_motion == 2 && s.keep_attached != 0 && s.viewmodel_mask == 0; }
 inline bool hud_layers_on(const Settings& s) { return s.game_hud_layers != 0; }
 inline bool hud_learn_on(const Settings& s) { return s.hud_learn != 0; }
@@ -284,6 +286,7 @@ struct PresenterStatus {
     std::uint32_t fill_state;  // (FillRule::Why - 0 in use, else why not)
     std::uint32_t picture_w, picture_h;  // (black bars found: the size of the picture between them. 0: none)
     std::uint32_t objects_state;  // ObjectsState
+    std::uint32_t self_check;     // (what LARR's watch over itself put aside, SelfCheckBits)
 };
 
 struct HookStats {

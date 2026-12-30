@@ -3,7 +3,9 @@
 // both go through this, so what is tested is what runs.
 #include "presenter/camera/balanced_time.hpp"
 #include "presenter/camera/camera_update.hpp"
+#include "presenter/camera/plain_camera.hpp"
 #include "presenter/camera/pose.hpp"
+#include "presenter/camera/self_check.hpp"
 #include <algorithm>
 #include <cstdint>
 
@@ -12,7 +14,10 @@ namespace fw {
 class ShownCamera {
 public:
     // A new image taken in: the camera and what was told of the one shown until now (`shown`: its number), and of this one. cut: nothing leads from one to the other.
-    void image(const CameraBasis& prior, const CameraUpdate& old, std::uint64_t shown, const CameraUpdate& next, std::uint64_t frame, bool cut) {
+    // came: when it did (s).
+    void image(const CameraBasis& prior, const CameraUpdate& old, std::uint64_t shown, const CameraBasis& basis, const CameraUpdate& next, std::uint64_t frame, bool cut, double came) {
+        plain_.image(frame, came, basis, cut);
+        frame_ = frame;
         history_.advance(prior, old, shown, next, frame, cut);
         turned_.image(next);
     }
@@ -57,18 +62,42 @@ public:
             ahead_ = 0;
         }
         model.set_display_ahead(ahead_);
-        return p;
+        own_ = p;
+        return checked(p, t, response, model, basis);
     }
     // Balanced where the images come turned ahead: a steady time behind the mouse (steady_ahead).
     bool steady(int response, const PoseModel& model) const { return response == 6 && turned_.on && !model.paced_last(); }
     bool images_turned() const { return turned_.on; }
     double ahead() const { return ahead_; }  // (s: from Auto's camera to the one shown)
+    // LARR's watch over itself (self_check.hpp), and the camera it would show if that were nothing but right.
+    SelfCheck& check() { return check_; }
+    const SelfCheck& check() const { return check_; }
+    const Prediction& own() const { return own_; }
 
 private:
+    Prediction checked(Prediction p, double t, int response, const PoseModel& model, const CameraBasis& basis) {
+        if (!plain_.ready()) return p;
+        const Prediction plain = plain_.at(t, model.world_up());
+        const bool fallen = check_.refresh(t, frame_, response, p.camera, plain.camera, basis.pos);
+        // (from one to the other over half a second: some 25 ms apart, in a turn that is a twentieth of its pace)
+        const double dt = std::clamp(t - last_, 0.0, 0.05);
+        last_ = t;
+        share_ = std::clamp(share_ + (fallen ? dt : -dt) / 0.5, 0.0, 1.0);
+        if (share_ <= 0) return p;
+        p.camera = PlainCamera::between(p.camera, plain.camera, share_);
+        p.yaw = yaw_between(basis.fwd, p.camera.fwd, model.world_up());
+        p.pitch = elevation(p.camera.fwd, model.world_up()) - elevation(basis.fwd, model.world_up());
+        p.horizon += (plain.horizon - p.horizon) * share_;
+        return p;
+    }
     RenderHistory history_;
     TurnedImages turned_;
     BalancedTime balanced_;
-    double ahead_ = 0;
+    PlainCamera plain_;
+    SelfCheck check_;
+    Prediction own_{};
+    std::uint64_t frame_ = 0;
+    double ahead_ = 0, share_ = 0, last_ = 0;  // (share_: of the plain camera in what is shown)
 };
 
 }  // namespace fw

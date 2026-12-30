@@ -3,6 +3,7 @@
 #include "presenter/detect/play_judge.hpp"
 #include "presenter/pacing/present_lead.hpp"
 #include "presenter/input/lead_strength.hpp"
+#include "presenter/app/fault_record.hpp"
 #include "presenter/app/frame_slots.hpp"
 #include "presenter/app/presenter_runtime.hpp"
 #include "shared/dropout.hpp"
@@ -262,6 +263,9 @@ struct LoopState {
     CameraBasis source_basis{};
     CameraUpdate source_update{};
     ShownCamera shown_camera;
+    WeaponCheck weapon_check;
+    FaultRecord fault_record;
+    void watch_self(const Settings& settings);
     double source_time = 0;
     double source_presented = 0;  // (when it came, whatever its time - EngineClock moves that)
     FrameClock frame_clock;

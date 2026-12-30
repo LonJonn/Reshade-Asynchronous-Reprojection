@@ -308,6 +308,8 @@ void Panel::status() {
         }
         ImGui::EndTable();
     }
+    if (p.self_check & kSelfCheckCamera) note("LARR found its own picture uneven in this game and shows a simpler one, a little later. It goes back by itself once it is even. A recording is in LARR's logs folder.");
+    if (p.self_check & kSelfCheckWeapon) note("The weapon kept getting lost, so LARR holds it in a simpler way for some minutes. A recording is in LARR's logs folder.");
     // (what a game without an upscaler has to say, when something is missing)
     if (const char* const feed = reshade_feed_status(); feed[0] && std::strncmp(feed, "Motion vectors from", 19)) ImGui::TextWrapped("%s", feed);
 }

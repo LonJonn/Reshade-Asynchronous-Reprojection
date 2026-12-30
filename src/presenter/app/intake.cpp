@@ -543,6 +543,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             renderer.set_near_memory(-1, renderer.near_inverted());
             renderer.reset_share();
             save_hands(-1, renderer.near_inverted());
+            weapon_check = {};
             logf("hands and weapon: found anew (panel)");
         }
         if (hands_by_layer(settings)) {  // (E132)
@@ -565,6 +566,8 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                 }
             }
             was = now;
+            if (!not_in_play() && g_app.model.mouse_gate())
+                weapon_check.frame(now_seconds(), layer.proven() && layer.why() == NearLayer::kInUse, layer.proven() && (layer.why() == NearLayer::kTouching || layer.why() == NearLayer::kContradicted));
             // Kept for the next start once it is sure, taken back once it proves wrong.
             if (const int bin = layer.worth(); bin >= 0 ? bin != g_app.hands_bin || renderer.near_inverted() != g_app.hands_inverted : layer.dropped() && g_app.hands_bin >= 0)
                 save_hands(bin, renderer.near_inverted());
@@ -806,8 +809,9 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         }
         ++stat_sources;
         source = s;
-        shown_camera.image(source_basis, source_update, shown_frame, update, source_frame,
-                           cam.reset || cam.position_epoch != source_camera.position_epoch);
+        shown_camera.image(source_basis, source_update, shown_frame, basis, update, source_frame,
+                           cam.reset || cam.position_epoch != source_camera.position_epoch, now_seconds());
+        fault_record.image(source_frame, qpc_now(), basis, cam.reset || cam.position_epoch != source_camera.position_epoch);
         source_update = update;
         sh.presenter.update = source_update;
         source_camera = cam;

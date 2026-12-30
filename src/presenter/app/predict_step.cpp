@@ -62,6 +62,7 @@ void LoopState::configure_pose(const Settings& settings) {
         // (E143: "Turning feels wrong" - all that is learned of the mouse: also when the game reads it, and how far the mouse lead goes)
         frame_reads.forget();
         lead_strength = {};
+        shown_camera.check() = {};
         if (lead_saved > 0) save_lead(lead_saved = 0);
         logf("calibration reset");
     }
@@ -79,12 +80,31 @@ Prediction LoopState::predict_target_camera(const Settings& settings, double now
         // (not while the picture stands still - a loading screen, a hitch: the camera runs on past an old frame to the horizon's limit, and
         // the first views after it were turned that far: up to 24 degrees in S.T.A.L.K.E.R. 2 (E053), 100 ms ahead in Anomaly (E056))
         if (!picture_stands(t_camera - g_app.model.source_time(), g_app.model.latency(), g_app.model.frame_interval())) {
-            feed_horizon.add(p.horizon - cutoff);
-            feed_ahead.add(p.horizon);
+            feed_horizon.add(shown_camera.own().horizon - cutoff);  // (what LARR thinks right, also while the watch over itself shows another)
+            feed_ahead.add(shown_camera.own().horizon);
         }
     }
     if (g_app.model.paced_last()) ++log_paced;
     return p;
+}
+
+// What LARR's watch over itself has to say (self_check.hpp): in the log, the panel and a recording of how it came to that.
+void LoopState::watch_self(const Settings& settings) {
+    fault_record.refresh(qpc_now(), source_frame, shown_camera.own().camera, settings.auto_prediction, shown_camera.check().fallen());
+    const std::uint32_t before = sh.presenter.self_check;
+    sh.presenter.self_check = (shown_camera.check().fallen() ? kSelfCheckCamera : 0u) | (weapon_check.away() ? kSelfCheckWeapon : 0u);
+    std::string said = shown_camera.check().said();
+    if (const std::string weapon = weapon_check.said(); !weapon.empty()) said += (said.empty() ? "" : "\n") + weapon;
+    if (said.empty()) return;
+    logf("%s", said.c_str());
+    if (!(sh.presenter.self_check & ~before)) return;  // (only what is newly put aside, not what is over)
+    const auto &x = g_app.model.params(0), &y = g_app.model.params(1);
+    char more[700];
+    std::snprintf(more, sizeof more, "\n\nLARR " FW_VERSION ", %s, qpc frequency %lld\nresponse %d, game %.1f frames/s, latency %.1f ms, image times %s\nyaw gain %.4g, smoothing %.1f ms, delay %.1f ms, quality %.2f\n"
+                  "pitch gain %.4g, smoothing %.1f ms, delay %.1f ms, quality %.2f\nshown %.1f ms from Auto, view turned ahead %d, hands %u\n", g_app.profile_path.stem().string().c_str(), g_qpc_frequency, int(settings.auto_prediction),
+                  g_app.model.frame_interval() > 0 ? 1 / g_app.model.frame_interval() : 0.0, g_app.model.latency() * 1e3, frame_reads.known() ? "by the game's mouse read" : "by when they come",
+                  x.gain, x.tau * 1e3, x.delay * 1e3, x.quality, y.gain, y.tau * 1e3, y.delay * 1e3, y.quality, shown_camera.ahead() * 1e3, int(shown_camera.images_turned()), settings.hands_by_motion);
+    fault_record.write(g_app.data_dir / L"logs", said + more);
 }
 
 }  // namespace fw::presenter

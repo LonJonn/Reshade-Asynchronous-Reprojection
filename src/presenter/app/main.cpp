@@ -456,6 +456,8 @@ void LoopState::run() {
         else if (!paced_last) sleep_until(qpc_now() + g_qpc_frequency / 1000);
         if (!g_app.running) break;
         Settings settings = sh.settings;
+        // (the hands by their layer of depth lost again and again: by their motion for a while - WeaponCheck)
+        if (weapon_check.away() && hands_by_layer(settings) && weapon_check.frame(now_seconds(), false, false)) settings.hands_by_motion = 1;
         // (the memory guard: what it let go of stays off - see MemoryGuard)
         // (reprojection turned back on while the guard holds something back: a retry - everything back, checked again at once:
         // MemoryGuard::retry)
@@ -636,6 +638,7 @@ void LoopState::run() {
         }
         if (source.valid && settings.enabled && !settings.show_original && !sh.overlay_open && !not_in_play_now && source.has_depth) {
             applied = predict_target_camera(settings, now);
+            watch_self(settings);
             result = evaluate_latewarp(list, settings, applied, now);
             recorded = true;
         }
