@@ -253,8 +253,8 @@ public:
     void analyze_motion(const IngestedSource& src, const float clip_to_prev_clip[16], float scale_x, float scale_y, bool scale_valid,
                         bool depth_inverted = true, bool near_rule = true, bool turn_rule = false, std::uint64_t frame = 0,
                         float floor_pivot_depth = 0.0f, bool fit_only = false);
-    // (2: the viewmodel mask's first-person depth slice - see viewmodel_character; 3: that of the layer learned)
-    std::uint32_t character_source() const { return vm_character_ ? near_used_ ? 3u : 2u : 0u; }
+    // (2: the viewmodel mask's first-person depth slice - see viewmodel_character; 3: the layer learned is this frame's mask, analysed in full or not)
+    std::uint32_t character_source() const { return near_used_ ? 3u : vm_character_ ? 2u : 0u; }
     // The motion analysis holds what stays on screen only where the camera rig carries it (see cs_analyze, flag 2048):
     // not objects the player follows by turning.
     void set_rig_check(bool on) { rig_check_ = on; }

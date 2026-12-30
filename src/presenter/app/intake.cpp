@@ -509,10 +509,11 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                frame_reads.learned() ? 0 : u.turn_per_count[0], frame_reads.learned() ? 0 : u.turn_per_count[1]);
         }
         game_has_hud_layers = s.has_hudless && s.has_ui && settings.use_ui_tags;
+        hud_layers_seen |= game_has_hud_layers;
         // With trusted HUD layers the presenter routes the exact viewmodel mask directly to
         // Latewarp.NoWarpMask and HUD via HudlessColor/UIColorAlpha, avoiding redundant generic mask work.
-        // (E082: but for the hands where no adapter tells them, Settings::hands_by_motion)
-        // (E132: 2, their layer of depth, gives the exact outline's place instead, and needs no generic mask)
+        // (E082: but for the hands where no adapter tells them and they are to be found by their motion, Settings::hands_by_motion)
+        // (E132: their layer of depth takes the exact outline's place instead, and needs no generic mask)
         const bool hands_by_motion = settings.hands_by_motion == 1 && settings.keep_attached != 0 && settings.viewmodel_mask == 0;
         const bool hybrid_skip_generic = !frame_generation && game_has_hud_layers && !hands_by_motion;
         // Two independent parts of the no-warp mask: the HUD (only games without HUD layers) and

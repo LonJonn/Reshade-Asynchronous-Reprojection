@@ -99,11 +99,11 @@ The loaded module is verified again after NGX initialization and first evaluatio
 
 `decide_nvidia_hybrid()` in [nvidia_hybrid.hpp](../src/presenter/latewarp/nvidia_hybrid.hpp) chooses what mask Latewarp receives on each frame:
 * **`kExactViewmodel`**: trusted HUD layers plus the game adapter's exact R8 viewmodel coverage (`kPVmCover`) as `NoWarpMask`. The generic mask build is skipped.
-* **`kTrustedHudOnly`**: trusted HUD layers with no viewmodel coverage this frame -> null `NoWarpMask`. The generic mask build is skipped. In a game without an adapter the weapon is then warped with the scenery, unless `HandsByMotion=1` (off by default) builds the generic mask for the weapon alone (`kFallbackStandardMask`), or `HandsByMotion=2` finds its layer of depth (below).
+* **`kTrustedHudOnly`**: trusted HUD layers with no viewmodel coverage this frame -> null `NoWarpMask`. The generic mask build is skipped. In a game without an adapter the weapon is then found by its layer of depth (below), until then warped with the scenery. `HandsByMotion=1` builds the generic mask for the weapon alone instead (`kFallbackStandardMask`).
 * **`kFallbackStandardMask`**: no trusted HUD layers -> builds the generic no-warp mask (`Renderer::build_no_warp_mask`) from HUD detection/learning, follow-share motion analysis, character rules, and sight-window search (`hold_reticles`).
 * **`kStandard`**: no mask.
 
-**The weapon's layer of depth** (`HandsByMotion=2` in `[LARR]`, a trial, off by default): in a game without an adapter's outline
+**The weapon's layer of depth** (automatic where the game hands over its HUD, `hands_way()` in [protocol.hpp](../src/shared/protocol.hpp); elsewhere with `HandsByMotion=2` in `[LARR]`): in a game without an adapter's outline
 [near_layer.hpp](../src/presenter/detect/near_layer.hpp) looks for an empty gap in depth behind the nearest things. What is before the gap counts as hands
 and weapon once, in 10 frames with a moving camera, it stayed on the screen while the rest went with the camera. From then on it is held at rest too, as
 `kPVmCover`, by the same route as an adapter's coverage (`kExactViewmodel`), and the generic mask is not built. The third frame that contradicts it with none

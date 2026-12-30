@@ -63,7 +63,7 @@ Traits go by the game alone. `Adapter=off` does not take them away, and an adapt
 | What | Why the core cannot find it by itself |
 |---|---|
 | Where the HUD starts (`kCapHud`) | The core looks for it (Streamline's HUD-less picture, `ui_layer`, HUD learning). An adapter is needed where the scene and the HUD share one target and only the order of the engine's own passes tells them apart. |
-| The hands and weapon (`kCapFirstPerson`) | They are ordinary draws. What marks them, a depth range, a stencil value or a bit in a G-buffer target, is each engine's own choice. Distance alone takes a near wall for a hand. A trial without an adapter, `HandsByMotion=2`: the gap in depth behind them, proven by motion (`presenter/detect/near_layer.hpp`). |
+| The hands and weapon (`kCapFirstPerson`) | They are ordinary draws. What marks them, a depth range, a stencil value or a bit in a G-buffer target, is each engine's own choice. Distance alone takes a near wall for a hand. Without an adapter: the gap in depth behind them, proven by motion (`presenter/detect/near_layer.hpp`), automatic where the game hands over its HUD. |
 | When the game reads the mouse (`kCapInputFeed`) | Only a hook at the engine's own read, or the engine's aim, shows which counts are already in an image. From outside, only the delay as a whole can be fitted. |
 | The view turn (`kCapViewTurn`) | The camera must be turned after gameplay has used it and before culling and drawing. That is one function inside the engine. The hands hang on the camera and must be turned with it, so the engine's objects must be known too. |
 | The exact aim, gain and pending pitch | They are in the engine's memory. The core can only fit the camera's motion to the mouse. |

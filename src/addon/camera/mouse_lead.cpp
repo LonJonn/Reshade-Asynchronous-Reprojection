@@ -387,9 +387,9 @@ bool look_at_modules() {
     g_reshade = reshade; g_dinput = dinput;
     return true;
 }
-void say(const char* what, const char* more = "") {
+void say(const char* what, const char* more = "", const char* why = "") {
     char text[300];
-    std::snprintf(text, sizeof(text), "LARR: mouse lead (trial) - %s%s", what, more);
+    std::snprintf(text, sizeof(text), "LARR: mouse lead (trial) - %s%s%s%s", what, more, *why ? ": " : "", why);
     diag_log(reshade::log::level::info, text);
 }
 void latch(LONG why) {
@@ -520,10 +520,10 @@ void present(const Present& p) {
         // (an anti-cheat first: with one there nothing is put in at all)
         if (!look_at_modules()) { latch(kAntiCheat); InterlockedExchange(&c->state, kAntiCheat); say(reason_text(kAntiCheat)); return; }
         observer::set_listener(&on_message);
-        if (const char* const failed = install_raw()) { latch(kHookFailed); say("could not reach ", failed); }
+        if (const char* const failed = install_raw()) { latch(kHookFailed); say("could not reach ", failed, (g_data_hook.installed() ? g_buffer_hook : g_data_hook).error().c_str()); }
         if (const HANDLE thread = CreateThread(nullptr, 0, keep_up, nullptr, 0, nullptr)) CloseHandle(thread);
         else latch(kHookFailed);
-        say("on: the game's own mouse reads are changed from here on");
+        if (g_latched != kHookFailed) say("on: the game's own mouse reads are changed from here on");
     }
     if (g_latched == kAntiCheat) { InterlockedExchange(&c->state, kAntiCheat); return; }
     g_live.store(true, std::memory_order_release);

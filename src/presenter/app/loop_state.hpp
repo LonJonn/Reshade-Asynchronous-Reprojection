@@ -333,6 +333,7 @@ struct LoopState {
     int poor_estimate_windows = 0;   // ...and, once it was found unusable, whether the estimate does any better
     bool have_source_kind = false, source_was_estimated = false, source_motion_estimated = false;
     double last_usage_log = 0;
+    bool hud_layers_seen = false;  // (the game has handed over its HUD: hands_way)
     bool game_has_hud_layers = false, mask_logged = false, source_masked = false, hudless_hud_logged = false, reticles_logged = false;
     bool layer_hud_logged = false;
     std::uint32_t hud_source_counts[8] = {}, hud_source_frames = 0, hud_with_ui = 0, hud_with_hudless = 0;

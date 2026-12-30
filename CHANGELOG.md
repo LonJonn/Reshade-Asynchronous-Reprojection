@@ -45,6 +45,12 @@
 
 ### Fixed
 
+* **The weapon and hands are held still by themselves in games that hand over their HUD, without support for the game** (S.T.A.L.K.E.R. 2 with support
+  off). *Automatic* did not look for them there at all, so they turned with the scenery until you chose *by the distance it is held at* yourself. Now
+  automatic does just that. *Try another way* no longer offers the same way twice, and says which one automatic uses.
+* **The menu says when the weapon is found.** It kept saying *Look around to find it* while the weapon was held.
+* ***Predict my turns* works beside Steam's overlay.** LARR could not get at the game's mouse reads where Steam had got there first, and left the option
+  off for the whole session: "the game's mouse reads could not be reached".
 * ***Balanced* turns evenly again** in games where LARR times your mouse itself or support for the game is on, while your turns are not predicted
   (S.T.A.L.K.E.R. 2). Each game frame was shown moving too slowly and then jumped to the next.
 * **Less repeated scenery at the screen's edges while you sprint or walk** in games whose delay changes from moment to moment (S.T.A.L.K.E.R. 2). Your
@@ -64,7 +70,8 @@
 
 ### Trials, off by default
 
-* **Hands and weapon without an adapter** (*Lab*, or *Try another way* under *The weapon or character smears*; `HandsByMotion=2`), found by the distance they are held at. One or two odd frames no
+* **Hands and weapon without an adapter**, found by the distance they are held at: automatic where the game hands over its HUD (see *Fixed*), elsewhere by
+  *Try another way* under *The weapon or character smears* (`HandsByMotion=2`). One or two odd frames no
   longer make it let go of the weapon, nor does a weapon that lags behind as you start to turn. Hands that swing out of the picture in a sprint are held
   from the first frame they are back.
 * **...with the scenery behind them remembered.** It works with these hands

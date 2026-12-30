@@ -37,6 +37,11 @@ Decoded decode(const std::uint8_t* p) {
     Decoded out;
     // mov r64, gs:[disp32] (the thread's own block, as at the start of user32's GetRawInputBuffer): the address is no matter of where the code is.
     if (p[0] == 0x65 && (p[1] == 0x48 || p[1] == 0x4C) && p[2] == 0x8B && (p[3] & 0xC7) == 0x04 && p[4] == 0x25) { out.length = 9; return out; }
+    if (p[0] == 0xE8) {  // call rel32: its target re-aimed like a RIP-relative operand
+        std::int32_t rel; std::memcpy(&rel, p + 1, 4);
+        if (rel > -32 && rel < 32) return out;  // (into the bytes beside it: code finding out where it is)
+        out.length = 5; out.disp_offset = 1; return out;
+    }
     std::size_t prefix = 0;
     if (p[0] == 0x66) prefix = 1;  // operand-size prefix (e.g. mov [rsp+x], r16)
     const std::uint8_t* q = p + prefix;
@@ -58,6 +63,9 @@ Decoded decode(const std::uint8_t* p) {
         case 0x80: m = modrm_length(q + 1, rip); imm = 1; break;  // grp1 r/m8, imm8 (cmp byte [rip+x], 0)
         case 0xB8: case 0xB9: case 0xBA: case 0xBB: case 0xBC: case 0xBD: case 0xBE: case 0xBF:
             out.length = head + 1 + (rex_w ? 8 : 4); return out;  // mov r, imm
+        case 0xFF:  // call r/m only (Steam's overlay has call [rip+x] at the start of its GetRawInputBuffer)
+            if (((q[1] >> 3) & 7) != 2) return out;
+            m = modrm_length(q + 1, rip); break;
         case 0x0F:
             if (q[1] != 0xB6 && q[1] != 0xB7) return out;  // movzx only
             opcode = 2; m = modrm_length(q + 2, rip); break;

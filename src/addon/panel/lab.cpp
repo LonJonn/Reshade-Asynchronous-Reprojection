@@ -63,14 +63,6 @@ void Panel::lab() {
 }
 
 void Panel::trials() {
-    bool layer = s.hands_by_motion == 2;
-    if (ImGui::Checkbox("Find the hands and weapon without an adapter", &layer)) s.hands_by_motion = layer ? 2 : 0;
-    hint("By the distance they are held at, in any game. Takes over where no adapter gives their exact outline. The first time in a game, look around "
-         "or walk for a moment; after that LARR remembers the distance.");
-    if (layer && s.viewmodel_mask) note("Not in use now: the adapter gives the exact outline.");
-    else if (layer && !s.keep_attached) note("Not in use now: the weapon is set not to be held still (Fix a problem).");
-    else if (layer) note(alive && p.character_source == 3 ? "In use." : "Not in use now: nothing in the hands, or still learning (look around).");
-
     bool marks = s.carry_marks != 0;
     if (ImGui::Checkbox("Pin markers to objects", &marks)) s.carry_marks = marks;
     hint("Dots, prompts and names the game puts on a thing in the world stay on it while you turn, instead of holding still and jumping with each of the "
@@ -197,7 +189,7 @@ void Panel::detection() {
     const bool attached = s.keep_attached != 0;
     const char* const why_character = !attached ? "the weapon is set not to be held still (Fix a problem)"
                                     : hud_from_game && s.viewmodel_mask && p.viewmodel_state == 1 ? "the game adapter gives the exact outline"
-                                    : hud_from_game && !s.viewmodel_mask && !s.hands_by_motion ? "the weapon is not looked for in this game (Fix a problem)" : nullptr;
+                                    : hud_from_game && s.hands_by_motion != fw::kHandsByMotion ? "the weapon is found by the distance it is held at" : nullptr;
     auto first = [](std::initializer_list<const char*> whys) -> const char* {
         for (const char* w : whys) if (w) return w;
         return nullptr;

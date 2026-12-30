@@ -175,6 +175,24 @@ void scenery_comes_near() {
     EXPECT(l.add(view(20, false).v) && l.cut() > 1 / 20.0, "after it: the hands at once, without the wall behind them");
 }
 
+// Automatic (E147): the exact outline where an adapter gives it, else this layer wherever the game hands over its HUD - there it was no way at
+// all, and the weapon turned with the scenery (S.T.A.L.K.E.R. 2 without its adapter). Elsewhere what moves with the camera, as before.
+void automatic() {
+    Settings s{};
+    s.keep_attached = 1;
+    EXPECT(hands_way(s, true) == kHandsByLayer && hands_way(s, false) == kHandsByItself, "automatic: by the layer only beside the game's own HUD");
+    for (const std::uint32_t chosen : {kHandsByMotion, kHandsByLayer}) for (const bool hud : {false, true}) {
+        s.hands_by_motion = chosen;
+        EXPECT(hands_way(s, hud) == chosen, "a way chosen by hand is kept");
+    }
+    s.hands_by_motion = hands_way(Settings{}, true);
+    EXPECT(hands_by_layer(s), "looked for by its layer");
+    s.viewmodel_mask = 1;
+    EXPECT(!hands_by_layer(s), "an adapter's outline goes before it");
+    s.viewmodel_mask = 0; s.keep_attached = 0;
+    EXPECT(!hands_by_layer(s), "not held where it is not to be");
+}
+
 // --- the whole path ---
 struct Rig {
     static constexpr DXGI_FORMAT kColour = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -238,6 +256,8 @@ struct Rig {
         EXPECT(src.has_depth && src.has_motion, "depth and motion taken in");
         renderer.analyze_motion(src, f.to_prev, f.mv[0], f.mv[1], true, f.inverted, true, true, id, 0.0f, fit_only);
         EXPECT(src.has_viewmodel == (renderer.viewmodel_cover_mask(src) != nullptr), "a mask where one is said to be");
+        // (E147: what the menu says of the weapon. With the game's HUD layers only the camera is fitted, and it said "Look around to find it")
+        EXPECT((renderer.character_source() == 3) == src.has_viewmodel, "the menu told of it (%u, %s)", renderer.character_source(), fit_only ? "the camera alone fitted" : "all analysed");
         source = renderer.character_source();
         renderer.finish_frame(false, 0);
         settle();
@@ -413,6 +433,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && !std::strcmp(argv[1], "--rules-only")) {
         rule();
         scenery_comes_near();
+        automatic();
         std::printf("rules only: the path through the renderer was not tested\n");
         if (!failures) std::printf("near_layer_tests: all passed\n");
         return failures ? 1 : 0;
@@ -422,6 +443,7 @@ int main(int argc, char** argv) {
     if (captures) return replay(argc, argv, nvidia);
     rule();
     scenery_comes_near();
+    automatic();
     path(nvidia);
     if (!failures) std::printf("near_layer_tests: all passed\n");
     return failures ? 1 : 0;

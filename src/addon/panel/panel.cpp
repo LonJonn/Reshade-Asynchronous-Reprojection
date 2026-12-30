@@ -292,9 +292,10 @@ void Panel::status() {
     const char* const camera = direct_camera::in_use(sh) ? "From the game" : g_producer->game_depth_seen() && !g_producer->upscaler_camera_estimated() && sh.game_camera_check != 1 ? "From the game"
                              : sh.camera_share > 0 ? "Found by LARR" : p.estimate_unreliable_pct ? "Uncertain" : "Estimated";
     const char* const hud = !s.no_warp_mask && p.hud_source != 1 ? "Turns with the view" : p.hud_source ? "Held still" : look;
-    const bool unlooked = p.hud_source == 1 && !s.viewmodel_mask && !s.hands_by_motion;  // (see Settings::hands_by_motion)
-    const char* const weapon = p.viewmodel_state == 1 ? "Exact outline" : !s.keep_attached || unlooked ? "Turns with the view" : p.character_source == 3 ? "Found by LARR"
-                             : hands_by_layer(s) || p.mv_scale_x == 0.0f ? look : "Estimated";
+    fw::Settings found = s;
+    found.hands_by_motion = fw::hands_way(s, p.hud_source == 1);
+    const char* const weapon = p.viewmodel_state == 1 ? "Exact outline" : !s.keep_attached ? "Turns with the view" : p.character_source == 3 ? "Found by LARR"
+                             : hands_by_layer(found) || p.mv_scale_x == 0.0f ? look : "Estimated";
     const char* const objects = !s.carry_objects ? "At the game's rate" : p.objects_state == kObjectsOn ? "Smooth" : p.objects_state == kObjectsNoCamera ? "Waiting for the camera"
                               : p.objects_state == kObjectsNoOutline ? "Waiting for the weapon" : "Not smoothed now";
     if (ImGui::BeginTable("###status", 4, ImGuiTableFlags_SizingStretchSame)) {
@@ -382,11 +383,13 @@ void Panel::weapon_problem() {
     static const char* const kWays[] = {"automatic", "by the distance it is held at", "by how it moves", "not held still: it turns with the view"};
     const bool outline = adapter.name && adapter_on() && (adapter.offered & adapters::kCapFirstPerson);
     const int now = outline && part_on(adapters::kCapFirstPerson) ? 0 : !s.keep_attached ? 3 : s.hands_by_motion == 2 ? 1 : s.hands_by_motion == 1 || outline ? 2 : 0;
-    ImGui::TextDisabled("Now: %s", kWays[now]);
+    // (what automatic does here: the adapter's exact outline, else one of the two others - which then is no other way to try)
+    const int itself = outline ? 0 : fw::hands_way({}, p.hud_source == 1) == fw::kHandsByLayer ? 1 : 2;
+    if (now == 0) ImGui::TextDisabled("Now: automatic (%s)", itself ? kWays[itself] : "the game adapter's exact outline");
+    else ImGui::TextDisabled("Now: %s", kWays[now]);
     if (ImGui::Button("Try another way###weapon")) {
         int next = (now + 1) % 4;
-        // (by how it moves is what automatic does without an adapter, unless the game hands over its HUD)
-        if (next == 2 && !outline && p.hud_source != 1) next = 3;
+        if (next == itself && next) ++next;
         s.keep_attached = next != 3;
         s.hands_by_motion = next == 1 ? 2 : next == 2 ? 1 : 0;
         if (outline) set_part(adapters::kCapFirstPerson, next == 0);

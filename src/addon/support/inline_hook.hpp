@@ -1,8 +1,8 @@
 #pragma once
 // Minimal x64 inline hook: a 5-byte rel32 JMP at the target leads to a relay near the target,
 // which jumps to the detour. The trampoline replays the displaced prologue instructions.
-// Only position-independent prologue instructions (push/mov/sub/lea with stack or register
-// operands) are relocated; anything else (RIP-relative, branches) makes install() fail safely.
+// Only a small set of prologue instructions is relocated (push/mov/sub/lea, RIP-relative ones, a short
+// conditional jump, a call); anything else makes install() fail safely.
 #include <cstddef>
 #include <cstdint>
 #include <string>

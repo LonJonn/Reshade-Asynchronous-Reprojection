@@ -137,7 +137,7 @@ except **LARR** and **Show original**, which start as on and off with every game
 | Problem | What to do |
 |---|---|
 | **The HUD moves or smears** | **Try another way** goes through four ways of telling the HUD from the scenery; the last press comes back to automatic. **Learn again** forgets where the game draws its HUD. |
-| **The weapon or character smears** | The same for the weapon, the hands or the character. |
+| **The weapon or character smears** | The same for the weapon, the hands or the character. It says which way automatic uses in this game. |
 | **Turning feels wrong** | **Learn again** forgets how your mouse and controller turn the view in this game. |
 | **Force a borderless window** | For a game that only runs in fullscreen. Needs a game restart. |
 | **ReShade effects on LARR's picture** | On by default. Draws the game's ReShade preset on LARR's picture at every refresh and switches the game's effects off meanwhile. Effects that use depth get none. Applies from LARR's next start. |
@@ -145,7 +145,7 @@ except **LARR** and **Show original**, which start as on and off with every game
 | **Record a problem** | Saves details in the game's `LARR\logs` folder. It also switches on **Ctrl+Shift+M** (mark), **Ctrl+Shift+D** (capture frames) and **Ctrl+Shift+F8** (record a sequence). |
 | **Reset everything** | Every setting for this game back to its default. What LARR has learned stays. |
 
-**Lab** is a third page for testing, shown with `Lab=1` under `[LARR]`: trials (hands and weapon without an adapter, *Pin markers to
+**Lab** is a third page for testing, shown with `Lab=1` under `[LARR]`: a trial (*Pin markers to
 objects*), captures without the keys, the debug strip and the mask, a switch for each part of the game adapter, the detection rules, and readouts.
 What is set there counts only while `Lab=1` is there.
 

@@ -179,10 +179,9 @@ struct Settings {
     std::uint32_t capture_presses;     // counted up by the panel's timed captures (addon/panel/capture_timer.hpp): each one is a Ctrl+Shift+D
     std::uint32_t carry_objects;       // default off (E077): people, vehicles and thrown things moved on at every refresh by the motion the
                                        // game's vectors give them (presenter/render/object_motion.hpp; saved per game)
-    std::uint32_t hands_by_motion;     // default off (E082): with keep_attached, the weapon and hands found by their motion are held also in games that
-                                       // hand over their HUD and have no adapter to tell them (viewmodel_mask 0): without it nothing is (saved per game)
-                                       // 2 (E132, only by [LARR] HandsByMotion=2): by the layer of depth they fill, in any game without an adapter's
-                                       // outline (presenter/detect/near_layer.hpp)
+    std::uint32_t hands_by_motion;     // HandsWay (saved per game): how the weapon and hands are found, with keep_attached and no adapter to tell them
+                                       // (viewmodel_mask 0). 0 by itself: hands_way(); 1 (E082): by their motion, also in games that hand over their
+                                       // HUD; 2 (E132): by the layer of depth they fill (presenter/detect/near_layer.hpp)
     std::uint32_t adapter_off;         // the game adapter's capabilities switched off now (bits: addon/adapters/adapter.hpp Capability; all of
                                        // them: the whole adapter), E096: the panel's, from [LARR] Adapter and Adapter<Name>
     std::uint32_t carry_marks;         // default on (E118): the parts of the HUD that sit on things in the world turn with the scenery
@@ -193,6 +192,10 @@ constexpr std::uint32_t kAdapterTiming = (1u << 2) | (1u << 3);  // (kCapInputFe
 inline std::uint32_t latency_mode(std::uint32_t saved) { return saved == 5 ? 5 : 6; }
 // PresenterStatus::self_check: a simpler way in use since what LARR had learned proved uneven (E146, presenter/camera/self_check.hpp).
 enum SelfCheckBits : std::uint32_t { kSelfCheckCamera = 1, kSelfCheckWeapon = 2 };
+enum HandsWay : std::uint32_t { kHandsByItself = 0, kHandsByMotion = 1, kHandsByLayer = 2 };
+// What Settings::hands_by_motion comes to (E147): by itself it is the layer where the game hands over its HUD - the motion mask is not built there,
+// and nothing would be held - and elsewhere that mask, which is built for the HUD anyway.
+inline std::uint32_t hands_way(const Settings& s, bool game_hud) { return s.hands_by_motion == kHandsByItself && game_hud ? kHandsByLayer : s.hands_by_motion; }
 inline bool hands_by_layer(const Settings& s) { return s.hands_by_motion == 2 && s.keep_attached != 0 && s.viewmodel_mask == 0; }
 inline bool hud_layers_on(const Settings& s) { return s.game_hud_layers != 0; }
 inline bool hud_learn_on(const Settings& s) { return s.hud_learn != 0; }

@@ -410,7 +410,7 @@ void LoopState::prepare_optional_pipelines() {
     };
     const bool outline = startup.viewmodel_mask != 0;  // (what two of them cannot do without)
     if (startup.carry_marks) prepare("marks on things in the world", &Renderer::prepare_marks, &Renderer::marks_note);
-    if (outline || hands_by_layer(startup)) prepare("scenery behind the weapon", &Renderer::prepare_filled, &Renderer::fill_note);
+    if (outline || startup.hands_by_motion != kHandsByMotion) prepare("scenery behind the weapon", &Renderer::prepare_filled, &Renderer::fill_note);
     if (startup.carry_objects && outline) prepare("people and vehicles moved between frames", &Renderer::prepare_objects, &Renderer::objects_note);
 }
 
@@ -456,6 +456,7 @@ void LoopState::run() {
         else if (!paced_last) sleep_until(qpc_now() + g_qpc_frequency / 1000);
         if (!g_app.running) break;
         Settings settings = sh.settings;
+        settings.hands_by_motion = hands_way(settings, hud_layers_seen);
         // (the hands by their layer of depth lost again and again: by their motion for a while - WeaponCheck)
         if (weapon_check.away() && hands_by_layer(settings) && weapon_check.frame(now_seconds(), false, false)) settings.hands_by_motion = 1;
         // (the memory guard: what it let go of stays off - see MemoryGuard)

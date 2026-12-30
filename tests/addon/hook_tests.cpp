@@ -105,8 +105,40 @@ int main() {
         EXPECT(f(nullptr, nullptr) == 2, "restored");
     }
 
-    const std::uint8_t call_first[] = {0xE8, 0, 0, 0, 0, 0x90};
-    EXPECT(relocatable_prologue_length(call_first) == 0, "branches must be refused");
+    // A call in the displaced bytes: Steam's overlay puts this before user32's GetRawInputBuffer (gameoverlayrenderer64.dll), and
+    // S.T.A.L.K.E.R. 2 went without the mouse lead for it (30 December 2026). Behind the other tool's jump, as there.
+    // sub rsp,28h ; call [rip+x] (or call x) ; add eax,1 ; add rsp,28h ; ret
+    for (const bool direct : {false, true}) {
+        std::uint8_t code[64] = {0x48, 0x83, 0xEC, 0x28, 0xFF, 0x15, 0, 0, 0, 0, 0x83, 0xC0, 0x01, 0x48, 0x83, 0xC4, 0x28, 0xC3};
+        auto* block = make_function(code, sizeof(code));
+        std::memcpy(block + 256, add_code, sizeof(add_code));
+        if (direct) {
+            const std::uint8_t body[] = {0x48, 0x83, 0xEC, 0x28, 0xE8, 0, 0, 0, 0, 0x83, 0xC0, 0x01, 0x48, 0x83, 0xC4, 0x28, 0xC3};
+            std::memcpy(block, body, sizeof(body));
+            const std::int32_t to = 256 - 9;
+            std::memcpy(block + 5, &to, 4);
+        } else {
+            const std::int32_t to = 48 - 10;
+            const std::uint8_t* const callee = block + 256;
+            std::memcpy(block + 6, &to, 4);
+            std::memcpy(block + 48, &callee, 8);
+        }
+        block[512] = 0xE9;
+        const std::int32_t back = -(512 + 5);
+        std::memcpy(block + 513, &back, 4);
+        FlushInstructionCache(GetCurrentProcess(), block, 4096);
+        auto f = reinterpret_cast<AddFn>(block + 512);
+        EXPECT(f(2, 3) == 6, "a function that calls another, unhooked");
+        EXPECT(g_hook.install(block + 512, reinterpret_cast<void*>(&detour)), g_hook.error().c_str());
+        EXPECT(f(2, 3) == 60, "hooked, the displaced call reaches what it called");
+        g_hook.remove();
+        EXPECT(f(2, 3) == 6, "restored");
+    }
+    // (a call to what comes right after it is how code finds out where it is: moved, it would find the wrong place)
+    const std::uint8_t call_next[] = {0xE8, 0, 0, 0, 0, 0x90};
+    EXPECT(relocatable_prologue_length(call_next) == 0, "a call into the bytes beside it is refused");
+    const std::uint8_t jump_through[] = {0xFF, 0x20, 0x90, 0x90, 0x90, 0x90};
+    EXPECT(relocatable_prologue_length(jump_through) == 0, "branches must be refused");
 
     if (failures) { std::printf("%d failure(s)\n", failures); return 1; }
     std::printf("hook tests passed\n");
