@@ -3,8 +3,10 @@
   python -I tools/testing/virtual_display.py list | on [hz] | off
 
 It is MikeTheTech's Virtual Display Driver (device "Virtual Display Driver"), set up once with an administrator's word; from then on it is only
-joined to the desktop (on) and taken out of it (off), which any user may do. test_game.py does both around a run, and leaves alone one that is on already."""
-import ctypes, sys, time
+joined to the desktop (on) and taken out of it (off), which any user may do. test_game.py joins it for a run and has it taken out two minutes after the
+last one: each change makes the other monitors flicker, and a series of runs did so twice a run (E142). One switched on by hand stays until "off"."""
+import ctypes, os, subprocess, sys, tempfile, time
+from pathlib import Path
 from ctypes import wintypes
 
 U = ctypes.WinDLL("user32")
@@ -92,8 +94,45 @@ def off():
     return change(d[0], m)
 
 
+LINGER = 120  # (s)
+MARK = Path(tempfile.gettempdir()) / "larr_virtual_display_off.txt"  # (whose turn it is to take it out: the last run's)
+
+
+def lingering(): return MARK.exists()
+
+
+def keep():
+    """Nobody takes it out from here on, until off_later."""
+    MARK.unlink(missing_ok=True)
+
+
+def off_later(wait=LINGER):
+    """Taken out after so long, by a small process that ends then, unless a run began meanwhile."""
+    mine = f"{os.getpid()} {time.time()}"
+    MARK.write_text(mine)
+    flags = 0x8 | 0x200 | 0x01000000  # (detached, a group of its own, out of the caller's job: it outlives the run)
+    for f in (flags, flags & ~0x01000000):
+        try:
+            subprocess.Popen([sys.executable, "-I", str(Path(__file__).resolve()), "off-after", str(wait), mine], creationflags=f, close_fds=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=tempfile.gettempdir())
+            return
+        except OSError: pass  # (a job that lets nothing out)
+    keep(); off()
+
+
+def off_after(wait, mine):
+    time.sleep(wait)
+    try:
+        if MARK.read_text() != mine: return
+        MARK.unlink()
+    except OSError: return
+    off()
+
+
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else "list"
+    if what == "off-after": off_after(float(sys.argv[2]), sys.argv[3]); sys.exit()
+    if what in ("on", "off"): keep()
     if what == "on": print(on(int(sys.argv[2]) if len(sys.argv) > 2 else 0))
     elif what == "off": print(off() or "off")
     for name, text, flags, m in displays():

@@ -3,8 +3,8 @@ overlay, turned by a scripted mouse (Windows' own mouse is never touched), then 
 
   python -I tools/testing/test_game.py [--case plain modded resize reload bars generic killed second splash switches window cycles] [--build build/Release] [--api d3d12 d3d11] [--seconds n] [--load n] [--keep folder] [--display virtual|main]
 
-It runs on a virtual display (virtual_display.py), joined to the desktop for the run only. For
-several runs switch it on before (virtual_display.py on) and off after the last: then it stays. --display main takes the whole of the monitor in
+It runs on a virtual display (virtual_display.py), joined to the desktop for the run and two minutes more: for several runs one after the
+other it stays, and goes by itself after the last. --display main takes the whole of the monitor in
 use: for the refresh timing, which a virtual display does not have. Ask whoever uses the computer first.
 
 Alone it runs the plain case on Direct3D 12 and 11, 15 s each: enough after a change. The other cases only where the change is in what they
@@ -440,16 +440,18 @@ def main():
     if args.display == "main": return cases(args)
     sys.path.insert(0, str(SOURCE / "tools/testing"))
     import virtual_display
-    stays = virtual_display.is_on()  # (switched on before, for several runs: left on)
+    stays = virtual_display.is_on() and not virtual_display.lingering()  # (switched on by hand: left on. Else it goes two minutes after the last run)
+    fresh = not virtual_display.is_on()
+    virtual_display.keep()
     at = virtual_display.on(args.hz)
     try:
         if isinstance(at, str): print("cannot run:", at); return 2
         args.at_xy = at[:2]
         print(f"on the virtual display: {at[2]}x{at[3]}, {at[4]} Hz")
-        if not stays: time.sleep(2)  # (Windows and the driver settle)
+        if fresh: time.sleep(2)  # (Windows and the driver settle)
         return cases(args)
     finally:
-        if not stays: virtual_display.off()
+        if not stays: virtual_display.off_later()
 
 
 def cases(args):
