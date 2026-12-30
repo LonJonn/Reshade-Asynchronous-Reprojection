@@ -1,7 +1,8 @@
 #pragma once
 // E064: whether the scenery behind the hands is remembered (fill_behind.hpp) - in any game, by what its frames bring, not by its name.
 //
-// It needs the hands' exact outline (an adapter's, which hands none over before its own proof), the picture without the HUD, the HUD as a
+// It needs the hands' outline (an adapter's, which hands none over before its own proof, or the layer of depth they fill: then a camera LARR found
+// will do too, and a HUD only found in the picture is filled behind as the hands are - see intake.cpp), the picture without the HUD, the HUD as a
 // layer, depth, and the game's own camera: with an estimated one, scenery would be put where it was not. Everything must hold on
 // kProve frames in a row before it starts. A frame without hands (none held, a menu) only pauses it: that says nothing against the rest.
 // Anything else missing ends it, and it has to be proven again.
@@ -48,7 +49,7 @@ public:
 
     static const char* text(std::uint32_t why) {
         static const char* const kText[kWhyCount] = {
-            "in use", "switched off", "the hands' exact outline is not known in this game", "too little video memory", "the game generates frames",
+            "in use", "switched off", "the hands' outline is not known: it takes an adapter, or \"Find the hands and weapon without an adapter\" (Development)", "too little video memory", "the game generates frames",
             "the game gives no depth", "the game's picture without its HUD is not known", "the HUD is not known as a layer",
             "the camera is estimated, not the game's own", "the game's camera has not been confirmed by its motion yet (turn for a few seconds)",
             "no hands or weapon on the screen", "checking", "it could not be drawn"};

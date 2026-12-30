@@ -46,6 +46,7 @@ public:
 
     // Prepares only the pipelines and descriptor heap (no full-size textures or GPU submissions).
     bool prepare(ID3D12Device* device, const Compile& compile);
+    bool prepare_edges(ID3D12Device* device, const Compile& compile);  // (...and the edge history's)
     // Records the fill for this frame. false: not done (note() says why), result() is not of this frame.
     bool run(ID3D12Device* device, ID3D12GraphicsCommandList* list, const Frame& f, const Compile& compile, const Retire& retire);
     // For Latewarp in the frame's own textures' place, in NON_PIXEL_SHADER_RESOURCE.
@@ -64,6 +65,7 @@ public:
 private:
     using Texture = Microsoft::WRL::ComPtr<ID3D12Resource>;
     bool pipelines(ID3D12Device* device, const Compile& compile);
+    bool edge_pipelines(ID3D12Device* device, const Compile& compile);
     bool textures(ID3D12Device* device, const Frame& f, const Retire& retire);
 
     static constexpr unsigned kPasses = 6, kTables = 4, kViews = 19;

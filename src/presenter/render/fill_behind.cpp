@@ -463,6 +463,21 @@ bool FillBehind::prepare(ID3D12Device* device, const Compile& compile) {
     return pipelines(device, compile);
 }
 
+bool FillBehind::prepare_edges(ID3D12Device* device, const Compile& compile) { return prepare(device, compile) && edge_pipelines(device, compile); }
+bool FillBehind::edge_pipelines(ID3D12Device* device, const Compile& compile) {
+    const auto ensure = [&](const char* name, Microsoft::WRL::ComPtr<ID3D12PipelineState>& pso) {
+        if (pso) return true;
+        std::string error;
+        const auto code = compile(name, error);
+        if (!code) { note_ = error; return false; }
+        D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+        desc.pRootSignature = root_.Get();
+        desc.CS = {code->GetBufferPointer(), code->GetBufferSize()};
+        return SUCCEEDED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&pso)));
+    };
+    return ensure("cs_edge_light", edge_light_) && ensure("cs_edge_draw", edge_draw_);
+}
+
 bool FillBehind::pipelines(ID3D12Device* device, const Compile& compile) {
     if (heap_) return true;
     if (failed_) { note_ = pipeline_note_; return false; }
@@ -565,21 +580,11 @@ bool FillBehind::run(ID3D12Device* device, ID3D12GraphicsCommandList* list, cons
     const unsigned was = now_;
     now_ ^= 1;
     if (old_scene_) {
-        auto ensure = [&](const char* name, Microsoft::WRL::ComPtr<ID3D12PipelineState>& pso) {
-            if (pso) return true;
-            std::string error;
-            const auto code = compile(name, error);
-            if (!code) { note_ = error; return false; }
-            D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
-            desc.pRootSignature = root_.Get();
-            desc.CS = {code->GetBufferPointer(), code->GetBufferSize()};
-            return SUCCEEDED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&pso)));
-        };
         if (!have_ || !camera || f.cut || inverted_ != f.depth_inverted || std::memcmp(rect_, f.depth_rect, sizeof(rect_)) ||
             std::abs(f.projection_x - sx_) > 1e-5f || std::abs(f.projection_y - sy_) > 1e-5f ||
             !(f.edge_time > last_time_) || f.edge_time - last_time_ > .25 ||
             (edge_count_ >= 2 && f.edge_time - older_time_ > .25)) edge_count_ = 0;
-        if (ensure("cs_edge_light", edge_light_) && ensure("cs_edge_draw", edge_draw_)) {
+        if (edge_pipelines(device, compile)) {
             old_scene_.Swap(shown_[now_]);
             old_hidden_.Swap(hidden_[now_]);
             old_depth_.Swap(depth_[now_]);

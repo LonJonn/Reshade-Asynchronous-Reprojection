@@ -581,20 +581,24 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         }
         // The scenery behind the hands (Settings::fill_behind). A frame missed between leaves nothing to follow it by: it starts again.
         // E064: by itself, in any game whose frames bring what it takes (shared/fill_rule.hpp).
-        {
+        // Without an adapter the hands are known by their layer of depth, the camera may be one LARR found (exact on the frames it was judged on), and
+        // where the HUD is not known apart from the picture (whole), it is taken with the hands as the no-warp mask holds both: after that is built.
+        const bool by_layer = hands_by_layer(settings), whole = by_layer && !game_has_hud_layers;
+        const auto fill_scenery = [&] {
             FillRule::Frame f;
             f.wanted = settings.fill_behind && !settings.show_mask;
-            f.outline = settings.viewmodel_mask != 0;
+            f.outline = settings.viewmodel_mask != 0 || by_layer;
             f.memory_short = memory_guard.level > 0;
             f.room = renderer.fill_allocated() || vram.budget_mb <= 0 || vram.own_mb + renderer.fill_megabytes(s) < 0.9 * vram.budget_mb;
             f.generated = frame_generation;
             f.depth = s.has_depth;
-            f.hudless = s.has_hudless && settings.use_ui_tags;
-            f.layer = s.has_ui;
+            f.hudless = whole || (s.has_hudless && settings.use_ui_tags);
+            f.layer = whole || s.has_ui;
             // (sent by the game and matching its motion vectors, or read out of its engine and proven - the direct camera)
-            f.own_camera = !source_was_estimated || direct_used;
-            f.camera_proven = direct_used || camera_check.verdict == CameraCheck::kTrusted;
-            f.hands = renderer.viewmodel_cover_mask(s) != nullptr;
+            const bool found = by_layer && source_was_estimated && camera_known(cam);
+            f.own_camera = !source_was_estimated || direct_used || found;
+            f.camera_proven = direct_used || found || camera_check.verdict == CameraCheck::kTrusted;
+            f.hands = renderer.viewmodel_cover_mask(s) != nullptr && (!whole || mask);
             if (fill_rule.step(f)) {
                 // Reserve the worst case (RGBA16F, R8 hidden, full-size R32 depth) before extending the hand fill.
                 const double extra = (9.0 * s.color_rect.w * s.color_rect.h + 4.0 * s.depth_rect.w * s.depth_rect.h) / 1048576.0;
@@ -602,7 +606,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                     vram.budget_mb > 0 && vram.own_mb + (renderer.fill_allocated() ? 0 : renderer.fill_megabytes(s)) +
                         (renderer.edges_allocated() ? 0 : extra) < .9 * vram.budget_mb;
                 if (!renderer.fill_behind_hands(s, cam.clip_to_prev_clip, cam.depth_inverted != 0, cam.reset != 0 || m.frame_id != fill_frame + 1,
-                                                settings.viewmodel_mask == 2, edges ? source_time : 0, cam.view_to_clip)) fill_rule.failed();
+                                                settings.viewmodel_mask == 2, edges ? source_time : 0, cam.view_to_clip, whole)) fill_rule.failed();
                 fill_frame = m.frame_id;
             } else {
                 renderer.skip_filled();
@@ -616,11 +620,12 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                 fill_said = why; fill_same = 0;
                 if (why == FillRule::kOn)
                     logf("scenery behind the weapon: filled from the frames before (%s, about %.0f MB)",
-                         s.ui_from_hudless ? "the HUD from the game's two pictures" : "the game's own HUD layer", renderer.fill_megabytes(s));
+                         whole ? "the hands by their layer, with the HUD found" : s.ui_from_hudless ? "the HUD from the game's two pictures" : "the game's own HUD layer", renderer.fill_megabytes(s));
                 else logf("scenery behind the weapon: not filled - %s%s", FillRule::text(why),
                           why != FillRule::kFailed || renderer.fill_note().empty() ? "" : (": " + renderer.fill_note()).c_str());
             }
-        }
+        };
+        if (!whole) fill_scenery();
         // The HUD's marks on things in the world (Settings::carry_marks, E118): with a camera that is the game's own, and in play.
         int marks = 0;
         if (settings.carry_marks && settings.use_ui_tags && !settings.show_mask && !frame_generation && memory_guard.level == 0) {
@@ -794,6 +799,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         } else if (game_has_hud_layers) {
             sh.presenter.hud_source = 1;  // (no mask to build: the panel still says so, and offers hands_by_motion by it)
         }
+        if (whole) fill_scenery();
         // Sequence recording: this frame, as taken in, and its line in frames.txt.
         if (g_rec.active && renderer.record_frame(m.frame_id, s.has_ui)) {
             char line[1600];

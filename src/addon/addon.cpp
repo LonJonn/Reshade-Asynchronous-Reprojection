@@ -279,7 +279,6 @@ constexpr Persisted kPersisted[] = {
     {"FillBehindWeapon", &fw::Settings::fill_behind, nullptr},
     {"HoldMenus", &fw::Settings::hold_menus, nullptr},
     {"LearnedFrameTime", &fw::Settings::learned_frame_time, nullptr},
-    {"BlackBars", &fw::Settings::black_bars, nullptr},
     {"EdgeMemory", &fw::Settings::edge_memory, nullptr},
     {"CarryMovingThings", &fw::Settings::carry_objects, nullptr},
     {"MarksWithScenery", &fw::Settings::carry_marks, nullptr},
@@ -329,10 +328,10 @@ void load_persisted(fw::Settings& s, bool reset) {
         g_persisted[i] = persisted_value(s, p);
     }
 }
-// The mouse lead (E140, camera/mouse_lead.hpp), a trial with keys of its own: MouseLead (0) and MouseLeadMs (how far ahead at most). reset: back to those.
+// The mouse lead (E140, camera/mouse_lead.hpp), a trial with keys of its own: MouseLead (0) and MouseLeadMs (how far ahead at most; 0: learned). reset: back to those.
 void load_mouse_lead(bool reset) {
     int on = 0;
-    float most = fw::mouselead::kMostAheadMs;
+    float most = 0;
     char bench[4] = "";
     size_t size = sizeof(bench);
     if (reset) {

@@ -382,7 +382,7 @@ int main(int argc, char** argv) {
         t.renderer.set_viewmodel(true);
         t.producer.set_frame_tap(0, &t.hands);
         // (what the presenter's loop tells the add-on: take_in_start)
-        const_cast<Shared&>(sh).presenter.pid = 1; const_cast<Shared&>(sh).settings.black_bars = 1; const_cast<Shared&>(sh).presenter.picture_w = 1280; const_cast<Shared&>(sh).presenter.picture_h = 720;
+        const_cast<Shared&>(sh).presenter.pid = 1; const_cast<Shared&>(sh).presenter.picture_w = 1280; const_cast<Shared&>(sh).presenter.picture_h = 720;
         for (const bool is_wide : {false, true}) {
             const LONG at = is_wide ? 220 : 0;
             auto cover = t.game.texture(is_wide ? 1720 : 1280, 720, DXGI_FORMAT_R8_UNORM, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -419,11 +419,6 @@ int main(int argc, char** argv) {
         t.use(pillar); t.step({}); t.renderer.finish_frame(false, 0);
         EXPECT(t.src.color_w == 1280, "bars again at once (%u wide)", t.src.color_w);
         check_turns(t, "pillarbox again", {});
-    }
-    for (const std::uint32_t on : {0u, 1u}) {  // the switch, at once each way
-        const_cast<Shared&>(sh).settings.black_bars = on;
-        t.step({}); t.renderer.finish_frame(false, 0);
-        EXPECT(t.src.color_w == (on ? 1280u : 1720u), "BlackBars=%u: %u wide", on, t.src.color_w);
     }
     {   // stretched to fill: the same shapes as the pillarbox, no bars - and dark (16 frames > BlackBars::needed_=8)
         const Setup stretched{1720, 720, 0, 0, 1280, 720, 640, 360};

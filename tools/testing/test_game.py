@@ -47,7 +47,7 @@ HIGH = 0x80  # (both processes: a build going on beside them at normal priority 
 EVENTS = {
     "second": [(8, "stall=1000")],  # (the other window presents on)
     "switches": [(8, "AutoLatency=5"), (12, "AutoLatency=7"), (16, "AutoLatency=6"), (20, "FrameCap=1"), (25, "FrameCap=0"), (29, "HandsByMotion=1"),
-                 (33, "HandsByMotion=0"), (36, "BlackBars=0"), (39, "BlackBars=1"), (42, "CarryMovingThings=1"), (48, "CarryMovingThings=0"),
+                 (33, "HandsByMotion=0"), (42, "CarryMovingThings=1"), (48, "CarryMovingThings=0"),
                  (51, "ShowOriginal=1"), (53, "ShowOriginal=0"), (57, "Enabled=0"), (60, "Enabled=1")]
                 + [(64 + i * 0.13, f"Enabled={i % 2}") for i in range(16)],
     "window": [(8, "minimize"), (11, "restore"), (15, "stall=1000"), (20, "stall=3000")]

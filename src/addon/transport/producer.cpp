@@ -63,7 +63,6 @@ void default_settings(Settings& s) {
     s.carry_marks = 1;
     s.fill_behind = 1;  // (automatic: where the game's frames bring what it takes - shared/fill_rule.hpp)
     s.hold_menus = 1;
-    s.black_bars = 1;
     s.learned_frame_time = 1;  // (games without an adapter that tells it - E071)
     // (viewmodel_mask: automatic - the add-on sets it at each present while the game adapter offers first-person draws)
 }

@@ -11,8 +11,10 @@
 
 ### Changed
 
-* **A *Development* tab in the menu** holds every setting added since 3.0.0: the trials below, *Move people and vehicles at every refresh* and
-  *Marks on things turn with the scenery* (3.0.2, on by default). They get their final places before the next release.
+* **A *Development* tab in the menu** holds the settings added since 3.0.0: the trials below and *Marks on things turn with the scenery* (3.0.2, on by
+  default). They get their final places before the next release.
+* ***Move people and vehicles at every refresh* is on the *Picture* tab** (off by default).
+* **Black bars are always looked for.** The *Find black bars* setting is gone, and `BlackBars` in the settings file is no longer read.
 * **No stall as warping starts.** What the GPU needs for marks, the scenery behind the weapon and moving people and vehicles is prepared before the
   first picture. In the test game the oldest picture shown went from about 250 ms to 50 ms.
 
@@ -27,6 +29,9 @@
   Moving things can leave a ghost.
 * **Hands and weapon without an adapter** (*Development* tab, `HandsByMotion=2`), found by the distance they are held at. One or two odd frames no
   longer make it let go of the weapon, nor does a weapon that lags behind as you start to turn.
+* **...with the scenery behind them remembered.** *Remember the scenery behind the weapon* and *Remember scenery at screen edges* work with these hands
+  too, without an adapter: with the camera LARR finds by itself, and with a HUD that is only found in the picture. That HUD is then filled behind
+  the same way.
 * **...and it remembers.** What it learned about a game is kept over a switch to the adapter's outline and back, and for the next start: the weapon is
   held from the start. When that proves wrong, it is let go at the first frame that says so and learned anew.
 * **Overscan** (*Development* tab, `OverscanPercent=5`, 0 to 10%, starts at 0 for everyone: an old `Overscan` in the settings file is not read). You set the game's field of view wider, LARR shows the middle of it, and a turn uncovers real
@@ -35,7 +40,9 @@
   the menu says why not. First tried in 2.5.0's time with an engine since dropped.
 * **Turn the view ahead through the mouse** (*Development* tab, `MouseLead=1`). Needs no adapter, nor a game that tells LARR its camera: the game is handed your mouse movement a little early
   and gives back what was too much, so it draws where you are about to look. Your real aim runs ahead of your hand while you turn, by up to some 2 to 4
-  degrees. A mouse button brings it back first, a key does not. It goes 13 ms ahead at most, more with the slider (`MouseLeadMs`). For games that read raw
+  degrees. A mouse button brings it back first, a key does not. How far ahead it goes
+  is learned from your own play: LARR compares what it expected of your hand with what your hand did, and goes less far the more often it was wrong. That
+  takes some seconds of looking around, goes on while you play, and is remembered per game. The slider sets it by hand (`MouseLeadMs`, 0 is auto). For games that read raw
   input or DirectInput. Single-player only: it can be taken for cheating, and it stays off where it finds an anti-cheat.
 
 ## 3.0.3 (development, not released)

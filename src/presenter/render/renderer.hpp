@@ -134,10 +134,12 @@ public:
     LatewarpInputs latewarp_inputs(const IngestedSource& src, bool use_ui_tags);
     // E049 (Settings::fill_behind): the scenery behind the first-person hands filled from the frames before, once a game frame, after
     // ingest - see fill_behind.hpp. false: not for this frame (no exact mask, no HUD-less picture or HUD layer, nothing to do).
-    // tight: the mask ends at the hands' own edge (FillBehind::Frame::tight).
+    // tight: the mask ends at the hands' own edge (FillBehind::Frame::tight). whole: the HUD is not known apart from the picture; the hands by their
+    // layer of depth and all else the no-warp mask holds (after build_no_warp_mask) are taken together, and the scenery behind all of it filled.
     bool prepare_filled();
+    bool prepare_edges();
     bool fill_behind_hands(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool cut, bool tight = false,
-                           double edge_time = 0, const float* projection = nullptr);
+                           double edge_time = 0, const float* projection = nullptr, bool whole = false);
     bool edges_allocated() const { return fill_.edges_allocated(); }
     void draw_edges(const float* target_to_current);
     std::uint64_t edges_drawn = 0;  // (refreshes it drew on, since the last log line)
@@ -145,6 +147,7 @@ public:
     bool fill_allocated() const { return fill_.allocated(); }
     // The last frame's in the inputs' place, the no-warp mask left only where nothing is known (the hands are in the UI layer). false: none, `in` as it was.
     bool use_filled(const IngestedSource& src, LatewarpInputs& in) const;
+    bool filled_whole() const { return filled_ && filled_whole_; }
     void skip_filled() { filled_ = false; fill_.forget(); }  // (this frame has none)
     void release_filled();                                   // (switched off)
     const std::string& fill_note() const { return fill_.note(); }
@@ -440,6 +443,7 @@ private:
     bool take_viewmodel(const SlotMeta& m, ID3D12Resource* source, int slot, const Rect2& depth_rect, std::uint32_t w, std::uint32_t h);
     void viewmodel_character(const struct XConstants& analysis);
     bool take_near_layer(const Rect2& depth_rect, std::uint32_t w, std::uint32_t h);
+    bool join_mask(const IngestedSource& src);
     void measure_near_layer(const struct XConstants& analysis);
     void set_x_srv(UINT index, PrivateId id);
     void set_x_srv(UINT index, ID3D12Resource* picture, DXGI_FORMAT format);  // (one of the game's shared pictures, as it is)
@@ -493,7 +497,7 @@ private:
     bool near_pending_[kRing] = {}, near_turned_[kRing] = {};  // (turned: see NearLayer::add)
     int near_memory_ = -1;                      // (set_near_memory)
     bool near_memory_inverted_ = false;
-    ComPtr<ID3D12PipelineState> cs_near_clear_, cs_near_bins_, cs_near_mask_;
+    ComPtr<ID3D12PipelineState> cs_near_clear_, cs_near_bins_, cs_near_mask_, cs_near_join_;
     ComPtr<ID3D12Resource> near_bins_, near_readback_;
     FillBehind fill_;
     WorldMarks marks_;
@@ -510,6 +514,7 @@ private:
     ObjectMotion objects_;
     ComPtr<ID3D12Resource> objects_in_[4];  // (what it reads at each refresh, kept while it may: a resize between two game frames makes others)
     bool filled_ = false;     // (fill_ holds the frame last taken in)
+    bool filled_whole_ = false;  // (...the hands and the HUD taken together: fill_behind_hands' whole)
     float vm_range_[2] = {0, 0};  // (the first-person depth range of the frame last taken in - take_viewmodel)
     bool vm_character_ = false;   // (the last analysis took the viewmodel mask as the character - viewmodel_character)
     bool object_valid_ = false;   // (E036B: kPObject was written by the last analyze_motion; false on fit-only)

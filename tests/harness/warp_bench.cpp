@@ -240,6 +240,8 @@ public:
     bool apply_option(const std::string& name, double v) {
         if (name == "fill") { fill_ = v != 0; if (!fill_) renderer_.release_filled(); }  // (Settings::fill_behind)
         else if (name == "objects") { objects_ = v != 0; if (!objects_) renderer_.release_objects(); }  // (Settings::carry_objects)
+        else if (name == "near") { near_ = v >= 0; renderer_.set_near_layer(near_); renderer_.set_near_memory(int(v), true); }  // (Settings::hands_by_motion 2: the hands from this bin on; with mask none)
+        else if (name == "plain") plain_ = v != 0;                                                     // (the game hands over no HUD-less picture)
         else if (name == "carry") carry_ = v;                                                          // (game frames on)
         else return false;
         return true;
@@ -294,7 +296,7 @@ public:
         producer_.on_constants(id, cam);
         producer_.on_tag(id, kDepth, dt.Get(), common, 0, 0, dw_, dh_, l);
         producer_.on_tag(id, kMotion, mt.Get(), common, 0, 0, dw_, dh_, l);
-        producer_.on_tag(id, kHudless, ht.Get(), common, 0, 0, w_, h_, l);
+        if (!plain_) producer_.on_tag(id, kHudless, ht.Get(), common, 0, 0, w_, h_, l);
         if (cover) producer_.on_tag(id, kViewmodel, cover, common, 0, 0, w_, h_, l);
         const auto token = producer_.begin_present(pt.Get(), l);
         need(SUCCEEDED(l->Close()), "the game's list");
@@ -316,10 +318,14 @@ public:
         InterlockedExchange(&sh.slots[slot].state, kReading);
         renderer_.begin_intake();
         source_ = renderer_.ingest(sh, slot);
-        need(source_.valid && source_.has_hudless && source_.has_ui && source_.has_depth, "the frame taken in");
+        need(source_.valid && (plain_ || (source_.has_hudless && source_.has_ui)) && source_.has_depth, "the frame taken in");
         camera_ = cam;
-        renderer_.analyze_motion(source_, cam.clip_to_prev_clip, cam.mvec_scale[0], cam.mvec_scale[1], true, true, true, false, id, 0.0f, true);
-        if (fill_ && !renderer_.fill_behind_hands(source_, cam.clip_to_prev_clip, true, false)) std::printf("not filled: %s\n", renderer_.fill_note().c_str());
+        renderer_.analyze_motion(source_, cam.clip_to_prev_clip, cam.mvec_scale[0], cam.mvec_scale[1], true, true, true, false, id, 0.0f, !plain_);
+        if (plain_) {
+            renderer_.follow_share(source_, cam.clip_to_prev_clip, true, true);
+            renderer_.build_no_warp_mask(source_, cam.clip_to_prev_clip, true, true, true, true, false, true, true);
+        }
+        if (fill_ && !renderer_.fill_behind_hands(source_, cam.clip_to_prev_clip, true, false, false, 0, nullptr, plain_)) std::printf("not filled: %s\n", renderer_.fill_note().c_str());
         if (objects_) {
             find_objects();
             std::printf("objects: %u depth pixels moving (as of the frame before) %s\n", renderer_.objects().moving(), renderer_.objects().note().c_str());
@@ -341,10 +347,11 @@ public:
         CameraBasis to = apply_rotation(basis_, {0, 0, 1}, yaw, pitch, basis_.pos);
         to.pos = to.pos + to.right * side + to.fwd * ahead;
         NvidiaFramePrepInput np{};
-        np.trusted_hud_layers = true; np.viewmodel_enabled = true; np.source_ui_from_hudless = source_.ui_from_hudless;
+        if (plain_) { in.no_warp_mask = renderer_.no_warp_mask(); in.mask_rect = source_.color_rect; np.source_masked = true; np.standard_no_warp_mask = in.no_warp_mask; }
+        np.trusted_hud_layers = !plain_; np.viewmodel_enabled = true; np.source_ui_from_hudless = source_.ui_from_hudless;
         np.exact_viewmodel_mask = renderer_.viewmodel_cover_mask(source_); np.color_rect = source_.color_rect;
         prepare_nvidia_frame(in, np, log_);
-        if (fill_) need(renderer_.use_filled(source_, in), "the filled picture");
+        if (fill_ && (!plain_ || source_.has_viewmodel)) need(renderer_.use_filled(source_, in), "the filled picture");  // (plain: the hands are held from the second frame on)
         if (objects_) renderer_.carry_objects(in, carry_);
         NvidiaSubmitInput si{};
         si.list = list; si.inputs = &in; si.first_eval = first_; si.module_logged = true;
@@ -403,7 +410,7 @@ private:
     CameraBasis basis_{};
     Mat4 projection_{};
     std::uint64_t frame_id_ = 100;
-    bool first_ = true, fill_ = false, objects_ = false;
+    bool first_ = true, fill_ = false, objects_ = false, near_ = false, plain_ = false;
     double carry_ = 0.5;
     Camera camera_{};
 };

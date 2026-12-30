@@ -429,12 +429,7 @@ void Panel::picture() {
         else if (!alive || p.mv_scale_x == 0.0f) note("Starts after a few seconds of turning the camera.");
         else note(p.character_source == 3 ? "In use: found by the distance it is held at." : p.character_source == 2 ? "In use: exact outline from the game adapter." : "In use: estimated from the motion.");
     }
-    bool bars = s.black_bars != 0;
-    if (ImGui::Checkbox("Find black bars", &bars)) s.black_bars = bars;
-    hint("A game whose picture does not fill the screen: only the picture between the black bars is turned, by the right amount. "
-         "Off: the whole screen is turned, bars and all.");
-    if (bars && alive && p.picture_w) note(("In use: the picture is " + std::to_string(p.picture_w) + "x" + std::to_string(p.picture_h) + ".").c_str());
-    if (s.viewmodel_mask) {
+    if (s.viewmodel_mask || fw::hands_by_layer(s)) {
         bool fill = s.fill_behind != 0;
         if (ImGui::Checkbox("Remember the scenery behind the weapon", &fill)) s.fill_behind = fill;
         hint("Turning uncovers scenery beside the weapon. On: it is what was there in the frames before, wherever the game gives what that "
@@ -442,7 +437,15 @@ void Panel::picture() {
         if (fill && alive) note(p.fill_state == fw::FillRule::kOn ? "In use." : (std::string("Not in use now: ") + fw::FillRule::text(p.fill_state) + ".").c_str());
     }
 
+    ImGui::SeparatorText("People and vehicles");
+    bool carry = s.carry_objects != 0;
+    if (ImGui::Checkbox("Move people and vehicles at every refresh", &carry)) s.carry_objects = carry;
+    hint("The view turns at the display's rate, but what moves in the scene by itself steps at the game's. On: it is moved on between the "
+         "game's frames by its own motion. A sudden stop or turn shows a little past where it was for one game frame. Remembered per game.");
+    if (carry && alive) note(p.objects_state == fw::kObjectsOn ? "In use." : (std::string("Not in use now: ") + fw::objects_text(p.objects_state) + ".").c_str());
+
     ImGui::SeparatorText("Display");
+    if (alive && p.picture_w) note(("Black bars found: only the picture between them is turned, " + std::to_string(p.picture_w) + "x" + std::to_string(p.picture_h) + ".").c_str());
     {
         bool on = s.reshade_on_output != 0;
         if (ImGui::Checkbox("ReShade effects on LARR's picture", &on)) s.reshade_on_output = on;
@@ -518,16 +521,11 @@ void Panel::development() {
         else if (alive && p.character_source == 3) note("In use.");
         else note("Not in use now: nothing in the hands, or still learning (look around).");
     }
-    const char* missing = !s.viewmodel_mask ? "it needs \"Exact weapon outline\" (Adapter)" : !s.fill_behind ? "it needs \"Remember the scenery behind the weapon\" (Picture)" : nullptr;
+    const char* missing = !s.viewmodel_mask && !layer ? "it needs the setting above, or \"Exact weapon outline\" (Adapter)" : !s.fill_behind ? "it needs \"Remember the scenery behind the weapon\" (Picture)" : nullptr;
     bool edges = s.edge_memory != 0;
     if (ImGui::Checkbox("Remember scenery at screen edges", &edges)) s.edge_memory = edges;
     hint("On a quick turn back, missing edges are filled from two game frames ago. Moving things can leave a ghost. Remembered per game.");
     if (edges && missing) note((std::string("Not in use now: ") + missing + ".").c_str());
-    bool carry = s.carry_objects != 0;
-    if (ImGui::Checkbox("Move people and vehicles at every refresh", &carry)) s.carry_objects = carry;
-    hint("The view turns at the display's rate, but what moves in the scene by itself steps at the game's. On: it is moved on between the "
-         "game's frames by its own motion. A sudden stop or turn shows a little past where it was for one game frame. Remembered per game.");
-    if (carry && alive) note(p.objects_state == fw::kObjectsOn ? "In use." : (std::string("Not in use now: ") + fw::objects_text(p.objects_state) + ".").c_str());
     overscan();
     mouse_lead();
 }
@@ -588,9 +586,15 @@ void Panel::mouse_lead() {  // (E140)
     ImGui::TextColored(kWarn, "Your real aim runs ahead of your hand while you turn, by a few degrees. A mouse button brings it back first; a key does not.");
     ImGui::TextColored(kWarn, "Single-player only: changing what a game reads from the mouse can be taken for cheating.");
     float most = c->most_ms;
-    if (ImGui::SliderFloat("Strength###mouse_lead_strength", &most, 1.0f, fw::mouselead::kMostAheadLimit, "%.0f ms ahead at most")) fw::mouse_lead::set(on, most);
+    const float learned = c->learned_ms;
+    char format[48] = "%.0f ms ahead at most";
+    if (!(most > 0)) std::snprintf(format, sizeof(format), "Auto (%.0f ms%s)", fw::mouselead::most_ahead(*c), learned > 0 ? "" : ", learning");
+    if (ImGui::SliderFloat("Strength (0 = auto)###mouse_lead_strength", &most, 0.0f, fw::mouselead::kMostAheadLimit, format)) fw::mouse_lead::set(on, most);
     if (ImGui::IsItemDeactivatedAfterEdit()) reshade::set_config_value(nullptr, "LARR", "MouseLeadMs", c->most_ms);
-    hint("More: the view is newer, and your aim runs further ahead and is further off after a sudden stop. 13 is the default; Newest can use some 30.");
+    hint("More: the view is newer, and your aim runs further ahead and is further off after a sudden stop. Auto: LARR compares what it expected of your hand "
+         "with what your hand did, and goes less far ahead the more often it was wrong. Takes some seconds of looking around, keeps learning, "
+         "and is remembered per game.");
+    if (most > 0 && learned > 0) note(("Auto would be " + std::to_string(int(learned + 0.5f)) + " ms.").c_str());
     const LONG state = c->state;
     if (!alive) note("Not in use now: LARR is not running.");
     // (the menu that shows this is itself a reason: what it says on the way is not of interest)

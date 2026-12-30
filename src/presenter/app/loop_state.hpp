@@ -2,6 +2,7 @@
 #include "presenter/latewarp/latewarp_session.hpp"
 #include "presenter/detect/play_judge.hpp"
 #include "presenter/pacing/present_lead.hpp"
+#include "presenter/input/lead_strength.hpp"
 #include "presenter/app/frame_slots.hpp"
 #include "presenter/app/presenter_runtime.hpp"
 #include "shared/dropout.hpp"
@@ -281,6 +282,9 @@ struct LoopState {
     std::uint64_t lead_frame = 0;
     double lead_look_at = 0, lead_stamp = 0, lead_wait = 0, lead_per[2] = {}, lead_idle = 0;
     LONG64 lead_told = 0;
+    LeadStrength lead_strength;
+    float lead_saved = 0;
+    double lead_save_at = 0;
     long lead_was[2] = {};
     int engine_silent = 0;           // (images since an adapter last told its reads)
     mouselead::Channel* lead_channel();

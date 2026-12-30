@@ -374,6 +374,8 @@ void record_timeline(Shared& sh, const Settings& settings);
 void set_status(const char* format, ...);
 void save_profile();
 void save_hands(int bin, bool inverted);
+float load_lead();
+void save_lead(float ms);
 CameraBasis to_basis(const Camera& c);
 void sleep_until(std::int64_t target, bool precise = true);
 

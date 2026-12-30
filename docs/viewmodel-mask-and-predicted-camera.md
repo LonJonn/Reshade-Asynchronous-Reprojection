@@ -90,7 +90,11 @@ given beyond the hand. Each read moves it to the newest forecast, so nothing add
 - **Nothing is lent** while a mouse button is held and 250 ms after (the read that brings the button takes everything back before it), in menus, out
   of the foreground, while the camera does not follow the mouse, before the turn per count is learned, beside an adapter's own view turn (that one
   wins), without a live presenter, or with an anti-cheat in the process.
-- **How far:** as the shown camera runs ahead, `MouseLeadMs` (13) at most, and 5 degrees.
+- **How far:** as the shown camera runs ahead, `MouseLeadMs` at most, and 5 degrees. At 0 (the default) it is learned
+  ([lead_strength.hpp](../src/presenter/input/lead_strength.hpp)): every 8 ms the forecast for twelve distances is kept and later held against the hand's
+  own movement. The strength is where (what the picture is still short of the camera shown)² + 9 × (how far the aim was off the hand)² is least, over the
+  last minute of turning. The 9 comes from one player's choice in one session (13 ms, after trying 20 to 27). 13 ms until 500 looks are in; kept in
+  the profile's `.lead.txt`.
 - **Off:** no hook is put in until it is first switched on in a session; switched off again, reads pass as they are.
 - The presenter gets the lent counts of each read through a mapping of its own ([mouse_lead.hpp](../src/shared/mouse_lead.hpp)) and takes them out of
   the aim, as with a view an adapter turned (camera mode `mouse`).

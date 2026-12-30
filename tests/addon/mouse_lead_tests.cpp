@@ -16,6 +16,7 @@
 #include "addon/support/inline_hook.hpp"
 #include "shared/foreground_mouse.hpp"
 #include "presenter/input/mouse_lead.hpp"
+#include "presenter/input/lead_strength.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -137,6 +138,17 @@ void rules() {
     w.c->most_ms = 45;
     w.run(300, 3);
     EXPECT(w.books.lent(0) > 100, "40 ms: %ld lent", w.books.lent(0));
+    // by itself: 13 ms until learned, then what was learned; set by hand, that wins
+    w.c->most_ms = 0;
+    w.run(300, 3);
+    EXPECT(w.books.lent(0) > 30 && w.books.lent(0) < 45, "auto, nothing learned: %ld lent", w.books.lent(0));
+    w.c->learned_ms = 30;
+    w.run(300, 3);
+    EXPECT(w.books.lent(0) > 80 && w.books.lent(0) < 100, "auto, 30 ms learned: %ld lent", w.books.lent(0));
+    w.c->most_ms = 13;
+    w.run(300, 3);
+    EXPECT(w.books.lent(0) > 30 && w.books.lent(0) < 45, "13 ms by hand: %ld lent", w.books.lent(0));
+    w.c->most_ms = 45;
     w.f->ahead_ms = 13;
     // a stop: everything back within 25 ms, without the hand moving again
     w.run(300, 3);
@@ -575,10 +587,68 @@ int replay(int argc, char** argv) {
 
 }  // namespace
 
+// How far ahead suits a hand (presenter/input/lead_strength.hpp): turns of a given evenness, refreshes every 4 ms, a 1 kHz mouse.
+struct Player {
+    std::unique_ptr<fw::PredictFeed> f = std::make_unique<fw::PredictFeed>();
+    fw::Settings s{};
+    fw::LeadStrength learn;
+    std::int64_t now = World::kFreq;
+    float per[2] = {0.0024f, -0.0024f};
+    double carry = 0, t = 0;
+    Player() { s.enabled = 1; s.auto_prediction = 6; ready(*f, 35); }
+    // seconds of it; period: how long until the hand turns round (s; 0: never)
+    void play(double seconds, double period, double speed = 1.5, bool usable = true) {
+        for (int i = 0; i < int(seconds * 1000); ++i) {
+            now += World::kFreq / 1000; t += 0.001;
+            carry += period > 0 ? speed * std::sin(t * 3.14159265358979 / period) : speed;
+            const long x = long(carry);
+            carry -= x;
+            if (x) report(*f, now, x, 0);
+            f->published_qpc = now;
+            if (i % 4 == 0) learn.add(*f, s, now, World::kFreq, per, usable);
+        }
+    }
+};
+void strength() {
+    Player even, quick, still;
+    even.play(1, 0);
+    EXPECT(even.learn.ms() == 0 && !even.learn.sure(), "a second of turning says nothing yet: %.1f", even.learn.ms());
+    even.play(40, 0);
+    EXPECT(even.learn.sure() && even.learn.ms() > 32 && even.learn.ms() <= 35.1f, "an even turn: as far as the shown camera runs ahead, 35 ms: %.1f", even.learn.ms());
+    quick.play(40, 0.12);
+    EXPECT(quick.learn.sure() && quick.learn.ms() < 0.75f * even.learn.ms(), "a hand that keeps turning back: less far, %.1f against %.1f", quick.learn.ms(), even.learn.ms());
+    // the same player calms down: it follows, and never past what the camera needs
+    const float was = quick.learn.ms();
+    quick.play(200, 0);
+    EXPECT(quick.learn.ms() > was + 5 && quick.learn.ms() <= 35.1f, "calmer: further again, %.1f from %.1f", quick.learn.ms(), was);
+    // nothing learned while the camera does not follow or a button is held, nor from a resting hand
+    still.play(20, 0, 1.5, false);
+    EXPECT(!still.learn.sure() && still.learn.ms() == 0, "not in play: nothing learned");
+    still.play(20, 0, 0);
+    EXPECT(!still.learn.sure() && still.learn.ms() == 0, "a resting hand: nothing learned");
+    // remembered: there at once; another latency mode: kept until learned anew, then no further than that one runs ahead
+    Player back;
+    back.learn.recall(24);
+    EXPECT(back.learn.ms() == 24 && !back.learn.sure(), "remembered: %.1f", back.learn.ms());
+    back.learn.recall(500);
+    EXPECT(back.learn.ms() == 24, "nonsense is not remembered: %.1f", back.learn.ms());
+    even.f->ahead_ms = 15;
+    even.play(1, 0);
+    EXPECT(!even.learn.sure() && even.learn.ms() > 30, "another mode: looked at anew, %.1f until then", even.learn.ms());
+    even.play(40, 0);
+    EXPECT(even.learn.sure() && even.learn.ms() > 12 && even.learn.ms() < 15.5f, "15 ms ahead: %.1f", even.learn.ms());
+    // no turn per count: nothing
+    Player unknown;
+    unknown.per[0] = unknown.per[1] = 0;
+    unknown.play(20, 0);
+    EXPECT(!unknown.learn.sure(), "no turn per count: nothing learned");
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc > 1 && !std::strcmp(argv[1], "--replay")) return replay(argc, argv);
     rules();
+    strength();
     balance();
     modules();
     images();

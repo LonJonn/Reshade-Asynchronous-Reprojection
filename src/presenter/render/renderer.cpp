@@ -699,7 +699,7 @@ bool Renderer::create_pipelines(std::string& error) {
         {"cs_scene_clear", &cs_scene_clear_}, {"cs_scene_accum", &cs_scene_accum_}, {"cs_scene_finish", &cs_scene_finish_},
         {"cs_scene_tiles", &cs_scene_tiles_}, {"cs_scene_hud", &cs_scene_hud_}, {"cs_scene_grey", &cs_scene_grey_},
         {"cs_scene_grey_finish", &cs_scene_grey_finish_}, {"cs_scene_wash", &cs_scene_wash_}, {"cs_scene_wash_finish", &cs_scene_wash_finish_},
-        {"cs_attached", &cs_attached_}, {"cs_probe_tiles", &cs_probe_tiles_}, {"cs_probe_clear", &cs_probe_clear_}, {"cs_probe_score", &cs_probe_score_}, {"cs_vm_character", &cs_vm_character_}, {"cs_near_clear", &cs_near_clear_}, {"cs_near_bins", &cs_near_bins_}, {"cs_near_mask", &cs_near_mask_}, {"cs_bars", &cs_bars_}, {"cs_hudless_take", &cs_hudless_take_}, {"cs_hudless_split", &cs_hudless_split_}, {"cs_layer_unblend", &cs_layer_unblend_}, {"cs_layer_seam_clear", &cs_layer_seam_clear_},
+        {"cs_attached", &cs_attached_}, {"cs_probe_tiles", &cs_probe_tiles_}, {"cs_probe_clear", &cs_probe_clear_}, {"cs_probe_score", &cs_probe_score_}, {"cs_vm_character", &cs_vm_character_}, {"cs_near_clear", &cs_near_clear_}, {"cs_near_bins", &cs_near_bins_}, {"cs_near_mask", &cs_near_mask_}, {"cs_near_join", &cs_near_join_}, {"cs_bars", &cs_bars_}, {"cs_hudless_take", &cs_hudless_take_}, {"cs_hudless_split", &cs_hudless_split_}, {"cs_layer_unblend", &cs_layer_unblend_}, {"cs_layer_seam_clear", &cs_layer_seam_clear_},
         {"cs_flow_luma", &cs_flow_luma_}, {"cs_flow_feat", &cs_flow_feat_}, {"cs_flow_search", &cs_flow_search_}, {"cs_flow_search_par", &cs_flow_search_par_},{"cs_flow_lk", &cs_flow_lk_},
         {"cs_flow_median", &cs_flow_median_}, {"cs_flow_motion", &cs_flow_motion_}, {"cs_flow_fill", &cs_flow_fill_},
         {"cs_ret_cells", &cs_ret_cells_}, {"cs_ret_cells_flat", &cs_ret_cells_flat_}, {"cs_ret_enclose", &cs_ret_enclose_},
@@ -2058,6 +2058,22 @@ bool Renderer::take_near_layer(const Rect2& depth_rect, std::uint32_t w, std::ui
     return true;
 }
 
+// What the no-warp mask holds (the HUD found, a sight) joined to it, for a game whose HUD is not known apart: fill_behind_hands takes the scenery
+// behind all of it. (The mask's own values say why a pixel is held, not how much of it.)
+bool Renderer::join_mask(const IngestedSource& src) {
+    const Private &mask = private_[kPMask], &cover = private_[kPVmCover];
+    if (!near_used_ || !src.has_viewmodel || !mask_ready_ || !mask.texture || !cover.texture || mask.width != cover.width || mask.height != cover.height) return false;
+    XConstants c{};
+    c.out_size[0] = cover.width; c.out_size[1] = cover.height;
+    for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXNearMaskSrv + i, kPMask);
+    set_x_uav(kXNearMaskUav + 0, kPVmCover); set_x_uav(kXNearMaskUav + 1, kPVmCover);
+    transition(private_[kPMask], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    transition(private_[kPVmCover], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    x_dispatch(cs_near_join_.Get(), &c, kXNearMaskSrv, kXNearMaskUav, (cover.width + 7) / 8, (cover.height + 7) / 8);
+    transition(private_[kPVmCover], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    return true;
+}
+
 // ...and what this frame tells of it, with the analysis' own constants: read back and judged when the slot comes round (NearLayer::add).
 void Renderer::measure_near_layer(const XConstants& analysis) {
     if (!near_bins_ && !(make_buffer(near_bins_, NearLayer::kValues * 4, false) && make_buffer(near_readback_, kRing * NearLayer::kValues * 4, true))) return;
@@ -2397,8 +2413,7 @@ const SlotMeta& Renderer::between_bars(const Shared& shared, const SlotMeta& m, 
     const auto& d = m.tex[kDepth];
     const auto near_to = [](double a, double b) { return std::fabs(a / b - 1.0) < 0.02; };
     double aspect = 0;
-    if (!shared.settings.black_bars) aspect = double(bb.width) / bb.height;
-    else if (d.valid && d.ext_w && d.ext_h) {
+    if (d.valid && d.ext_w && d.ext_h) {
         const double depth = double(d.ext_w) / d.ext_h, dlss = shared.ngx.out_h ? double(shared.ngx.out_w) / shared.ngx.out_h : 0;
         const double camera = std::fabs(double(m.camera.view_to_clip[5]) / m.camera.view_to_clip[0]);
         // (the exact shape: the game's camera's, else DLSS's output's. A camera of another shape than its depth: not ours to say)
@@ -2795,33 +2810,38 @@ LatewarpInputs Renderer::latewarp_inputs(const IngestedSource& src, bool use_ui_
 }
 
 double Renderer::fill_megabytes(const IngestedSource& src) const {
-    const Private &p = private_[kPHudless], &z = private_[kPDepth];
-    if (!src.valid || !src.has_hudless || !src.has_depth || !p.texture || !z.texture) return 0;
+    const Private &p = private_[src.has_hudless ? kPHudless : kPBackbuffer], &z = private_[kPDepth];
+    if (!src.valid || !src.has_depth || !p.texture || !z.texture) return 0;
     return FillRule::megabytes(p.width, p.height, p.format == DXGI_FORMAT_R16G16B16A16_FLOAT ? 8 : 4, p.format == DXGI_FORMAT_R8G8B8A8_UNORM ? 4 : 8, z.width, z.height);
 }
 bool Renderer::prepare_filled() {
     return fill_.prepare(device_.Get(), compile_fill);
 }
+bool Renderer::prepare_edges() {
+    return fill_.prepare_edges(device_.Get(), compile_fill);
+}
 bool Renderer::fill_behind_hands(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool cut, bool tight,
-                                 double edge_time, const float* projection) {
+                                 double edge_time, const float* projection, bool whole) {
     filled_ = false;
+    filled_whole_ = whole;
     // (a frame without the exact mask shows the hands in the picture themselves: nothing of it may be remembered as scenery)
-    if (!src.valid || !src.has_viewmodel || !src.has_hudless || !src.has_ui || !src.has_depth || !viewmodel_cover_mask(src)) {
+    if (!src.valid || !src.has_viewmodel || (!whole && (!src.has_hudless || !src.has_ui)) || !src.has_depth || !viewmodel_cover_mask(src) || (whole && !join_mask(src))) {
         fill_.forget();
         return false;
     }
-    for (const PrivateId id : {kPHudless, kPBackbuffer, kPUi, kPDepth, kPVmCover}) transition(private_[id], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    if (!whole) for (const PrivateId id : {kPHudless, kPUi}) transition(private_[id], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    for (const PrivateId id : {kPBackbuffer, kPDepth, kPVmCover}) transition(private_[id], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     FillBehind::Frame f;
-    f.hudless = private_[kPHudless].texture.Get(); f.frame = private_[kPBackbuffer].texture.Get(); f.ui = private_[kPUi].texture.Get();
+    f.hudless = private_[whole ? kPBackbuffer : kPHudless].texture.Get(); f.frame = private_[kPBackbuffer].texture.Get(); f.ui = private_[kPUi].texture.Get();
     f.own_layer = !src.ui_from_hudless;
-    if (hud_apart()) {  // (E137: no HUD in it - an empty layer, so that the one it makes holds the hands alone)
+    if (whole || hud_apart()) {  // (E137: no HUD in it - an empty layer, so that the one it makes holds the hands alone. whole: they and the HUD, as covered)
         if (!ensure_private(kPZeroUi, private_[kPBackbuffer].width, private_[kPBackbuffer].height, DXGI_FORMAT_R8G8B8A8_UNORM)) { fill_.forget(); return false; }
         transition(private_[kPZeroUi], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         f.frame = f.hudless; f.ui = private_[kPZeroUi].texture.Get(); f.own_layer = true;
     }
     f.tight = tight;
     if (projection && src.color_rect.x == 0 && src.color_rect.y == 0 &&
-        src.color_rect.w == private_[kPHudless].width && src.color_rect.h == private_[kPHudless].height) {
+        src.color_rect.w == private_[kPBackbuffer].width && src.color_rect.h == private_[kPBackbuffer].height) {
         f.edge_time = edge_time;
         f.projection_x = projection[0]; f.projection_y = projection[5];
     }
@@ -2838,7 +2858,8 @@ bool Renderer::fill_behind_hands(const IngestedSource& src, const float clip_to_
     return filled_;
 }
 bool Renderer::use_filled(const IngestedSource& src, LatewarpInputs& in) const {
-    if (!filled_ || !src.has_viewmodel || !in.no_warp_mask || in.no_warp_mask != private_[kPVmCover].texture.Get() || in.ui != private_[hud_apart() ? kPZeroUi : kPUi].texture.Get()) return false;
+    if (!filled_ || !src.has_viewmodel || !in.no_warp_mask || in.no_warp_mask != private_[filled_whole_ ? kPMask : kPVmCover].texture.Get() ||
+        in.ui != private_[filled_whole_ || hud_apart() ? kPZeroUi : kPUi].texture.Get()) return false;
     in.hudless = fill_.hudless(); in.ui = fill_.ui(); in.depth = fill_.depth();
     in.no_warp_mask = fill_.unseen();
     in.ui_premultiplied = true;

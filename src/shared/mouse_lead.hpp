@@ -17,8 +17,8 @@
 namespace fw::mouselead {
 
 constexpr std::uint32_t kMagic = 0x4C4D5746;  // 'FWML'
-constexpr std::uint32_t kVersion = 1;
-// How far ahead is lent unless the player asks for more, ms. Balanced alone would take 15 to 24 in Anomaly and GAMMA, Newest 30 and more.
+constexpr std::uint32_t kVersion = 2;
+// How far ahead is lent until it is learned (presenter/input/lead_strength.hpp) or set by hand, ms.
 constexpr float kMostAheadMs = 13, kMostAheadLimit = 45;
 constexpr int kRing = 4096;                   // (an 8 kHz mouse: 0.5 s)
 constexpr double kMostRadians = 5.0 * 3.14159265358979 / 180.0;  // the most lent: it bounds what a zoom in between can leave in the aim
@@ -71,7 +71,7 @@ struct Channel {
     std::uint32_t magic, version;
     // --- the panel's setting ---
     volatile LONG wanted;       // 1: on
-    float most_ms;              // how far ahead is lent at most
+    float most_ms;              // how far ahead is lent at most (0: as learned)
     // --- the add-on's half ---
     volatile LONG state, kind;  // Reason, Kind
     volatile LONG64 written;    // (the entry first, then the count)
@@ -83,7 +83,12 @@ struct Channel {
     volatile LONG reason;       // Reason: what it knows against it (kOn: nothing)
     float per_count[2];         // radians the aim turns by per count (0: not known: that axis is not lent)
     volatile LONG64 published_qpc;
+    volatile float learned_ms;  // how far ahead suits this player (0: not known yet)
 };
+inline float most_ahead(const Channel& c) {
+    const float set = c.most_ms, learned = c.learned_ms;
+    return std::isfinite(set) && set > 0 ? set : std::isfinite(learned) && learned > 0 ? std::min(learned, kMostAheadLimit) : kMostAheadMs;
+}
 
 // The mouse's buttons, from the game's own reads and Windows' own state of them (async: whether any is held; -1: not asked).
 class Buttons {
@@ -124,7 +129,7 @@ inline LONG wanted(const Channel& c, const PredictFeed& f, const Settings& s, bo
     mine.predict_camera = kCameraPredict;
     mine.predict_strength = 1;
     // (as far as the shown camera runs ahead, and no further than asked for: the aim's error grows with it)
-    mine.predict_horizon_ms = std::min({f.ahead_ms, kEngineAheadMs, std::isfinite(c.most_ms) ? c.most_ms : kMostAheadMs});
+    mine.predict_horizon_ms = std::min({f.ahead_ms, kEngineAheadMs, most_ahead(c)});
     if (!(mine.predict_horizon_ms > 0)) return kOn;  // (0 would mean: by itself)
     const double unread[2] = {0, 0};  // (this read takes all there is)
     double target[2];

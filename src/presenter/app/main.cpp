@@ -247,6 +247,14 @@ void load_hands() {
     g_app.hands_bin = bin; g_app.hands_inverted = inverted != 0;
     logf("hands by their layer: %.2f near planes remembered from an earlier start", std::exp2((bin + 1) / 8.0));
 }
+// How far ahead the mouse lead goes for this player (LeadStrength), kept the same way.
+static std::filesystem::path lead_path() { auto p = g_app.profile_path; return p.replace_extension(L".lead.txt"); }
+float load_lead() {
+    std::ifstream in(lead_path());
+    int version = 0; float ms = 0;
+    return in >> version >> ms && version == 1 && ms > 0 && ms <= mouselead::kMostAheadLimit ? ms : 0.0f;
+}
+void save_lead(float ms) { g_files.replace(lead_path(), "1 " + std::to_string(ms) + "\n"); }
 void save_hands(int bin, bool inverted) {
     g_app.hands_bin = bin; g_app.hands_inverted = inverted;
     g_files.replace(hands_path(), "1 " + std::to_string(bin) + (inverted ? " 1\n" : " 0\n"));
@@ -408,7 +416,10 @@ void LoopState::prepare_optional_pipelines() {
     if (startup.show_mask) return;
     const bool outline = startup.viewmodel_mask != 0;  // (what two of them cannot do without)
     if (startup.carry_marks) prepare("marks on things in the world", &Renderer::prepare_marks, &Renderer::marks_note);
-    if (startup.fill_behind && outline) prepare("scenery behind the weapon", &Renderer::prepare_filled, &Renderer::fill_note);
+    if (startup.fill_behind && (outline || hands_by_layer(startup))) {
+        prepare("scenery behind the weapon", &Renderer::prepare_filled, &Renderer::fill_note);
+        if (startup.edge_memory) prepare("scenery at screen edges", &Renderer::prepare_edges, &Renderer::fill_note);
+    }
     if (startup.carry_objects && outline) prepare("people and vehicles moved between frames", &Renderer::prepare_objects, &Renderer::objects_note);
 }
 

@@ -16,6 +16,9 @@ mouselead::Channel* LoopState::lead_channel() {
     if (!c) return nullptr;
     if (c->magic != mouselead::kMagic || c->version != mouselead::kVersion) { UnmapViewOfFile(c); return nullptr; }
     lead_told = c->written;
+    lead_strength.recall(lead_saved = load_lead());
+    c->learned_ms = lead_saved;
+    if (lead_saved > 0) logf("mouse lead: %.0f ms ahead remembered from an earlier start", lead_saved);
     return lead = c;  // (mapped until the presenter ends)
 }
 
@@ -30,6 +33,17 @@ void LoopState::publish_lead() {
     c->per_count[1] = why == mouselead::kOn ? per[1] : 0;
     InterlockedExchange(&c->reason, why);
     InterlockedExchange64(&c->published_qpc, qpc_now());
+    // How far ahead suits the player: judged also while it is set by hand (the menu says both). Not while a button is held: nothing is lent then.
+    lead_strength.add(sh.feed, sh.settings, qpc_now(), g_qpc_frequency, per,
+                      c->wanted && why == mouselead::kOn && sh.feed.ok && !sh.overlay_open && c->state != mouselead::kButton);
+    c->learned_ms = lead_strength.ms();
+    if (const double now = now_seconds(); now >= lead_save_at) {
+        lead_save_at = now + 10;
+        if (lead_strength.sure() && std::fabs(lead_strength.ms() - lead_saved) > 0.5f) {
+            save_lead(lead_saved = lead_strength.ms());
+            logf("mouse lead: %.1f ms ahead suits this player (the camera shown runs %.1f ms ahead)", lead_saved, sh.feed.ahead_ms);
+        }
+    }
     const LONG64 n = c->written;
     if (n - lead_told > mouselead::kRing - 16) lead_told = n - mouselead::kRing + 16;
     for (; lead_told < n; ++lead_told) {

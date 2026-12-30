@@ -67,7 +67,7 @@ Defaults come from `default_settings` in [producer.cpp](../src/addon/transport/p
 | Setting/path | Current default |
 |---|---|
 | Warp engine | NVIDIA Latewarp 310.7 (only warp; NVIDIA RTX GPU required). |
-| Scenery behind the weapon | Automatic (`fill_behind = 1`): remembered from earlier frames where [fill_rule.hpp](../src/shared/fill_rule.hpp) finds all it needs ([fill_behind.hpp](../src/presenter/render/fill_behind.hpp)). |
+| Scenery behind the weapon | Automatic (`fill_behind = 1`): remembered from earlier frames where [fill_rule.hpp](../src/shared/fill_rule.hpp) finds all it needs ([fill_behind.hpp](../src/presenter/render/fill_behind.hpp)). Also with the hands found by their layer of depth and a camera LARR found, without an adapter. |
 | Scenery at screen edges | Off (`edge_memory = 0`, trial). With automatic hand fill active, [FillBehind](../src/presenter/render/fill_behind.cpp) retains one more view. After Latewarp it draws scenery from two game frames ago only where the whole depth ray misses the current frame. Moving objects can reappear briefly. |
 | Overscan | Off (`overscan_pct = 0`, trial, 0 to 10): the game draws a wider view, the final pass shows its middle ([overscan.hpp](../src/shared/overscan.hpp)). See below. |
 | Marks on things in the world | On (`carry_marks = 1`): dots, prompts and names in the HUD layer that move with the scenery are laid on it ([world_marks.hpp](../src/presenter/render/world_marks.hpp)). |

@@ -11,7 +11,7 @@ inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); re
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
 constexpr std::uint32_t kMovementNoLimit = 17;  // Settings::movement_frames: this and above, no limit
-constexpr std::uint32_t kVersion = 136;  // (raised with every change of layout; 110, 118 to 121 and 123 are taken by parked or dropped builds)
+constexpr std::uint32_t kVersion = 137;  // (raised with every change of layout; 110, 118 to 121 and 123 are taken by parked or dropped builds)
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -205,8 +205,6 @@ struct Settings {
                                        // turn per count learned from its camera against the mouse, used once proven
                                        // (presenter/input/mouse_clock.hpp; saved per game)
     std::uint32_t capture_presses;     // counted up by the panel's timed captures (addon/panel/capture_timer.hpp): each one is a Ctrl+Shift+D
-    std::uint32_t black_bars;          // default on (E078): a picture between black bars found, and only it warped (presenter/detect/black_bars.hpp;
-                                       // saved per game)
     std::uint32_t edge_memory;         // E134 trial, default off. Needs the proven hand fill and room for one more view.
     std::uint32_t carry_objects;       // default off (E077): people, vehicles and thrown things moved on at every refresh by the motion the
                                        // game's vectors give them (presenter/render/object_motion.hpp; saved per game)
@@ -525,7 +523,7 @@ inline bool game_window(const Shared* s, const void* hwnd, bool unknown = false)
     return s && s->game_hwnd ? s->game_hwnd == reinterpret_cast<std::uint64_t>(hwnd) : unknown;
 }
 // Whether picture_w, picture_h hold now: a presenter that has ended leaves its last ones.
-inline bool between_bars(const Shared& s) { return s.presenter.pid && s.settings.black_bars && s.presenter.picture_w; }
+inline bool between_bars(const Shared& s) { return s.presenter.pid && s.presenter.picture_w; }
 // A whole picture of the game: the back buffer's size or, with black bars, that of the picture between them.
 inline bool picture_sized(const Shared& s, std::uint64_t w, std::uint64_t h) {
     return (w == s.backbuffer_width && h == s.backbuffer_height) || (between_bars(s) && w == s.presenter.picture_w && h == s.presenter.picture_h);

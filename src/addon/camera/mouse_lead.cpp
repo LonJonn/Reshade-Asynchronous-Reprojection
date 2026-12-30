@@ -481,7 +481,7 @@ Channel* channel() {
     if (!c) { CloseHandle(map); return nullptr; }
     if (!existed || c->magic != mouselead::kMagic || c->version != mouselead::kVersion) {
         std::memset(c, 0, sizeof(Channel));
-        c->most_ms = kMostAheadMs;
+        c->most_ms = 0;
         c->state = kOff;
         c->version = mouselead::kVersion;
         MemoryBarrier();
@@ -494,7 +494,7 @@ Channel* channel() {
 void set(bool on, float most_ms) {
     Channel* const c = channel();
     if (!c) return;
-    c->most_ms = std::isfinite(most_ms) ? std::clamp(most_ms, 1.0f, kMostAheadLimit) : kMostAheadMs;
+    c->most_ms = std::isfinite(most_ms) && most_ms > 0 ? std::clamp(most_ms, 1.0f, kMostAheadLimit) : 0.0f;
     InterlockedExchange(&c->wanted, on ? 1 : 0);
 }
 

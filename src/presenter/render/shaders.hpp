@@ -816,6 +816,10 @@ bool near_at(int2 p) {
     const bool held = near_at(p) || near_at(p + int2(1, 0)) || near_at(p - int2(1, 0)) || near_at(p + int2(0, 1)) || near_at(p - int2(0, 1));
     nl_mask_u[id.xy] = held ? 1.0 : 0.0;
 }
+// (join_mask: what the no-warp mask, at t0, holds is covered too)
+[numthreads(8, 8, 1)] void cs_near_join(uint3 id : SV_DispatchThreadID) {
+    if (all(id.xy < out_size) && nl_depth_t.Load(int3(id.xy, 0)) > 0.5) nl_mask_u[id.xy] = 1.0;
+}
 
 // HUD score (output resolution). Evidence for "overlay" is a pixel that stays the same at the same
 // screen position while the camera moved the scene under it: either the same colour (opaque HUD) or the
