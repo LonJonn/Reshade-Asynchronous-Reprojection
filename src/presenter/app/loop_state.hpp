@@ -261,27 +261,21 @@ struct LoopState {
     Camera source_camera{};
     CameraBasis source_basis{};
     CameraUpdate source_update{};
-    RenderHistory render_history;
+    ShownCamera shown_camera;
     double source_time = 0;
     double source_presented = 0;  // (when it came, whatever its time - EngineClock moves that)
     FrameClock frame_clock;
-    EngineClock engine_clock;
     PlayJudge play_judge;
     // The same learned, for a game without an adapter that tells it (E071: learned_times)
-    MouseClock mouse_clock;
-    CameraBasis mouse_clock_camera{};
-    std::uint64_t mouse_clock_frame = 0;
-    double mouse_clock_yaw = 0;      // (unwrapped)
-    bool mouse_clock_marked = false; // (by the game's simulation-start marks, not by when its images come)
+    // (and an adapter's own word taken up: frame_times.hpp)
+    FrameTimes frame_reads;
     bool engine_tells = false;       // (an adapter's word came once: never learned from then on, unless it is switched off)
-    bool times_learned = false, times_given_up = false;
     // The mouse lead (E140, lead_step.cpp)
     mouselead::Channel* lead = nullptr;
     LentImages lent_images;
     CameraBasis lead_camera{};       // (the image before, as drawn)
     std::uint64_t lead_frame = 0;
     double lead_look_at = 0, lead_stamp = 0, lead_wait = 0, lead_per[2] = {}, lead_idle = 0;
-    float lead_turn[2] = {};  // radians a count turns by, to lend by (MouseClock::Told::lend; 0: not known now)
     LONG64 lead_told = 0;
     LeadStrength lead_strength;
     float lead_saved = 0;
@@ -439,14 +433,7 @@ struct LoopState {
     PlannedFrame planned[16];
     int planned_at = 0;
     std::int64_t frame_tick = 0, frame_vblank = 0, timing_seen = 0;
-    BalancedTime balanced_time;  // (Auto latency 6)
     std::uint64_t log_paced = 0;  // (presents whose turn even pacing made, since the last log line)
-    // Auto latency "camera as of now": the time ahead of Auto's camera in use (s).
-    double now_ahead = 0;
-    TurnedImages turned_images;
-    bool steady_balanced(const Settings& s) const {
-        return s.auto_prediction == 6 && turned_images.on && !g_app.model.paced_last();
-    }
     // The predictive view (input_feed.hpp): the forecast's horizon, how far past its frame's input cutoff each refresh's camera is
     // (the auto horizon); the log every 5 s.
     FeedHorizon feed_horizon;

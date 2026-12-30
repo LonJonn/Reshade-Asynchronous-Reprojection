@@ -26,9 +26,9 @@ mouselead::Channel* LoopState::lead_channel() {
 void LoopState::publish_lead() {
     mouselead::Channel* const c = lead_channel();
     if (!c) return;
-    const float* const per = lead_turn;
+    const float* const per = frame_reads.lend();
     const LONG why = frame_generation ? mouselead::kGenerated : engine_tells ? mouselead::kAdapterTells
-                   : !times_learned || per[0] == 0 ? mouselead::kLearning : mouselead::kOn;
+                   : !frame_reads.learned() || per[0] == 0 ? mouselead::kLearning : mouselead::kOn;
     c->per_count[0] = why == mouselead::kOn ? per[0] : 0;
     c->per_count[1] = why == mouselead::kOn ? per[1] : 0;
     InterlockedExchange(&c->reason, why);
@@ -61,9 +61,9 @@ CameraUpdate LoopState::lent_image(CameraUpdate u, const SlotMeta& m, const Came
     const bool marked = m.qpc_sim_start != 0;
     const double stamp = seconds(marked ? m.qpc_sim_start : m.qpc_constants);
     // (by the image before: this one's own is learned from the aim found here)
-    if (times_learned) {
-        lead_wait = marked && mouse_clock.at_stamp() ? 0 : mouse_clock.wait();
-        for (int k = 0; k < 2; ++k) if (lead_turn[k] != 0) lead_per[k] = lead_turn[k];
+    if (frame_reads.learned()) {
+        lead_wait = frame_reads.at_stamp(marked) ? 0 : frame_reads.wait();
+        for (int k = 0; k < 2; ++k) if (frame_reads.lend()[k] != 0) lead_per[k] = frame_reads.lend()[k];
     }
     const Vec3 up = g_app.model.world_up();
     const bool follows = lead_frame && m.frame_id > lead_frame && m.frame_id < lead_frame + 8 && !cam.reset && (!cam.estimated || camera_exact_now);
@@ -76,7 +76,7 @@ CameraUpdate LoopState::lent_image(CameraUpdate u, const SlotMeta& m, const Came
     if (yaw == 0 && pitch == 0) {
         // (nothing lent for a moment - a shot, a pause: the time shown stays where it is. For longer: as in a game without a view turned ahead)
         lead_idle += f.hand_moved ? std::clamp(step, 0.0, 0.1) : 0.0;
-        if (c->wanted && turned_images.on && lead_idle < 0.6 && c->state != mouselead::kAdapterTurns) u.reason = kViewStationary;
+        if (c->wanted && shown_camera.images_turned() && lead_idle < 0.6 && c->state != mouselead::kAdapterTurns) u.reason = kViewStationary;
         return u;
     }
     lead_idle = 0;

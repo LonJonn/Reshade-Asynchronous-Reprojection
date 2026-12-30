@@ -608,7 +608,7 @@ public:
                     const Vec3 rest = moved - u * r;
                     if (1.0 - dot(rest, rest) / mm >= 0.9) {
                         orbit_samples_.push_back(r);
-                        orbit_moves_.push_back({a.right - f.right, a.up - f.up, u, moved});
+                        orbit_moves_.push_back({a.right - f.right, a.up - f.up, u, moved, turned});
                         if (orbit_samples_.size() > 60) { orbit_samples_.pop_front(); orbit_moves_.pop_front(); }
                     }
                 }
@@ -616,7 +616,13 @@ public:
                     std::vector<double> v(orbit_samples_.begin(), orbit_samples_.end());
                     std::sort(v.begin(), v.end());
                     const double median = v[v.size() / 2], spread = (v[v.size() * 3 / 4] - v[v.size() / 4]) / std::max(std::fabs(median), 1e-9);
-                    orbit_active_ = median > 0 && spread < (orbit_active_ ? 0.25 : 0.15);
+                    // (strafing at an even speed round an even turn is a circle too, its middle nothing to turn around: taken for a pivot the picture was
+                    // shown half a metre off, E145. A pivot stays where it is at any speed of turning, so it is taken up only from turns of different speeds)
+                    std::vector<double> speeds;
+                    for (const OrbitMove& o : orbit_moves_) speeds.push_back(o.turned);
+                    std::sort(speeds.begin(), speeds.end());
+                    const bool told = orbit_active_ || speeds[speeds.size() * 17 / 20] > 1.8 * speeds[speeds.size() * 3 / 20];
+                    orbit_active_ = median > 0 && told && spread < (orbit_active_ ? 0.25 : 0.15);
                     orbit_consistent_ = orbit_active_ ? median : 0.0;
                     // The pivot beside and above the view axis (an over-the-shoulder camera turns round the character, not round
                     // the point straight ahead): least squares over the same turns, pos_b - pos_a = (B_a - B_b) (side, lift,
@@ -992,6 +998,8 @@ public:
         delta[0] = b.theta[0] - src_.theta[0]; delta[1] = b.theta[1] - src_.theta[1];
         return true;
     }
+    // The newest image goes on from one before the last: those in between never came.
+    bool image_missing() const { return frames_.size() >= 2 && frames_.back().continuous && !frames_.back().consecutive; }
     double source_time() const { return src_.t; }
     Vec3 world_up() const { return up_.get(); }
 
@@ -1410,7 +1418,7 @@ private:
     Vec3 blend_pos_{};
     std::deque<double> orbit_samples_;            // per-frame pivot distances of clear turns the pivot explains
     double orbit_consistent_ = 0, orbit_used_ = 0;  // the agreed pivot (0: none), and the one in use (glides to it)
-    struct OrbitMove { Vec3 d_right, d_up, d_fwd, moved; };  // (each sample's basis change a -> b and move: the pivot's offset fit)
+    struct OrbitMove { Vec3 d_right, d_up, d_fwd, moved; double turned; };  // (each sample's basis change a -> b and move: the pivot's offset fit)
     std::deque<OrbitMove> orbit_moves_;
     double orbit_side_consistent_ = 0, orbit_lift_consistent_ = 0, orbit_side_used_ = 0, orbit_lift_used_ = 0;
     bool orbit_active_ = false;

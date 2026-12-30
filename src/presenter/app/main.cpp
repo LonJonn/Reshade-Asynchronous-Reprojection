@@ -483,7 +483,7 @@ void LoopState::run() {
             fd.horizon_ms = float(feed_horizon.horizon() * 1000.0);
             // (Balanced shows no camera ahead of the rendered ones, so what it shows says 0 and the view was never turned: a fixed one there,
             // which moves the rendered cameras, and with them what it may show - E053: 69 to 62 ms behind the hand in simulation)
-            fd.ahead_ms = steady_balanced(settings) ? float(feed_ahead.horizon() * 1000.0) + kSteadyLeadMs
+            fd.ahead_ms = shown_camera.steady(settings.auto_prediction, g_app.model) ? float(feed_ahead.horizon() * 1000.0) + kSteadyLeadMs
                         : settings.auto_prediction == 6 ? kBalancedAheadMs : float(feed_ahead.horizon() * 1000.0);
             InterlockedExchange(&fd.pitch_ok, std::fabs(g_app.model.source_pitch()) < kFeedPitchLimit ? 1 : 0);
             InterlockedExchange(&fd.reason, reason);
@@ -679,7 +679,7 @@ void LoopState::run() {
                       (!same_picture && bench_slot < 0 ? bench::kNoCopy : 0u);
             e.qpc_present_call = bench_call;
             e.qpc_target_vblank = frame_vblank;
-            e.qpc_camera = planned_camera_t > 0 ? static_cast<std::int64_t>((planned_camera_t + now_ahead) * double(g_qpc_frequency)) : 0;
+            e.qpc_camera = planned_camera_t > 0 ? static_cast<std::int64_t>((planned_camera_t + shown_camera.ahead()) * double(g_qpc_frequency)) : 0;
             e.source_frame = shown_frame;
             e.source_qpc_present = g_bench.frame_qpc(shown_frame);
             const bool aimed = warped;  // (the camera the warp drew for; as it is: the frame's own)
@@ -692,7 +692,7 @@ void LoopState::run() {
             e.hud_source = sh.presenter.hud_source;
             e.source_qpc_model = static_cast<std::int64_t>(g_app.model.source_time() * double(g_qpc_frequency));
             e.model_latency_ms = float(g_app.model.latency() * 1000.0);
-            e.display_ahead_ms = float(now_ahead * 1000.0);
+            e.display_ahead_ms = float(shown_camera.ahead() * 1000.0);
             e.game_latency_ms = float((g_app.model.latency_median() > 0 ? g_app.model.latency_median() : g_app.model.latency()) * 1000.0);
             for (int k = 0; k < 2; ++k) {
                 e.model_delay_ms[k] = float(g_app.model.params(k).delay * 1000.0);

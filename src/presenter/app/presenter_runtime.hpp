@@ -1,11 +1,12 @@
 #pragma once
 #include "presenter/camera/pose.hpp"
-#include "presenter/camera/balanced_time.hpp"
+#include "presenter/camera/shown_camera.hpp"
 #include "presenter/camera/camera_update.hpp"
 #include "presenter/camera/camera_estimator.hpp"
 #include "presenter/detect/motion_search.hpp"
 #include "presenter/pacing/frame_clock.hpp"
 #include "presenter/input/mouse_clock.hpp"
+#include "presenter/input/frame_times.hpp"
 #include "presenter/input/mouse_lead.hpp"
 #include "presenter/camera/camera_search.hpp"
 #include "presenter/camera/direct_camera_gate.hpp"

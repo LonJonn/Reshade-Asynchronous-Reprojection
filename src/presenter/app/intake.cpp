@@ -505,8 +505,8 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
                lent ? u.forecast[0] : 0.0f, lent ? u.forecast[1] : 0.0f, static_cast<unsigned long long>(sh.session),
                camera_mode_name(u.requested), camera_mode_name(u.active), u.reason, u.read_qpc, u.render_qpc, u.report_qpc,
                u.unread[0], u.unread[1], u.forecast[0], u.forecast[1], u.applied[0], u.applied[1], u.report_times, 0.0,
-               times_learned ? 0 : u.aim_qpc, source_time * double(g_qpc_frequency),  // (aim_qpc and told_: only what the engine told)
-               times_learned ? 0 : u.turn_per_count[0], times_learned ? 0 : u.turn_per_count[1]);
+               frame_reads.learned() ? 0 : u.aim_qpc, source_time * double(g_qpc_frequency),  // (aim_qpc and told_: only what the engine told)
+               frame_reads.learned() ? 0 : u.turn_per_count[0], frame_reads.learned() ? 0 : u.turn_per_count[1]);
         }
         game_has_hud_layers = s.has_hudless && s.has_ui && settings.use_ui_tags;
         // With trusted HUD layers the presenter routes the exact viewmodel mask directly to
@@ -806,10 +806,9 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         }
         ++stat_sources;
         source = s;
-        render_history.advance(source_basis, source_update, shown_frame, update, source_frame,
-                               cam.reset || cam.position_epoch != source_camera.position_epoch);
+        shown_camera.image(source_basis, source_update, shown_frame, update, source_frame,
+                           cam.reset || cam.position_epoch != source_camera.position_epoch);
         source_update = update;
-        turned_images.image(update);
         sh.presenter.update = source_update;
         source_camera = cam;
         source_basis = basis;
@@ -834,7 +833,7 @@ bool LoopState::take_in(int newest, const Settings& settings) {
 }
 
 // E066, E071: what an adapter tells (CameraUpdate::aim_qpc and the turn per count) for a game without that, learned from its own camera
-// (MouseClock). A game that marks its simulation's start is learned by that mark: some read the mouse there (X-Ray), others a frame or more
+// (FrameTimes). A game that marks its simulation's start is learned by that mark: some read the mouse there (X-Ray), others a frame or more
 // before it (S.T.A.L.K.E.R. 2). Not for an estimated camera (its noise is no turn) - but for the mouse lead (E140) for one LARR found by itself,
 // which turns as exactly as the game's: any game without an adapter that hands no camera over. Not with the game's frame generation (its images come in
 // another rhythm: found badly or not at all), and never again once an adapter told, while it is on.
@@ -843,62 +842,28 @@ CameraUpdate LoopState::learned_times(CameraUpdate update, const SlotMeta& m, co
     engine_tells = engine_tells || m.update.aim_qpc != 0;
     engine_silent = m.update.aim_qpc ? 0 : engine_silent + 1;
     if (engine_silent > 120 && lead && lead->wanted) engine_tells = false;  // (E140: its predictive view switched off for the mouse lead)
-    const bool had = times_learned;
-    times_learned = false;
-    lead_turn[0] = lead_turn[1] = 0;
     const bool marked = m.qpc_sim_start != 0;
-    if (mouse_clock_frame && marked != mouse_clock_marked) { mouse_clock.reset(); mouse_clock_frame = 0; }  // (another line of stamps)
     const bool found = cam.estimated && lead && lead->wanted && camera_known(cam);
-    if (!engine_tells && !frame_generation && (found || (!cam.estimated && !source.motion_estimated))) {
-        mouse_clock_marked = marked;
-        const double stamp = seconds(marked ? m.qpc_sim_start : m.qpc_constants);
-        const Vec3 up = g_app.model.world_up();
-        const CameraBasis game = game_basis(basis, update);
-        const bool follows = mouse_clock_frame && m.frame_id > mouse_clock_frame && m.frame_id < mouse_clock_frame + 8 && !cam.reset &&
-                             (!found || camera_exact_now);  // (a frame in between that only an estimate explains teaches nothing, and forgets nothing)
-        if (mouse_clock_frame) mouse_clock_yaw += yaw_between(mouse_clock_camera.fwd, game.fwd, up);
-        const int frames = mouse_clock_frame && m.frame_id > mouse_clock_frame ? static_cast<int>(std::min<std::uint64_t>(m.frame_id - mouse_clock_frame, 9)) : 1;
-        MouseClock::Told t = mouse_clock.add(stamp, mouse_clock_yaw, elevation(game.fwd, up), follows && g_app.model.mouse_gate(), g_app.model.mouse, frames,
-                                              cam.view_to_clip[5] > 0 ? 2 * std::atan(1.0 / cam.view_to_clip[5]) : 0);
-        mouse_clock_camera = game;
-        mouse_clock_frame = m.frame_id;
-        if (t.read > 0) {
-            times_learned = true;
-            t.read = marked && mouse_clock.at_stamp() ? stamp - 1e-6 : read_in_use(t.read, stamp);  // (the mark is the read: exact, where the learned one is within milliseconds)
-            update.aim_qpc = static_cast<std::int64_t>(t.read * double(g_qpc_frequency));
-            for (int k = 0; k < 2; ++k) {
-                update.turn_per_count[k] = static_cast<float>(t.gain[k]);
-                lead_turn[k] = static_cast<float>(t.lend[k]);
-            }
-            update.pending_pitch = static_cast<float>(t.pending_pitch);
-            update = told(update);
-        }
-    } else if (mouse_clock_frame) {
-        mouse_clock.reset();
-        mouse_clock_frame = 0;
-    }
-    if (had && !times_learned) times_given_up = true;  // (from here exactly as without: take_engine_time)
-    return update;
+    FrameTimes::Image i;
+    i.id = m.frame_id;
+    i.stamp = seconds(marked ? m.qpc_sim_start : m.qpc_constants);
+    i.marked = marked;
+    i.basis = basis;
+    i.cut = cam.reset != 0;
+    i.teaches = !found || camera_exact_now;
+    i.fov = cam.view_to_clip[5] > 0 ? 2 * std::atan(1.0 / cam.view_to_clip[5]) : 0;
+    return frame_reads.learn(update, i, !engine_tells && !frame_generation && (found || (!cam.estimated && !source.motion_estimated)), g_app.model, double(g_qpc_frequency));
 }
 
 // The frame's time from its engine's own mouse read, where that is told (EngineClock) or learned (MouseClock): source_time, and the model's past with it when the
 // engine's times are taken up or given up, so that the camera shown does not jump.
 void LoopState::take_engine_time(const CameraUpdate& update) {
     double back = 0;
-    if (!times_given_up) source_time = engine_clock.next(source_time, seconds(update.aim_qpc), back);
-    else if (engine_clock.known()) { back = -g_app.model.moved_back(); engine_clock.reset(); }
-    times_given_up = false;
-    if (back != 0) {
-        g_app.model.move_times_back(back);
-        for (auto& f : frame_times) f.second -= back;
-        logf(back <= 0 ? "frame times: by when the images come (%.1f ms later)" : times_learned ? "frame times: by the mouse read learned from the camera, %.1f ms before the images come"
-                      : "frame times: by the engine's own mouse read, %.1f ms before the images come", std::fabs(back) * 1000.0);
-    }
-    const double yaw = engine_clock.gain(0, update.turn_per_count[0], source_time);
-    double pitch = engine_clock.gain(1, update.turn_per_count[1], source_time);
-    if (times_learned && pitch == 0) pitch = pitch_until_learned(yaw, g_app.model.params(1).gain);
-    g_app.model.set_exact_gain(yaw, pitch,
-                               update.turn_per_count[0] != 0 || update.turn_per_count[1] != 0);
+    source_time = frame_reads.take(source_time, update, g_app.model, double(g_qpc_frequency), back);
+    if (back == 0) return;
+    for (auto& f : frame_times) f.second -= back;
+    logf(back <= 0 ? "frame times: by when the images come (%.1f ms later)" : frame_reads.learned() ? "frame times: by the mouse read learned from the camera, %.1f ms before the images come"
+                  : "frame times: by the engine's own mouse read, %.1f ms before the images come", std::fabs(back) * 1000.0);
 }
 
 // One image for the judgement of whether the player is in play, where the game's adapter does not say (PlayJudge).

@@ -41,6 +41,8 @@
   (S.T.A.L.K.E.R. 2). Each game frame was shown moving too slowly and then jumped to the next.
 * **Less repeated scenery at the screen's edges while you sprint or walk** in games whose delay changes from moment to moment (S.T.A.L.K.E.R. 2). Your
   movement was shown up to about two game frames late; now it is about one.
+* **No jerk in *Balanced* where a game image never reaches LARR**, and **no picture half a metre off while you strafe round something**: LARR took your
+  circle for a camera that turns round a character. Both found in made-up games, not seen in play.
 * **The whole HUD holds still in more Direct3D 11 games, without an adapter and with nothing to learn.** Where the game draws its HUD onto the finished
   picture, LARR now takes the picture just before the first piece of HUD, in every frame: health bars, panels and an inventory that was only just
   opened are all in it, also while you stand still. It used to skip games that keep a depth buffer attached while they draw the HUD (Anomaly,

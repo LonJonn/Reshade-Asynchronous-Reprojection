@@ -120,6 +120,8 @@ While the game's own frame generation is detected (`presents_total`, `frames_tot
 
 [pose.hpp](../src/presenter/camera/pose.hpp) learns the camera response to mouse/controller input and predicts the display camera. The camera's position is never predicted: it glides from the frame before the newest to the newest, as far behind the clock as the last 8 frames' delays ask for (`position_wait`). [camera_motion.hpp](../src/shared/camera_motion.hpp) handles matrix-derived motion, and [frame_clock.hpp](../src/presenter/pacing/frame_clock.hpp) regularizes frame timing when simulation timestamps are unavailable.
 
+Which camera a refresh shows ([shown_camera.hpp](../src/presenter/camera/shown_camera.hpp)) and when an image's mouse was read ([frame_times.hpp](../src/presenter/input/frame_times.hpp)) are apart from the presenter's loop, so [made_up_games.cpp](../tests/presenter/made_up_games.cpp) can play games that do not exist through the same code. A fault only a real game showed becomes a property there (`struct Game`).
+
 Routine diagnostics and log-only measurements are opt-in. Log rotation occurs when diagnostics first open in a run; crash and add-on initialization-failure reports are exceptions.
 
 ## Game adapters and the features that need them

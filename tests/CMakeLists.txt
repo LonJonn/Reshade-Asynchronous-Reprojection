@@ -100,6 +100,8 @@ fw_test(creation_view creation_view_tests adapters/creation_view_tests.cpp SOURC
 
 # --- the presenter ---
 fw_test(pose pose_tests presenter/pose_tests.cpp)
+# (E145: 200 games that do not exist, their properties drawn at random, played through the presenter's camera code and judged)
+fw_test(made_up_games made_up_games presenter/made_up_games.cpp TIMEOUT 300 ALONE)
 fw_test(camera_motion motion_tests presenter/motion_tests.cpp)
 fw_test(camera_estimator estimator_tests presenter/estimator_tests.cpp)
 fw_test(camera_search camera_search_tests presenter/camera_search_tests.cpp)
@@ -142,7 +144,7 @@ fw_test(pipeline pipeline_tests pipeline/pipeline_tests.cpp SOURCES ${producer} 
 # One parallel MSBuild invocation for the deterministic checks. Tests with --rules-only run their CPU rules under check and full suite under CTest.
 add_custom_target(check_binaries DEPENDS dropout_tests mouse_arbiter_tests play_judge_tests present_lead_tests
                   hud_learn_tests hud_points_tests frame_slots_tests latewarp_state_tests
-                  mouse_lead_tests pose_tests near_layer_tests fill_behind_tests black_bars_tests)
+                  mouse_lead_tests pose_tests made_up_games near_layer_tests fill_behind_tests black_bars_tests)
 
 # --- programs, no CTest: left out of the default build (--target <name>), but for the test game ---
 # (E050: pipelines compiled while extra devices come and go - see the file)

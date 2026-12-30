@@ -26,6 +26,7 @@ public:
         double interval = 0;      // the game's frame interval (0: not known)
         double ahead = 0;         // the most: from Auto's camera to the moment itself
         double previous[2] = {};  // the camera before the newest, from it (yaw, pitch)
+        bool missing = false;     // the image before the newest never came: `previous` says nothing
         bool turned = false;      // the images are rendered with the view turned ahead
     };
     // predict(t): the camera for time t, its turn measured from the camera `previous` is. paced(): whether the last one asked for was made
@@ -41,6 +42,8 @@ public:
         };
         // (predict(t) shows the camera as of t - ahead: the oldest allowed is one frame before the newest frame)
         const double oldest = std::min(0.0, f.source_time - std::max(f.interval, 0.0) + f.ahead - f.now);
+        // (one image missing, and all that is covered is the newest itself: the time fell back for it and jumped on with the next - E145. As it was)
+        if (f.missing) { ahead_now = std::clamp(ahead_now, oldest, f.ahead); return; }
         double allowed = f.ahead;
         const Prediction furthest = predict(f.now + f.ahead);
         // (forward only while the camera turns: standing still everything is covered, which says nothing - the time crept up to

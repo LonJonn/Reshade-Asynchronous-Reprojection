@@ -60,8 +60,7 @@ void LoopState::configure_pose(const Settings& settings) {
         g_app.model.reset_fit();
         std::error_code ec; std::filesystem::remove(g_app.profile_path, ec);
         // (E143: "Turning feels wrong" - all that is learned of the mouse: also when the game reads it, and how far the mouse lead goes)
-        mouse_clock.reset();
-        mouse_clock_frame = 0;
+        frame_reads.forget();
         lead_strength = {};
         if (lead_saved > 0) save_lead(lead_saved = 0);
         logf("calibration reset");
@@ -74,45 +73,7 @@ Prediction LoopState::predict_target_camera(const Settings& settings, double now
     const double t_camera = frame_tick && seconds(frame_tick) <= now ? seconds(frame_tick) : now;
     planned_camera_t = t_camera;
     g_app.model.set_position_clock(t_camera);
-    auto relative = [&](Prediction p) {
-        return apart(source_update)
-            ? from_render(p, source_basis, g_app.model.world_up()) : p;
-    };
-    auto predict = [&](double t) { return relative(g_app.model.predict(t)); };
-    Prediction p = predict(t_camera);
-    // Newest (5): the camera moved forward to this moment, the mouse up to now through the learned model, however much that uncovers.
-    // The time ahead follows gradually (at most 0.6 ms back / 0.25 ms forward per refresh): jumping to it made the camera tremble.
-    if (settings.auto_prediction == 5) {
-        // (timed by the engine's mouse read, "now" is the newest movement there is, and Windows hands the mouse over some 8 ms at a time:
-        // shown right up to it the turn goes in those steps, 0.38 degrees off the hand's a refresh. One report back it is even: 0.02 - E056)
-        const double hold = engine_clock.known() ? std::min(g_app.model.mouse.usual_gap(), 0.01) : 0.0;
-        const double ahead = std::max(0.0, g_app.model.latency() - g_app.model.effective_prediction() - hold);
-        now_ahead = std::clamp(now_ahead + std::clamp(ahead - now_ahead, -0.6e-3, 0.25e-3), 0.0, ahead);
-        if (now_ahead > 0) p = predict(t_camera + now_ahead);
-    } else if (steady_balanced(settings)) {
-        const double gap = engine_clock.known() ? g_app.model.mouse.usual_gap() : 0.0;  // (as in Newest)
-        const double ahead = steady_ahead(g_app.model.latency(), g_app.model.effective_prediction(), gap);
-        now_ahead += std::clamp(ahead - now_ahead, -0.6e-3, 0.25e-3);
-        if (now_ahead != 0) p = predict(t_camera + now_ahead);
-    } else if (settings.auto_prediction == 6) {
-        // (camera/balanced_time.hpp: as new as it can be with nothing uncovered that the game has not drawn)
-        BalancedTime::Frame f;
-        f.now = t_camera;
-        f.source_time = g_app.model.source_time();
-        f.interval = g_app.model.frame_interval();
-        f.ahead = std::max(0.0, g_app.model.latency() - g_app.model.effective_prediction());
-        f.turned = view_mode(source_update.active);
-        // (a view turned ahead, now or before: between the cameras the images were rendered with; else between the model's own)
-        const bool rendered = render_history.corrected || f.turned;
-        if (rendered) render_history.delta(source_basis, g_app.model.world_up(), f.previous);
-        else g_app.model.previous_source_delta(f.previous);
-        balanced_time.step(f, now_ahead, [&](double t) { return rendered ? predict(t) : g_app.model.predict(t); },
-                           [] { return g_app.model.paced_last(); });
-        if (now_ahead != 0) p = predict(t_camera + now_ahead);
-    } else {
-        now_ahead = 0;
-    }
-    g_app.model.set_display_ahead(now_ahead);
+    const Prediction p = shown_camera.at(t_camera, settings.auto_prediction, frame_reads.known(), g_app.model, source_basis, source_update);
     {   // (the predicted camera's auto horizon: how far past its frame's input cutoff the camera shown is - median, ~2 s)
         const double cutoff = g_app.model.params(0).delay;
         // (not while the picture stands still - a loading screen, a hitch: the camera runs on past an old frame to the horizon's limit, and
