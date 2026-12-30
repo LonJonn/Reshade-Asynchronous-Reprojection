@@ -731,7 +731,8 @@ static void test_camera_migration() {
     EXPECT(camera_selection(2.0) == kCameraPredict, "CameraUpdate=2 stays the predictive view");
     for (const double v : {0.0, 1.0, 3.0, 4.0, 255.0, -1.0, 2.5, 1e9, double(NAN), double(INFINITY)})
         EXPECT(camera_selection(v) == kCameraOff, "CameraUpdate=%g reads as Off", v);
-    EXPECT(std::strcmp(camera_mode_name(3), "off") == 0, "the retired value has no mode name of its own");
+    EXPECT(std::strcmp(camera_mode_name(kCameraMouse), "mouse") == 0 && std::strcmp(camera_mode_name(4), "off") == 0,
+           "3 names the mouse lead (E140: active only, never a selection); what is unknown has no name of its own");
 }
 
 static void test_view_layout() {
