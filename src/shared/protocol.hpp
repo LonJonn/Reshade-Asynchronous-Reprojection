@@ -190,8 +190,10 @@ struct Settings {
 constexpr std::uint32_t kAdapterTiming = (1u << 2) | (1u << 3);  // (kCapInputFeed, kCapViewTurn: when the game read the mouse for an image)
 // The latency modes there are: 5 Fastest, 6 Balanced (default); anything else, from an older ReShade.ini (7 Neutral), is Balanced.
 inline std::uint32_t latency_mode(std::uint32_t saved) { return saved == 5 ? 5 : 6; }
-// PresenterStatus::self_check: a simpler way in use since what LARR had learned proved uneven (E146, presenter/camera/self_check.hpp).
-enum SelfCheckBits : std::uint32_t { kSelfCheckCamera = 1, kSelfCheckWeapon = 2 };
+// PresenterStatus::self_check: a simpler way in use since what LARR had learned proved uneven (E146, presenter/camera/self_check.hpp); and what is wrong in
+// the picture itself (E149, detect/light_check.hpp: told, nothing done about it), with its place: 1 + column + 3 * row of nine, 0 all of it.
+enum SelfCheckBits : std::uint32_t { kSelfCheckCamera = 1, kSelfCheckWeapon = 2, kSelfCheckCarried = 4, kSelfCheckStuck = 8, kSelfCheckTurn = 16 };
+constexpr std::uint32_t kSelfCheckPicture = kSelfCheckCarried | kSelfCheckStuck | kSelfCheckTurn, kSelfCheckPlaceShift = 8;
 enum HandsWay : std::uint32_t { kHandsByItself = 0, kHandsByMotion = 1, kHandsByLayer = 2 };
 // What Settings::hands_by_motion comes to (E147): by itself it is the layer where the game hands over its HUD - the motion mask is not built there,
 // and nothing would be held - and elsewhere that mask, which is built for the HUD anyway.

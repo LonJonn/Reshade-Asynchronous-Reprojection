@@ -311,6 +311,15 @@ void Panel::status() {
     }
     if (p.self_check & kSelfCheckCamera) note("LARR found its own picture uneven in this game and shows a simpler one, a little later. It goes back by itself once it is even. A recording is in LARR's logs folder.");
     if (p.self_check & kSelfCheckWeapon) note("The weapon kept getting lost, so LARR holds it in a simpler way for some minutes. A recording is in LARR's logs folder.");
+    if (p.self_check & kSelfCheckPicture) {  // (E149: LARR's look at its own picture, presenter/detect/light_check.hpp)
+        const char* const places[] = {"", " (top left)", " (top)", " (top right)", " (left)", " (middle)", " (right)", " (bottom left)", " (bottom)", " (bottom right)"};
+        const std::uint32_t place = (p.self_check >> kSelfCheckPlaceShift) & 15;
+        char what[420];
+        std::snprintf(what, sizeof what, "LARR looked at its own picture and found a fault: %s%s. To help mend it, tick \"Record a problem\" (Fix a problem) and play a few minutes, turning a lot. "
+                      "A picture of it is in LARR's logs folder.", p.self_check & kSelfCheckCarried ? "something that should stay on the screen, such as the HUD or the weapon, moves with the scenery"
+                      : p.self_check & kSelfCheckStuck ? "a part of the scenery stands still as you turn" : "it turns further or less than the game does", places[place < 10 ? place : 0]);
+        note(what);
+    }
     // (what a game without an upscaler has to say, when something is missing)
     if (const char* const feed = reshade_feed_status(); feed[0] && std::strncmp(feed, "Motion vectors from", 19)) ImGui::TextWrapped("%s", feed);
 }

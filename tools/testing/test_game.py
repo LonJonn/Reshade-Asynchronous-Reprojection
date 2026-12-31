@@ -69,7 +69,7 @@ EVENTS = {
 EVENTS = {case: [(t + 5, what) for t, what in events] for case, events in EVENTS.items()}  # (the first warp comes some 6 s in)
 HIDES = {"minimize": "restore", "Enabled=0": "Enabled=1", "ShowOriginal=1": "ShowOriginal=0", "loading=1": "loading=0"}  # (the warped picture away, and back)
 # (what is switched on in the menu; everything else is left to LARR: a setting that hides what automatic does must not get in here)
-PLAYED = {"Adapter": "off", "MouseLead": "1", "CameraUpdate": "2", "CarryMovingThings": "1"}
+PLAYED = {"Adapter": "off", "MouseLead": "1", "CameraUpdate": "2", "CarryMovingThings": "1", "LightCheck": "2"}  # (LightCheck: LARR's look at its own picture every 2 s, not every 5 min - E149)
 OVERLAY = Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")) / "Steam/gameoverlayrenderer64.dll"
 LENGTH = {"played": 30, "modded": 30, "generic": 45, "switches": 80, "window": 52, "cycles": 68}  # (others 15 s: 6 to the first warp, 3 to settle, 5 judged - E107)
 

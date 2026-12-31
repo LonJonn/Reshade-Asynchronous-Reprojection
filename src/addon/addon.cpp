@@ -190,11 +190,17 @@ void launch_presenter() {
     size_t bench_size = sizeof(bench);
     const bool test_bench = reshade::get_config_value(nullptr, "LARR", "TestBench", bench, &bench_size) && bench[0] == '1';
     SetEnvironmentVariableW(L"FW_TESTBENCH", test_bench ? L"1" : nullptr);
+    // (and LightCheck=<seconds>: LARR's look at its own picture that often, not every few minutes - presenter/detect/light_check.hpp)
+    char light[12] = {};
+    size_t light_size = sizeof(light) - 1;
+    const std::wstring often = test_bench && reshade::get_config_value(nullptr, "LARR", "LightCheck", light, &light_size) ? std::to_wstring(std::atoi(light)) : L"0";
+    SetEnvironmentVariableW(L"FW_LIGHTCHECK", often != L"0" ? often.c_str() : nullptr);
     // (detailed diagnostics on at launch: the presenter's log from its first line - see its set_diagnostics)
     SetEnvironmentVariableW(L"FW_DIAG", g_producer && g_producer->shared() && g_producer->shared()->settings.record_diagnostics ? L"1" : nullptr);
     // (the same switches on the command line for a presenter Explorer starts - its environment is Explorer's)
     std::wstring env_args;
     if (test_bench) env_args += L" --env FW_TESTBENCH=1";
+    if (often != L"0") env_args += L" --env FW_LIGHTCHECK=" + often;
     if (g_producer && g_producer->shared() && g_producer->shared()->settings.record_diagnostics) env_args += L" --env FW_DIAG=1";
     DWORD error = ERROR_FILE_NOT_FOUND;
     for (const auto& path : candidates) {

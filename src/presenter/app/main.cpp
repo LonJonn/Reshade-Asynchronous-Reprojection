@@ -414,7 +414,7 @@ void LoopState::prepare_optional_pipelines() {
     prepare("the screen's edges in a turn", &Renderer::prepare_edges, &Renderer::edges_note);
     if (startup.carry_marks) prepare("marks on things in the world", &Renderer::prepare_marks, &Renderer::marks_note);
     if (outline) prepare("scenery behind the weapon", &Renderer::prepare_filled, &Renderer::fill_note);
-    if (startup.record_diagnostics) prepare("the picture watch", &Renderer::prepare_watch, &Renderer::watch_note);
+    prepare("the picture watch", &Renderer::prepare_watch, &Renderer::watch_note);
     if (startup.carry_objects && outline) prepare("people and vehicles moved between frames", &Renderer::prepare_objects, &Renderer::objects_note);
 }
 
@@ -435,6 +435,9 @@ void LoopState::run() {
     {
         const auto env_on = [](const wchar_t* name) { wchar_t v[4]{}; return GetEnvironmentVariableW(name, v, 4) && v[0] == L'1'; };
         if (env_on(L"FW_TESTBENCH")) { g_bench.on = true; logf("test bench on: every refresh handed to the LARR test game's scorer (development: TestBench)"); }
+        if (wchar_t v[16]{}; g_bench.on && GetEnvironmentVariableW(L"FW_LIGHTCHECK", v, 16)) {
+            if (const double t = _wtof(v); t > 0) { light_check.set_times({t, t, t}); light_test = true; logf("light check: a look every %.0f s (development: TestBench)", t); }
+        }
     }
     vram.init(sh.adapter);
     vram.poll(now_seconds(), "start");

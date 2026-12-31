@@ -1,4 +1,5 @@
 // E149: PictureJudge - what counts as a fault of LARR's in its own picture, from made-up sums (CPU only; the sums themselves: picture_watch_tests).
+#include "presenter/detect/light_check.hpp"
 #include "presenter/detect/picture_judge.hpp"
 #include <cstdio>
 #include <functional>
@@ -39,9 +40,88 @@ private:
 Tile sound(int, int, int) { return {}; }
 bool weapon(int x, int y) { return x >= 18 && x < 26 && y >= 10; }
 Tile let_go(int x, int y, int) { Tile t; if (weapon(x, y)) t = {0.06, 0.06, 0.009, 0.06, 0.06}; return t; }
+// The light check over play of 60 images a second, as the presenter drives it: `make` at a second of play, or none (the view stands still).
+struct Checked {
+    LightCheck check;
+    PictureJudge judge;
+    double now = 1000;
+    int ran = 0, looks = 0, pictures = 0, told = 0;  // (images it ran on; pictures wanted; times it was told anew)
+    bool pictures_come = true;
+    void play(double seconds, const std::function<const Make*(double)>& what) {
+        std::vector<std::uint32_t> v(std::size_t(W) * H * PictureJudge::kValues);
+        for (const double end = now + seconds; now < end; now += 1.0 / 60) {
+            bool begins = false;
+            if (!check.looks(now, begins)) continue;
+            if (begins) { judge.reset(); ++looks; pictured_ = false; }
+            const Make* make = what(now - 1000);
+            if (!make) continue;
+            ++ran;
+            for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
+                const Tile t = (*make)(x, y, ran);
+                std::uint32_t* o = &v[(std::size_t(y) * W + x) * PictureJudge::kValues];
+                const auto sum = [&](double e) { return std::uint32_t(e * PictureJudge::kScale * t.samples); };
+                const std::uint32_t all[] = {std::uint32_t(t.samples), sum(t.shown), sum(t.turned), sum(t.still), sum(t.further), sum(t.less), 0, 0, std::uint32_t(t.shift * 16 * t.samples)};
+                std::copy(std::begin(all), std::end(all), o);
+            }
+            judge.image(v.data(), W, H);
+            if (check.wants(judge) && pictures_come && !pictured_) { pictured_ = true; ++pictures; }
+            if (check.judged(judge, pictured_, now)) { told += check.fresh(); lines += check.said() + "\n"; }
+        }
+    }
+    std::string lines;
+private:
+    bool pictured_ = false;
+};
+const Make kSound = sound, kLetGo = let_go;
 }  // namespace
 
 int main() {
+    {   // ten minutes of sound play: a look after one minute and at six, on under 1 % of the images, and not a word
+        Checked c;
+        c.play(600, [](double) { return &kSound; });
+        EXPECT(c.looks == 2 && c.ran == 2 * LightCheck::kImages && c.ran < 0.01 * 600 * 60, "two looks in ten minutes");
+        EXPECT(!c.check.told() && !c.told && !c.pictures, "nothing told of a sound picture");
+    }
+    {   // the weapon let go: looked at again soon, told once with a picture, and asked after every five minutes from then on
+        Checked c;
+        c.play(59, [](double) { return &kLetGo; });
+        EXPECT(!c.looks, "not in the first minute");
+        c.play(10, [](double) { return &kLetGo; });
+        EXPECT(c.looks == 1 && !c.check.told(), "one look is no word yet");
+        c.play(50, [](double) { return &kLetGo; });
+        EXPECT(c.looks == 2 && c.check.told() == PictureJudge::kCarried && c.told == 1 && c.pictures == 1, "the second is, with a picture");
+        EXPECT(std::abs(c.check.where().x - 22.0 / W) < 0.05 && std::abs(c.check.where().y - 13.5 / H) < 0.05, "and where");
+        c.play(700, [](double) { return &kLetGo; });
+        EXPECT(c.looks == 4 && c.told == 1 && c.pictures == 1 && c.check.told() == PictureJudge::kCarried, "told once, and still so");
+        // (mended: two sound looks, 45 s apart, take it back)
+        c.play(210, [](double) { return &kSound; });
+        EXPECT(c.check.told() == PictureJudge::kCarried, "one sound look is no word either");
+        c.play(60, [](double) { return &kSound; });
+        EXPECT(!c.check.told(), "over");
+        std::printf("%s", c.lines.c_str());
+    }
+    {   // a fault in one look only (someone followed with the view): never told
+        Checked c;
+        c.play(1500, [](double t) { return t < 70 || (t > 400 && t < 420) ? &kLetGo : &kSound; });
+        EXPECT(c.looks >= 5 && !c.told && !c.check.told(), "what is seen once is not told");
+    }
+    {   // the view stands still most of the time: the look waits, and runs on no image meanwhile
+        Checked c;
+        c.play(200, [](double t) { return std::fmod(t, 20) < 1 ? &kSound : nullptr; });
+        EXPECT(c.looks == 1 && c.ran == LightCheck::kImages, "a look waits for turning");
+    }
+    {   // no picture comes: told all the same
+        Checked c;
+        c.pictures_come = false;
+        c.play(130, [](double) { return &kLetGo; });
+        EXPECT(c.told == 1 && c.ran == 2 * LightCheck::kImages + LightCheck::kMore, "told without a picture");
+    }
+    {   // how far the view turned: 5 degrees to the side in a picture 1000 across that sees 90
+        const float a = 5 * 3.14159265f / 180, m[16] = {std::cos(a), 0, 0, -std::sin(a), 0, 1, 0, 0, 0, 0, 1, 0, std::sin(a), 0, 0, std::cos(a)};
+        EXPECT(std::abs(turned_px(m, true, 1000, 500) - 500 * std::tan(a)) < 0.1, "a turn in pixels");
+        const float still[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        EXPECT(turned_px(still, true, 1000, 500) == 0 && turned_px(still, false, 1000, 500) == 0, "none");
+    }
     {
         Play p;
         p.images(600, sound);

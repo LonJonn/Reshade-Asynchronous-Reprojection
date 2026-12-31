@@ -76,6 +76,7 @@ public:
         return true;
     }
     const Found& now(int fault) const { return now_[std::size_t(fault)]; }  // in the newest image judged
+    const Found& last(int fault) const { return last_[std::size_t(fault)]; }  // in the newest that found something
     bool standing(int fault) const { return standing_[std::size_t(fault)]; }  // for several stretches now
     std::uint64_t images() const { return images_; }
     // What began or ended, a line each, once (empty: nothing).

@@ -827,16 +827,29 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
     return s.valid;
 }
 
-// E149: LARR's own picture against the game's next image, while detailed diagnostics are recorded. It says what it finds and changes nothing.
+// E149: LARR's own picture against the game's next image. It says what it finds and changes nothing. At every image while detailed diagnostics are
+// recorded; else now and then for some seconds of turning (light_check.hpp).
 void LoopState::watch_picture(const Settings& settings, const IngestedSource& s, const Camera& cam, std::uint64_t frame, bool masked) {
-    if (!diag() || !settings.record_diagnostics) { renderer.release_watch(); return; }
+    const bool every = diag() && settings.record_diagnostics && !light_test;
     PictureJudge& judge = renderer.picture_judge();
     // (only what is warped can be wrong)
-    if (!settings.enabled || settings.show_original || settings.show_mask || sh.overlay_open || frame_generation || not_in_play()) renderer.forget_watch();
+    bool look = settings.enabled && !settings.show_original && !settings.show_mask && !sh.overlay_open && !frame_generation && !not_in_play();
+    if (every) light_bits = 0;  // (recorded already: nothing to recommend)
+    else {
+        bool begins = false;
+        const bool wanted = memory_guard.level == 0 && (look ? light_check.looks(now_seconds(), begins) : light_check.looking());
+        if (!wanted) { renderer.release_watch(); return; }
+        if (begins) { judge.reset(); watch_images = 0; watch_stood = 0; watch_want = 0; light_ran = 0; light_took = 0; light_picture = {}; }
+        const double by = PictureWatch::divide(s.color_rect.w);
+        look = look && turned_px(cam.clip_to_prev_clip, cam.depth_inverted != 0, s.color_rect.w / by, s.color_rect.h / by) >= LightCheck::kTurns;
+    }
+    const double t0 = now_seconds();
+    if (!look) renderer.forget_watch();
     else if (!renderer.watch_picture(s, cam.clip_to_prev_clip, game_has_hud_layers, masked, cam.reset != 0 || frame != watch_frame + 1, watch_want != 0) && !watch_said && !renderer.watch_note().empty()) {
         watch_said = true;
         logf("picture watch: not running - %s", renderer.watch_note().c_str());
     }
+    if (look) { ++light_ran; light_took = std::max(light_took, now_seconds() - t0); }
     watch_frame = frame;
     if (judge.images() == watch_images) return;
     watch_images = judge.images();
@@ -848,6 +861,12 @@ void LoopState::watch_picture(const Settings& settings, const IngestedSource& s,
            judge.now(PictureJudge::kTooLittle).share, judge.now(PictureJudge::kTooFar).share, standing);
     }
     if (const std::string said = judge.said(); !said.empty()) logf("%s", said.c_str());
+    if (!every) {
+        watch_want = light_check.wants(judge);
+        if (WatchPicture p; renderer.take_watch_picture(p.px, p.w, p.h) && watch_want && judge.now(watch_want).fault) light_picture = std::move(p);
+        if (light_check.judged(judge, !light_picture.px.empty(), now_seconds())) end_look(settings);
+        return;
+    }
     // A picture of each fault as it is first named: of the next image that shows it.
     for (int k = 1; k < PictureJudge::kFaults && !watch_want; ++k)
         if ((standing & ~watch_stood) >> k & 1 && watch_files < 8) watch_want = k;
@@ -859,6 +878,26 @@ void LoopState::watch_picture(const Settings& settings, const IngestedSource& s,
         write_watch_picture(g_app.data_dir / L"logs" / name, std::move(p));
         watch_want = 0;
     }
+}
+
+// A look of the light check is over: what it told goes to the menu, and once, with a picture, to logs/self_check.
+void LoopState::end_look(const Settings& settings) {
+    const std::string said = light_check.said();
+    logf("%s (the watch ran on %d images, %.2f ms here at most)", said.c_str(), light_ran, light_took * 1e3);
+    const int f = light_check.told();
+    const auto& at = light_check.where();
+    const auto third = [](double x) { return std::uint32_t(std::clamp(int(x * 3), 0, 2)); };
+    light_bits = !f ? 0u : f == PictureJudge::kCarried || f == PictureJudge::kStuck
+                     ? (f == PictureJudge::kCarried ? kSelfCheckCarried : kSelfCheckStuck) | (1 + third(at.x) + 3 * third(at.y)) << kSelfCheckPlaceShift : std::uint32_t(kSelfCheckTurn);
+    if (light_check.fresh()) {
+        char why[700];
+        std::snprintf(why, sizeof why, "self-check: in the picture, %s, %.1f %% of the screen round %.2f, %.2f\n%s\n\nLARR " FW_VERSION ", %s, qpc frequency %lld\npicture %ux%u, HUD %u, weapon %u, outline %u, "
+                      "motion %s, hands %u\n", PictureJudge::text(f), 100 * at.share, at.x, at.y, said.c_str(), g_app.profile_path.stem().string().c_str(), g_qpc_frequency, source.color_rect.w, source.color_rect.h,
+                      sh.presenter.hud_source, sh.presenter.character_source, sh.presenter.viewmodel_state, source.motion_estimated ? "LARR's own" : "the game's", settings.hands_by_motion);
+        fault_record.write(g_app.data_dir / L"logs", why, std::move(light_picture));
+    }
+    light_picture = {};
+    watch_want = 0;
 }
 
 // Both steps on the current command list (the refresh itself, without pacing): the samples, if

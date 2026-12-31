@@ -1,6 +1,7 @@
 #pragma once
 #include "presenter/latewarp/latewarp_session.hpp"
 #include "presenter/detect/play_judge.hpp"
+#include "presenter/detect/light_check.hpp"
 #include "presenter/pacing/present_lead.hpp"
 #include "presenter/input/lead_strength.hpp"
 #include "presenter/app/fault_record.hpp"
@@ -218,6 +219,7 @@ struct LoopState {
     bool take_in(int newest, const Settings& settings);
     bool take_in_finish(const Settings& settings);
     void watch_picture(const Settings& settings, const IngestedSource& s, const Camera& cam, std::uint64_t frame, bool masked);
+    void end_look(const Settings& settings);
     CameraUpdate learned_times(CameraUpdate update, const SlotMeta& m, const Camera& cam, const CameraBasis& basis, const Settings& settings);
     void take_engine_time(const CameraUpdate& update);
     bool take_in_start(int newest, const Settings& settings);
@@ -298,6 +300,12 @@ struct LoopState {
     int watch_want = 0, watch_files = 0;  // (the fault a picture is wanted of; how many were written)
     unsigned watch_stood = 0;
     bool watch_said = false;          // (why it does not run is said once)
+    LightCheck light_check;           // (in regular play: a look now and then)
+    WatchPicture light_picture;
+    std::uint32_t light_bits = 0;     // (what it told: SelfCheckBits)
+    int light_ran = 0;                // (images given to the watch in this look, and the longest that took here, seconds)
+    double light_took = 0;
+    bool light_test = false;          // (the test bench's shorter times: also with detailed diagnostics)
     std::uint64_t marks_frame = 0;    // (the last frame renderer.carry_marks took)
     bool marks_said = false;
     Dropout camera_out{"the engine's own camera"}, hud_out{"the picture without its HUD"}, opacity_out{"the HUD's exact opacity"},

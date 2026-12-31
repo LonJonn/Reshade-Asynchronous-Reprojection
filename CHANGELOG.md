@@ -20,9 +20,11 @@
   its own has been even for a while. A weapon found by its distance that is lost again and again is held by its motion for some minutes. The menu's
   status says so, and what led to it is saved in `logs/self_check` in LARR's folder (the last ten times, a few hundred KB each, also without detailed
   diagnostics; nothing is sent anywhere).
-* **With *Record detailed diagnostics*, LARR also checks its picture against the game's next one.** The log then says where a HUD or weapon was turned
+* **With *Record a problem* on, LARR also checks its picture against the game's next one.** The log then says where a HUD or weapon was turned
   with the scenery, scenery was held still, or the whole turn was too short or too long. It changes
   nothing you see. The first time it finds something, it saves a picture of it in the `logs` folder (up to 8 a session, on your PC only).
+* **Without it, LARR takes a short look at its picture every five minutes** (a few seconds of turning). If two looks in a row find the same fault, the
+  menu's status says what and where, and asks for a recording to mend it by. A picture goes to `logs/self_check`, on your PC only.
 
 ### Changed
 

@@ -1,7 +1,9 @@
 #pragma once
 // The last while of play, kept in memory and written out where LARR's watch over itself finds a fault (camera/self_check.hpp, E146), also without
 // detailed diagnostics: logs/self_check/<time>/ with why.txt and outputs.csv and sources.csv, columns named as in the detailed recordings, so
-// that the same tools read them. The camera in outputs.csv is the one LARR thought right.
+// that the same tools read them. The camera in outputs.csv is the one LARR thought right. Where the picture itself was wrong (E149,
+// detect/light_check.hpp) also picture.bmp: as shown, as the game had it, how far apart.
+#include "presenter/app/watch_files.hpp"
 #include "presenter/camera/pose.hpp"
 #include <algorithm>
 #include <atomic>
@@ -26,13 +28,13 @@ public:
         put(refreshes_, kRefreshes, refresh_at_, Refresh{qpc, frame, {c.pos.x, c.pos.y, c.pos.z}, {float(c.fwd.x), float(c.fwd.y), float(c.fwd.z)}, std::int8_t(mode), fallen});
     }
     // Written by a thread of its own: a text of a megabyte is no work for the refresh loop.
-    void write(const std::filesystem::path& logs, std::string why) {
+    void write(const std::filesystem::path& logs, std::string why, WatchPicture picture = {}) {
         if (written_ >= kMost || (busy_ && !busy_->load())) return;
         ++written_;
         busy_ = std::make_shared<std::atomic<bool>>(false);
-        std::thread([logs, why = std::move(why), done = busy_, images = in_order(images_, image_at_), refreshes = in_order(refreshes_, refresh_at_)] {
+        std::thread([logs, why = std::move(why), picture = std::move(picture), done = busy_, images = in_order(images_, image_at_), refreshes = in_order(refreshes_, refresh_at_)] {
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-            save(logs / L"self_check", why, images, refreshes);
+            save(logs / L"self_check", why, picture, images, refreshes);
             done->store(true);
         }).detach();
     }
@@ -44,7 +46,7 @@ private:
         if (v.size() < most) { v.reserve(most); v.push_back(x); } else { v[at] = x; at = (at + 1) % most; }
     }
     template <typename T> static std::vector<T> in_order(std::vector<T> v, std::size_t at) { std::rotate(v.begin(), v.begin() + std::ptrdiff_t(at), v.end()); return v; }
-    static void save(const std::filesystem::path& root, const std::string& why, const std::vector<Image>& images, const std::vector<Refresh>& refreshes) {
+    static void save(const std::filesystem::path& root, const std::string& why, const WatchPicture& picture, const std::vector<Image>& images, const std::vector<Refresh>& refreshes) {
         namespace fs = std::filesystem;
         std::error_code ec;
         SYSTEMTIME t; GetLocalTime(&t);
@@ -53,6 +55,8 @@ private:
         const fs::path dir = root / name;
         if (!fs::create_directories(dir, ec)) return;
         if (FILE* f = _wfsopen((dir / L"why.txt").c_str(), L"w", _SH_DENYWR)) { std::fputs(why.c_str(), f); std::fclose(f); }
+        if (const auto bytes = watch_bitmap(picture); !bytes.empty())
+            if (FILE* f = _wfsopen((dir / L"picture.bmp").c_str(), L"wb", _SH_DENYWR)) { std::fwrite(bytes.data(), 1, bytes.size(), f); std::fclose(f); }
         if (FILE* f = _wfsopen((dir / L"sources.csv").c_str(), L"w", _SH_DENYWR)) {
             std::fputs("frame,qpc_ingest,px,py,pz,fx,fy,fz,ux,uy,uz,rx,ry,rz,reset\n", f);
             for (const Image& i : images)

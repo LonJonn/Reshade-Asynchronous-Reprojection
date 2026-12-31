@@ -92,12 +92,13 @@ Prediction LoopState::predict_target_camera(const Settings& settings, double now
 void LoopState::watch_self(const Settings& settings) {
     fault_record.refresh(qpc_now(), source_frame, shown_camera.own().camera, settings.auto_prediction, shown_camera.check().fallen());
     const std::uint32_t before = sh.presenter.self_check;
-    sh.presenter.self_check = (shown_camera.check().fallen() ? kSelfCheckCamera : 0u) | (weapon_check.away() ? kSelfCheckWeapon : 0u);
+    const std::uint32_t aside = (shown_camera.check().fallen() ? kSelfCheckCamera : 0u) | (weapon_check.away() ? kSelfCheckWeapon : 0u);
+    sh.presenter.self_check = aside | light_bits;
     std::string said = shown_camera.check().said();
     if (const std::string weapon = weapon_check.said(); !weapon.empty()) said += (said.empty() ? "" : "\n") + weapon;
     if (said.empty()) return;
     logf("%s", said.c_str());
-    if (!(sh.presenter.self_check & ~before)) return;  // (only what is newly put aside, not what is over)
+    if (!(aside & ~before)) return;  // (only what is newly put aside, not what is over)
     const auto &x = g_app.model.params(0), &y = g_app.model.params(1);
     char more[700];
     std::snprintf(more, sizeof more, "\n\nLARR " FW_VERSION ", %s, qpc frequency %lld\nresponse %d, game %.1f frames/s, latency %.1f ms, image times %s\nyaw gain %.4g, smoothing %.1f ms, delay %.1f ms, quality %.2f\n"
