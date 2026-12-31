@@ -36,7 +36,7 @@ public:
     // Prepares only the pipelines and descriptor heap.
     bool prepare(ID3D12Device* device, const Compile& compile);
     // Records the comparison of this image with the one before, and its copy for the next. slot: the submission's, whose sums read() gives
-    // once the GPU is done with it.
+    // once the GPU is done with it. false with an empty note(): its textures are still being made, one a call (six, and two for the pictures).
     bool run(ID3D12Device* device, ID3D12GraphicsCommandList* list, const Frame& f, unsigned slot, const Compile& compile, const Retire& retire);
     // The sums of `slot`, once: PictureJudge::kValues a tile. nullptr: none were recorded there.
     const std::uint32_t* read(unsigned slot);
@@ -49,7 +49,7 @@ public:
     int down() const { return int(k_.tiles[1]); }
     void forget() { have_ = false; }
     void release(const Retire& retire);
-    bool allocated() const { return sums_ != nullptr; }
+    bool allocated() const { return small_[0] != nullptr; }
     const std::string& note() const { return note_; }
     static const char* shaders();             // (all entry points cs_5_1)
     // The small copy is the picture divided by this: near enough the same size at every resolution.

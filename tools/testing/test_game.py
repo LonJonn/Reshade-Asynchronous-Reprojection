@@ -422,6 +422,8 @@ def judge(folder, case, seconds, res):
                             ("moving objects smoothed", lambda s: s["objects"] == "1"), ("turns predicted", lambda s: s["lead"] in ("0", "16")), ("LARR's own watch content", lambda s: s["fallen"] == "0")):
             lacks = [s["why"] for s in told if not there(s)]
             check("in use: " + what, len(told) > 5 and len(lacks) < 0.2 * len(told), f"in {len(told) - len(lacks)} of {len(told)} seconds" + (f"; else: {max(set(lacks), key=lacks.count)}" if lacks else ""))
+        looks = len(re.findall(r"\] light check: look \d+, ", log))  # (E149: it looked, or its word above is worth nothing)
+        check("in use: LARR looks at its own picture", looks >= 2, f"{looks} looks")
         # (from when the turn per count is learned, which it has 15 s for; a view that stands still, reason 12, has nothing to turn)
         begins = re.search(r"^status ([\d.]+) .*lead=0 ", said, re.M)
         since = float(begins[1]) if begins else seconds

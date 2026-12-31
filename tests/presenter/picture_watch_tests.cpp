@@ -96,8 +96,11 @@ void play(Gpu& g, const Case& c) {
         NEED(between(view * kTurn, (view + (was - view) * c.turned) * kTurn, f.clip_to_prev));
         f.linear = c.linear;
         f.cut = n == 0;
-        f.show = n >= 197;
-        if (!watch.run(g.device.Get(), g.list.Get(), f, slot, compile, retire)) { std::printf("%s\n", watch.note().c_str()); EXPECT(false, "it runs"); return; }
+        f.show = n >= 196;  // (its two buffers take two images)
+        int waits = 0;
+        while (!watch.run(g.device.Get(), g.list.Get(), f, slot, compile, retire) && watch.note().empty() && waits < 9) ++waits;
+        if (!watch.note().empty()) { std::printf("%s\n", watch.note().c_str()); EXPECT(false, "it runs"); return; }
+        EXPECT(waits == (n ? 0 : 5), "its six textures one a call, and then no more");
         g.go();
         const std::uint32_t* v = watch.read(slot);
         EXPECT((v != nullptr) == (n > 0), "sums from the second image on");

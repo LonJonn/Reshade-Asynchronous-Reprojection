@@ -173,7 +173,11 @@ bool PictureWatch::pipelines(ID3D12Device* device, const Compile& compile) {
 }
 
 bool PictureWatch::textures(ID3D12Device* device, const Retire& retire, bool show) {
+    // One a call: all six at once kept a refresh waiting for up to 2 ms, and a look of the light check starts with that in the middle of play.
+    bool made = false, more = false;
     const auto create = [&](Texture& t, D3D12_HEAP_TYPE type, const D3D12_RESOURCE_DESC& d, D3D12_RESOURCE_STATES state) {
+        if (made) { more = true; return false; }
+        made = true;
         D3D12_HEAP_PROPERTIES hp{};
         hp.Type = type;
         have_ = false;
@@ -206,11 +210,12 @@ bool PictureWatch::textures(ID3D12Device* device, const Retire& retire, bool sho
     const bool ok = make(small_[0], w, h, DXGI_FORMAT_R16G16B16A16_FLOAT) && make(small_[1], w, h, DXGI_FORMAT_R16G16B16A16_FLOAT) &&
                     make(mean_[0], (w + 7) / 8, (h + 7) / 8, DXGI_FORMAT_R16_FLOAT) && make(mean_[1], (w + 7) / 8, (h + 7) / 8, DXGI_FORMAT_R16_FLOAT) &&
                     buffer(sums_, bytes, false) && buffer(readback_, bytes * kSlots, true);
+    if (!ok && more) { for (bool& p : pending_) p = false; note_.clear(); return false; }  // (sums of another size are no use)
     if (!ok) { release(retire); note_ = "its textures could not be made"; return false; }
     // (some megabytes, only once something was found; without them it judges on)
     if (show) {
         const bool had = have_;
-        if (!buffer(show_, UINT64(w) * h * 8, false) || !buffer(show_back_, UINT64(w) * h * 8, true)) for (Texture* t : {std::addressof(show_), std::addressof(show_back_)}) if (*t) { retire(*t); t->Reset(); }
+        if ((!buffer(show_, UINT64(w) * h * 8, false) || !buffer(show_back_, UINT64(w) * h * 8, true)) && !more) for (Texture* t : {std::addressof(show_), std::addressof(show_back_)}) if (*t) { retire(*t); t->Reset(); }
         have_ = had;
     }
     if (!mapped_) {
