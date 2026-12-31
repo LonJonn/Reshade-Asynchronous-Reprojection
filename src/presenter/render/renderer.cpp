@@ -1216,7 +1216,7 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
                 x_dispatch(cs_clear_score_.Get(), &z, kXHudSrv, kXLearnedUav, (cw + 7) / 8, (ch + 7) / 8);
                 uav_barrier(private_[kPHudLearned].texture.Get());
             }
-            c.flags = 2u | (depth_inverted ? 16u : 0u) | (attached ? 32u : 0u) | (check_step == 2 ? 256u : 0u);
+            c.flags = 2u | (depth_inverted ? 16u : 0u) | (attached ? 32u : 0u) | (check_step == 2 ? 256u : 0u) | (src.motion_estimated ? 8192u : 0u);
             // The gate: the two dispatches below with their groups, or none.
             XConstants g = c; g.mv_size[0] = (cw + 7) / 8; g.mv_size[1] = (ch + 7) / 8;
             x_dispatch(cs_hud_gate_.Get(), &g, kXHudSrv, kXHudGateUav, 1, 1);
@@ -1286,7 +1286,7 @@ ID3D12Resource* Renderer::build_no_warp_mask(const IngestedSource& src, const fl
         for (UINT i = 0; i < kXSrvCount; ++i) set_x_srv(kXHudAfterSrv + i, i == 0 ? kPBackbuffer : i == 1 ? kPPrevious : i == 2 ? kPDepth :
                                                                             i == 3 ? kPObject : i == 4 ? kPDepth : kPHudKind);
         set_x_uav(kXHudUav + 0, kPHudScore);
-        c.flags = 2u | (depth_inverted ? 16u : 0u) | (attached ? 32u : 0u);
+        c.flags = 2u | (depth_inverted ? 16u : 0u) | (attached ? 32u : 0u) | (src.motion_estimated ? 8192u : 0u);
         // (where nothing is learned yet, one pixel of each 2x2 a frame, turning - see cs_hud_count; the score read
         // at t4 as the frame before left it. The counts come out as estimates of the whole frame's: the log's scale stays 1)
         const float alpha_before = c.alpha;
