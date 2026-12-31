@@ -123,6 +123,19 @@ def hooks_left():
     return bool(hook)
 
 
+def stay_awake():
+    """The display awake to the end of this process, and woken where Windows has switched it off (nobody at the PC for a while): asleep, Windows composes
+    some 7 pictures a second, and every run fails whatever the build (E149). The nudge is the mouse, one pixel and back, only where nobody has touched
+    the PC for a minute. No setting is changed."""
+    class Last(ctypes.Structure): _fields_ = [("size", wintypes.UINT), ("time", wintypes.DWORD)]
+    K.SetThreadExecutionState.argtypes = [wintypes.DWORD]
+    K.SetThreadExecutionState(0x80000003)  # (continuous, system and display required)
+    last, u = Last(ctypes.sizeof(Last)), ctypes.WinDLL("user32")
+    if u.GetLastInputInfo(ctypes.byref(last)) and (K.GetTickCount() - last.time) % 2**32 < 60000: return
+    for dx in (1, -1): u.mouse_event(1, dx, 0, 0, 0); time.sleep(0.2)
+    time.sleep(3)  # (Windows and the driver settle)
+
+
 HOOKS_FULL = "WINDOWS' TABLE OF MESSAGE HOOKS IS FULL: games that use DirectInput (Anomaly, GAMMA) get no keyboard or mouse. Restart the PC before anyone plays."
 
 
@@ -289,6 +302,8 @@ def judge(folder, case, seconds, res):
     if not window or span < 1: check("a steady stretch", False, "none"); return checks, notes
     warped = [r for r in shown if r["flags"] & 1]
     check("keeps warping", len(warped) > 0.98 * len(window), f"{len(warped)} of {len(window)} refreshes, {len(window) - len(shown)} not shown, {sum(1 for r in window if r['flags'] & 2)} with nothing new")
+    # (too few pictures to say anything of the rest: a display asleep, say)
+    if len(warped) < 20 * span: check("enough pictures to judge", False, f"{len(warped) / span:.0f} a second: is the display asleep?"); return checks, notes + log.splitlines()[-15:]
     # (the script's thread asks to wake every millisecond: where it could not, the CPU was taken by something else)
     late = [b["qpc"] - a["qpc"] for a, b in zip(script, script[1:]) if steady(a["qpc"])]
     res["cpu_stalls"] = sum(1 for d in late if d > 0.015 * freq)
@@ -481,6 +496,7 @@ def main():
     p.add_argument("--played", action="store_true", help="the case as a player has it: every option on, an overlay in the process")
     p.add_argument("--display", default="virtual", choices=["virtual", "main"]); p.add_argument("--hz", type=int, default=120, help="the virtual display's rate: the nearest it has")
     args, args.at_xy = p.parse_args(), None
+    stay_awake()
     if args.display == "main": return cases(args)
     sys.path.insert(0, str(SOURCE / "tools/testing"))
     import virtual_display
