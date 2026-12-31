@@ -356,6 +356,10 @@ int main(int argc, char** argv) {
         const LONG hx0 = LONG(W / 8), hx1 = LONG(W / 4), hy0 = LONG(H / 8), hy1 = LONG(H / 4);
         const float green[4] = {0, 1, 0, 1}, teal[4] = {0, 0.7f, 0.6f, 1};
         int hud_patch_colour = 0;
+        LONG hud_stripe = 2;          // how wide the HUD patch's stripes are, and the gaps between them
+        bool hud_in_motion = false;   // the motion vectors find the HUD patch standing still (LARR's own, measured on the picture)
+        bool gun_sights = false;      // two posts of a weapon 8 px wide, a flat wall in the 8 px between them
+        const LONG sights_x = LONG(W * 5 / 8);
         bool horizontal_bar = false;
         bool near_wall = false;
         float weapon_mv = 0.0f;
@@ -456,13 +460,23 @@ int main(int argc, char** argv) {
                 const float blend[4] = {0.5f * bg, 0.5f * bg + 0.5f, 0.5f * bg, 1};
                 const float* colour = hud_patch_colour == 1 ? teal : hud_patch_colour == 2 ? blend : green;
                 bool probed = false;
-                for (LONG x = hx0 + (hud_patch_colour == 1 ? 2 : 0); x < hx1; x += 4) {
+                for (LONG x = hx0 + (hud_patch_colour == 1 ? 2 : 0); x < hx1; x += 2 * hud_stripe) {
                     if (probe_cand && !probed && x >= probe_split) {
                         producer.on_hud_probe(backbuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, list.Get(), probe_cand, false, false);
                         probed = true;
                     }
-                    const D3D12_RECT stripe{x, hy0, std::min(x + 2, hx1), hy1};
+                    const D3D12_RECT stripe{x, hy0, std::min(x + hud_stripe, hx1), hy1};
                     list->ClearRenderTargetView(rtv, colour, 1, &stripe);
+                }
+            }
+            if (gun_sights) {
+                const float wall[4] = {0.4f, 0.4f, 0.4f, 1}, post[4] = {0.05f, 0.05f, 0.05f, 1};
+                const D3D12_RECT all{sights_x - 8, 0, sights_x + 16, LONG(H)}, gap{sights_x, 0, sights_x + 8, LONG(H)};
+                list->ClearRenderTargetView(rtv, post, 1, &all);
+                list->ClearRenderTargetView(rtv, wall, 1, &gap);
+                for (const LONG x : {sights_x - 8, sights_x + 8}) {
+                    const D3D12_RECT near_post{x * LONG(DW) / LONG(W), 0, (x + 8) * LONG(DW) / LONG(W), LONG(DH)};
+                    list->ClearDepthStencilView(dsv_heap->GetCPUDescriptorHandleForHeapStart(), D3D12_CLEAR_FLAG_DEPTH, 0.5f, 0, 1, &near_post);
                 }
             }
             if (with_scene) {
@@ -497,6 +511,11 @@ int main(int argc, char** argv) {
                 const LONG bx = LONG(DW / 2);
                 const D3D12_RECT strip{bx - strip_half, 0, bx + strip_half, LONG(DH)};
                 list->ClearRenderTargetView(mv_rtv->GetCPUDescriptorHandleForHeapStart(), none, 1, &strip);
+            }
+            if (hud_in_motion) {
+                const D3D12_RECT still{hx0 * LONG(DW) / LONG(W) - 2, hy0 * LONG(DH) / LONG(H) - 2, hx1 * LONG(DW) / LONG(W) + 2, hy1 * LONG(DH) / LONG(H) + 2};
+                const float zero[4] = {};
+                list->ClearRenderTargetView(mv_rtv->GetCPUDescriptorHandleForHeapStart(), zero, 1, &still);
             }
             producer.on_constants(fid, moving_cam);
             if (repeating) {  // cyan 3 px stripes, period 6 px, in the lower left: the same image every frame
@@ -582,6 +601,7 @@ int main(int argc, char** argv) {
             renderer.set_keep_previous_colour(true);
             renderer.begin_frame();
             IngestedSource s = renderer.ingest(sh, s_slot);
+            if (hud_in_motion) s.motion_estimated = true;
             renderer.analyze_motion(s, analyze_cam->clip_to_prev_clip, 1.0f, 1.0f, true, true, near_rule, turn_rule);
             if (probe_score) renderer.score_hud_probe(s, moving_cam.clip_to_prev_clip, false);  // (before the mask, as main does)
             renderer.build_no_warp_mask(s, moving_cam.clip_to_prev_clip, hud, weapon, weapon, true, combined_hud, true);  // (sight reticles on: must not disturb the masks)
@@ -721,6 +741,36 @@ int main(int argc, char** argv) {
         const double sky_x0 = peak(px, w, h, true, 1);
         show(sky_src, yaw);
         const double sky_x1 = peak(px, w, h, true, 1);
+        // (B1) The inside of a HUD's shapes is flat, and held with their edges: solid stripes 8 px wide under a turn of 6 px a frame. The
+        // same where LARR measured the motion on the picture itself, which finds the HUD standing still. (B2) A flat wall seen
+        // between two parts of a weapon looks the same in every frame too, and is not HUD.
+        const auto held = [&](LONG x0, LONG x1, LONG every, LONG from, LONG to) {  // of each stripe the pixels from..to: how many are HUD in the mask (1; the weapon and its outline less)
+            std::vector<std::uint16_t> m; std::uint32_t across = 0, down = 0;
+            if (!renderer.read_back(6, m, across, down) || across != W) return -1.0;
+            double n = 0, on = 0;
+            for (LONG y = hy0 + 4; y < hy1 - 4; ++y)
+                for (LONG x = x0; x + every <= x1; x += every)
+                    for (LONG k = from; k < to; ++k) { ++n; on += half_to_float(m[(std::size_t(y) * across + std::size_t(x + k)) * 4]) > 0.98f; }
+            return on / n;
+        };
+        hud_stripe = 8;
+        for (const bool own : {false, true}) {
+            renderer.reset_hud_detection();
+            hud_in_motion = own;
+            for (int i = 0; i < 7; ++i) ingest_frame(publish((own ? 270 : 260) + i, (i & 1) ? 0.3f : 0.1f, (i & 1) ? 12 : -12, false, true), true, own);
+            const double inside = held(hx0 + 16, hx1 - 16, 16, 1, 8);  // (the edge it turns towards: scenery explains it as well, until the turn goes the other way)
+            std::printf("solid HUD held: %.2f of it (%s motion vectors)\n", inside, own ? "LARR's own" : "the game's");
+            EXPECT(inside > 0.95, "a HUD's shapes are held with their insides, %s motion vectors (%.2f)", own ? "LARR's own" : "the game's", inside);
+        }
+        hud_stripe = 2;
+        hud_in_motion = false;
+        renderer.reset_hud_detection();
+        gun_sights = true;
+        for (int i = 0; i < 7; ++i) ingest_frame(publish(280 + i, (i & 1) ? 0.3f : 0.1f, (i & 1) ? 12 : -12, false, true), true, false);
+        gun_sights = false;
+        const double through = held(sights_x, sights_x + 8, 8, 2, 5);
+        std::printf("a flat wall between a weapon's parts: %.2f of it held\n", through);
+        EXPECT(through >= 0 && through < 0.05, "a flat wall seen between a weapon's parts is not taken for HUD (%.2f)", through);
         // (B) HUD from pixels that stay the same while the scene changes (6 frames).
         renderer.reset_hud_detection();
         IngestedSource hud_src{};

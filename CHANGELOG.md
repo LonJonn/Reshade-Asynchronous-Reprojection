@@ -69,6 +69,8 @@
   movement was shown up to about two game frames late; now it is about one.
 * **No jerk in *Balanced* where a game image never reaches LARR**, and **no picture half a metre off while you strafe round something**: LARR took your
   circle for a camera that turns round a character. Both found in made-up games, not seen in play.
+* **A HUD that LARR has to look for in the finished picture holds still with its insides, not only its outlines.** Solid icons, bars and letters turned
+  with the scenery inside their edges. In games that also hand over no motion vectors, most of such a HUD was not found at all.
 * **The whole HUD holds still in more Direct3D 11 games, without an adapter and with nothing to learn.** Where the game draws its HUD onto the finished
   picture, LARR now takes the picture just before the first piece of HUD, in every frame: health bars, panels and an inventory that was only just
   opened are all in it, also while you stand still. It used to skip games that keep a depth buffer attached while they draw the HUD (Anomaly,

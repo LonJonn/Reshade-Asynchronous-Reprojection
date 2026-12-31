@@ -841,7 +841,17 @@ RWByteAddressBuffer hud_counts_u : register(u1);  // [0] evidence pixels, [4] ch
 // The frame guard: at most this share of the telling pixels looking unchanged (see hud_update; kHudRepeatShareCpu the same)
 static const float kHudRepeatShare = 0.85;
 // 0: nothing to learn; 1: evidence for HUD (weight); 2: clearly changed where motion would show it;
-// 3: first-person weapon range; 4: clearly changed elsewhere.
+// 3: first-person weapon range; 4: clearly changed elsewhere; 5: evidence as 1, from a flat spot (not in the frame's counts).
+bool hud_differs(int2 a, int2 b) {  // (the picture now at a clearly not the frame before's at b; off the screen: not known, no)
+    if (any(a < 0) || any(b < 0) || any(a >= int2(out_size)) || any(b >= int2(out_size))) return false;
+    const float3 d = abs(seen(hud_current_t.Load(int3(a, 0)).rgb) - seen(hud_previous_t.Load(int3(b, 0)).rgb));
+    return max(d.r, max(d.g, d.b)) > 0.06;
+}
+float hud_nearness(int2 p) {  // (near / distance, from either kind of depth: see cs_analyze)
+    const float2 uv = (float2(clamp(p, int2(0, 0), int2(out_size) - 1)) + 0.5) / float2(out_size);
+    const float d = hud_depth_t.Load(int3(int2(rect.xy) + int2(min(uint2(uv * float2(rect.zw)), rect.zw - 1)), 0));
+    return (flags & 16) ? d : 1.0 - d;
+}
 uint hud_classify(uint2 id, out float weight) {
     weight = 0;
     const float2 uv = (float2(id) + 0.5) / float2(out_size);
@@ -856,7 +866,18 @@ uint hud_classify(uint2 id, out float weight) {
     // scenery's under it. Counted as changed (kind 4: the score halves, the frame's counts untouched): what she gathered on
     // frames the analysis did not tell her apart goes again (RE2: speckles of HUD over Claire until the game's HUD point was
     // learned; as no evidence, 24% of the score left over a clip sat on her).
-    if (flags & 32) { const float kind = hud_object_t.Load(int3(pr, 0)).w; if (kind > 1.5) return 3; if (kind > 0.5) return 4; }
+    // LARR's own motion (flag 8192) is measured on the picture, and finds the HUD itself standing still: that says "attached" or
+    // "moving on its own" of every HUD, and no HUD was ever learned there. Past the weapon's range the picture decides (below).
+    // Not where the camera's moving, more than its turning, makes the motion here, or cancels it (the centre of an orbit): a
+    // third-person character stands still there too - what is learned stays, nothing is added.
+    bool rig = false;
+    if (flags & 32) {
+        const float kind = hud_object_t.Load(int3(pr, 0)).w;
+        if (kind > 0.5) {
+            if (!(flags & 8192) || ((flags & 16) ? depth : 1.0 - depth) > 1.0 / 64.0) return kind > 1.5 ? 3 : 4;
+            rig = true;
+        }
+    }
     else if ((flags & 16) && depth > 1.0 / 64.0) return 3;
     const int2 p = int2(id);
     const float3 delta = abs(seen(hud_current_t.Load(int3(p, 0)).rgb) - seen(hud_previous_t.Load(int3(p, 0)).rgb));
@@ -865,6 +886,11 @@ uint hud_classify(uint2 id, out float weight) {
     const float4 pv = mul(float4(uv.x * 2 - 1, 1 - uv.y * 2, depth, 1), clip_to_prev);
     const float2 cam_px = pv.w > 0 ? (float2(pv.x / pv.w * 0.5 + 0.5, 0.5 - pv.y / pv.w * 0.5) - uv) * float2(out_size) : float2(0, 0);
     const float moved = length(cam_px);
+    [branch] if (rig) {
+        const float4 far = mul(float4(uv.x * 2 - 1, 1 - uv.y * 2, (flags & 16) ? 0.0 : 1.0, 1), clip_to_prev);
+        const float2 turn_px = far.w > 0 ? (float2(far.x / far.w * 0.5 + 0.5, 0.5 - far.y / far.w * 0.5) - uv) * float2(out_size) : float2(0, 0);
+        rig = length(cam_px - turn_px) >= 0.5 * min(moved, length(turn_px));
+    }
     // (the edges - 8 loads each - only where the answer needs them: the camera moving under 3 px here nothing is telling, and
     // short of a clear change - not over 0.06 - the answer is 0 whatever the edges are; the colour the same, the previous
     // frame's edge is never asked for. The same answers as with both read first)
@@ -882,18 +908,33 @@ uint hud_classify(uint2 id, out float weight) {
     // edges parallel to the motion (a rooftop during a horizontal pan) look the same either way.
     const bool telling = far_enough && abs(dot(ec, cam_px / max(moved, 1e-6))) >= 0.05;
     if (!same_colour && !same_edge) return change > 0.06 ? (telling ? 2u : 4u) : 0u;
-    if (!telling) return 0;
+    if (rig) return 0;
+    // Stronger evidence for a bigger camera move, but never enough in one frame to reach the mask
+    // threshold (0.6): a single repeated or glitched game frame cannot mask scenery.
+    weight = min(0.45, 0.1 + 0.6 * saturate(moved / 12.0));
+    if (!telling) {
+        // The inside of a HUD's shape is flat, and what is flat here looks the same either way - but not where the motion leads:
+        // scenery would have this colour where it was a frame ago, and what was here then would be found where it went. Neither:
+        // it is HUD. Both, because one alone fails beside a weapon or a post: the wall there comes from behind it. And nothing
+        // nearer at either place: through a gun's sights the wall comes from behind it and goes behind it (S.T.A.L.K.E.R. 2).
+        const int2 by = int2(round(cam_px));
+        [branch] if (same_colour && far_enough) {
+            [branch] if (hud_differs(p, p + by) && hud_differs(p - by, p)) {
+                const float n = 1.1 * hud_nearness(p);
+                if (hud_nearness(p + by) <= n && hud_nearness(p - by) <= n) return 5;
+            }
+        }
+        weight = 0;
+        return 0;
+    }
     // If moving scenery explains the pixel just as well (it matches where the scene came from), it is no
     // evidence: repeating detail (windows, railings, tiles) can land on an identical copy of itself.
     const int2 q = clamp(int2(round(float2(p) + cam_px)), int2(0, 0), int2(out_size) - 1);
     const float3 scenery = abs(seen(hud_current_t.Load(int3(p, 0)).rgb) - seen(hud_previous_t.Load(int3(q, 0)).rgb));
-    if (max(scenery.r, max(scenery.g, scenery.b)) < 0.03) return 0;
+    if (max(scenery.r, max(scenery.g, scenery.b)) < 0.03) { weight = 0; return 0; }
     const float2 eq = edge(hud_previous_t, q);
     const float lq = length(eq);
-    if (lc > 0.05 && lq > 0.05 && dot(ec, eq) > 0.9 * lc * lq && lc < 2.0 * lq && lq < 2.0 * lc) return 0;
-    // Stronger evidence for a bigger camera move, but never enough in one frame to reach the mask
-    // threshold (0.6): a single repeated or glitched game frame cannot mask scenery.
-    weight = min(0.45, 0.1 + 0.6 * saturate(moved / 12.0));
+    if (lc > 0.05 && lq > 0.05 && dot(ec, eq) > 0.9 * lc * lq && lc < 2.0 * lq && lq < 2.0 * lc) { weight = 0; return 0; }
     return 1;
 }
 [numthreads(1, 1, 1)] void cs_clear_counts(uint3 id : SV_DispatchThreadID) { hud_counts_u.Store2(0, uint2(0, 0)); }
@@ -962,7 +1003,7 @@ uint2 hud_listed_px(uint3 gid, uint j, out uint k) {
 void hud_count_px(uint2 p, uint2 at, uint n) {
     float weight;
     const uint kind = hud_classify(p, weight);
-    hud_kind_u[at] = hud_kind_pack(kind, weight);
+    hud_kind_u[at] = hud_kind_pack(kind == 5 ? 1u : kind, weight);
     uint ignored;
     if (kind == 1) hud_counts_u.InterlockedAdd(0, n, ignored);
     else if (kind == 2) hud_counts_u.InterlockedAdd(4, n, ignored);
