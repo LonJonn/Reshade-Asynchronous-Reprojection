@@ -242,7 +242,8 @@ public:
         else if (name == "objects") { objects_ = v != 0; if (!objects_) renderer_.release_objects(); }  // (Settings::carry_objects)
         else if (name == "near") { near_ = v >= 0; renderer_.set_near_layer(near_); renderer_.set_near_memory(int(v), true); }  // (Settings::hands_by_motion 2: the hands from this bin on; with mask none)
         else if (name == "edges") edges_ = v != 0;                                                     // (EdgeFill, as in play)
-        else if (name == "plain") plain_ = v != 0;                                                     // (the game hands over no HUD-less picture)
+        else if (name == "plain") { plain_ = v != 0; renderer_.set_keep_previous_colour(plain_); }     // (the game hands over no HUD-less picture: the HUD is looked for in it, as in play)
+        else if (name == "own") own_ = v != 0;                                                         // (nor motion vectors: LARR measures the motion in the picture itself)
         else if (name == "carry") carry_ = v;                                                          // (game frames on)
         else return false;
         return true;
@@ -269,6 +270,7 @@ public:
 
         Camera cam{};
         cam.valid = 1; cam.depth_inverted = 1; cam.near_plane = 1;
+        cam.estimated = own_ ? 1 : 0;  // (only then LARR measures the motion itself; the camera is the captured one all the same)
         std::memcpy(cam.view_to_clip, c.proj, 64);
         std::memcpy(cam.clip_to_prev_clip, c.back, 64);
         cam.mvec_scale[0] = c.mv[0]; cam.mvec_scale[1] = c.mv[1];
@@ -296,7 +298,7 @@ public:
         const auto common = D3D12_RESOURCE_STATE_COMMON;
         producer_.on_constants(id, cam);
         producer_.on_tag(id, kDepth, dt.Get(), common, 0, 0, dw_, dh_, l);
-        producer_.on_tag(id, kMotion, mt.Get(), common, 0, 0, dw_, dh_, l);
+        if (!own_) producer_.on_tag(id, kMotion, mt.Get(), common, 0, 0, dw_, dh_, l);
         if (!plain_) producer_.on_tag(id, kHudless, ht.Get(), common, 0, 0, w_, h_, l);
         if (cover) producer_.on_tag(id, kViewmodel, cover, common, 0, 0, w_, h_, l);
         const auto token = producer_.begin_present(pt.Get(), l);
@@ -320,6 +322,7 @@ public:
         renderer_.begin_intake();
         source_ = renderer_.ingest(sh, slot);
         need(source_.valid && (plain_ || (source_.has_hudless && source_.has_ui)) && source_.has_depth, "the frame taken in");
+        if (source_.motion_estimated) cam.mvec_scale[0] = cam.mvec_scale[1] = 1;  // (LARR's own: shares of the picture)
         camera_ = cam;
         renderer_.analyze_motion(source_, cam.clip_to_prev_clip, cam.mvec_scale[0], cam.mvec_scale[1], true, true, true, false, id, 0.0f, !plain_);
         if (plain_) {
@@ -416,7 +419,7 @@ private:
     CameraBasis basis_{};
     Mat4 projection_{};
     std::uint64_t frame_id_ = 100;
-    bool first_ = true, fill_ = false, objects_ = false, near_ = false, plain_ = false, edges_ = false;
+    bool first_ = true, fill_ = false, objects_ = false, near_ = false, plain_ = false, edges_ = false, own_ = false;
     double carry_ = 0.5;
     Camera camera_{};
 };
