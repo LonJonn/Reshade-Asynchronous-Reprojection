@@ -1233,10 +1233,18 @@ int main(int argc, char** argv) {
     g_picture = csv("picture.csv", "serial,flags,source_frame,room,room_still,weapon,weapon_b,hud,hud_b,bars,bars_b,mark,mark_still,beam,beam_lost,panel,panel_b,beam_seen,cart,cart_later,cart_seen");
     WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"FwTestGame";
     RegisterClassW(&wc);
-    // (asked to run on another display: never on the primary one, whatever Windows did with the other meanwhile)
-    MONITORINFO on{sizeof(on)};
+    // (asked to run on another display: never on the primary one, whatever Windows did with the other meanwhile - unless it is the virtual one
+    // and the only one: every monitor is switched off - E148)
+    MONITORINFOEXW on{};
+    on.cbSize = sizeof(on);
+    const auto virtual_alone = [&] {
+        DISPLAY_DEVICEW d{sizeof(d)};
+        for (DWORD i = 0; GetSystemMetrics(SM_CMONITORS) == 1 && EnumDisplayDevicesW(nullptr, i, &d, 0); ++i)
+            if (!wcscmp(d.DeviceName, on.szDevice)) return !wcscmp(d.DeviceString, L"Virtual Display Driver");
+        return false;
+    };
     const HMONITOR monitor = MonitorFromPoint(g_at, MONITOR_DEFAULTTONULL);
-    if (!monitor || !GetMonitorInfoW(monitor, &on) || (elsewhere && (on.dwFlags & MONITORINFOF_PRIMARY))) { std::printf("no other display at %ld,%ld: not run\n", g_at.x, g_at.y); return 3; }
+    if (!monitor || !GetMonitorInfoW(monitor, &on) || (elsewhere && (on.dwFlags & MONITORINFOF_PRIMARY) && !virtual_alone())) { std::printf("no other display at %ld,%ld: not run\n", g_at.x, g_at.y); return 3; }
     const UINT w = UINT(std::min(1920L, on.rcMonitor.right - on.rcMonitor.left)), h = UINT(std::min(1080L, on.rcMonitor.bottom - on.rcMonitor.top));
     HWND window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wc.lpszClassName, L"LARR test game", WS_POPUP, g_at.x, g_at.y, int(w), int(h), nullptr, nullptr, wc.hInstance, nullptr);
     ShowWindow(window, SW_SHOWNOACTIVATE);

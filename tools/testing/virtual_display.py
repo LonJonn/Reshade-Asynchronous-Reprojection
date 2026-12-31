@@ -46,6 +46,12 @@ def displays():
 def find(): return next((d for d in displays() if d[1] == NAME), None)
 
 
+def alone():
+    """It is the only one: every monitor is switched off, so nobody is looking at one that a run could cover (E148)."""
+    d = find()
+    return bool(d and d[3]) and not any(x[3] for x in displays() if x[0] != d[0])
+
+
 def is_on():
     d = find()
     return bool(d and d[3])
@@ -64,7 +70,7 @@ def change(name, m):
 
 
 def on(hz=0, w=1920, h=1080):
-    """Joins it to the right of all others, never the primary one. (x, y, w, h, hz), or why not as text."""
+    """Joins it to the right of all others, never the primary one unless it is alone. (x, y, w, h, hz), or why not as text."""
     d = find()
     if not d: return f"no display of \"{NAME}\" on this computer: the driver is not set up"
     fit = [m for m in modes(d[0]) if m[:2] == (w, h)]
@@ -83,7 +89,7 @@ def on(hz=0, w=1920, h=1080):
         if d and d[3]: break
         time.sleep(0.1)
     if not d or not d[3]: return "it did not come on"
-    if d[2] & PRIMARY: off(); return "it came on as the primary display"
+    if d[2] & PRIMARY and not alone(): off(); return "it came on as the primary display"
     return d[3].x, d[3].y, d[3].w, d[3].h, d[3].hz
 
 
@@ -123,6 +129,7 @@ def off_later(wait=LINGER):
 def off_after(wait, mine):
     time.sleep(wait)
     try:
+        while MARK.read_text() == mine and alone(): time.sleep(5)  # (Windows keeps the last one: taken out when a monitor is back)
         if MARK.read_text() != mine: return
         MARK.unlink()
     except OSError: return
