@@ -80,6 +80,7 @@ void open_recordings() {
             "ngx_published,ngx_joined,fsr_creates,fsr_dispatches,fsr_published,generation_calls,presents,frames,frames_published,slots_dropped");
         g_app.csv_probe = open_csv(L"probe.csv",
             "row,cand,locked,area,same_min,same_max,world_min,world_max,ref_possible,ref,hud_tiles,covered,beyond,kept,repeated,fail,pick,qpc,usual,usual_now,tiles,cut,detect_telling");
+        g_app.csv_watch = open_csv(L"picture_watch.csv", "qpc,images,carried,carried_x,carried_y,stuck,stuck_x,stuck_y,too_little,too_far,standing");
         g_app.csv_motion = open_csv(L"motion.csv", "qpc,frame,samples,moving_fraction,agree_x,agree_y,render_w,render_h,camera_fit");
         g_app.csv_sources = open_csv(L"sources.csv",
             "frame,qpc_sim,qpc_constants,qpc_present,qpc_ingest,px,py,pz,fx,fy,fz,ux,uy,uz,rx,ry,rz,fov,aspect,reset,mouse_gate,has_depth,has_hudless,"
@@ -413,6 +414,7 @@ void LoopState::prepare_optional_pipelines() {
     prepare("the screen's edges in a turn", &Renderer::prepare_edges, &Renderer::edges_note);
     if (startup.carry_marks) prepare("marks on things in the world", &Renderer::prepare_marks, &Renderer::marks_note);
     if (outline) prepare("scenery behind the weapon", &Renderer::prepare_filled, &Renderer::fill_note);
+    if (startup.record_diagnostics) prepare("the picture watch", &Renderer::prepare_watch, &Renderer::watch_note);
     if (startup.carry_objects && outline) prepare("people and vehicles moved between frames", &Renderer::prepare_objects, &Renderer::objects_note);
 }
 
@@ -1172,7 +1174,7 @@ static int presenter_main(HINSTANCE instance, DWORD pid, const std::filesystem::
     if (g_app.shared) g_app.shared->presenter.pid = 0;
     logf("exit");
     g_files.stop();
-    for (FILE* csv : {g_app.csv_events, g_app.csv_mouse, g_app.csv_sources, g_app.csv_outputs, g_app.csv_motion, g_app.csv_stick, g_app.csv_hooks, g_app.csv_upscaler, g_app.csv_probe}) if (csv) std::fclose(csv);
+    for (FILE* csv : {g_app.csv_events, g_app.csv_mouse, g_app.csv_sources, g_app.csv_outputs, g_app.csv_motion, g_app.csv_stick, g_app.csv_hooks, g_app.csv_upscaler, g_app.csv_probe, g_app.csv_watch}) if (csv) std::fclose(csv);
     if (g_app.log) std::fclose(g_app.log);
     if (single) CloseHandle(single);
     return g_app.start_failed ? 2 : 0;

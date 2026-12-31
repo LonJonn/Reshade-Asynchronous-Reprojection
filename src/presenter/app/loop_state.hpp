@@ -217,6 +217,7 @@ struct LoopState {
     void learn_from_fit(const MotionFit& fit);
     bool take_in(int newest, const Settings& settings);
     bool take_in_finish(const Settings& settings);
+    void watch_picture(const Settings& settings, const IngestedSource& s, const Camera& cam, std::uint64_t frame, bool masked);
     CameraUpdate learned_times(CameraUpdate update, const SlotMeta& m, const Camera& cam, const CameraBasis& basis, const Settings& settings);
     void take_engine_time(const CameraUpdate& update);
     bool take_in_start(int newest, const Settings& settings);
@@ -292,6 +293,9 @@ struct LoopState {
     std::uint64_t source_frame = 0;
     std::uint64_t paused_through = 0;
     std::uint64_t fill_frame = 0;  // (the last frame renderer.fill_behind_hands took)
+    std::uint64_t watch_frame = 0;    // (the last game image given to the picture watch, E149, and how many it had judged when last looked at)
+    std::uint64_t watch_images = 0;
+    bool watch_said = false;          // (why it does not run is said once)
     std::uint64_t marks_frame = 0;    // (the last frame renderer.carry_marks took)
     bool marks_said = false;
     Dropout camera_out{"the engine's own camera"}, hud_out{"the picture without its HUD"}, opacity_out{"the HUD's exact opacity"},

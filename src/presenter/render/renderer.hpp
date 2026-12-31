@@ -9,6 +9,7 @@
 #include "presenter/render/edge_fill.hpp"
 #include "presenter/render/world_marks.hpp"
 #include "presenter/render/object_motion.hpp"
+#include "presenter/render/picture_watch.hpp"
 #include "shared/fill_rule.hpp"
 #include "presenter/latewarp/latewarp12.hpp"
 #include "shared/protocol.hpp"
@@ -168,6 +169,14 @@ public:
     void release_objects();
     const ObjectMotion& objects() const { return objects_; }
     const std::string& objects_note() const { return objects_.note(); }
+    // E149: this game image held against the one before it, turned as the warp turns it (picture_watch.hpp; nothing shown changes). After the masks.
+    // hud_apart: the HUD is no part of the picture that is warped. What it finds is in picture_judge() some game frames later.
+    bool prepare_watch();
+    bool watch_picture(const IngestedSource& src, const float clip_to_prev_clip[16], bool hud_apart, bool masked, bool cut);
+    void forget_watch() { watch_.forget(); }
+    void release_watch();
+    PictureJudge& picture_judge() { return judge_; }
+    const std::string& watch_note() const { return watch_.note(); }
     // Blits the warped output (or the unwarped private backbuffer) to the swapchain and presents.
     // marker: 0 none, 1 green (warped), 2 red (original).
     // newest: the swapchain shows the newest finished frame at each refresh and drops one still waiting (paced:
@@ -222,7 +231,7 @@ public:
     std::uint32_t take_submissions() { const auto s = submissions_; submissions_ = {}; return s; }
     // The work on each game frame after its textures are taken in, pass by pass (GPU timestamps): pass_stamp(p)
     // marks the end of pass p (kPassStart its beginning); each pass's time is from the stamp before it.
-    enum IntakePass { kPassStart, kPassAnalyze, kPassHud, kPassCharacter, kPassMask, kPassKinds };
+    enum IntakePass { kPassStart, kPassAnalyze, kPassHud, kPassCharacter, kPassMask, kPassRest, kPassWatch, kPassKinds };
     struct PassTimes { double ms[kPassKinds] = {}; std::uint32_t frames = 0; };
     void pass_stamp(IntakePass pass);
     PassTimes take_pass_times() { const PassTimes t = pass_times_; pass_times_ = {}; return t; }
@@ -493,6 +502,8 @@ private:
     ComPtr<ID3D12Resource> near_bins_, near_readback_;
     FillBehind fill_;
     EdgeFill edges_;
+    PictureWatch watch_;
+    PictureJudge judge_;
     WorldMarks marks_;
     // Black bars (E078)
     const SlotMeta& between_bars(const Shared& shared, const SlotMeta& m, SlotMeta& inner);

@@ -793,6 +793,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             sh.presenter.hud_source = 1;  // (no mask to build: the panel still says so, and offers hands_by_motion by it)
         }
         if (whole) fill_scenery();
+        watch_picture(settings, s, cam, m.frame_id, mask);
         // Sequence recording: this frame, as taken in, and its line in frames.txt.
         if (g_rec.active && renderer.record_frame(m.frame_id, s.has_ui)) {
             char line[1600];
@@ -823,6 +824,29 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         shown_frame = source_frame;
     }
     return s.valid;
+}
+
+// E149: LARR's own picture against the game's next image, while detailed diagnostics are recorded. It says what it finds and changes nothing.
+void LoopState::watch_picture(const Settings& settings, const IngestedSource& s, const Camera& cam, std::uint64_t frame, bool masked) {
+    if (!diag() || !settings.record_diagnostics) { renderer.release_watch(); return; }
+    PictureJudge& judge = renderer.picture_judge();
+    // (only what is warped can be wrong)
+    if (!settings.enabled || settings.show_original || settings.show_mask || sh.overlay_open || frame_generation || not_in_play()) renderer.forget_watch();
+    else if (!renderer.watch_picture(s, cam.clip_to_prev_clip, game_has_hud_layers, masked, cam.reset != 0 || frame != watch_frame + 1) && !watch_said && !renderer.watch_note().empty()) {
+        watch_said = true;
+        logf("picture watch: not running - %s", renderer.watch_note().c_str());
+    }
+    watch_frame = frame;
+    if (judge.images() == watch_images) return;
+    watch_images = judge.images();
+    if (rec(g_app.csv_watch)) {
+        const auto &a = judge.now(PictureJudge::kCarried), &b = judge.now(PictureJudge::kStuck);
+        unsigned standing = 0;
+        for (int k = 1; k < PictureJudge::kFaults; ++k) standing |= judge.standing(k) ? 1u << k : 0u;
+        wr(g_app.csv_watch, "%lld,%llu,%.4f,%.3f,%.3f,%.4f,%.3f,%.3f,%.4f,%.4f,%u\n", qpc_now(), static_cast<unsigned long long>(watch_images), a.share, a.x, a.y, b.share, b.x, b.y,
+           judge.now(PictureJudge::kTooLittle).share, judge.now(PictureJudge::kTooFar).share, standing);
+    }
+    if (const std::string said = judge.said(); !said.empty()) logf("%s", said.c_str());
 }
 
 // Both steps on the current command list (the refresh itself, without pacing): the samples, if

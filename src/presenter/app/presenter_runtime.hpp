@@ -85,6 +85,7 @@ struct App {
     FILE* csv_sources = nullptr;  // ingested frames + camera
     FILE* csv_outputs = nullptr;  // presented frames + applied warp
     FILE* csv_probe = nullptr;    // per probed game frame: HUD learning's numbers (hud_learn_rules.hpp; replayed by hud_learn_tests)
+    FILE* csv_watch = nullptr;    // per game image judged: what LARR's own picture had wrong (detect/picture_judge.hpp, E149)
     std::int64_t events_read = 0;
     bool mark_was_down = false, dump_was_down = false, record_was_down = false;
 };

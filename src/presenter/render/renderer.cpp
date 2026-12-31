@@ -280,6 +280,7 @@ ComPtr<ID3DBlob> compile(const char* entry, const char* target, std::string& err
 ComPtr<ID3DBlob> compile_fill(const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, FillBehind::shaders()); }
 ComPtr<ID3DBlob> compile_edges(const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, EdgeFill::shaders()); }
 ComPtr<ID3DBlob> compile_marks(const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, WorldMarks::shaders()); }
+ComPtr<ID3DBlob> compile_watch(const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, PictureWatch::shaders()); }
 ComPtr<ID3DBlob> compile_objects(const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, ObjectMotion::shaders()); }
 
 D3D12_RESOURCE_BARRIER transition_barrier(ID3D12Resource* r, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
@@ -409,7 +410,7 @@ std::vector<ShaderJob> shader_jobs() {
     std::vector<ShaderJob> jobs = {{kShaders, "cs_color", "cs_5_0"}, {kShaders, "cs_depth", "cs_5_0"}, {kShaders, "vs", "vs_5_0"},
                                    {kShaders, "ps", "ps_5_0"}};
     for (const auto& k : kernels_of(kShadersX)) jobs.push_back({kShadersX, k, "cs_5_0"});
-    for (const char* s : {FillBehind::shaders(), EdgeFill::shaders(), ObjectMotion::shaders(), WorldMarks::shaders()})
+    for (const char* s : {FillBehind::shaders(), EdgeFill::shaders(), ObjectMotion::shaders(), PictureWatch::shaders(), WorldMarks::shaders()})
         for (const auto& k : kernels_of(s)) jobs.push_back({s, k, "cs_5_1"});
     return jobs;
 }
@@ -1818,6 +1819,7 @@ ID3D12GraphicsCommandList* Renderer::begin_frame() {
             fit_ready_ = true;
         });
     }
+    if (const std::uint32_t* v = watch_.read(frame_index_)) judge_.image(v, watch_.across(), watch_.down());
     if (std::exchange(near_pending_[frame_index_], false) && near_on_)
         read_slot<std::uint32_t>(near_readback_.Get(), NearLayer::kValues, [&](const std::uint32_t* v) { near_.add(v, near_turned_[frame_index_]); });
     if (std::exchange(hud_scene_pending_[frame_index_], false)) {
@@ -2910,6 +2912,35 @@ bool Renderer::carry_objects(LatewarpInputs& in, double t) {
 void Renderer::release_objects() {
     for (auto& t : objects_in_) t.Reset();
     if (objects_.allocated()) objects_.release([this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
+}
+
+bool Renderer::prepare_watch() {
+    return watch_.prepare(device_.Get(), compile_watch);
+}
+bool Renderer::watch_picture(const IngestedSource& src, const float clip_to_prev_clip[16], bool hud_apart, bool masked, bool cut) {
+    const PrivateId picture = hud_apart && src.has_hudless ? kPHudless : kPBackbuffer;
+    if (!src.valid || !src.has_depth || !private_[picture].texture || !private_[kPDepth].texture) { watch_.forget(); return false; }
+    PictureWatch::Frame f;
+    // (what Latewarp is given to hold: nvidia_hybrid.hpp)
+    const PrivateId held = hud_apart && viewmodel_cover_mask(src) ? kPVmCover : masked && mask_ready_ ? kPMask : kPCount;
+    if (held != kPCount && private_[held].texture) { transition(private_[held], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE); f.held = private_[held].texture.Get(); }
+    for (const PrivateId id : {picture, kPDepth}) transition(private_[id], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    f.picture = private_[picture].texture.Get(); f.depth = private_[kPDepth].texture.Get();
+    const Rect2& r = src.depth_rect;
+    const std::uint32_t rect[4] = {r.x, r.y, r.w, r.h};
+    std::memcpy(f.depth_rect, rect, sizeof(rect));
+    std::memcpy(f.clip_to_prev, clip_to_prev_clip, sizeof(f.clip_to_prev));
+    f.linear = color_space_ == 1;
+    f.cut = cut;
+    pass_stamp(kPassRest);
+    const bool ok = watch_.run(device_.Get(), list_.Get(), f, frame_index_, compile_watch, [this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
+    pass_stamp(kPassWatch);
+    ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
+    list_->SetDescriptorHeaps(1, heaps);  // (it has its own)
+    return ok;
+}
+void Renderer::release_watch() {
+    if (watch_.allocated()) watch_.release([this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
 }
 
 void Renderer::submit_work(bool continuation) {

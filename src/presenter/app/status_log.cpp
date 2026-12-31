@@ -166,9 +166,9 @@ void LoopState::publish_periodic_status(bool warped, const HybridDecision& hybri
             if (pt.frames) {
                 const double k = 1.0 / pt.frames;
                 logf("game frame GPU by pass (ms, %u frames): motion analysis %.2f, HUD %.2f, "
-                     "character/weapon %.2f, mask %.2f", pt.frames, pt.ms[Renderer::kPassAnalyze] * k,
+                     "character/weapon %.2f, mask %.2f, picture watch %.3f", pt.frames, pt.ms[Renderer::kPassAnalyze] * k,
                      pt.ms[Renderer::kPassHud] * k, pt.ms[Renderer::kPassCharacter] * k,
-                     pt.ms[Renderer::kPassMask] * k);
+                     pt.ms[Renderer::kPassMask] * k, pt.ms[Renderer::kPassWatch] * k);
             }
             const auto subs = renderer.take_submissions();
             if (span > 0) logf("GPU submissions: %.1f/s on the refresh queue", subs / span);
