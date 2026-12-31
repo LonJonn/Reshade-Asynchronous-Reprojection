@@ -21,7 +21,8 @@
   status says so, and what led to it is saved in `logs/self_check` in LARR's folder (the last ten times, a few hundred KB each, also without detailed
   diagnostics; nothing is sent anywhere).
 * **With *Record detailed diagnostics*, LARR also checks its picture against the game's next one.** The log then says where a HUD or weapon was turned
-  with the scenery, scenery was held still, or the whole turn was too short or too long. It changes nothing you see.
+  with the scenery, scenery was held still, or the whole turn was too short or too long. It changes
+  nothing you see. The first time it finds something, it saves a picture of it in the `logs` folder (up to 8 a session, on your PC only).
 
 ### Changed
 
