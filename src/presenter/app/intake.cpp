@@ -1,4 +1,5 @@
 #include "presenter/app/loop_state.hpp"
+#include "presenter/app/watch_files.hpp"
 
 namespace fw::presenter {
 
@@ -832,21 +833,32 @@ void LoopState::watch_picture(const Settings& settings, const IngestedSource& s,
     PictureJudge& judge = renderer.picture_judge();
     // (only what is warped can be wrong)
     if (!settings.enabled || settings.show_original || settings.show_mask || sh.overlay_open || frame_generation || not_in_play()) renderer.forget_watch();
-    else if (!renderer.watch_picture(s, cam.clip_to_prev_clip, game_has_hud_layers, masked, cam.reset != 0 || frame != watch_frame + 1) && !watch_said && !renderer.watch_note().empty()) {
+    else if (!renderer.watch_picture(s, cam.clip_to_prev_clip, game_has_hud_layers, masked, cam.reset != 0 || frame != watch_frame + 1, watch_want != 0) && !watch_said && !renderer.watch_note().empty()) {
         watch_said = true;
         logf("picture watch: not running - %s", renderer.watch_note().c_str());
     }
     watch_frame = frame;
     if (judge.images() == watch_images) return;
     watch_images = judge.images();
+    unsigned standing = 0;
+    for (int k = 1; k < PictureJudge::kFaults; ++k) standing |= judge.standing(k) ? 1u << k : 0u;
     if (rec(g_app.csv_watch)) {
         const auto &a = judge.now(PictureJudge::kCarried), &b = judge.now(PictureJudge::kStuck);
-        unsigned standing = 0;
-        for (int k = 1; k < PictureJudge::kFaults; ++k) standing |= judge.standing(k) ? 1u << k : 0u;
         wr(g_app.csv_watch, "%lld,%llu,%.4f,%.3f,%.3f,%.4f,%.3f,%.3f,%.4f,%.4f,%u\n", qpc_now(), static_cast<unsigned long long>(watch_images), a.share, a.x, a.y, b.share, b.x, b.y,
            judge.now(PictureJudge::kTooLittle).share, judge.now(PictureJudge::kTooFar).share, standing);
     }
     if (const std::string said = judge.said(); !said.empty()) logf("%s", said.c_str());
+    // A picture of each fault as it is first named: of the next image that shows it.
+    for (int k = 1; k < PictureJudge::kFaults && !watch_want; ++k)
+        if ((standing & ~watch_stood) >> k & 1 && watch_files < 8) watch_want = k;
+    watch_stood = standing;
+    if (WatchPicture p; renderer.take_watch_picture(p.px, p.w, p.h) && watch_want && judge.now(watch_want).fault) {
+        const std::wstring name = L"picture_watch_" + std::to_wstring(++watch_files) + L"_" + watch_word(watch_want) + L".bmp";
+        const auto& f = judge.now(watch_want);
+        logf("picture watch: saved %ls (as shown, as the game had it, apart), round %.2f, %.2f", name.c_str(), f.x, f.y);
+        write_watch_picture(g_app.data_dir / L"logs" / name, std::move(p));
+        watch_want = 0;
+    }
 }
 
 // Both steps on the current command list (the refresh itself, without pacing): the samples, if

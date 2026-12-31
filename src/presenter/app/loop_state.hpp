@@ -295,6 +295,8 @@ struct LoopState {
     std::uint64_t fill_frame = 0;  // (the last frame renderer.fill_behind_hands took)
     std::uint64_t watch_frame = 0;    // (the last game image given to the picture watch, E149, and how many it had judged when last looked at)
     std::uint64_t watch_images = 0;
+    int watch_want = 0, watch_files = 0;  // (the fault a picture is wanted of; how many were written)
+    unsigned watch_stood = 0;
     bool watch_said = false;          // (why it does not run is said once)
     std::uint64_t marks_frame = 0;    // (the last frame renderer.carry_marks took)
     bool marks_said = false;

@@ -35,7 +35,7 @@ public:
     static constexpr double kFaulty = 0.5;         // ...and from which it is wrong there
     static constexpr int kTiles = 3;               // tiles side by side that make a fault
     static constexpr double kWhole = 0.4;          // the turn itself: this part of the tiles that say anything
-    static constexpr int kStretch = 60;            // judged images
+    static constexpr int kStretch = 40;            // judged images (60 named a fault 4.2 to 4.7 s after it began: a view does not turn all the time)
     static constexpr int kOf = 4, kBad = 3;        // three of the last four stretches
 
     void reset() { *this = PictureJudge{}; }
@@ -70,7 +70,8 @@ public:
         for (const auto [fault, n] : {std::pair{kTooLittle, further}, std::pair{kTooFar, less}})
             now_[std::size_t(fault)] = tells && n > kWhole * telling ? Found{fault, double(n) / (w * h), 0.5, 0.5} : Found{};
         ++images_;
-        for (int k = 1; k < kFaults; ++k) seen_[std::size_t(k)] += now_[std::size_t(k)].fault != kNone;
+        for (int k = 1; k < kFaults; ++k)
+            if (now_[std::size_t(k)].fault != kNone) { ++seen_[std::size_t(k)]; last_[std::size_t(k)] = now_[std::size_t(k)]; }
         if (images_ % kStretch == 0) stretch();
         return true;
     }
@@ -119,7 +120,7 @@ private:
             if (was == is) continue;
             standing_[std::size_t(k)] = is;
             char s[220];
-            const Found& f = now_[std::size_t(k)];
+            const Found& f = last_[std::size_t(k)];
             if (is) std::snprintf(s, sizeof s, "picture watch: %s, %.1f %% of the screen round %.2f, %.2f", text(k), 100 * f.share, f.x, f.y);
             else std::snprintf(s, sizeof s, "picture watch: over - %s", text(k));
             if (!said_.empty()) said_ += "\n";
@@ -131,7 +132,7 @@ private:
     std::vector<double> shifts_;
     std::vector<bool> done_;
     std::vector<int> open_;
-    std::array<Found, kFaults> now_{};
+    std::array<Found, kFaults> now_{}, last_{};  // (last_: the newest that found something)
     std::array<int, kFaults> seen_{};
     std::array<unsigned, kFaults> history_{};
     std::array<bool, kFaults> standing_{};

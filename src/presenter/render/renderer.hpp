@@ -172,7 +172,9 @@ public:
     // E149: this game image held against the one before it, turned as the warp turns it (picture_watch.hpp; nothing shown changes). After the masks.
     // hud_apart: the HUD is no part of the picture that is warped. What it finds is in picture_judge() some game frames later.
     bool prepare_watch();
-    bool watch_picture(const IngestedSource& src, const float clip_to_prev_clip[16], bool hud_apart, bool masked, bool cut);
+    bool watch_picture(const IngestedSource& src, const float clip_to_prev_clip[16], bool hud_apart, bool masked, bool cut, bool show);
+    // show: also what was shown and what came, to look at. The newest that was judged, once: PictureWatch::shown.
+    bool take_watch_picture(std::vector<std::uint32_t>& px, int& w, int& h);
     void forget_watch() { watch_.forget(); }
     void release_watch();
     PictureJudge& picture_judge() { return judge_; }
@@ -504,6 +506,8 @@ private:
     EdgeFill edges_;
     PictureWatch watch_;
     PictureJudge judge_;
+    std::vector<std::uint32_t> watch_shown_;
+    int watch_size_[2] = {};
     WorldMarks marks_;
     // Black bars (E078)
     const SlotMeta& between_bars(const Shared& shared, const SlotMeta& m, SlotMeta& inner);

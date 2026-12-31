@@ -10,6 +10,7 @@
 #include <d3d12.h>
 #include <functional>
 #include <string>
+#include <vector>
 #include <wrl/client.h>
 
 namespace fw {
@@ -26,6 +27,7 @@ public:
         std::uint32_t depth_rect[4] = {};     // the frame's area in the depth: x, y, w, h
         float clip_to_prev[16] = {};          // row vectors
         bool linear = false;                  // the picture holds linear light
+        bool show = false;                    // what was shown and what came are wanted to look at: shown()
         bool cut = false;                     // the image before is no measure: another scene, or one missed between
     };
     using Compile = std::function<Microsoft::WRL::ComPtr<ID3DBlob>(const char* entry, std::string& error)>;
@@ -38,6 +40,11 @@ public:
     bool run(ID3D12Device* device, ID3D12GraphicsCommandList* list, const Frame& f, unsigned slot, const Compile& compile, const Retire& retire);
     // The sums of `slot`, once: PictureJudge::kValues a tile. nullptr: none were recorded there.
     const std::uint32_t* read(unsigned slot);
+    // The two pictures of `slot`, if they were wanted, once: width() * height() pixels as shown, then the new image. r, g, b, and in the high byte
+    // 1 held still, 2 the image before had nothing there.
+    bool shown(unsigned slot, std::vector<std::uint32_t>& px);
+    int width() const { return int(k_.size[0]); }
+    int height() const { return int(k_.size[1]); }
     int across() const { return int(k_.tiles[0]); }
     int down() const { return int(k_.tiles[1]); }
     void forget() { have_ = false; }
@@ -51,7 +58,7 @@ public:
 private:
     using Texture = Microsoft::WRL::ComPtr<ID3D12Resource>;
     bool pipelines(ID3D12Device* device, const Compile& compile);
-    bool textures(ID3D12Device* device, const Retire& retire);
+    bool textures(ID3D12Device* device, const Retire& retire, bool show);
     struct Constants {
         float to_prev[16];
         std::uint32_t size[2], tiles[2], ext[4];
@@ -59,15 +66,16 @@ private:
         float further, less;
     };
     static_assert(sizeof(Constants) == 28 * 4);
-    static constexpr unsigned kPasses = 2, kTables = 4, kSrvs = 7, kUavs = 3, kViews = kSrvs + kUavs;
+    static constexpr unsigned kPasses = 3, kTables = 4, kSrvs = 7, kUavs = 4, kViews = kSrvs + kUavs;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_[kPasses];
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap_;
-    Texture small_[2], mean_[2], sums_, readback_;
+    Texture small_[2], mean_[2], sums_, readback_, show_, show_back_;
     const std::uint32_t* mapped_ = nullptr;
     Constants k_{};
     unsigned now_ = 0, table_ = 0;
     bool pending_[kSlots] = {};
+    int show_slot_ = -1;                      // (one at a time)
     bool have_ = false, failed_ = false;
     std::string note_, pipeline_note_;
 };

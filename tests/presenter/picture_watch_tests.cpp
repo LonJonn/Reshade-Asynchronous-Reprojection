@@ -96,11 +96,32 @@ void play(Gpu& g, const Case& c) {
         NEED(between(view * kTurn, (view + (was - view) * c.turned) * kTurn, f.clip_to_prev));
         f.linear = c.linear;
         f.cut = n == 0;
+        f.show = n >= 197;
         if (!watch.run(g.device.Get(), g.list.Get(), f, slot, compile, retire)) { std::printf("%s\n", watch.note().c_str()); EXPECT(false, "it runs"); return; }
         g.go();
         const std::uint32_t* v = watch.read(slot);
         EXPECT((v != nullptr) == (n > 0), "sums from the second image on");
         EXPECT(!watch.read(slot), "...and once");
+        std::vector<std::uint32_t> px;
+        EXPECT(watch.shown(slot, px) == (n >= 197), "pictures where they were wanted");
+        if (n == 199) {  // what is wrong is wrong in them, in its place, and nothing else is
+            const std::size_t size = std::size_t(W) * H;
+            EXPECT(px.size() == 2 * size && watch.width() == int(W) && watch.height() == int(H), "both pictures");
+            double off[2] = {}; std::size_t count[2] = {}, unknown = 0;
+            for (UINT y = 2; y < H - 2; ++y) for (UINT x = 2; x < W - 2; ++x) {
+                const std::size_t i = std::size_t(y) * W + x;
+                if ((px[i] >> 24) & 2) { ++unknown; continue; }
+                const bool place = c.weapon ? in_weapon(x, y) : c.hud ? in_hud(x, y) : c.hold_scenery ? in_held(x, y) : false;
+                off[place] += std::abs(int(px[i] & 255) - int(px[size + i] & 255)); ++count[place];
+            }
+            const double here = count[1] ? off[1] / count[1] : 0, else_ = off[0] / double(count[0]);
+            std::printf("  as shown against the next image: %.1f of 255 where the fault is, %.1f elsewhere, %.1f %% not known\n", here, else_, 100.0 * unknown / size);
+            const bool one_place = c.fault == PictureJudge::kCarried || c.fault == PictureJudge::kStuck;
+            EXPECT(unknown < size / 5, "nearly all of it is known");
+            if (one_place) EXPECT(here > 3 * else_, "wrong in its place");
+            else if (c.fault) EXPECT(else_ > 4, "wrong everywhere");  // (a sound one is 0.2 to 0.6 off, where the light stays)
+            else EXPECT(here < 8, "what is held is right");
+        }
         if (v) judge.image(v, watch.across(), watch.down());
         tiles = watch.across() * watch.down();
         if (const auto s = judge.said(); !s.empty()) { said += "  " + s + "\n"; if (!first) first = n; }
@@ -112,7 +133,7 @@ void play(Gpu& g, const Case& c) {
                 100 * judge.now(PictureJudge::kTooLittle).share, 100 * judge.now(PictureJudge::kTooFar).share, first, said.c_str());
     EXPECT(judge.images() > 180, "every turn is judged");
     for (int k = 1; k < PictureJudge::kFaults; ++k) EXPECT(judge.standing(k) == (k == c.fault), PictureJudge::text(k));
-    if (c.fault != PictureJudge::kNone) EXPECT(first <= 180, "within three seconds at 60");
+    if (c.fault != PictureJudge::kNone) EXPECT(first <= 130, "within some two seconds of turning at 60");
     if (c.weapon && c.fault == PictureJudge::kCarried) EXPECT(std::abs(a.x - 0.74) < 0.08 && std::abs(a.y - 0.82) < 0.1, "where the weapon is");
     if (c.hud && c.fault == PictureJudge::kCarried) EXPECT(std::abs(a.x - 0.19) < 0.06 && std::abs(a.y - 0.87) < 0.08, "where the HUD is");
     if (c.hold_scenery) EXPECT(std::abs(b.x - 0.45) < 0.08 && std::abs(b.y - 0.37) < 0.08, "where the scenery is held");

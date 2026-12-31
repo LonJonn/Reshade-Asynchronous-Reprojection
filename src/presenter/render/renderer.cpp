@@ -1819,7 +1819,10 @@ ID3D12GraphicsCommandList* Renderer::begin_frame() {
             fit_ready_ = true;
         });
     }
-    if (const std::uint32_t* v = watch_.read(frame_index_)) judge_.image(v, watch_.across(), watch_.down());
+    if (const std::uint32_t* v = watch_.read(frame_index_)) {
+        const bool told = judge_.image(v, watch_.across(), watch_.down());
+        if (watch_.shown(frame_index_, watch_shown_)) { if (!told) watch_shown_.clear(); watch_size_[0] = watch_.width(); watch_size_[1] = watch_.height(); }
+    }
     if (std::exchange(near_pending_[frame_index_], false) && near_on_)
         read_slot<std::uint32_t>(near_readback_.Get(), NearLayer::kValues, [&](const std::uint32_t* v) { near_.add(v, near_turned_[frame_index_]); });
     if (std::exchange(hud_scene_pending_[frame_index_], false)) {
@@ -2917,7 +2920,7 @@ void Renderer::release_objects() {
 bool Renderer::prepare_watch() {
     return watch_.prepare(device_.Get(), compile_watch);
 }
-bool Renderer::watch_picture(const IngestedSource& src, const float clip_to_prev_clip[16], bool hud_apart, bool masked, bool cut) {
+bool Renderer::watch_picture(const IngestedSource& src, const float clip_to_prev_clip[16], bool hud_apart, bool masked, bool cut, bool show) {
     const PrivateId picture = hud_apart && src.has_hudless ? kPHudless : kPBackbuffer;
     if (!src.valid || !src.has_depth || !private_[picture].texture || !private_[kPDepth].texture) { watch_.forget(); return false; }
     PictureWatch::Frame f;
@@ -2932,12 +2935,18 @@ bool Renderer::watch_picture(const IngestedSource& src, const float clip_to_prev
     std::memcpy(f.clip_to_prev, clip_to_prev_clip, sizeof(f.clip_to_prev));
     f.linear = color_space_ == 1;
     f.cut = cut;
+    f.show = show;
     pass_stamp(kPassRest);
     const bool ok = watch_.run(device_.Get(), list_.Get(), f, frame_index_, compile_watch, [this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
     pass_stamp(kPassWatch);
     ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
     list_->SetDescriptorHeaps(1, heaps);  // (it has its own)
     return ok;
+}
+bool Renderer::take_watch_picture(std::vector<std::uint32_t>& px, int& w, int& h) {
+    if (watch_shown_.empty()) return false;
+    px = std::exchange(watch_shown_, {}); w = watch_size_[0]; h = watch_size_[1];
+    return true;
 }
 void Renderer::release_watch() {
     if (watch_.allocated()) watch_.release([this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
