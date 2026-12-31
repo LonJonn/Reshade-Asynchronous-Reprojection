@@ -1264,6 +1264,9 @@ int main(int argc, char** argv) {
     HWND window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wc.lpszClassName, L"LARR test game", WS_POPUP, g_at.x, g_at.y, int(w), int(h), nullptr, nullptr, wc.hInstance, nullptr);
     ShowWindow(window, SW_SHOWNOACTIVATE);
     timeBeginPeriod(1);
+    // (Windows 11 may drop that where a window is covered, as this one is by LARR's overlay: the script then moved every 15.6 ms, "the computer was busy" - E149)
+    PROCESS_POWER_THROTTLING_STATE exact{PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, 0};
+    if (!SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &exact, sizeof(exact))) std::printf("the timer may be coarse: %lu\n", GetLastError());
     SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED);  // (a display that is on stays on for the run)
     if (g_case == "modded") {  // (as GAMMA's engine does: an add-on of ReShade itself, that has it draw before the HUD)
         if (!reshade::register_addon(GetModuleHandleW(nullptr))) { std::printf("ReShade does not take the game as an add-on\n"); return 2; }

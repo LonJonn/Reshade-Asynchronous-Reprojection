@@ -401,7 +401,6 @@ void LoopState::start_effects() {
 void LoopState::prepare_optional_pipelines() {
     if (!session.latewarp_state.ready()) return;
     const Settings startup = sh.settings;
-    if (!startup.enabled || !startup.use_ui_tags || startup.show_mask) return;
     const auto prepare = [this](const char* what, bool (Renderer::*make)(), const std::string& (Renderer::*note)() const) {
         const double t0 = now_seconds();
         const bool ok = (renderer.*make)();
@@ -409,12 +408,13 @@ void LoopState::prepare_optional_pipelines() {
         if (ok) logf("optional pipelines prepared: %s (%.2f ms)", what, ms);
         else logf("optional pipelines prepare failed: %s - %s (%.2f ms)", what, (renderer.*note)().c_str(), ms);
     };
+    prepare("the picture watch", &Renderer::prepare_watch, &Renderer::watch_note);  // (always: its first look is a minute into play, whatever is on)
+    if (!startup.enabled || !startup.use_ui_tags || startup.show_mask) return;
     // (what two of them cannot do without: an adapter's, or the hands' layer - which automatic takes once the game hands over its HUD, not known yet)
     const bool outline = startup.viewmodel_mask != 0 || (startup.keep_attached && startup.hands_by_motion != kHandsByMotion);
     prepare("the screen's edges in a turn", &Renderer::prepare_edges, &Renderer::edges_note);
     if (startup.carry_marks) prepare("marks on things in the world", &Renderer::prepare_marks, &Renderer::marks_note);
     if (outline) prepare("scenery behind the weapon", &Renderer::prepare_filled, &Renderer::fill_note);
-    prepare("the picture watch", &Renderer::prepare_watch, &Renderer::watch_note);
     if (startup.carry_objects && outline) prepare("people and vehicles moved between frames", &Renderer::prepare_objects, &Renderer::objects_note);
 }
 
