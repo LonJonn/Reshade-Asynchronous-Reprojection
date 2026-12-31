@@ -275,6 +275,9 @@ void LoopState::publish_periodic_status(bool warped, const HybridDecision& hybri
                 if (log_paced)
                     logf("even pacing: the stick's turn shown evenly on %.0f%% of presents", 100.0 * double(log_paced) / std::max(1.0, double(log_presents)));
                 log_paced = 0;
+                logf("screen edges: filled from the picture beside them on %.1f%% of presents%s%s", 100.0 * double(renderer.edges_filled) / std::max(1.0, double(log_presents)),
+                     renderer.edges_note().empty() ? "" : " - ", renderer.edges_note().c_str());
+                renderer.edges_filled = 0;
                 log_swap_wait_ms = log_present_call_ms = log_present_call_max = 0; log_presents = 0; log_since = now;
             }
         }

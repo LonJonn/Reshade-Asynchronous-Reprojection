@@ -7,8 +7,8 @@
 // Latewarp: each pixel behind the hands from where the camera's own motion says it was in the frame before (itself filled, so what went
 // behind the weapon long ago is still known). The hands go into the UI layer, which Latewarp lays over the turned picture without moving
 // it, and the no-warp mask is left only where nothing is known yet: there Latewarp fills as it always did.
-// What is remembered is shown in today's light, measured where it has just come out again, and the hands' layer leaves the scenery in
-// their soft edge behind (E057).
+// What is remembered is kept in today's light: changed every game frame by what the scenery round the hands did, and by how far off it was
+// where it has just come out again (E148). The hands' layer leaves the scenery in their soft edge behind (E057).
 //
 // Works on copies: the frame's own textures stay as they are, and where anything is missing the caller warps as before.
 #include <cstdint>

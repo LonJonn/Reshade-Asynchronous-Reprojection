@@ -168,10 +168,20 @@ def turned(yaw, box):
 
 
 def lamp(box=(0, 0, W, H)):
-    """a light that goes with the camera (a flashlight left of the weapon, dark to its right), 1 everywhere unless FW_BENCH_LIGHT is set"""
+    """a light that goes with the camera, 1 everywhere unless FW_BENCH_LIGHT is set: a flashlight left of the weapon, dark to its right, or (spot)
+    a cone round the crosshair and a darker rim, redder outwards, as S.T.A.L.K.E.R. 2's captures of 31 December 2026 have it (E148)"""
     k = float(os.environ.get('FW_BENCH_LIGHT') or 0)
     x = (np.arange(box[0], box[0] + box[2], dtype=np.float32) + .5) / W
+    if os.environ.get('FW_BENCH_LAMP') == 'spot':
+        y = (np.arange(box[1], box[1] + box[3], dtype=np.float32) + .5) / H
+        r2 = (2 * x[None, :] - 1) ** 2 + ((2 * y[:, None] - 1) * H / W) ** 2
+        return np.exp(-np.sqrt(r2 + .004)[..., None] * np.array([.85, 1.05, 1.15], np.float32) * k)  # (as steep beside the crosshair as far out)
     return np.exp(-k / (1 + np.exp(-(x - .55) / .03)))[None, :, None]
+
+
+def tone(colour):
+    """capture 6 is nearly black: under the spot it is lifted, or no light on it could be seen to be wrong"""
+    return .25 + .5 * np.sqrt(np.clip(colour, 0, 1)) if os.environ.get('FW_BENCH_LAMP') == 'spot' else colour
 
 
 class Rifle:
@@ -218,7 +228,7 @@ def _make_frame(job):
     if not s:
         ses = Session(job_lab())
         s['rifle'] = Rifle(ses)
-        s['colour'] = load(f'{ses.dir}/captures/capture_6_hudless.f16')[..., :3]
+        s['colour'] = tone(load(f'{ses.dir}/captures/capture_6_hudless.f16')[..., :3])
         s['depth'] = load(f'{ses.dir}/captures/capture_6_depth.f16')[..., 0]
     r = s['rifle']
     full = np.ones((H, W, 4), np.float32); full[..., :3] = r.on(scenery(s['colour'], yaw) * lamp()); save(path + 'hudless.f16', full)
@@ -250,7 +260,7 @@ def _truth(yaw):
     if os.path.exists(path):
         return np.load(path).astype(np.float32)
     if 'colour' not in s:
-        s['colour'] = load(f'{Session(job_lab()).dir}/captures/capture_6_hudless.f16')[..., :3]
+        s['colour'] = tone(load(f'{Session(job_lab()).dir}/captures/capture_6_hudless.f16')[..., :3])
     t = s['rifle'].on(scenery(s['colour'], yaw, CROP) * lamp(CROP), CROP)
     np.save(path, t.astype(np.float16))
     return t
@@ -258,7 +268,7 @@ def _truth(yaw):
 
 def _score(job):
     """one game frame of a variant: its refreshes and the first of the next, against the truth"""
-    out, name, n, step, last = job
+    out, name, n, yaw, step, following, last = job
     if 'rifle' not in _shared:
         _shared['rifle'] = Rifle(Session(job_lab()))
     weapon = _shared['rifle'].alpha
@@ -267,19 +277,22 @@ def _score(job):
     clear = here < .004
     r, before = [], None
     for k in range(REFRESHES + (0 if last else 1)):
-        frame, ahead = (n, step * (k + 1) / REFRESHES) if k < REFRESHES else (n + 1, step / REFRESHES)
+        frame, ahead = (n, step * (k + 1) / REFRESHES) if k < REFRESHES else (n + 1, following / REFRESHES)
         got = load(f'{out}/{name}_{frame}_{k % REFRESHES}.f16')[..., :3]
-        right = _truth(frame * step + ahead)
+        right = _truth(yaw + ahead + (step if k == REFRESHES else 0))
         light = right.mean() + 1e-6
         wrong = (got - right) / light
         sx, sy = turned(ahead, CROP)
         strip = clear & (bilinear(weapon, sx, sy) > .004)
         beside = grow(strip, 24) & clear & ~strip
         e = np.abs(wrong).mean(2)
-        row = dict(refresh=k, px=int(strip.sum()), strip=float(e[strip].mean()), beside=float(e[beside].mean()), rest=float(e[clear & ~strip & ~beside].mean()),
+        row = dict(refresh=k, px=int(strip.sum()), strip=float(e[strip].mean()) if strip.any() else np.nan, beside=float(e[beside].mean()), rest=float(e[clear & ~strip & ~beside].mean()),
                    weapon=float(e[here > .5].mean()), ring=float(e[(here < .3) & grow(here > .3, 4)].mean()), change=np.nan)
+        s = strip
+        if s.any():
+            row['light'] = float(np.log((got[s].mean() + 1e-4) / (right[s].mean() + 1e-4)))
         if before is not None:  # (the scenery held still: what a refresh changed in it. The first refresh of the next picture is one step on)
-            wx, wy = turned(step / REFRESHES, CROP)
+            wx, wy = turned((step if k < REFRESHES else following) / REFRESHES, CROP)
             was, there = bilinear(before[0], wx - x0, wy - y0), bilinear(before[1].astype(np.float32), wx - x0, wy - y0)
             inside = (wx > x0 + 1) & (wx < x0 + cw - 2) & clear & (bilinear(weapon, wx, wy) < .004)
             both = (strip | (there > .5)) & inside
@@ -294,9 +307,14 @@ def _score(job):
 def turn(a):
     os.environ['FW_BENCH_LAB'] = a.lab
     step = np.arctan(a.px / (W / 2)) * (1 if a.px else 0)
+    # (an uneven turn: how much of --px each game frame turns; the picture is turned ahead by what the next one will)
+    share = [1.0] * (a.count + 2) if not a.uneven else [([.5, 1, 1, .8, .4, 0, -.4, -.9, -1, -.7, -.2, .3, .8, 1, 1, .6, .2, -.5, -1, -1])[i % 20] for i in range(a.count + 2)]
+    steps = [step * v for v in share]
+    yaws = np.concatenate([[0], np.cumsum(steps[1:])])
     names = [v.split(':', 1) for v in a.variants.split(';')]
     os.environ['FW_BENCH_LIGHT'] = f'{a.light:g}'
-    frames = f'{a.frames or a.out}/turn_{a.px:g}_' + (f'light{a.light:g}_' if a.light else '')
+    os.environ['FW_BENCH_LAMP'] = a.lamp
+    frames = f'{a.frames or a.out}/turn_{a.px:g}_' + ('uneven_' if a.uneven else '') + (f'{a.lamp if a.lamp != "side" else "light"}{a.light:g}_' if a.light else '')
     basis = lambda yaw: f'0 0 0 {-np.sin(yaw):.9f} {-np.cos(yaw):.9f} 0 0 0 1 {np.cos(yaw):.9f} {-np.sin(yaw):.9f} 0'
     os.makedirs(os.path.dirname(frames), exist_ok=True); os.makedirs(a.out, exist_ok=True)
     os.environ['FW_BENCH_FRAMES'] = frames
@@ -305,17 +323,17 @@ def turn(a):
     if not os.path.exists(frames + 'rifle.npz'):
         Rifle(Session(a.lab))
     with ProcessPoolExecutor(4) as pool:
-        todo = [(f'{frames}{n}_', n * step, step if n else 0) for n in range(a.count) if not os.path.exists(f'{frames}{n}_cameras.txt')]
+        todo = [(f'{frames}{n}_', yaws[n], steps[n] if n else 0) for n in range(a.count) if not os.path.exists(f'{frames}{n}_cameras.txt')]
         list(pool.map(_make_frame, todo))
         lap('frames made')
         for name, setup in names:  # (one run each: what the renderer remembers starts empty)
             lines = [f'crop {CROP[0]} {CROP[1]} {CROP[2]} {CROP[3]}'] + setup.split(',')
             for n in range(a.count):
-                lines.append(f'frame {frames}{n}_ {frames}{n}_cameras.txt current {basis(n * step)}')
-                lines += [f'warp {name}_{n}_{k} {-step * (k + 1) / REFRESHES} 0' for k in range(REFRESHES)]
+                lines.append(f'frame {frames}{n}_ {frames}{n}_cameras.txt current {basis(yaws[n])}')
+                lines += [f'warp {name}_{n}_{k} {-steps[n + 1] * (k + 1) / REFRESHES} 0' for k in range(REFRESHES)]
             print(name, [x for x in run(a.lab, a.out, lines + ['cost all']).splitlines() if x.startswith(('GPU', '(', 'time'))])
         lap('warped')
-        done = list(pool.map(_score, [(a.out, name, n, step, n == a.count - 1) for name, _ in names for n in range(a.count)]))
+        done = list(pool.map(_score, [(a.out, name, n, yaws[n], steps[n + 1], steps[n + 2] if n + 2 < len(steps) else 0, n == a.count - 1) for name, _ in names for n in range(a.count)]))
     lap('scored')
     print(f'{a.px:g} px a game frame. Error in the parts of the picture beside the weapon, as a share of the mean brightness:')
     for name, _ in names:
@@ -326,7 +344,7 @@ def turn(a):
             mean = lambda k, q=own: float(np.nanmean([x[k] for x in q])) if q else float('nan')
             print(f"  {name:14s} {label:13s} strip {mean('strip'):.3f} (by refresh {' '.join('%.3f' % mean('strip', [x for x in own if x['refresh'] == k]) for k in range(REFRESHES))})"
                   f"  change {np.nanmean([x['change'] for x in r if not x.get('reset')]):.3f}, at a new picture {np.nanmean([x['change'] for x in r if x.get('reset')] or [np.nan]):.3f}"
-                  f"  beside it {mean('beside'):.3f}  rest {mean('rest'):.3f}  weapon {mean('weapon'):.3f}  ring {mean('ring'):.3f}  strip px {mean('px'):.0f}")
+                  f"  beside it {mean('beside'):.3f}  rest {mean('rest'):.3f}  weapon {mean('weapon'):.3f}  ring {mean('ring'):.3f}  strip px {mean('px'):.0f}  light off {float(np.nanmean([abs(x.get('light', np.nan)) for x in own])):.3f}")
 
 
 def real(a):
@@ -375,6 +393,8 @@ if __name__ == '__main__':
     p.add_argument('--out', required=True)
     p.add_argument('--px', type=float, default=110)
     p.add_argument('--light', type=float, default=0, help='turn: how much darker (as a power of e) the light that goes with the camera is right of the weapon')
+    p.add_argument('--lamp', choices=['side', 'spot'], default='side', help='turn: where that light is')
+    p.add_argument('--uneven', action='store_true', help='turn: speeding up, stopping and swinging back, as a hand does')
     p.add_argument('--count', type=int, default=8, help='game frames')
     p.add_argument('--frames', help='folder for the made-up frames, kept between runs')
     p.add_argument('--variants', default='old:mask 0 0;new:mask 1 1')

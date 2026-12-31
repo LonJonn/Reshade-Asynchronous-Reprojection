@@ -621,7 +621,8 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         // The HUD's marks on things in the world (Settings::carry_marks, E118): with such a camera, and in play.
         int marks = 0;
         if (settings.carry_marks && settings.use_ui_tags && !settings.show_mask && !frame_generation && memory_guard.level == 0) {
-            if (camera_sure && !not_in_play()) {
+            // (nor in a menu over the whole screen: all of it is HUD, and a prompt's place in it was drawn from somewhere else - E148)
+            if (camera_sure && !not_in_play() && !renderer.menu_held()) {
                 if (renderer.carry_marks(s, cam, m.update, cam.reset != 0 || m.frame_id != marks_frame + 1)) { marks_frame = m.frame_id; marks = 1; }
                 else if (marks = renderer.marks_note().empty() ? 0 : -1; marks && !marks_said) { marks_said = true; logf("marks on things in the world: held still - %s", renderer.marks_note().c_str()); }
             }

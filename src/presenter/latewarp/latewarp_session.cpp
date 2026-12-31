@@ -129,6 +129,11 @@ WarpResult LoopState::evaluate_latewarp(ID3D12GraphicsCommandList* list, const S
         const std::string line = session.latewarp_state.evaluated(sub.eval_ok, session.latewarp.status(), now);
         if (!line.empty()) logf("%s", line.c_str());
     }
+    if (warped) {
+        Mat4 to_frame{};
+        if (EdgeFill::between(view_matrix(p.camera, origin, z_sign).data(), view_matrix(source_basis, origin, z_sign).data(), projection.data(), to_frame.data()))
+            renderer.fill_edges(inputs, to_frame.data());
+    }
     if (warped && hybrid_vm_used) ++session.hybrid_vm_warps_total;
     if (warped) first_eval = false;
     if (warped && settings.show_mask && inputs.no_warp_mask) renderer.tint_mask();

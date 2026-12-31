@@ -45,6 +45,11 @@
 
 ### Fixed
 
+* **No patches in the weapon's shape beside it as you turn with a flashlight** (S.T.A.L.K.E.R. 2). What LARR remembers of the scenery behind the
+  weapon kept the light of the moment it went there. Now its light changes with every game frame, as that of the scenery round it does.
+* **The screen's edges no longer show the same thing twice, with a hard line, as you turn, look up or look down.** The game has not drawn what is there
+  yet, so the picture beside it is stretched over the gap. It is still a guess: things at the very edge look wider for a moment.
+* **No bright speck in a menu over the whole screen** where a prompt in the world had been (S.T.A.L.K.E.R. 2's pause menu).
 * **The weapon and hands are held still by themselves in games that hand over their HUD, without support for the game** (S.T.A.L.K.E.R. 2 with support
   off). *Automatic* did not look for them there at all, so they turned with the scenery until you chose *by the distance it is held at* yourself. Now
   automatic does just that. *Try another way* no longer offers the same way twice, and says which one automatic uses.

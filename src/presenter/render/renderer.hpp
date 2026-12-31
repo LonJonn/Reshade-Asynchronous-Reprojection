@@ -6,6 +6,7 @@
 #include "presenter/detect/hud_learn_rules.hpp"
 #include "presenter/detect/near_layer.hpp"
 #include "presenter/render/fill_behind.hpp"
+#include "presenter/render/edge_fill.hpp"
 #include "presenter/render/world_marks.hpp"
 #include "presenter/render/object_motion.hpp"
 #include "shared/fill_rule.hpp"
@@ -138,6 +139,12 @@ public:
     bool prepare_filled();
     bool fill_behind_hands(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool cut, bool tight = false,
                            bool whole = false);
+    // After the warp, in the same list: what the frame does not reach at the screen's edges, from the picture beside it (edge_fill.hpp). in: what the
+    // warp was given. to_frame: the shown view's clip space -> the frame's. false: nothing missing, or not possible.
+    bool prepare_edges();
+    bool fill_edges(const LatewarpInputs& in, const float to_frame[16]);
+    const std::string& edges_note() const { return edges_.note(); }
+    std::uint64_t edges_filled = 0;  // (refreshes, since the last log line)
     double fill_megabytes(const IngestedSource& src) const;  // (what its textures take, at this frame's sizes)
     bool fill_allocated() const { return fill_.allocated(); }
     // The last frame's in the inputs' place, the no-warp mask left only where nothing is known (the hands are in the UI layer). false: none, `in` as it was.
@@ -485,6 +492,7 @@ private:
     ComPtr<ID3D12PipelineState> cs_near_clear_, cs_near_bins_, cs_near_mask_, cs_near_join_;
     ComPtr<ID3D12Resource> near_bins_, near_readback_;
     FillBehind fill_;
+    EdgeFill edges_;
     WorldMarks marks_;
     // Black bars (E078)
     const SlotMeta& between_bars(const Shared& shared, const SlotMeta& m, SlotMeta& inner);

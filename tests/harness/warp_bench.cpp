@@ -241,6 +241,7 @@ public:
         if (name == "fill") { fill_ = v != 0; if (!fill_) renderer_.release_filled(); }
         else if (name == "objects") { objects_ = v != 0; if (!objects_) renderer_.release_objects(); }  // (Settings::carry_objects)
         else if (name == "near") { near_ = v >= 0; renderer_.set_near_layer(near_); renderer_.set_near_memory(int(v), true); }  // (Settings::hands_by_motion 2: the hands from this bin on; with mask none)
+        else if (name == "edges") edges_ = v != 0;                                                     // (EdgeFill, as in play)
         else if (name == "plain") plain_ = v != 0;                                                     // (the game hands over no HUD-less picture)
         else if (name == "carry") carry_ = v;                                                          // (game frames on)
         else return false;
@@ -358,6 +359,11 @@ public:
         si.target_view = view_matrix(to, basis_.pos); si.source_view = view_matrix(basis_, basis_.pos); si.projection = projection_;
         const auto done = submit_nvidia_frame(latewarp_, si);
         if (!done.warped) die("not warped: " + latewarp_.status());
+        if (edges_) {
+            Mat4 to_frame{};
+            need(EdgeFill::between(si.target_view.data(), si.source_view.data(), projection_.data(), to_frame.data()), "the way between the views");
+            renderer_.fill_edges(in, to_frame.data());
+        }
         first_ = false;
         renderer_.finish_frame(true, 0, true);
         need(renderer_.wait_idle(), "the GPU");
@@ -410,7 +416,7 @@ private:
     CameraBasis basis_{};
     Mat4 projection_{};
     std::uint64_t frame_id_ = 100;
-    bool first_ = true, fill_ = false, objects_ = false, near_ = false, plain_ = false;
+    bool first_ = true, fill_ = false, objects_ = false, near_ = false, plain_ = false, edges_ = false;
     double carry_ = 0.5;
     Camera camera_{};
 };

@@ -31,8 +31,8 @@ RWTexture2D<float> depth_u : register(u2);
 RWTexture2D<float4> ui_u : register(u3);
 RWTexture2D<unorm float> hidden_u : register(u4);
 RWTexture2D<float4> shown_u : register(u5);        // the picture for the warp: what is remembered, in today's light
-RWTexture2D<float4> light_u : register(u6);        // a tile: log(now / remembered) * samples, samples
-RWTexture2D<float4> gain_u : register(u7);         // a tile: log gain for what is remembered there
+RWTexture2D<float4> light_u : register(u6);        // a tile: log(now / the frame before) * samples, samples
+RWTexture2D<float4> gain_u : register(u7);         // a tile: the same for what is behind the hands there
 RWTexture2D<unorm float> grown_u : register(u8);
 
 static const float kSmear = 1.0 / 255;
@@ -154,7 +154,7 @@ bool was_at(float2 uv, out float3 colour) {
     return near.a >= 0.5;
 }
 // The colour behind the hands from the frame before - only what was seen, now or earlier: made-up scenery looked worse than Latewarp's
-// own fill on real frames (E049). Remembered as it was seen: the light is put right in the picture shown alone (cs_fill_show).
+// own fill on real frames (E049). Its light is still the frame before's here.
 bool remembered(uint2 p, out float3 c) {
     c = 0;
     if (!(flags & 2)) return false;
@@ -165,9 +165,10 @@ bool remembered(uint2 p, out float3 c) {
     return was_at(there, c);
 }
 
-// What is remembered keeps the light it had when it went behind the hands; a flashlight or a shadow has moved on since, and the strip a
-// turn uncovers stood out with the hands' outline as its edge (E057). How far off it is can be measured: scenery that has just come out
-// was remembered a frame ago and is seen now. On the other side, where scenery goes in, what was seen a frame ago does the same.
+// What is remembered goes on in the light of the day: a flashlight and the darker rim of the picture go with the camera, so a turn changes the
+// light on everything a little at every frame, one side of the screen up and the other down (15% a frame in S.T.A.L.K.E.R. 2's captures, E148).
+// That change is measured on the scenery seen in both frames round the hands and handed on to what is behind them, every frame. Measured only
+// where scenery came out, as before E148, it was one correction for things that went in at different times: each frame's strip stood out.
 static const uint kTile = 32;
 // Whether the hands come within this many tiles of a tile (looked up every 16 pixels: they are larger).
 bool hands_near(int2 tile, int reach) {
@@ -202,12 +203,10 @@ groupshared uint g_near;
         if (!before(uv, depth_t[ext.xy + min(uint2(uv * float2(ext.zw)), ext.zw - 1)], there)) continue;
         const int3 q = int3(there * float2(size), 0);
         if (!seen(q)) continue;
-        if (was_hidden_t.Load(q) <= 0) {  // (seen in both: only if it is about to go behind the hands)
-            const float2 next = 2 * uv - there;
-            if (any(next < 0) || any(next >= 1) || cover_t.Load(int3(next * float2(size), 0)) <= 0) continue;
-        }
-        now += float4(shown_u[p].rgb, 1);  // (the picture without the HUD, as remembered: a HUD beside the weapon is no light of the scenery's - E074)
-        then += was(q);
+        // What has just come out says how far off the memory itself is, all errors so far: it counts most, few pixels as it is of a tile.
+        const float count = was_hidden_t.Load(q) > 0 ? 8 : 1;
+        now += count * float4(shown_u[p].rgb, 1);  // (the picture without the HUD, as remembered: a HUD beside the weapon is no light of the scenery's - E074)
+        then += count * was(q);
     }
     g_now[gi] = now;
     g_was[gi] = then;
@@ -215,26 +214,31 @@ groupshared uint g_near;
     if (gi) return;
     [loop] for (uint i = 1; i < 64; ++i) { now += g_now[i]; then += g_was[i]; }
     const float n = now.a;
-    // (the light goes with the camera, and so do the hands: a few frames' measurements of one place are of the same thing)
-    const float4 kept = (flags & 2) ? light_u[tile.xy] * 0.6 : 0;
-    light_u[tile.xy] = kept + (n > 0 ? float4(clamp(log((max(now.rgb, 0) / n + 0.004) / (max(then, 0) / n + 0.004)), -1.6, 1.6), 1) * n : 0);
+    light_u[tile.xy] = n > 0 ? float4(clamp(log((max(now.rgb, 0) / n + 0.004) / (max(then, 0) / n + 0.004)), -1, 1), 1) * n : 0;
 }
 [numthreads(8, 8, 1)] void cs_fill_spread(uint3 id : SV_DispatchThreadID) {
     const int2 tiles = int2((size + kTile - 1) / kTile), at = int2(id.xy);
     if (any(at >= tiles)) return;
     if (!hands_near(at, 1)) { gain_u[id.xy] = 0; return; }
-    float3 sum = 0;
-    float weight = 0.025;  // (nothing measured near: as remembered)
+    // A plane laid through what is measured round about, the nearest counting most: the change runs on across the hands, through nothing in the
+    // middle and to the other side. (The last terms: little measured, little changed, and no steep plane from a few tiles.)
+    float3 z = 0, zx = 0, zy = 0;
+    float n = 0, x1 = 0, y1 = 0, xx = 0, yy = 0, xy = 0;
     const int2 lo = max(at - 12, 0), hi = min(at + 12, tiles - 1);
     [loop] for (int y = lo.y; y <= hi.y; ++y)
         [loop] for (int x = lo.x; x <= hi.x; ++x) {
             const float4 l = light_u[int2(x, y)];
+            if (l.a <= 0) continue;
             const float2 d = float2(int2(x, y) - at);
             const float w = 1 / ((dot(d, d) + 0.5) * (dot(d, d) + 0.5));
-            sum += l.rgb * w;
-            weight += l.a * w;
+            const float k = l.a * w;
+            z += l.rgb * w; zx += l.rgb * w * d.x; zy += l.rgb * w * d.y;
+            n += k; x1 += k * d.x; y1 += k * d.y; xx += k * d.x * d.x; yy += k * d.y * d.y; xy += k * d.x * d.y;
         }
-    gain_u[id.xy] = float4(sum / weight, 0);
+    n += 1; xx += n; yy += n;
+    const float a = xx * yy - xy * xy, b = x1 * yy - xy * y1, c = x1 * xy - xx * y1;
+    const float det = n * a - x1 * b + y1 * c;
+    gain_u[id.xy] = det > 0 ? float4(clamp((z * a - zx * b + zy * c) / det, -0.5, 0.5), 0) : 0;
 }
 float3 gain_at(uint2 p) {
     const float2 t = (float2(p) + 0.5) / kTile - 0.5;
@@ -261,10 +265,10 @@ float3 gain_at(uint2 p) {
         if (own > 0) ui_u[id.xy] = lerp(ui, float4(c, 1), own);
         return;
     }
-    colour_u[id.xy] = float4(kept, 1);
+    const float3 behind = kept * gain_at(id.xy);
+    colour_u[id.xy] = float4(behind, 1);
     hidden_u[id.xy] = max(m, 2 * kSmear);
     unseen_u[id.xy] = 0;
-    const float3 behind = colour_u[id.xy].rgb * gain_at(id.xy);
     shown_u[id.xy] = float4(behind, 1);
     float a = m;
     const int2 p = int2(id.xy), top = int2(size) - 1;
