@@ -28,6 +28,8 @@
 //   in its own process. game.csv then tells the hand from what the game was given. fire=1: with mouse buttons pressed now and then.
 //   zoom=<share>[,<turn>] (E142): twice in every 8 s the field of view goes to this share of its angle for 1.5 s, there and back in 0.15 s, and a
 //   count turns the view by as much less, or by the share <turn>. The script is then what the hand's counts turned the view by. Not with mouse=raw.
+//   camera=<share>[,<s>] (E149): from then on (12 s) the camera the game tells of turns by this share of what the picture does. A fault put in, for LARR's
+//   picture watch to name: late enough that LARR has taken the camera as proven. camera=none: it tells of none.
 //   overlay=<dll> (E147): another program's overlay in the process before anything of LARR's, as a game store's launcher puts it there.
 //   Once a second a "status" line says what LARR's menu would say of the HUD, the weapon, moving objects and the mouse lead.
 //   lists: how many submissions the load is made in (12). In one alone the GPU lets the presenter in once a frame, not once a refresh.
@@ -248,6 +250,7 @@ std::string g_case = "plain";
 POINT g_at{};  // (the corner of the display it runs on)
 bool g_loading = false;
 double g_zoom = 1, g_zoom_turn = 1;  // (zoom=)
+double g_told_turn = 1, g_told_from = 12;  // (camera=<share>)
 bool g_cart = false, g_no_camera = false;  // (cart=1: something that moves by itself; camera=none: Streamline is told of none, as Anomaly's)
 float cart_at(double t) { return g_cart ? float(3.5 * std::sin(1.1 * t) + 0.0001) : 0; }
 reshade::api::effect_runtime* g_effects = nullptr;
@@ -1086,7 +1089,8 @@ bool play(Run& run, HWND window, UINT width, UINT height, double until) {
     if (g_case != "generic" && (!set_constants || !set_tag)) { std::printf("SKIP: sl.interposer.dll is missing\n"); return false; }
     if (!GetModuleHandleW(L"LARR.addon64")) { std::printf("the add-on is not loaded\n"); return false; }
     struct Kept { std::uint32_t frame = 0; std::int64_t read = 0, presented = 0; double yaw = 0, pitch = 0; int slot = -1; UINT look = 0; bench::Refresh e{}; Read raw; } kept[kFrames];
-    Cam before = camera(0, 0, 0, g.w, g.h);
+    Cam before = camera(0, 0, 0, g.w, g.h), told_before = before;
+    double told_yaw = 0, told_pitch = 0, was_yaw = 0, was_pitch = 0;  // (camera=<share>)
     float cart_before = 0;
     const bool find = run.load == 0;
     if (find) run.load = 20;
@@ -1147,6 +1151,16 @@ bool play(Run& run, HWND window, UINT width, UINT height, double until) {
         matrices(cam, view, back, proj, unproj);
         matrices(before, view0, back0, proj0, unproj0);
         multiply(view, proj, vp); multiply(unproj, back, a); multiply(a, view0, b); multiply(b, proj0, to_prev);
+        const double told_share = since(k.read) < g_told_from ? 1 : g_told_turn;
+        told_yaw += (k.yaw - was_yaw) * told_share; told_pitch += (k.pitch - was_pitch) * told_share;
+        was_yaw = k.yaw; was_pitch = k.pitch;
+        const Cam told = g_told_turn == 1 ? cam : camera(told_yaw, told_pitch, since(k.read), g.w, g.h);
+        if (g_told_turn != 1) {
+            matrices(told, view, back, proj, unproj);
+            matrices(told_before, view0, back0, proj0, unproj0);
+            multiply(unproj, back, a); multiply(a, view0, b); multiply(b, proj0, to_prev);
+        }
+        told_before = told;
         while (since(now()) - since(k.read) < run.cpu / 1000.0) YieldProcessor();
         const int swing = run.swing * (int(since(k.read) / 1.5) % 2 ? 1 : -1);
         Constants c{cam, before, {}, {g.w, g.h}, run.load * UINT(100 + swing) / 100, 0, UINT(run.held[k.frame % 256] = g_case == "modded" && std::fmod(since(k.read), 8.0) > 6.5), UINT(g_case == "modded"), {cart_at(since(k.read)), cart_before}};
@@ -1161,7 +1175,7 @@ bool play(Run& run, HWND window, UINT width, UINT height, double until) {
             auto put = [&](int at, const Mat& mat) { for (int i = 0; i < 16; ++i) { const float v = float(mat[i / 4][i % 4]); std::memcpy(raw + 32 + at + i * 4, &v, 4); } };
             auto floats = [&](int at, std::initializer_list<float> v) { std::memcpy(raw + 32 + at, v.begin(), v.size() * 4); };
             put(0, proj); put(64, unproj); put(192, to_prev);
-            floats(328, {1, 1}); std::memcpy(raw + 32 + 344, cam.pos, 12); std::memcpy(raw + 32 + 356, cam.up, 12); std::memcpy(raw + 32 + 368, cam.right, 12); std::memcpy(raw + 32 + 380, cam.fwd, 12);
+            floats(328, {1, 1}); std::memcpy(raw + 32 + 344, told.pos, 12); std::memcpy(raw + 32 + 356, told.up, 12); std::memcpy(raw + 32 + 368, told.right, 12); std::memcpy(raw + 32 + 380, told.fwd, 12);
             floats(392, {kNear, 1000, 2 * std::atan(kTanY), cam.tan_x / cam.tan_y});
             raw[32 + 412] = g_case == "modded" ? 0 : 1; raw[32 + 413] = 1;  // (depth inverted, camera motion in the vectors)
             SlResource res[4]; SlTag tags[4];
@@ -1220,6 +1234,7 @@ int main(int argc, char** argv) {
         else if (a == "fire=1") g_fire = true;
         else if (a == "cart=1") g_cart = true;
         else if (a == "camera=none") g_no_camera = true;
+        else if (a.rfind("camera=", 0) == 0) { g_told_turn = std::atof(a.c_str() + 7); if (const auto at = a.find(','); at != std::string::npos) g_told_from = std::atof(a.c_str() + at + 1); }
         else if (a.rfind("x=", 0) == 0) g_at.x = std::atoi(a.c_str() + 2), elsewhere = true;
         else if (a.rfind("y=", 0) == 0) g_at.y = std::atoi(a.c_str() + 2), elsewhere = true;
         else if (a.rfind("api=", 0) == 0) d3d11 = a == "api=d3d11";

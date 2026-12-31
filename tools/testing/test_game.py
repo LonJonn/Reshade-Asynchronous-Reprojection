@@ -20,6 +20,9 @@ the rest automatic, no adapter. It fails where something is switched on and not 
 --game mouse=raw (E140) hands the script to the game as raw input, which LARR's mouse lead (--set MouseLead=1) changes; without it that trial has
 nothing to work on. The game plays Windows' part itself. --game fire=1 adds mouse buttons.
 
+--game camera=0.8,12 (E149) puts a fault in: from second 12 on the camera the game tells of turns by that share of what the picture does. What LARR's
+watch over its own picture says is printed with every run, and is "picture_watch" in the result: told, not judged.
+
 --game zoom=0.84 (E142) zooms in and out, the turn per count with it, --game zoom=0.2,0.1 a scope that turns by a tenth: "zoom" in the result.
 
 --build is the build judged, from any checkout; the game itself (build/test_game) comes from this one. --load repeats an earlier run's GPU
@@ -441,6 +444,12 @@ def judge(folder, case, seconds, res):
         bad = [r["after"] for r in table if r["picture_share"] is not None and r["picture_share"] > 0.4]
         bad += [r["after"] + " (no picture of the game's size)" for r in table if r.pop("unseen")]
         check("picture right after each event", not bad, f"off by {max((r['picture_share'] or 0 for r in table), default=0):.2f} of what the frame as it was is off, at most" + (f"; {', '.join(bad)}" if bad else ""))
+    # --- LARR's own picture by its own watch (E149). Told, not judged
+    res["picture_watch"] = [[round(float(t) - start / freq, 1), what] for t, what in re.findall(r"^\[([\d.]+)\] picture watch: (.+)$", log, re.M)]
+    notes += [f"picture watch at {t} s: {what}" for t, what in res["picture_watch"]]
+    if pics and case == "generic":
+        res.update(hud_off=round(statistics.fmean(p["hud"] for p in pics), 4), weapon_off=round(statistics.fmean(p["weapon"] for p in pics), 4))
+        notes.append(f"not judged: the HUD off by {res['hud_off']}, the weapon by {res['weapon_off']} (above 0.02 other cases fail)")
     res["held"] = {k: [round(x, 1) for x in v] for k, v in grown(folder, (first + 5, first + 5 + max(3, seconds / 10)), (seconds - max(3, seconds / 10), seconds - 0.5)).items()}
     # --- the cost
     gpu = [r["gpu_ms"] for r in outputs if steady(r["qpc"]) and r["warped"] == 1]
