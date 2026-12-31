@@ -920,7 +920,7 @@ uint hud_classify(uint2 id, out float weight) {
         const int2 by = int2(round(cam_px));
         [branch] if (same_colour && far_enough) {
             [branch] if (hud_differs(p, p + by) && hud_differs(p - by, p)) {
-                const float n = 1.1 * hud_nearness(p);
+                const float n = 1.5 * hud_nearness(p);  // (clearly nearer: a sloping floor is not in front of itself)
                 if (hud_nearness(p + by) <= n && hud_nearness(p - by) <= n) return 5;
             }
         }
