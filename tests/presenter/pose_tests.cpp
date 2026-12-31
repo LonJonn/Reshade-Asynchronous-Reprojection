@@ -102,6 +102,7 @@ struct Game {
     std::vector<Out> truth;  // camera at every 1 ms step
     PoseModel* model = nullptr;
     bool feed_model = true;
+    bool y_up = false;  // the game's world has y up, not z
     bool menu = false;  // the mouse moves a cursor the game draws itself: the camera stays put
     bool stall = false;  // no frames rendered (a hitch, a load): the mouse still taken
     // Advances 1 ms: mouse event, camera integration, maybe a rendered frame.
@@ -129,7 +130,9 @@ struct Game {
             const auto f = in_flight.front();
             in_flight.erase(in_flight.begin());
             last_sim = f.t;
-            if (feed_model) { model->add_source(++frame, f.t, t, camera_at(f.yaw, f.pitch), false, t); fed.push_back(f); }
+            CameraBasis camera = camera_at(f.yaw, f.pitch);
+            if (y_up) for (Vec3* v : {&camera.pos, &camera.right, &camera.up, &camera.fwd}) *v = {v->y, v->z, v->x};
+            if (feed_model) { model->add_source(++frame, f.t, t, camera, false, t); fed.push_back(f); }
         }
     }
     // How the mouse reaches the model: every ms (default); reports_per_ms reports inside each ms (an 8 kHz mouse: 8);
@@ -717,6 +720,36 @@ static void fit_unsmoothed_camera(int input_case = 0) {
         EXPECT(std::fabs(x.gain / g.gain_x - 1.0) < gain_margin, "%s, path %d: yaw gain %g (true %g)", kCase[input_case], path, x.gain, g.gain_x);
         EXPECT(x.quality > (gain_margin > 0.01 ? 0.97 : 0.98), "%s, path %d: yaw quality %.3f", kCase[input_case], path, x.quality);
     }
+}
+
+// E148: LARR joins a game with y up while its view turns. Which way is up it knows after a few frames, and the turns before that, measured round z,
+// were fitted on: a delay of -50 ms, the grid's end, and a gain 10 % low, by where in its turn it joined; and that first guess, made from 60
+// frames, stood until there were 300 - five seconds of an uneven turn in about every third run of the test game.
+static void fit_joined_in_a_turn() {
+    const double kPi = 3.14159265358979;
+    int off = 0, n = 0;
+    double worst_gain = 0;
+    for (const double joined : {2.05, 2.2, 2.35, 2.6, 2.85, 3.0, 3.15, 3.4, 3.65, 3.9}) {
+        PoseModel model;
+        Game g; g.model = &model;
+        g.y_up = true; g.batch = true; g.tau = 1e-6; g.delay = 0; g.fps = 65; g.latency = 0.034; g.gain_x = 0.0005; g.gain_y = 0.0005;
+        double sent[2] = {0, 0};
+        for (int i = 0; i < int((joined + 2.0) * 1000); ++i) {
+            const double t = g.t + 0.001;
+            g.feed_model = t > joined + g.latency;  // (from the frame of `joined` on)
+            const double yaw = 0.3 * std::sin(2 * kPi * t / 1.4) + 0.05 * std::sin(2 * kPi * t / 0.6), pitch = 0.05 * std::sin(2 * kPi * t / 1.3);
+            const long dx = std::lround((yaw - sent[0]) / g.gain_x), dy = std::lround((pitch - sent[1]) / g.gain_y);
+            sent[0] += dx * g.gain_x; sent[1] += dy * g.gain_y;
+            g.step(dx, dy);
+        }
+        const auto& x = model.params(0);  // (as the presenter has it: fitted anew every 30 frames)
+        const double late = x.delay - (x.tau > 0 ? x.tau : 0);  // (a short smoothing with the delay as much later is the same camera)
+        ++n; off += !x.fitted || std::fabs(late) > 0.0101;
+        worst_gain = std::max(worst_gain, std::fabs(x.gain / g.gain_x - 1));
+        std::printf("joined at %.2f s: gain %.3f of the true one, smoothing %.0f ms, delay %.0f ms, quality %.2f\n", joined, x.gain / g.gain_x, x.tau * 1e3, x.delay * 1e3, x.quality);
+    }
+    EXPECT(!off, "joined in a turn: %d of %d fits made up a delay", off, n);
+    EXPECT(worst_gain < 0.04, "joined in a turn: the gain %.1f %% off at most", 100 * worst_gain);
 }
 
 // report_speed: with Windows' 8 ms merged reports (their arrival jittered) the speed stays close to the true one, where the counts
@@ -1595,6 +1628,7 @@ int main(int argc, char** argv) {
     right_handed_projection();
     fit_recovers_smoothed_camera();
     for (int c = 0; c < 4; ++c) fit_unsmoothed_camera(c);
+    fit_joined_in_a_turn();
     prediction_is_accurate_and_continuous();
     input_turn_matches_camera();
     driving_keeps_gain();

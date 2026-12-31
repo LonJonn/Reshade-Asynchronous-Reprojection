@@ -505,7 +505,7 @@ public:
     // pivot, the character juddered wherever the pivot was a little wrong (off since 2.2, gone since E112).
     Vec3 orbit_pivot() const { return src_.basis.pos + src_.basis.fwd * orbit_used_ + src_.basis.right * orbit_side_used_ + src_.basis.up * orbit_lift_used_; }
     double consistent_orbit() const { return orbit_consistent_; }
-    void seed(const AxisParams& yaw, const AxisParams& pitch) { params_[0] = yaw; params_[1] = pitch; ++generation_; }
+    void seed(const AxisParams& yaw, const AxisParams& pitch) { params_[0] = yaw; params_[1] = pitch; learned_from_ = kSettledFit; ++generation_; }
     // The frames' times turn out to lie `lag` seconds earlier than they were given (EngineClock): all that is known moves with them, so
     // the camera shown at any moment stays the same.
     void move_times_back(double lag) {
@@ -524,7 +524,7 @@ public:
     // listening: the engine saw this very view turn by the mouse (after a menu update_follows takes up to half a second to see it: a turn
     // begun meanwhile was shown up to 30 degrees behind the hand - E056).
     void set_exact_gain(double yaw, double pitch, bool listening) { exact_next_[0] = yaw; exact_next_[1] = pitch; engine_listens_ = listening; }
-    void reset_fit() { params_[0] = params_[1] = AxisParams{}; frames_.clear(); since_fit_ = 0; ++generation_; }
+    void reset_fit() { params_[0] = params_[1] = AxisParams{}; learned_from_ = 0; frames_.clear(); since_fit_ = 0; ++generation_; }
     // The camera source changed (the game's own camera <-> one estimated from motion vectors): their
     // orientations have nothing in common, so the history starts over. The fitted calibration stays.
     void reset_history() {
@@ -539,8 +539,12 @@ public:
     void add_source(std::uint64_t id, double t, double ingest_t, const CameraBasis& camera, bool reset, double now,
                     std::uint32_t epoch = 0) {
         take_fit_result();
+        const Vec3 up_before = up_.get();
         up_.add(camera);
         const Vec3 world_up = up_.get();
+        // (which way is up shows after a few frames; till then it is taken for z, and where it is not the turns so far are round another axis
+        // than the mouse turns the camera: not for the fit. With them it had a delay of -50 ms and a gain 10 % low - E148)
+        if (dot(up_before, world_up) < 0.95) for (Frame& past : frames_) past.gate = false;
         // Absolute prediction with the previous source, for handoff blending.
         double old_abs[2] = {0, 0};
         const bool had = have_source_;
@@ -1010,7 +1014,7 @@ public:
         FitJob job;
         snapshot(job);
         fit_params(job);
-        params_[0] = job.params[0]; params_[1] = job.params[1];
+        params_[0] = job.params[0]; params_[1] = job.params[1]; learned_from_ = job.learned_from;
     }
     // Tests: wait for the worker's fit in progress and apply it.
     void finish_fit() {
@@ -1022,11 +1026,13 @@ public:
 
 private:
     // What a fit works on: the frames (yaw/pitch over time) and copies of the input since the oldest of them.
+    static constexpr std::size_t kSettledFit = 300;
     struct FitFrame { double t; double theta[2]; bool gate, consecutive; };
     struct FitJob {
         std::vector<FitFrame> frames;
         std::vector<double> mouse_ts, mouse_t, mouse_v[2], stick_t, stick_v[2];
         AxisParams params[2];
+        std::size_t learned_from = 0;  // usable frames, up to kSettledFit
         std::uint64_t generation = 0;
     };
     void snapshot(FitJob& job) const {
@@ -1037,6 +1043,7 @@ private:
         mouse.copy_since(from, job.mouse_ts, job.mouse_t, job.mouse_v[0], job.mouse_v[1]);
         stick.copy_since(from, job.stick_t, job.stick_v[0], job.stick_v[1]);
         job.params[0] = params_[0]; job.params[1] = params_[1];
+        job.learned_from = learned_from_;
         job.generation = generation_;
     }
 
@@ -1210,12 +1217,12 @@ private:
                 if (!input && turned > 1e-3) f.gate = false;
             }
         }
-        // Too little left to fit on (most of the history left out): a model already learned stays as it is.
-        if (job.params[0].fitted || job.params[1].fitted) {
-            std::size_t usable = 0;
-            for (std::size_t i = 1; i < frames.size(); ++i) usable += frames[i].consecutive && frames[i].gate && frames[i - 1].gate;
-            if (usable < std::max<std::size_t>(300, frames.size() / 4)) return;
-        }
+        // Too little left to fit on (most of the history left out): a model already learned stays as it is. A young one, learned from less than
+        // 300 frames itself, gives way to one from as many: the first guess, from 60, stood for five seconds, however wrong (E148).
+        std::size_t usable = 0;
+        for (std::size_t i = 1; i < frames.size(); ++i) usable += frames[i].consecutive && frames[i].gate && frames[i - 1].gate;
+        if ((job.params[0].fitted || job.params[1].fitted) && usable < std::max(job.learned_from, frames.size() / 4)) return;
+        job.learned_from = std::max(job.learned_from, std::min(usable, kSettledFit));
         for (int k = 0; k < 2; ++k) {
             AxisParams& out = job.params[k];
             // Any stick movement worth fitting (deflection x seconds: half a second at full tilt)?
@@ -1367,7 +1374,7 @@ private:
         if (!have_result_) return;
         have_result_ = false;
         // (a fit started before a reset or a loaded profile is dropped)
-        if (result_.generation == generation_) { params_[0] = result_.params[0]; params_[1] = result_.params[1]; }
+        if (result_.generation == generation_) { params_[0] = result_.params[0]; params_[1] = result_.params[1]; learned_from_ = result_.learned_from; }
     }
 
     struct Frame {
@@ -1397,6 +1404,7 @@ private:
     WorldUp up_;
     PoseSettings settings_;
     AxisParams params_[2];
+    std::size_t learned_from_ = 0;  // (FitJob)
     std::deque<Frame> frames_;
     Source src_;
     bool have_source_ = false;
