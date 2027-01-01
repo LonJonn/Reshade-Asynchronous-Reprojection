@@ -129,8 +129,6 @@ fw_test(black_bars black_bars_tests presenter/black_bars_tests.cpp SOURCES ${pro
         BESIDE_PRESENTER TIMEOUT 120 ALONE)
 # (E049: the scenery behind the hands, remembered - GPU, no vendor files)
 fw_test(fill_behind fill_behind_tests presenter/fill_behind_tests.cpp PRESENTER TIMEOUT 60 ALONE)
-# (E148: the screen's edges in a turn, stretched over what the frame lacks - GPU, no vendor files; through Latewarp: warp_bench, "set edges 1")
-fw_test(edge_fill edge_fill_tests presenter/edge_fill_tests.cpp PRESENTER TIMEOUT 60 ALONE)
 # (E149: LARR's own picture held against the game's next image - GPU, no vendor files)
 fw_test(picture_watch picture_watch_tests presenter/picture_watch_tests.cpp PRESENTER TIMEOUT 120 ALONE)
 # (E118: HUD marks on things in the world, turned with the scenery - GPU, no vendor files)

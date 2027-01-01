@@ -36,8 +36,6 @@ public:
         float clip_to_prev[16] = {};                          // row vectors
         bool depth_inverted = true;
         bool cut = false;                                     // nothing of the frame before may be used
-        bool kept_light = false;                              // E150, to compare: the light as before E148 - remembered as it was seen, and put right in
-                                                              // the picture shown alone, by what has just come out or is about to go in
     };
     // Shader code by entry point (the presenter's built-in pack), and what to do with a texture no longer used while the GPU may still be.
     using Compile = std::function<Microsoft::WRL::ComPtr<ID3DBlob>(const char* entry, std::string& error)>;
@@ -69,7 +67,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap_;
     Texture colour_[2], unseen_[2], hidden_[2], depth_[2], shown_[2], ui_, light_, gain_, grown_;
     unsigned now_ = 0, table_ = 0;
-    bool have_ = false, failed_ = false, kept_light_ = false;
+    bool have_ = false, failed_ = false;
     std::string note_, pipeline_note_;
 };
 

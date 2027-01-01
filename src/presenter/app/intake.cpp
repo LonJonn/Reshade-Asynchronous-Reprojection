@@ -579,14 +579,9 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
         // Without an adapter the hands are known by their layer of depth, the camera may be one LARR found (exact on the frames it was judged on), and
         // where the HUD is not known apart from the picture (whole), it is taken with the hands as the no-warp mask holds both: after that is built.
         const bool by_layer = hands_by_layer(settings), whole = by_layer && !game_has_hud_layers;
-        if (infill_said[0] != settings.infill_weapon || infill_said[1] != settings.infill_edges) {
-            infill_said[0] = settings.infill_weapon; infill_said[1] = settings.infill_edges;
-            logf("infill trial: behind the weapon %s, screen edges %s", infill_said[0] == kInfillWarp ? "NVIDIA only" : infill_said[0] == kInfillKept ? "old" : "new",
-                 infill_said[1] == kEdgesRepeated ? "old" : "new");
-        }
         const auto fill_scenery = [&] {
             FillRule::Frame f;
-            f.wanted = !settings.show_mask && settings.infill_weapon != kInfillWarp;
+            f.wanted = !settings.show_mask;
             f.outline = settings.viewmodel_mask != 0 || by_layer;
             f.memory_short = memory_guard.level > 0;
             f.room = renderer.fill_allocated() || vram.budget_mb <= 0 || vram.own_mb + renderer.fill_megabytes(s) < 0.9 * vram.budget_mb;
@@ -601,7 +596,7 @@ bool LoopState::take_in_finish(const Settings& settings) {  // true: a valid fra
             f.hands = renderer.viewmodel_cover_mask(s) != nullptr && (!whole || mask);
             if (fill_rule.step(f)) {
                 if (!renderer.fill_behind_hands(s, cam.clip_to_prev_clip, cam.depth_inverted != 0, cam.reset != 0 || m.frame_id != fill_frame + 1,
-                                                settings.viewmodel_mask == 2, whole, settings.infill_weapon == kInfillKept)) fill_rule.failed();
+                                                settings.viewmodel_mask == 2, whole)) fill_rule.failed();
                 fill_frame = m.frame_id;
             } else {
                 renderer.skip_filled();

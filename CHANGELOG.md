@@ -52,8 +52,6 @@
 
 * **No patches in the weapon's shape beside it as you turn with a flashlight** (S.T.A.L.K.E.R. 2). What LARR remembers of the scenery behind the
   weapon kept the light of the moment it went there. Now its light changes with every game frame, as that of the scenery round it does.
-* **The screen's edges no longer show the same thing twice, with a hard line, as you turn, look up or look down.** The game has not drawn what is there
-  yet, so the picture beside it is stretched over the gap. It is still a guess: things at the very edge look wider for a moment.
 * **Turns are even from the first second in a game LARR has not learned yet.** Where a game's world has y up, LARR learned your mouse from a few
   frames it had measured wrongly, and in any game a bad first guess stood for about five seconds. How even the first turns were was down to luck.
 * **No bright speck in a menu over the whole screen** where a prompt in the world had been (S.T.A.L.K.E.R. 2's pause menu).
@@ -86,7 +84,6 @@
 
 ### Trials, off by default
 
-* **The new and the old infill to compare** (*Lab* page): behind the weapon, and at the screen's edges. They switch at once, also in play.
 * **Hands and weapon without an adapter**, found by the distance they are held at: automatic where the game hands over its HUD (see *Fixed*), elsewhere by
   *Try another way* under *The weapon or character smears* (`HandsByMotion=2`). One or two odd frames no
   longer make it let go of the weapon, nor does a weapon that lags behind as you start to turn. Hands that swing out of the picture in a sprint are held

@@ -125,7 +125,7 @@ except **LARR** and **Show original**, which start as on and off with every game
 |---|---|
 | **LARR** | On or off. |
 | **Show original** | Shows the game's own frames, to compare. |
-| **Response** | **Fastest**: the least delay; in quick turns the picture is stretched a little at the screen's edges. **Balanced** (default): fast, with clean screen edges in quick turns. |
+| **Response** | **Fastest**: the least delay; in quick turns the screen edges are filled in by guesswork. **Balanced** (default): fast, with clean screen edges in quick turns. |
 | **Object smoothing** | Off by default. People, vehicles and other moving things move at your screen's rate, not the game's. After a sudden stop or turn one can be shown a little too far, for one game frame. The menu says why when it is not in use. |
 | **Predict my turns** | Off by default. The game draws where you are about to look, so less has to be filled in. With support for the game (below) **your aim is not changed**. In other games it works through the mouse: **single-player only, your real aim runs a few degrees ahead while you turn.** LARR never changes from the first way to the second by itself. See [docs/viewmodel-mask-and-predicted-camera.md](docs/viewmodel-mask-and-predicted-camera.md). |
 | ***Game* support** | Shown for games LARR knows ([game adapters](docs/game-adapters.md)), on by default. Off: LARR finds the camera, weapon and HUD by itself, as in any other game. |
@@ -145,8 +145,8 @@ except **LARR** and **Show original**, which start as on and off with every game
 | **Record a problem** | Saves details in the game's `LARR\logs` folder. It also switches on **Ctrl+Shift+M** (mark), **Ctrl+Shift+D** (capture frames) and **Ctrl+Shift+F8** (record a sequence). |
 | **Reset everything** | Every setting for this game back to its default. What LARR has learned stays. |
 
-**Lab** is a third page for testing, shown with `Lab=1` under `[LARR]`: trials (*Pin markers to
-objects*, and the new and old infill to compare), captures without the keys, the debug strip and the mask, a switch for each part of the game adapter, the detection rules, and readouts.
+**Lab** is a third page for testing, shown with `Lab=1` under `[LARR]`: a trial (*Pin markers to
+objects*), captures without the keys, the debug strip and the mask, a switch for each part of the game adapter, the detection rules, and readouts.
 What is set there counts only while `Lab=1` is there.
 
 Old `ReShade.ini` keys of removed settings are ignored harmlessly.

@@ -239,10 +239,8 @@ public:
     void mask(bool on, int sign, float margin) { mask_.on = on; mask_.sign = sign; mask_.margin = margin; }
     bool apply_option(const std::string& name, double v) {
         if (name == "fill") { fill_ = v != 0; if (!fill_) renderer_.release_filled(); }
-        else if (name == "oldlight") old_light_ = v != 0;                                              // (kInfillKept)
         else if (name == "objects") { objects_ = v != 0; if (!objects_) renderer_.release_objects(); }  // (Settings::carry_objects)
         else if (name == "near") { near_ = v >= 0; renderer_.set_near_layer(near_); renderer_.set_near_memory(int(v), true); }  // (Settings::hands_by_motion 2: the hands from this bin on; with mask none)
-        else if (name == "edges") edges_ = v != 0;                                                     // (EdgeFill, as in play)
         else if (name == "plain") { plain_ = v != 0; renderer_.set_keep_previous_colour(plain_); }     // (the game hands over no HUD-less picture: the HUD is looked for in it, as in play)
         else if (name == "own") own_ = v != 0;                                                         // (nor motion vectors: LARR measures the motion in the picture itself)
         else if (name == "carry") carry_ = v;                                                          // (game frames on)
@@ -330,7 +328,7 @@ public:
             renderer_.follow_share(source_, cam.clip_to_prev_clip, true, true);
             renderer_.build_no_warp_mask(source_, cam.clip_to_prev_clip, true, true, true, true, false, true, true);
         }
-        if (fill_ && !renderer_.fill_behind_hands(source_, cam.clip_to_prev_clip, true, false, false, plain_, old_light_)) std::printf("not filled: %s\n", renderer_.fill_note().c_str());
+        if (fill_ && !renderer_.fill_behind_hands(source_, cam.clip_to_prev_clip, true, false, false, plain_)) std::printf("not filled: %s\n", renderer_.fill_note().c_str());
         if (objects_) {
             find_objects();
             std::printf("objects: %u depth pixels moving (as of the frame before) %s\n", renderer_.objects().moving(), renderer_.objects().note().c_str());
@@ -363,11 +361,6 @@ public:
         si.target_view = view_matrix(to, basis_.pos); si.source_view = view_matrix(basis_, basis_.pos); si.projection = projection_;
         const auto done = submit_nvidia_frame(latewarp_, si);
         if (!done.warped) die("not warped: " + latewarp_.status());
-        if (edges_) {
-            Mat4 to_frame{};
-            need(EdgeFill::between(si.target_view.data(), si.source_view.data(), projection_.data(), to_frame.data()), "the way between the views");
-            renderer_.fill_edges(in, to_frame.data());
-        }
         first_ = false;
         renderer_.finish_frame(true, 0, true);
         need(renderer_.wait_idle(), "the GPU");
@@ -420,7 +413,7 @@ private:
     CameraBasis basis_{};
     Mat4 projection_{};
     std::uint64_t frame_id_ = 100;
-    bool first_ = true, fill_ = false, objects_ = false, near_ = false, plain_ = false, edges_ = false, old_light_ = false, own_ = false;
+    bool first_ = true, fill_ = false, objects_ = false, near_ = false, plain_ = false, own_ = false;
     double carry_ = 0.5;
     Camera camera_{};
 };

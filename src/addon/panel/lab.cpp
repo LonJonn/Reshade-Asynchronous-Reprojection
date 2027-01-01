@@ -67,24 +67,6 @@ void Panel::trials() {
     if (ImGui::Checkbox("Pin markers to objects", &marks)) s.carry_marks = marks;
     hint("Dots, prompts and names the game puts on a thing in the world stay on it while you turn, instead of holding still and jumping with each of the "
          "game's frames. Works where LARR has the picture without its HUD and knows the game's camera, its adapter's or one it found. On by default.");
-
-    // (E150: to compare in play. One goes once it is settled which is better)
-    const auto choice = [](const char* title, std::uint32_t& value, std::initializer_list<const char*> names) {
-        ImGui::Spacing();
-        ImGui::TextUnformatted(title);
-        ImGui::PushID(title);
-        std::uint32_t i = 0;
-        for (const char* name : names) {
-            if (i) ImGui::SameLine();
-            if (ImGui::RadioButton(name, value == i)) value = i;
-            ++i;
-        }
-        ImGui::PopID();
-    };
-    choice("Infill behind the weapon", s.infill_weapon, {"New", "Old", "NVIDIA only"});
-    note("New: remembered scenery in the light of now. Old: as before 31 December, its light corrected once. NVIDIA only: nothing remembered.");
-    choice("Infill at the screen's edges", s.infill_edges, {"New", "Old"});
-    note("New: the picture is stretched over the gap. Old: NVIDIA's own, the edge repeated. Seen best in Fastest, in quick turns.");
 }
 
 void Panel::adapter_parts() {

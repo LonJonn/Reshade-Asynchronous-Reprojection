@@ -70,8 +70,7 @@ void rule() {
 
 // E148: a flashlight goes with the camera, over a plain wall, and the view swings there and back: what went behind the hands at different times
 // must all come out in the light of now. Before, one correction for all of it left each frame's strip in a light of its own.
-// old_until: the light as before E148 (E150's trial) up to this step, then the one of now, which must start anew: what is stored means something else.
-double lit_swing(Gpu& g, const fw::FillBehind::Compile& compile, const fw::FillBehind::Retire& retire, int old_until = 0, int* known_at_switch = nullptr) {
+double lit_swing(Gpu& g, const fw::FillBehind::Compile& compile, const fw::FillBehind::Retire& retire) {
     fw::FillBehind fill;
     const auto light = [](double x) { return std::exp(-2.5 * (x / W - 0.75) * (x / W - 0.75)); };
     const auto grey = [&](double x) { const auto v = std::uint32_t(std::lround(230 * light(x))); return 0xFF000000u | v << 16 | v << 8 | v; };
@@ -87,15 +86,13 @@ double lit_swing(Gpu& g, const fw::FillBehind::Compile& compile, const fw::FillB
         f.depth_rect[2] = W; f.depth_rect[3] = H;
         for (int i = 0; i < 4; ++i) f.clip_to_prev[i * 5] = 1;
         f.clip_to_prev[12] = 2.0f * float(steps[n]) / W;
-        f.kept_light = n < old_until;
         NEED(fill.run(g.device.Get(), g.list.Get(), f, compile, retire));
         g.go();
         const auto got = g.read<std::uint32_t>(fill.hudless());
         const auto unseen = g.read<std::uint8_t>(fill.unseen());
         for (UINT x = kHand0; x < kHand1; ++x) {
             const UINT i = H / 2 * W + x;
-            if (known_at_switch && n == old_until) *known_at_switch += !unseen[i];
-            if (!unseen[i] && (n >= old_until || old_until >= int(std::size(steps)))) worst = std::max(worst, std::fabs(std::log((double(got[i] & 255) + 1) / (230 * light(x) + 1))));
+            if (!unseen[i]) worst = std::max(worst, std::fabs(std::log((double(got[i] & 255) + 1) / (230 * light(x) + 1))));
         }
     }
     return worst;
@@ -168,13 +165,6 @@ int main(int argc, char** argv) {
     const double lit_off = lit_swing(g, compile, retire);
     std::printf("a flashlight on a swing there and back: the light at most %.1f%% off\n", 100 * (std::exp(lit_off) - 1));
     EXPECT(lit_off < 0.06, "what is remembered goes on in the light of now");
-    const double lit_old = lit_swing(g, compile, retire, 1000);
-    std::printf("the same as before E148: %.1f%% off\n", 100 * (std::exp(lit_old) - 1));
-    EXPECT(lit_old > 1.5 * lit_off, "the old light, to compare with, is the old one");
-    int known = 0;
-    const double lit_switched = lit_swing(g, compile, retire, 6, &known);
-    std::printf("switched half way: %d known at once, %.1f%% off after\n", known, 100 * (std::exp(lit_switched) - 1));
-    EXPECT(!known && lit_switched < 0.06, "switched, nothing of the other way is left");
     ID3D12Resource* own = nullptr;
     NEED(run(0, false, &own));
     check(0, kHand1);

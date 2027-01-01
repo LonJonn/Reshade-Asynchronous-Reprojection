@@ -2,8 +2,8 @@
 // wrong must be named, and nothing where it would be right - with the game's light changing and someone walking through as well.
 #include "support/gpu_test_helpers.hpp"
 #include "presenter/camera/pose.hpp"
-#include "presenter/render/edge_fill.hpp"
 #include "presenter/render/picture_watch.hpp"
+#include "shared/camera_motion.hpp"
 #include <d3dcompiler.h>
 #include <algorithm>
 #include <cmath>
@@ -41,10 +41,21 @@ CameraBasis looking(double yaw) {
     b.right = {std::cos(yaw), 0, -std::sin(yaw)};
     return b;
 }
+// The one view's clip space -> the other's.
+bool view_to_view(const float shown_view[16], const float frame_view[16], const float projection[16], float out[16]) {
+    const M4 proj = m4_from(projection), view = m4_from(frame_view);
+    M4 from_proj{}, from_view{};
+    if (!invert(proj, from_proj) || !invert(m4_from(shown_view), from_view)) return false;
+    for (int i = 0; i < 4; ++i) {
+        const auto row = mul(mul(mul(from_proj[i], from_view), view), proj);
+        for (int j = 0; j < 4; ++j) { out[i * 4 + j] = float(row[j]); if (!std::isfinite(out[i * 4 + j])) return false; }
+    }
+    return true;
+}
 // 90 degrees across
 bool between(double from, double to, float out[16]) {
     const float proj[16] = {1, 0, 0, 0, 0, float(W) / H, 0, 0, 0, 0, 0, 1, 0, 0, 0.1f, 0};
-    return EdgeFill::between(view_matrix(looking(from), {}).data(), view_matrix(looking(to), {}).data(), proj, out);
+    return view_to_view(view_matrix(looking(from), {}).data(), view_matrix(looking(to), {}).data(), proj, out);
 }
 bool in_weapon(UINT x, UINT y) { return x >= 560 && x < 800 && y >= 330 && x + y > 960; }
 bool in_hud(UINT x, UINT y) { return x >= 60 && x < 300 && y >= 440 && y < 510; }

@@ -278,7 +278,6 @@ ComPtr<ID3DBlob> compile(const char* entry, const char* target, std::string& err
 }
 
 ComPtr<ID3DBlob> compile_fill(const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, FillBehind::shaders()); }
-ComPtr<ID3DBlob> compile_edges(const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, EdgeFill::shaders()); }
 ComPtr<ID3DBlob> compile_marks(const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, WorldMarks::shaders()); }
 ComPtr<ID3DBlob> compile_watch(const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, PictureWatch::shaders()); }
 ComPtr<ID3DBlob> compile_objects(const char* entry, std::string& error) { return compile(entry, "cs_5_1", error, ObjectMotion::shaders()); }
@@ -410,7 +409,7 @@ std::vector<ShaderJob> shader_jobs() {
     std::vector<ShaderJob> jobs = {{kShaders, "cs_color", "cs_5_0"}, {kShaders, "cs_depth", "cs_5_0"}, {kShaders, "vs", "vs_5_0"},
                                    {kShaders, "ps", "ps_5_0"}};
     for (const auto& k : kernels_of(kShadersX)) jobs.push_back({kShadersX, k, "cs_5_0"});
-    for (const char* s : {FillBehind::shaders(), EdgeFill::shaders(), ObjectMotion::shaders(), PictureWatch::shaders(), WorldMarks::shaders()})
+    for (const char* s : {FillBehind::shaders(), ObjectMotion::shaders(), PictureWatch::shaders(), WorldMarks::shaders()})
         for (const auto& k : kernels_of(s)) jobs.push_back({s, k, "cs_5_1"});
     return jobs;
 }
@@ -2782,7 +2781,7 @@ double Renderer::fill_megabytes(const IngestedSource& src) const {
 bool Renderer::prepare_filled() {
     return fill_.prepare(device_.Get(), compile_fill);
 }
-bool Renderer::fill_behind_hands(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool cut, bool tight, bool whole, bool kept_light) {
+bool Renderer::fill_behind_hands(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool cut, bool tight, bool whole) {
     filled_ = false;
     filled_whole_ = whole;
     // (a frame without the exact mask shows the hands in the picture themselves: nothing of it may be remembered as scenery)
@@ -2800,7 +2799,7 @@ bool Renderer::fill_behind_hands(const IngestedSource& src, const float clip_to_
         transition(private_[kPZeroUi], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         f.frame = f.hudless; f.ui = private_[kPZeroUi].texture.Get(); f.own_layer = true;
     }
-    f.tight = tight; f.kept_light = kept_light;
+    f.tight = tight;
     f.depth = private_[kPDepth].texture.Get(); f.cover = private_[kPVmCover].texture.Get();
     const Rect2& r = src.depth_rect;
     const std::uint32_t rect[4] = {r.x, r.y, r.w, r.h};
@@ -2824,25 +2823,6 @@ bool Renderer::use_filled(const IngestedSource& src, LatewarpInputs& in) const {
 void Renderer::release_filled() {
     filled_ = false;
     if (fill_.allocated()) fill_.release([this](ComPtr<ID3D12Resource>& t) { retire_texture(t); });
-}
-
-bool Renderer::prepare_edges() {
-    return edges_.prepare(device_.Get(), compile_edges);
-}
-bool Renderer::fill_edges(const LatewarpInputs& in, const float to_frame[16]) {
-    const Rect2& c = in.color_rect;
-    if (!in.output || !in.hudless || c.x || c.y || c.w != private_[kPOutput].width || c.h != private_[kPOutput].height) return false;
-    EdgeFill::Frame f;
-    f.scene = in.hudless; f.ui = in.ui; f.premultiplied = in.ui_premultiplied; f.mask = in.no_warp_mask;
-    f.depth = in.depth; f.depth_inverted = in.depth_inverted; f.output = in.output;
-    const std::uint32_t rect[4] = {in.depth_rect.x, in.depth_rect.y, in.depth_rect.w, in.depth_rect.h};
-    std::memcpy(f.depth_rect, rect, sizeof(rect));
-    std::memcpy(f.to_frame, to_frame, sizeof(f.to_frame));
-    if (!edges_.draw(device_.Get(), list_.Get(), f, compile_edges)) return false;
-    ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
-    list_->SetDescriptorHeaps(1, heaps);  // (it has its own)
-    ++edges_filled;
-    return true;
 }
 
 bool Renderer::prepare_marks() {
