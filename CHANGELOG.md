@@ -1,8 +1,8 @@
 # Changelog
 
-**3.0.0 is the released version.** 3.0.1 to 3.0.4 are development versions: each holds everything of the one before it, and none is released.
+**3.0.4 is the released version**, the first since 3.0.0. 3.0.1 to 3.0.3 were development versions, never released: 3.0.4 holds everything in them.
 
-## 3.0.4 (in development)
+## 3.0.4
 
 ### Removed
 
