@@ -143,16 +143,22 @@ def rays(w, h, box=None):
     return x / FX, y / FY
 
 
+def vertical():
+    return os.environ.get('FW_BENCH_AXIS') == 'pitch'
+
+
 def scenery(a, yaw, box=None, nearest=False):
     """capture 6 seen turned by yaw (radians, to the right): a cylinder round the camera, mirrored at the picture's sides"""
     k = a.shape[1] / W
     b = tuple(int(v * k) for v in box) if box else None
     x, y = rays(a.shape[1], a.shape[0], b)
-    side = np.arctan(x) + yaw
-    height = y / np.sqrt(1 + x * x)
-    edge = np.pi / 4 * .995
-    side = np.abs((side + edge) % (4 * edge) - 2 * edge) - edge
-    sx, sy = np.tan(side), height / np.cos(side)
+    fold = lambda v, edge: np.abs((v + edge) % (4 * edge) - 2 * edge) - edge
+    if vertical():  # (yaw: upwards, the cylinder's axis across, mirrored above and below)
+        up, across = fold(np.arctan(y) + yaw, np.arctan(1 / FY) * .995), x / np.sqrt(1 + y * y)
+        sx, sy = across / np.cos(up), np.tan(up)
+    else:
+        side, height = fold(np.arctan(x) + yaw, np.pi / 4 * .995), y / np.sqrt(1 + x * x)
+        sx, sy = np.tan(side), height / np.cos(side)
     px, py = (-sx * FX + 1) / 2 * a.shape[1] - .5, (1 - sy * FY) / 2 * a.shape[0] - .5
     if nearest:
         return a[np.clip(np.rint(py), 0, a.shape[0] - 1).astype(int), np.clip(np.rint(px), 0, a.shape[1] - 1).astype(int)]
@@ -163,6 +169,9 @@ def turned(yaw, box):
     """where the pixels of box, seen turned by yaw, are in the picture not turned"""
     x, y = rays(W, H, box)
     c, s = np.cos(yaw), np.sin(yaw)
+    if vertical():
+        z = c - y * s
+        return (x / z * FX + 1) / 2 * W - .5, (1 - (y * c + s) / z * FY) / 2 * H - .5
     z = c - x * s
     return ((x * c + s) / z * FX + 1) / 2 * W - .5, (1 - y / z * FY) / 2 * H - .5
 
@@ -177,6 +186,12 @@ def lamp(box=(0, 0, W, H)):
         r2 = (2 * x[None, :] - 1) ** 2 + ((2 * y[:, None] - 1) * H / W) ** 2
         return np.exp(-np.sqrt(r2 + .004)[..., None] * np.array([.85, 1.05, 1.15], np.float32) * k)  # (as steep beside the crosshair as far out)
     return np.exp(-k / (1 + np.exp(-(x - .55) / .03)))[None, :, None]
+
+
+def world(session):
+    """the made-up turn's scenery: capture 6, or a picture without a weapon of one's own (FW_BENCH_SCENE, .npy)"""
+    own = os.environ.get('FW_BENCH_SCENE')
+    return np.load(own).astype(np.float32) if own else tone(load(f'{session.dir}/captures/capture_6_hudless.f16')[..., :3])
 
 
 def tone(colour):
@@ -228,19 +243,20 @@ def _make_frame(job):
     if not s:
         ses = Session(job_lab())
         s['rifle'] = Rifle(ses)
-        s['colour'] = tone(load(f'{ses.dir}/captures/capture_6_hudless.f16')[..., :3])
+        s['colour'] = world(ses)
         s['depth'] = load(f'{ses.dir}/captures/capture_6_depth.f16')[..., 0]
     r = s['rifle']
     full = np.ones((H, W, 4), np.float32); full[..., :3] = r.on(scenery(s['colour'], yaw) * lamp()); save(path + 'hudless.f16', full)
     d = np.zeros((DH, DW, 4), np.float32); d[..., 0] = np.where(r.near, r.depth, scenery(s['depth'], yaw, nearest=True)); save(path + 'depth.f16', d)
     x, y = rays(DW, DH)
     c, n = np.cos(step), np.sin(step)  # (this frame's rays in the frame before)
-    z = c - x * n
+    z = c - (y if vertical() else x) * n
+    px, py = (x / z, (y * c + n) / z) if vertical() else ((x * c + n) / z, y / z)
     m = np.zeros((DH, DW, 4), np.float32)
-    m[..., 0] = np.where(r.near, 0, ((x * c + n) / z - x) * FX / 2 * DW)
-    m[..., 1] = np.where(r.near, 0, -(y / z - y) * FY / 2 * DH)
+    m[..., 0] = np.where(r.near, 0, (px - x) * FX / 2 * DW)
+    m[..., 1] = np.where(r.near, 0, -(py - y) * FY / 2 * DH)
     save(path + 'motion.f16', m)
-    back = [c, 0, 0, -n, 0, 1, 0, 0, 0, 0, 1, 0, n, 0, 0, c]
+    back = [1, 0, 0, 0, 0, c, 0, -n / FY, 0, 0, 1, 0, 0, n * FY, 0, c] if vertical() else [c, 0, 0, -n, 0, 1, 0, 0, 0, 0, 1, 0, n, 0, 0, c]
     with open(path + 'cameras.txt', 'w') as f:
         f.write(f'current frame 1 mv_scale {1 / DW} {1 / DH} 1\ncurrent view_to_clip {FX} 0 0 0 0 {FY} 0 0 0 0 0 1 0 0 1 0\n'
                 'current clip_to_prev_clip ' + ' '.join(map(str, back)) + '\n')
@@ -260,7 +276,7 @@ def _truth(yaw):
     if os.path.exists(path):
         return np.load(path).astype(np.float32)
     if 'colour' not in s:
-        s['colour'] = tone(load(f'{Session(job_lab()).dir}/captures/capture_6_hudless.f16')[..., :3])
+        s['colour'] = world(Session(job_lab()))
     t = s['rifle'].on(scenery(s['colour'], yaw, CROP) * lamp(CROP), CROP)
     np.save(path, t.astype(np.float16))
     return t
@@ -294,7 +310,7 @@ def _score(job):
         if before is not None:  # (the scenery held still: what a refresh changed in it. The first refresh of the next picture is one step on)
             wx, wy = turned((step if k < REFRESHES else following) / REFRESHES, CROP)
             was, there = bilinear(before[0], wx - x0, wy - y0), bilinear(before[1].astype(np.float32), wx - x0, wy - y0)
-            inside = (wx > x0 + 1) & (wx < x0 + cw - 2) & clear & (bilinear(weapon, wx, wy) < .004)
+            inside = (wx > x0 + 1) & (wx < x0 + cw - 2) & (wy > y0 + 1) & (wy < y0 + ch - 2) & clear & (bilinear(weapon, wx, wy) < .004)
             both = (strip | (there > .5)) & inside
             row['change'] = float(np.abs(wrong - was).mean(2)[both].mean())
             row['reset'] = k == REFRESHES
@@ -309,13 +325,18 @@ def turn(a):
     step = np.arctan(a.px / (W / 2)) * (1 if a.px else 0)
     # (an uneven turn: how much of --px each game frame turns; the picture is turned ahead by what the next one will)
     share = [1.0] * (a.count + 2) if not a.uneven else [([.5, 1, 1, .8, .4, 0, -.4, -.9, -1, -.7, -.2, .3, .8, 1, 1, .6, .2, -.5, -1, -1])[i % 20] for i in range(a.count + 2)]
+    if a.pitch:  # (up, so that the scenery beside the weapon leaves the picture below, and down again)
+        share = [([.5, 1, 1, 1, 1, .6, 0, -.5, -1, -1, -1, -1, -.6, 0, .4, 1, 1, .6, 0, -1])[i % 20] for i in range(a.count + 2)]
     steps = [step * v for v in share]
     yaws = np.concatenate([[0], np.cumsum(steps[1:])])
     names = [v.split(':', 1) for v in a.variants.split(';')]
     os.environ['FW_BENCH_LIGHT'] = f'{a.light:g}'
     os.environ['FW_BENCH_LAMP'] = a.lamp
-    frames = f'{a.frames or a.out}/turn_{a.px:g}_' + ('uneven_' if a.uneven else '') + (f'{a.lamp if a.lamp != "side" else "light"}{a.light:g}_' if a.light else '')
+    os.environ['FW_BENCH_AXIS'] = 'pitch' if a.pitch else 'yaw'
+    frames = f'{a.frames or a.out}/turn_{a.px:g}_' + ('pitch_' if a.pitch else '') + ('uneven_' if a.uneven else '') + (f'{a.lamp if a.lamp != "side" else "light"}{a.light:g}_' if a.light else '')
     basis = lambda yaw: f'0 0 0 {-np.sin(yaw):.9f} {-np.cos(yaw):.9f} 0 0 0 1 {np.cos(yaw):.9f} {-np.sin(yaw):.9f} 0'
+    if a.pitch:
+        basis = lambda up: f'0 0 0 0 -1 0 {-np.sin(up):.9f} 0 {np.cos(up):.9f} {np.cos(up):.9f} 0 {np.sin(up):.9f}'
     os.makedirs(os.path.dirname(frames), exist_ok=True); os.makedirs(a.out, exist_ok=True)
     os.environ['FW_BENCH_FRAMES'] = frames
     t0 = time.time()
@@ -330,7 +351,8 @@ def turn(a):
             lines = [f'crop {CROP[0]} {CROP[1]} {CROP[2]} {CROP[3]}'] + setup.split(',')
             for n in range(a.count):
                 lines.append(f'frame {frames}{n}_ {frames}{n}_cameras.txt current {basis(yaws[n])}')
-                lines += [f'warp {name}_{n}_{k} {-steps[n + 1] * (k + 1) / REFRESHES} 0' for k in range(REFRESHES)]
+                ahead = [steps[n + 1] * (k + 1) / REFRESHES for k in range(REFRESHES)]
+                lines += [f'warp {name}_{n}_{k} ' + (f'0 {v}' if a.pitch else f'{-v} 0') for k, v in enumerate(ahead)]
             print(name, [x for x in run(a.lab, a.out, lines + ['cost all']).splitlines() if x.startswith(('GPU', '(', 'time'))])
         lap('warped')
         done = list(pool.map(_score, [(a.out, name, n, yaws[n], steps[n + 1], steps[n + 2] if n + 2 < len(steps) else 0, n == a.count - 1) for name, _ in names for n in range(a.count)]))
@@ -395,6 +417,7 @@ if __name__ == '__main__':
     p.add_argument('--light', type=float, default=0, help='turn: how much darker (as a power of e) the light that goes with the camera is right of the weapon')
     p.add_argument('--lamp', choices=['side', 'spot'], default='side', help='turn: where that light is')
     p.add_argument('--uneven', action='store_true', help='turn: speeding up, stopping and swinging back, as a hand does')
+    p.add_argument('--pitch', action='store_true', help='turn: up and down again')
     p.add_argument('--count', type=int, default=8, help='game frames')
     p.add_argument('--frames', help='folder for the made-up frames, kept between runs')
     p.add_argument('--variants', default='old:mask 0 0;new:mask 1 1')

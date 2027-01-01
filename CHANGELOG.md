@@ -52,6 +52,8 @@
 
 * **No patches in the weapon's shape beside it as you turn with a flashlight** (S.T.A.L.K.E.R. 2). What LARR remembers of the scenery behind the
   weapon kept the light of the moment it went there. Now its light changes with every game frame, as that of the scenery round it does.
+* **Fewer doubled details above and beside the weapon as you look down.** New scenery comes in at the bottom of the screen, behind the weapon, where
+  LARR has never seen it. If it was on the screen in the last few seconds, LARR now remembers it. What you look down at for the first time is still a guess.
 * **Turns are even from the first second in a game LARR has not learned yet.** Where a game's world has y up, LARR learned your mouse from a few
   frames it had measured wrongly, and in any game a bad first guess stood for about five seconds. How even the first turns were was down to luck.
 * **No bright speck in a menu over the whole screen** where a prompt in the world had been (S.T.A.L.K.E.R. 2's pause menu).

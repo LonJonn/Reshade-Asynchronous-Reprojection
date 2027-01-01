@@ -64,7 +64,7 @@ void rule() {
     int n = 0;
     while (!r.step(good) && n < 5000) ++n;
     EXPECT(n >= Rule::kRest - 1, "a failure is not tried again at once");
-    EXPECT(std::fabs(Rule::megabytes(3440, 1440, 4, 4, 1995, 835) - 130.8) < 1, "about 131 MB at 3440x1440 in 8 bits");
+    EXPECT(std::fabs(Rule::megabytes(3440, 1440, 4, 4, 1995, 835) - 168.3) < 1, "about 168 MB at 3440x1440 in 8 bits");
 }
 }  // namespace
 
@@ -94,6 +94,74 @@ double lit_swing(Gpu& g, const fw::FillBehind::Compile& compile, const fw::FillB
             const UINT i = H / 2 * W + x;
             if (!unseen[i]) worst = std::max(worst, std::fabs(std::log((double(got[i] & 255) + 1) / (230 * light(x) + 1))));
         }
+    }
+    return worst;
+}
+
+// E151: the view goes up until what was above the hands has left the picture at the bottom, and back down: it comes in again straight behind them.
+// The pixels behind the hands that are known in the end, those that were never seen, and the worst colour (of 255).
+void below(Gpu& g, const fw::FillBehind::Compile& compile, const fw::FillBehind::Retire& retire, int step, bool cut, int& known, int& made_up, int& missing, int& worst) {
+    fw::FillBehind fill;
+    constexpr UINT kTop = 40;
+    const auto palm = [](UINT x, UINT y) { return hand(x) && y >= kTop; };
+    std::vector<int> row;  // (the wall's row at the picture's top)
+    for (int o = 64; o > -128; o -= step) row.push_back(o);
+    for (int o = -128; o <= 0; o += step) row.push_back(o);
+    const auto at = [](UINT x, int y) { return 0xFF000000u | std::uint32_t(x * 5 & 255) | std::uint32_t((y + 512) * 3 & 255) << 8 | std::uint32_t((((y + 512) >> 4) ^ (x >> 4)) * 53 & 255) << 16; };
+    for (size_t n = 0; n < row.size(); ++n) {
+        const auto picture = g.texture<std::uint32_t>(DXGI_FORMAT_R8G8B8A8_UNORM, [&](UINT x, UINT y) { return palm(x, y) ? kHandColour : at(x, int(y) + row[n]); });
+        const auto ui = g.texture<std::uint32_t>(DXGI_FORMAT_R8G8B8A8_UNORM, [](UINT, UINT) { return 0u; });
+        const auto depth = g.texture<float>(DXGI_FORMAT_R32_FLOAT, [&](UINT x, UINT y) { return palm(x, y) ? 0.5f : 0.001f; });
+        const auto cover = g.texture<std::uint8_t>(DXGI_FORMAT_R8_UNORM, [&](UINT x, UINT y) { return std::uint8_t(palm(x, y) ? 255 : 0); });
+        fw::FillBehind::Frame f;
+        f.hudless = f.frame = picture.Get(); f.ui = ui.Get(); f.depth = depth.Get(); f.cover = cover.Get();
+        f.depth_rect[2] = W; f.depth_rect[3] = H;
+        for (int i = 0; i < 4; ++i) f.clip_to_prev[i * 5] = 1;
+        if (n) f.clip_to_prev[13] = -2.0f * float(row[n] - row[n - 1]) / H;
+        f.cut = cut && row[n] == -128;
+        NEED(fill.run(g.device.Get(), g.list.Get(), f, compile, retire));
+        g.go();
+    }
+    const auto got = g.read<std::uint32_t>(fill.hudless());
+    const auto unseen = g.read<std::uint8_t>(fill.unseen());
+    known = made_up = missing = worst = 0;
+    for (UINT y = kTop; y < H; ++y) for (UINT x = kHand0; x < kHand1; ++x) {
+        const UINT i = y * W + x, real = at(x, int(y));
+        const bool was_seen = y < 64 + kTop;  // (the lowest row that ever was above the hands)
+        if (unseen[i]) { missing += was_seen; continue; }
+        ++known;
+        made_up += !was_seen;
+        if (was_seen) for (int c = 0; c < 24; c += 8) worst = std::max(worst, std::abs(int(got[i] >> c & 255) - int(real >> c & 255)));
+    }
+}
+
+// The same over a plain wall with a flashlight that goes with the camera, darker downwards and to the right: the worst light behind the hands (log).
+double below_lit(Gpu& g, const fw::FillBehind::Compile& compile, const fw::FillBehind::Retire& retire) {
+    fw::FillBehind fill;
+    constexpr UINT kTop = 40;
+    const auto palm = [](UINT x, UINT y) { return hand(x) && y >= kTop; };
+    const auto light = [](UINT x, UINT y) { return 230 * std::exp(-1.2 * y / H - 0.4 * x / W); };
+    int was = 64, up = -8;
+    double worst = 0;
+    for (int o = 64; o <= 0 || up < 0; o += up) {
+        if (o == -128) up = 8;
+        const auto picture = g.texture<std::uint32_t>(DXGI_FORMAT_R8G8B8A8_UNORM, [&](UINT x, UINT y) { return palm(x, y) ? kHandColour : 0xFF000000u | 0x010101u * std::uint32_t(std::lround(light(x, y))); });
+        const auto ui = g.texture<std::uint32_t>(DXGI_FORMAT_R8G8B8A8_UNORM, [](UINT, UINT) { return 0u; });
+        const auto depth = g.texture<float>(DXGI_FORMAT_R32_FLOAT, [&](UINT x, UINT y) { return palm(x, y) ? 0.5f : 0.001f; });
+        const auto cover = g.texture<std::uint8_t>(DXGI_FORMAT_R8_UNORM, [&](UINT x, UINT y) { return std::uint8_t(palm(x, y) ? 255 : 0); });
+        fw::FillBehind::Frame f;
+        f.hudless = f.frame = picture.Get(); f.ui = ui.Get(); f.depth = depth.Get(); f.cover = cover.Get();
+        f.depth_rect[2] = W; f.depth_rect[3] = H;
+        for (int i = 0; i < 4; ++i) f.clip_to_prev[i * 5] = 1;
+        f.clip_to_prev[13] = -2.0f * float(o - was) / H;
+        was = o;
+        NEED(fill.run(g.device.Get(), g.list.Get(), f, compile, retire));
+        g.go();
+        if (up < 0) continue;  // (on the way down again)
+        const auto got = g.read<std::uint32_t>(fill.hudless());
+        const auto unseen = g.read<std::uint8_t>(fill.unseen());
+        for (UINT y = kTop; y < H; ++y) for (UINT x = kHand0; x < kHand1; ++x)
+            if (const UINT i = y * W + x; !unseen[i]) worst = std::max(worst, std::fabs(std::log((double(got[i] & 255) + 1) / (light(x, y) + 1))));
     }
     return worst;
 }
@@ -165,6 +233,18 @@ int main(int argc, char** argv) {
     const double lit_off = lit_swing(g, compile, retire);
     std::printf("a flashlight on a swing there and back: the light at most %.1f%% off\n", 100 * (std::exp(lit_off) - 1));
     EXPECT(lit_off < 0.06, "what is remembered goes on in the light of now");
+    for (const int step : {2, 8, 16}) {
+        int known, made_up, missing, worst;
+        below(g, compile, retire, step, false, known, made_up, missing, worst);
+        std::printf("up and down again by %d pixels a frame: %d known behind the hands, %d never seen, %d forgotten, at most %d of 255 off\n", step, known, made_up, missing, worst);
+        EXPECT(known && !made_up && !missing && worst <= 2, "what left at the bottom comes back behind the hands");
+        below(g, compile, retire, step, true, known, made_up, missing, worst);
+        // (what came in since is no more than what is above the hands by then, and that goes behind them from there on)
+        EXPECT(missing > 0, "but not over a cut");
+    }
+    const double back_lit = below_lit(g, compile, retire);
+    std::printf("the same with a flashlight: the light at most %.1f%% off\n", 100 * (std::exp(back_lit) - 1));
+    EXPECT(back_lit < 0.10, "what comes back from below is in the light of now");
     ID3D12Resource* own = nullptr;
     NEED(run(0, false, &own));
     check(0, kHand1);

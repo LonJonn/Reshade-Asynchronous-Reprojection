@@ -57,7 +57,8 @@ public:
     }
     // Its textures' size (MB): the picture `w` x `h` at `bytes` a pixel, the HUD layer likewise, depth `dw` x `dh`.
     static double megabytes(std::uint32_t w, std::uint32_t h, std::uint32_t bytes, std::uint32_t layer_bytes, std::uint32_t dw, std::uint32_t dh) {
-        return (double(w) * h * (4.0 * bytes + layer_bytes + 5.0) + double(dw) * dh * 8.0) / 1048576.0;
+        // (1.25: the strips below the picture, FillBehind::kStrips of a quarter of it)
+        return (double(w) * h * (4.0 * bytes + layer_bytes + 5.0 + 1.25 * (bytes + 1.0)) + double(dw) * dh * (8.0 + 1.25 * 4)) / 1048576.0;
     }
 
 private:

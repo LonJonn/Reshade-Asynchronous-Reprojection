@@ -10,6 +10,9 @@
 // What is remembered is kept in today's light: changed every game frame by what the scenery round the hands did, and by how far off it was
 // where it has just come out again (E148). The hands' layer leaves the scenery in their soft edge behind (E057).
 //
+// The hands reach down to the picture's bottom edge, so what a turn down brings in goes straight behind them: what left the picture there on the way
+// up is kept in a few strips, as it left, and comes back from them (E151). What was never in the picture is still Latewarp's to fill.
+//
 // Works on copies: the frame's own textures stay as they are, and where anything is missing the caller warps as before.
 #include <cstdint>
 #include <d3d12.h>
@@ -51,21 +54,31 @@ public:
     ID3D12Resource* depth() const { return depth_[now_].Get(); }
     ID3D12Resource* unseen() const { return unseen_[now_].Get(); }  // the no-warp mask that is left (R8, the picture's size)
     void forget() { have_ = false; }      // the next frame starts without a frame before it
-    void release(const Retire& retire);   // the textures given back (about 130 MB at 3440x1440)
+    void release(const Retire& retire);   // the textures given back (about 170 MB at 3440x1440)
     bool allocated() const { return colour_[0] != nullptr; }
     const std::string& note() const { return note_; }
     static const char* shaders();         // (all entry points cs_5_1)
+    static constexpr unsigned kStrips = 5;
+    static constexpr std::uint32_t strip_rows(std::uint32_t height) { return (height + 3) / 4; }
+    static constexpr int kStripLife = 300;  // (game frames: things move meanwhile)
 
 private:
     using Texture = Microsoft::WRL::ComPtr<ID3D12Resource>;
     bool pipelines(ID3D12Device* device, const Compile& compile);
     bool textures(ID3D12Device* device, const Frame& f, const Retire& retire);
 
-    static constexpr unsigned kPasses = 6, kTables = 4, kViews = 19;
+    struct Strip { bool used = false; int age = 0; double to[16] = {}; };  // (to: the last frame's clip space -> that of the frame it is from)
+    int strip_to_keep(const float (&from_prev)[16], const float (&to_prev)[16], bool depth_inverted, UINT height);
+
+    static constexpr unsigned kPasses = 8, kTables = 4, kViews = 25;
+    Strip strips_[kStrips];
+    std::uint32_t strip_rect_[4] = {};
+    Microsoft::WRL::ComPtr<ID3D12Resource> constants_;
+    std::uint8_t* mapped_ = nullptr;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_[kPasses];
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap_;
-    Texture colour_[2], unseen_[2], hidden_[2], depth_[2], shown_[2], ui_, light_, gain_, grown_;
+    Texture colour_[2], unseen_[2], hidden_[2], depth_[2], shown_[2], ui_, light_, gain_, grown_, strip_, strip_known_, strip_depth_;
     unsigned now_ = 0, table_ = 0;
     bool have_ = false, failed_ = false;
     std::string note_, pipeline_note_;
