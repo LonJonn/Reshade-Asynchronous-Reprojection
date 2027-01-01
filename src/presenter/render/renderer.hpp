@@ -4,6 +4,7 @@
 // the final blit. Latewarp evaluation is recorded between ingest() and present().
 #include "presenter/detect/black_bars.hpp"
 #include "presenter/detect/hud_learn_rules.hpp"
+#include "presenter/detect/motion_scale.hpp"
 #include "presenter/detect/near_layer.hpp"
 #include "presenter/render/fill_behind.hpp"
 #include "presenter/render/world_marks.hpp"
@@ -73,14 +74,6 @@ struct HudStats {
     int scene_frames = 0;  // frames whose HUD came from the upscaler's output instead
     double scene_share_sum = 0;  // share of the screen found to be HUD, summed over those frames
     double scene_pass_ms[18] = {};  // GPU time per pass, summed (the last one is the full-resolution final pass)
-};
-
-// Least-squares sums relating the game's motion vectors g to the camera-only motion c (uv per frame,
-// towards the previous frame) over one game frame; the scale that maps g to uv is sum(g*c) / sum(g*g).
-struct MotionFit {
-    double gc[2] = {}, gg[2] = {}, cc[2] = {};
-    double samples = 0, moving = 0;  // pixels used / pixels flagged as moving objects
-    std::uint64_t frame = 0;         // the game frame the sums are from
 };
 
 class Renderer {

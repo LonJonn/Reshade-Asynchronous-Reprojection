@@ -1,5 +1,6 @@
 #include "shared/camera_motion.hpp"
 #include "shared/camera_check.hpp"
+#include "presenter/detect/motion_scale.hpp"
 #include "addon/feed/depth_probe_score.hpp"
 #include <random>
 #include <vector>
@@ -114,6 +115,41 @@ static void camera_check_tests() {
     }
 }
 
+// What the motion vectors are measured in, once known, is only learned anew in play and from a camera that really moves
+// (S.T.A.L.K.E.R. 2, 1 January 2027: in two menus a camera drifting by under a pixel put a wrong scale in place of the right one, and
+// scenery stood still on the screen back in play).
+static MotionFit fit_of(double motion, double scale_x, double scale_y) {
+    const double scale[2] = {scale_x, scale_y};
+    MotionFit f;
+    f.samples = 1668656;
+    for (int k = 0; k < 2; ++k) {
+        f.cc[k] = motion * motion * f.samples * 0.5;
+        f.gc[k] = f.cc[k] / scale[k];
+        f.gg[k] = f.cc[k] / (scale[k] * scale[k]) * 1.005;  // (a little noise: a fit of 0.995)
+    }
+    return f;
+}
+static void motion_scale_tests() {
+    const double w = 1996, h = 836, drift = 5e-4, turn = 0.01;  // uv a frame: under a pixel, and 20 pixels
+    const auto frames = [&](MotionVectorScale& s, const MotionFit& f, bool in_play, int n) {
+        int at = 0;
+        for (int i = 1; i <= n; ++i) if (s.add(f, w, h, in_play) && !at) at = i;
+        return at;  // the frame the scale changed on, 0: never
+    };
+    const auto right = [&](const MotionVectorScale& s) { return s.valid && s.pixel_units && s.locked[0] == 1 && s.locked[1] == 1; };
+    const MotionFit pixels = fit_of(turn, 1 / w, 1 / h);
+    MotionVectorScale s;
+    EXPECT(frames(s, pixels, true, 5) == 3 && right(s), "render pixels are known after three frames");
+    EXPECT(!frames(s, fit_of(drift, 0.006127, -0.002874), false, 600) && right(s), "a drifting camera in a menu teaches nothing (the first wrong scale)");
+    EXPECT(!frames(s, fit_of(drift, 0.001807, -0.00129), false, 600) && right(s), "...nor in the second menu");
+    EXPECT(!frames(s, fit_of(drift, 0.006127, -0.002874), true, 600) && right(s), "...nor where nothing tells that it is a menu");
+    EXPECT(!frames(s, fit_of(turn, 0.006127, -0.002874), false, 600) && right(s), "a camera that moves in a menu does not either");
+    EXPECT(frames(s, fit_of(turn, 1, 1), true, 30) == 10 && !s.pixel_units && s.locked[0] == 1, "a real change is learned in play, within ten frames");
+    EXPECT(frames(s, pixels, true, 30) == 10 && right(s), "...and back");
+    MotionVectorScale fresh;
+    EXPECT(frames(fresh, pixels, false, 5) == 3 && right(fresh), "the first scale is learned anywhere, as before");
+}
+
 // Which depth buffer belongs to the picture: a probe of a scene (ground receding into the distance, two
 // nearer boxes that are also drawn differently in the picture) against the same picture with the right
 // depth, the depth turned round, another view's depth, only part of the scene and an empty buffer.
@@ -150,6 +186,7 @@ static void depth_probe_tests() {
 int main() {
     depth_probe_tests();
     camera_check_tests();
+    motion_scale_tests();
     zoom_is_not_motion(1.06, {0, 0, 0});
     zoom_is_not_motion(0.94, {0, 0, -30});
     zoom_is_not_motion(1.10, {5, 0, 20});

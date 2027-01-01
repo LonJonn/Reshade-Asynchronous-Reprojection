@@ -967,7 +967,7 @@ void LoopState::judge_play(const CameraBasis& aim, bool cut, std::uint32_t epoch
 // What the intake's motion fits teach (they come back a few frames later): the motion vectors' scale and whether the
 // game's camera matches them.
 void LoopState::learn_from_fit(const MotionFit& fit) {
-    if (!source.motion_estimated && !scale_from_search && mv_scale.add(fit, source.depth_rect.w, source.depth_rect.h))
+    if (!source.motion_estimated && !scale_from_search && mv_scale.add(fit, source.depth_rect.w, source.depth_rect.h, !not_in_play()))
         logf("motion vectors locked: %s, scale %.4g x %.4g (sign %+.0f %+.0f), fit quality %.3f",
              mv_scale.pixel_units ? "render pixels" : std::fabs(std::fabs(mv_scale.locked[0]) - 1) < 1e-9 ? "uv" :
              std::fabs(std::fabs(mv_scale.locked[0]) - 0.5) < 1e-9 ? "ndc" : "custom units", mv_scale.scale(0, source.depth_rect.w),

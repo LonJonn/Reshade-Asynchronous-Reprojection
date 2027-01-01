@@ -56,6 +56,8 @@
   LARR has never seen it. If it was on the screen in the last few seconds, LARR now remembers it. What you look down at for the first time is still a guess.
 * **Turns are even from the first second in a game LARR has not learned yet.** Where a game's world has y up, LARR learned your mouse from a few
   frames it had measured wrongly, and in any game a bad first guess stood for about five seconds. How even the first turns were was down to luck.
+* **Scenery no longer stands still on the screen for some seconds after a menu** (S.T.A.L.K.E.R. 2). While a menu was open, LARR could learn
+  wrongly what the game's motion data is measured in, and only noticed once you had moved for a while.
 * **No bright speck in a menu over the whole screen** where a prompt in the world had been (S.T.A.L.K.E.R. 2's pause menu).
 * **The weapon and hands are held still by themselves in games that hand over their HUD, without support for the game** (S.T.A.L.K.E.R. 2 with support
   off). *Automatic* did not look for them there at all, so they turned with the scenery until you chose *by the distance it is held at* yourself. Now
