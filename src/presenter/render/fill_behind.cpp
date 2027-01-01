@@ -11,7 +11,8 @@ cbuffer C : register(b0) {
     row_major float4x4 to_prev;    // this frame's clip space -> the one before's (row vectors)
     row_major float4x4 from_prev;
     uint2 size;                    // the picture's
-    uint flags;                    // 1 depth inverted, 2 a frame before to read, 4 the HUD layer is a coverage alone, 8 it is the game's own
+    uint flags;                    // 1 depth inverted, 2 a frame before to read, 4 the HUD layer is a coverage alone, 8 it is the game's own,
+                                   // 16 the light as before E148 (Frame::kept_light)
     uint unused;
     uint4 ext;                     // the frame's area in the depth
 };
@@ -203,8 +204,12 @@ groupshared uint g_near;
         if (!before(uv, depth_t[ext.xy + min(uint2(uv * float2(ext.zw)), ext.zw - 1)], there)) continue;
         const int3 q = int3(there * float2(size), 0);
         if (!seen(q)) continue;
+        if ((flags & 16) && was_hidden_t.Load(q) <= 0) {  // (seen in both: only if it is about to go behind the hands)
+            const float2 next = 2 * uv - there;
+            if (any(next < 0) || any(next >= 1) || cover_t.Load(int3(next * float2(size), 0)) <= 0) continue;
+        }
         // What has just come out says how far off the memory itself is, all errors so far: it counts most, few pixels as it is of a tile.
-        const float count = was_hidden_t.Load(q) > 0 ? 8 : 1;
+        const float count = !(flags & 16) && was_hidden_t.Load(q) > 0 ? 8 : 1;
         now += count * float4(shown_u[p].rgb, 1);  // (the picture without the HUD, as remembered: a HUD beside the weapon is no light of the scenery's - E074)
         then += count * was(q);
     }
@@ -214,7 +219,9 @@ groupshared uint g_near;
     if (gi) return;
     [loop] for (uint i = 1; i < 64; ++i) { now += g_now[i]; then += g_was[i]; }
     const float n = now.a;
-    light_u[tile.xy] = n > 0 ? float4(clamp(log((max(now.rgb, 0) / n + 0.004) / (max(then, 0) / n + 0.004)), -1, 1), 1) * n : 0;
+    const float most = (flags & 16) ? 1.6 : 1;
+    const float4 kept = (flags & 18) == 18 ? light_u[tile.xy] * 0.6 : 0;
+    light_u[tile.xy] = kept + (n > 0 ? float4(clamp(log((max(now.rgb, 0) / n + 0.004) / (max(then, 0) / n + 0.004)), -most, most), 1) * n : 0);
 }
 [numthreads(8, 8, 1)] void cs_fill_spread(uint3 id : SV_DispatchThreadID) {
     const int2 tiles = int2((size + kTile - 1) / kTile), at = int2(id.xy);
@@ -235,6 +242,7 @@ groupshared uint g_near;
             z += l.rgb * w; zx += l.rgb * w * d.x; zy += l.rgb * w * d.y;
             n += k; x1 += k * d.x; y1 += k * d.y; xx += k * d.x * d.x; yy += k * d.y * d.y; xy += k * d.x * d.y;
         }
+    if (flags & 16) { gain_u[id.xy] = float4(z / (n + 0.025), 0); return; }  // (the mean alone; nothing measured near: as remembered)
     n += 1; xx += n; yy += n;
     const float a = xx * yy - xy * xy, b = x1 * yy - xy * y1, c = x1 * xy - xx * y1;
     const float det = n * a - x1 * b + y1 * c;
@@ -266,7 +274,7 @@ float3 gain_at(uint2 p) {
         return;
     }
     const float3 behind = kept * gain_at(id.xy);
-    colour_u[id.xy] = float4(behind, 1);
+    colour_u[id.xy] = float4((flags & 16) ? kept : behind, 1);
     hidden_u[id.xy] = max(m, 2 * kSmear);
     unseen_u[id.xy] = 0;
     shown_u[id.xy] = float4(behind, 1);
@@ -441,10 +449,11 @@ bool FillBehind::run(ID3D12Device* device, ID3D12GraphicsCommandList* list, cons
     const bool camera = invert(f.clip_to_prev, k.from_prev);
     if (!pipelines(device, compile) || !textures(device, f, retire)) { have_ = false; return false; }
 
+    if (kept_light_ != f.kept_light) { have_ = false; kept_light_ = f.kept_light; }  // (the two remember different things)
     const unsigned was = now_;
     now_ ^= 1;
     k.size[0] = UINT(c.Width); k.size[1] = c.Height;
-    k.flags = (f.depth_inverted ? 1u : 0u) | (have_ && camera && !f.cut ? 2u : 0u) | (u.Format == DXGI_FORMAT_R8_UNORM ? 4u : 0u) | (f.own_layer ? 8u : 0u);
+    k.flags = (f.depth_inverted ? 1u : 0u) | (have_ && camera && !f.cut ? 2u : 0u) | (u.Format == DXGI_FORMAT_R8_UNORM ? 4u : 0u) | (f.own_layer ? 8u : 0u) | (f.kept_light ? 16u : 0u);
     std::memcpy(k.ext, f.depth_rect, sizeof(k.ext));
     // The frame's own pictures copied, the hands' part of them written over.
     std::vector<std::pair<ID3D12Resource*, ID3D12Resource*>> copies = {{shown_[now_].Get(), f.hudless}, {depth_[now_].Get(), f.depth}};

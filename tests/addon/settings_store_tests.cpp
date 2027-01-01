@@ -42,6 +42,9 @@ void values_that_are_gone_are_put_right() {
     const Loaded l = load("3.0.3+1");
     EXPECT(l.s.auto_prediction == 6 && g_file["AutoLatency"] == "6", "a saved Neutral is Balanced, in the file too");
     EXPECT(l.s.predict_camera == 0 && g_file["CameraUpdate"] == "0" && l.s.fps_counter_scale == 4, "other values that are not there are put right");
+    g_file = {{"InfillWeapon", "3"}, {"InfillEdges", "2"}};
+    const Loaded lab = load("3.0.4+1", true);
+    EXPECT(lab.s.infill_weapon == 0 && lab.s.infill_edges == 0, "a way of filling that is not there is the new one");
     EXPECT(l.s.frame_cap == 1 && l.s.hands_by_motion == 0, "what cannot be read is the default");
 }
 void from_before_3_the_defaults() {
@@ -58,6 +61,10 @@ void what_no_page_shows_is_the_default() {
     const Loaded l = load("3.0.0+1");
     EXPECT(l.s.follow_share == 1 && l.s.carry_marks == 1 && g_writes == 0, "a value nothing would show is not used");
     const Loaded lab = load("3.0.0+1", true);
+    g_file = {{"FollowShare", "0"}, {"MarksWithScenery", "0"}, {"InfillWeapon", "2"}, {"InfillEdges", "1"}};
+    const Loaded plain = load("3.0.4+1"), trial = load("3.0.4+1", true);
+    EXPECT(plain.s.infill_weapon == 0 && plain.s.infill_edges == 0, "the infill trial counts only in the lab");
+    EXPECT(trial.s.infill_weapon == 2 && trial.s.infill_edges == 1, "...and is kept there");
     EXPECT(lab.s.follow_share == 0 && lab.s.carry_marks == 0 && g_writes == 0, "the lab reads it, and it was still there");
 }
 void changes_are_written_once() {

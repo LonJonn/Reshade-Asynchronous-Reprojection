@@ -10,7 +10,7 @@ namespace fw {
 inline std::int64_t qpc_now() { LARGE_INTEGER v; QueryPerformanceCounter(&v); return v.QuadPart; }
 
 constexpr std::uint32_t kMagic = 0x46574152;  // 'FWAR'
-constexpr std::uint32_t kVersion = 141;  // (raised with every change of layout; 110, 118 to 121 and 123 are taken by parked or dropped builds)
+constexpr std::uint32_t kVersion = 142;  // (raised with every change of layout; 110, 118 to 121 and 123 are taken by parked or dropped builds)
 // (four: the presenter taking one in, one ready, and the add-on writing two - a game that starts its next frame before
 // the last one is presented (its tags and constants come first: Cyberpunk, Enshrouded) has two being written. Three
 // slots, 2026-10-28, dropped 43-55% of their frames before the presenter saw them - the reprojection fed at half the
@@ -186,7 +186,13 @@ struct Settings {
                                        // them: the whole adapter), E096: the panel's, from [LARR] Adapter and Adapter<Name>
     std::uint32_t carry_marks;         // default on (E118): the parts of the HUD that sit on things in the world turn with the scenery
                                        // (presenter/render/world_marks.hpp; saved per game)
+    std::uint32_t infill_weapon;       // InfillWeapon, default 0 (E150, a trial on the Lab page to compare them): the scenery behind the weapon
+    std::uint32_t infill_edges;        // InfillEdges, default 0 (E150, the same): the screen's edges in a turn
 };
+// Lit: what is remembered goes on in the light of now (E148). Kept: one correction where it comes out, as before E148. Warp: NVIDIA's own alone.
+enum InfillWeapon : std::uint32_t { kInfillLit, kInfillKept, kInfillWarp, kInfillWeapons };
+// Stretched: from the picture beside them (E148). Repeated: NVIDIA's own, as before.
+enum InfillEdges : std::uint32_t { kEdgesStretched, kEdgesRepeated, kInfillEdges };
 constexpr std::uint32_t kAdapterTiming = (1u << 2) | (1u << 3);  // (kCapInputFeed, kCapViewTurn: when the game read the mouse for an image)
 // The latency modes there are: 5 Fastest, 6 Balanced (default); anything else, from an older ReShade.ini (7 Neutral), is Balanced.
 inline std::uint32_t latency_mode(std::uint32_t saved) { return saved == 5 ? 5 : 6; }

@@ -316,6 +316,7 @@ struct LoopState {
     double objects_interval = 0;      // (from the game frame before the shown one to it, s)
     ObjectClock object_clock;
     FillRule fill_rule;            // whether it is asked to at all
+    std::uint32_t infill_said[2] = {kInfillLit, kEdgesStretched};  // (the log: the trial's two choices, when one changes)
     std::uint32_t fill_said = FillRule::kProving, fill_same = 0;  // (the log: what it said last, and for how many frames it has been otherwise)
     bool first_eval = false;
     std::uint32_t last_reset = 0, last_hands_relearn = 0;

@@ -34,6 +34,8 @@ inline constexpr Row kRows[] = {
     {"RecordDiagnostics", &Settings::record_diagnostics},
 
     {"MarksWithScenery", &Settings::carry_marks, kLab},
+    {"InfillWeapon", &Settings::infill_weapon, kLab},
+    {"InfillEdges", &Settings::infill_edges, kLab},
     {"KeepStillHud", &Settings::no_warp_mask, kLab},
     {"HudFromDlssOutput", &Settings::hud_from_scene, kLab},
     {"NearCameraRule", &Settings::near_camera_rule, kLab},
@@ -54,6 +56,8 @@ inline void valid(Settings& s) {
     s.predict_camera = camera_selection(s.predict_camera);
     if (s.hud_from_scene > 2) s.hud_from_scene = 2;
     if (s.hands_by_motion > 2) s.hands_by_motion = 0;
+    if (s.infill_weapon >= kInfillWeapons) s.infill_weapon = kInfillLit;
+    if (s.infill_edges >= kInfillEdges) s.infill_edges = kEdgesStretched;
     s.fps_counter_scale = std::clamp<std::uint32_t>(s.fps_counter_scale, 1u, 4u);
 }
 // Whether the file's choices are taken over. Before 3.0.0 a key could mean something else, and every update set the defaults anyway.

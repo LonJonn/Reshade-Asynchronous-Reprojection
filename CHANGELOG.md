@@ -86,6 +86,7 @@
 
 ### Trials, off by default
 
+* **The new and the old infill to compare** (*Lab* page): behind the weapon, and at the screen's edges. They switch at once, also in play.
 * **Hands and weapon without an adapter**, found by the distance they are held at: automatic where the game hands over its HUD (see *Fixed*), elsewhere by
   *Try another way* under *The weapon or character smears* (`HandsByMotion=2`). One or two odd frames no
   longer make it let go of the weapon, nor does a weapon that lags behind as you start to turn. Hands that swing out of the picture in a sprint are held

@@ -139,7 +139,7 @@ public:
     // layer of depth and all else the no-warp mask holds (after build_no_warp_mask) are taken together, and the scenery behind all of it filled.
     bool prepare_filled();
     bool fill_behind_hands(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool cut, bool tight = false,
-                           bool whole = false);
+                           bool whole = false, bool kept_light = false);
     // After the warp, in the same list: what the frame does not reach at the screen's edges, from the picture beside it (edge_fill.hpp). in: what the
     // warp was given. to_frame: the shown view's clip space -> the frame's. false: nothing missing, or not possible.
     bool prepare_edges();

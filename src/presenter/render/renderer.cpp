@@ -2782,7 +2782,7 @@ double Renderer::fill_megabytes(const IngestedSource& src) const {
 bool Renderer::prepare_filled() {
     return fill_.prepare(device_.Get(), compile_fill);
 }
-bool Renderer::fill_behind_hands(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool cut, bool tight, bool whole) {
+bool Renderer::fill_behind_hands(const IngestedSource& src, const float clip_to_prev_clip[16], bool depth_inverted, bool cut, bool tight, bool whole, bool kept_light) {
     filled_ = false;
     filled_whole_ = whole;
     // (a frame without the exact mask shows the hands in the picture themselves: nothing of it may be remembered as scenery)
@@ -2800,7 +2800,7 @@ bool Renderer::fill_behind_hands(const IngestedSource& src, const float clip_to_
         transition(private_[kPZeroUi], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         f.frame = f.hudless; f.ui = private_[kPZeroUi].texture.Get(); f.own_layer = true;
     }
-    f.tight = tight;
+    f.tight = tight; f.kept_light = kept_light;
     f.depth = private_[kPDepth].texture.Get(); f.cover = private_[kPVmCover].texture.Get();
     const Rect2& r = src.depth_rect;
     const std::uint32_t rect[4] = {r.x, r.y, r.w, r.h};
